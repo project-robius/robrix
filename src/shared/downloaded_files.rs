@@ -1,13 +1,16 @@
 //! Remembers where the user's downloaded attachments were saved, so they can open them later.
 
 use std::{collections::BTreeMap, path::{Path, PathBuf}};
-use makepad_widgets::Cx;
+use makepad_widgets::{Cx, error};
 use matrix_sdk::ruma::{MxcUri, OwnedMxcUri};
 use robius_file_picker::PickedFile;
 use serde::{Deserialize, Serialize};
-use crate::shared::{
-    attachment_download::{DownloadableAttachment, media_source_mxc},
-    popup_list::{PopupKind, enqueue_popup_notification},
+use crate::{
+    shared::{
+        attachment_download::{DownloadableAttachment, media_source_mxc},
+        popup_list::{PopupKind, enqueue_popup_notification},
+    },
+    utils::open_uri,
 };
 
 /// Where each downloaded attachment was saved, keyed by the mxc URI of its media.
@@ -41,7 +44,13 @@ impl DownloadedFiles {
         let Some(file) = self.0.get(mxc) else { return };
         let filename = &info.filename;
         // A file that we can't make a URI for is as good as gone.
-        let result = file.uri().map_or(Err(robius_open::Error::NotFound), |uri| robius_open::Uri::new(&uri).open());
+        let result = file.uri().map_or(Err(robius_open::Error::NotFound), |uri| {
+            let on_late_failure = {
+                let (uri, filename) = (uri.clone(), filename.clone());
+                move || enqueue_open_failed_notification(&uri, &filename)
+            };
+            open_uri(&uri, on_late_failure)
+        });
         match result {
             Ok(()) => {}
             Err(robius_open::Error::NotFound) => {
@@ -64,6 +73,16 @@ impl DownloadedFiles {
             ),
         }
     }
+}
+
+/// Shows an error for a file that couldn't be opened, for a reason that the platform didn't tell us.
+fn enqueue_open_failed_notification(uri: &str, filename: &str) {
+    error!("Failed to open downloaded file {uri}");
+    enqueue_popup_notification(
+        format!("Couldn't open \"{filename}\". You may not have an app that can open that file type."),
+        PopupKind::Error,
+        None,
+    );
 }
 
 /// Where a downloaded attachment was saved.
