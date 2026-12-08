@@ -138,19 +138,19 @@ fn download_media(
     });
 }
 
-/// Downloads the attachment and shows the native save dialog for it.
+/// Downloads the attachment and saves it into the user's Downloads directory.
 pub fn start_attachment_download(
     info: DownloadableAttachment,
     update_sender: TimelineUpdateSenderOption,
 ) {
     download_media(info, update_sender, |filename, mxc, bytes, sender| {
-        show_save_dialog(filename, bytes, Some(mxc), sender);
+        save_to_downloads(filename, bytes.into(), Some(mxc), sender);
     });
 }
 
-/// Saves an attachment already in memory directly to storage, without showing any dialog.
+/// Saves an attachment already in memory directly into the user's Downloads directory.
 pub fn save_loaded_attachment(filename: String, bytes: Arc<[u8]>) {
-    show_save_dialog(filename, bytes, None, None);
+    save_to_downloads(filename, bytes, None, None);
 }
 
 /// Downloads the attachment and opens the native share sheet for it (via a temp file,
@@ -222,6 +222,77 @@ enum DownloadOutcome {
     Failed,
     /// The user dismissed the save dialog; return the indicator to idle.
     Cancelled,
+}
+
+/// Saves `data` as a new file in the user's Downloads directory, without showing any dialog.
+///
+/// If that fails (e.g., because the user denied Robrix access to their Downloads folder),
+/// this falls back to the native save dialog so the user can choose where to save it.
+/// iOS has no shared Downloads directory, so there we save it into the Downloads folder
+/// within Robrix's own folder in the Files app (see `packaging/ios/Info.additions.plist`).
+fn save_to_downloads(
+    filename: String,
+    data: Arc<[u8]>,
+    mxc: Option<OwnedMxcUri>,
+    update_sender: TimelineUpdateSenderOption,
+) {
+    use robius_file_picker::{FileDialog, PickedFile};
+    // The attachment's sender chose its name, so we can't save it to a file as-is.
+    let file_name = sanitize_file_name(&filename);
+    let dialog = FileDialog::new().set_file_name(&file_name);
+    let file_name2 = file_name.clone();
+    let mxc2 = mxc.clone();
+    let sender2 = update_sender.clone();
+    let fallback_data = Arc::clone(&data);
+    let on_done = move |result: robius_file_picker::Result<Option<PickedFile>>| {
+        match result {
+            Ok(Some(saved_file)) => {
+                // This differs from `file_name` if a file with that name already existed.
+                let saved_name = saved_file.file_name().unwrap_or(&file_name);
+                let message = if cfg!(target_os = "ios") {
+                    format!("Saved \"{saved_name}\" to Robrix's Downloads folder in the Files app.")
+                } else {
+                    format!("Saved \"{saved_name}\" to your Downloads folder.")
+                };
+                enqueue_popup_notification(message, PopupKind::Success, Some(DOWNLOAD_RESULT_DURATION_SECS));
+                finish_download_indicator(&update_sender, mxc.as_ref(), DownloadOutcome::Succeeded);
+            }
+            // The user dismissed the save dialog that's shown on platforms
+            // where we can't save directly to the Downloads folder.
+            Ok(None) => {
+                finish_download_indicator(&update_sender, mxc.as_ref(), DownloadOutcome::Cancelled);
+            }
+            Err(e) => {
+                enqueue_popup_notification(
+                    format!("Couldn't save \"{file_name}\" to your Downloads folder, so please choose where to save it.\n\nError: {e}"),
+                    PopupKind::Warning,
+                    Some(10.0),
+                );
+                show_save_dialog(file_name, fallback_data, mxc, update_sender);
+            }
+        }
+    };
+
+    if let Err(e) = dialog.save_data_to_downloads(data, on_done) {
+        enqueue_popup_notification(
+            format!("Failed to save \"{file_name2}\": {e}"),
+            PopupKind::Error,
+            None,
+        );
+        finish_download_indicator(&sender2, mxc2.as_ref(), DownloadOutcome::Failed);
+    }
+}
+
+/// Makes the given attachment name, which was chosen by its sender, safe to use as a file name.
+fn sanitize_file_name(filename: &str) -> String {
+    let sanitized = sanitize_filename::sanitize(filename);
+    // A leading dot would hide the file on Unix-like systems.
+    let name = sanitized.trim_start_matches(['.', ' ']);
+    if name.is_empty() {
+        "attachment".to_owned()
+    } else {
+        name.to_owned()
+    }
 }
 
 /// Shows the native save-file dialog and writes `data` to the user-chosen location.

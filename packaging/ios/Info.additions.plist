@@ -6,5 +6,12 @@
     <string>Robrix uses your microphone for speech-to-text dictation.</string>
     <key>NSSpeechRecognitionUsageDescription</key>
     <string>Robrix uses speech recognition to let you dictate messages that you can review before sending.</string>
+    <!-- These show Robrix's Documents folder in the Files app ("On My iPhone" › Robrix),
+         so that downloaded files and media can be saved into its "Downloads" folder
+         with one tap, instead of asking the user where to save each one. -->
+    <key>UIFileSharingEnabled</key>
+    <true/>
+    <key>LSSupportsOpeningDocumentsInPlace</key>
+    <true/>
 </dict>
 </plist>
