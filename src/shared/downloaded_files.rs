@@ -69,8 +69,8 @@ impl DownloadedFiles {
 /// Where a downloaded attachment was saved.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 enum DownloadedFile {
-    /// The file's path. On iOS, it's relative to the app's home directory,
-    /// since that directory can move whenever the app is updated.
+    /// The file's path. If the file is in the home directory, this is relative to it,
+    /// since the home directory can move, e.g., whenever an iOS app is updated.
     Path(String),
     /// The file's URI, e.g., a `content://` URI on Android.
     Uri(String),
@@ -82,9 +82,7 @@ impl DownloadedFile {
         let Some(path) = file.path() else {
             return file.uri().map(|uri| Self::Uri(uri.to_owned()));
         };
-        #[cfg(target_os = "ios")]
         let relative_path = path_in_home_dir(path);
-        #[cfg(target_os = "ios")]
         let path = relative_path.as_deref().unwrap_or(path);
         // We couldn't save a path that isn't valid UTF-8 as part of the `AppState`.
         path.to_str().map(|path| Self::Path(path.to_owned()))
@@ -95,7 +93,7 @@ impl DownloadedFile {
         match self {
             Self::Path(path) => {
                 let path = Path::new(path);
-                let path = if path.is_relative() { home_dir()?.join(path) } else { path.to_owned() };
+                let path = if path.is_relative() { std::env::home_dir()?.join(path) } else { path.to_owned() };
                 url::Url::from_file_path(path).ok().map(String::from)
             }
             Self::Uri(uri) => Some(uri.clone()),
@@ -103,15 +101,10 @@ impl DownloadedFile {
     }
 }
 
-fn home_dir() -> Option<PathBuf> {
-    std::env::var_os("HOME").map(PathBuf::from)
-}
-
-/// Returns the given path relative to the app's home directory, if it's in there.
-#[cfg(target_os = "ios")]
+/// Returns the given path relative to the home directory, if it's in there.
 fn path_in_home_dir(path: &Path) -> Option<PathBuf> {
-    // Either path could go through a symlink, e.g., `/var` is a link to `/private/var`.
-    let home = home_dir()?.canonicalize().ok()?;
+    // Either path could go through a symlink, e.g., `/var` is a link to `/private/var` on iOS.
+    let home = std::env::home_dir()?.canonicalize().ok()?;
     let path = path.canonicalize().ok()?;
     path.strip_prefix(home).ok().map(Path::to_owned)
 }
