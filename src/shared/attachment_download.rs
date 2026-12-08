@@ -6,7 +6,10 @@ use matrix_sdk::ruma::{OwnedMxcUri, events::room::MediaSource};
 use robius_share::ShareSheet;
 use crate::{
     home::room_screen::TimelineUpdate,
-    shared::popup_list::{PopupKind, enqueue_popup_notification},
+    shared::{
+        downloaded_files::{DownloadedFiles, remember_downloaded_file},
+        popup_list::{PopupKind, enqueue_popup_notification},
+    },
     sliding_sync::{MatrixRequest, submit_async_request},
     temp_storage::get_temp_dir_path,
 };
@@ -47,6 +50,7 @@ pub struct PendingDownload {
     pub kind: TransferKind,
 }
 
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub enum PendingDownloadState {
     /// The request has been submitted to and is being handled by the backend worker task.
     InProgress,
@@ -55,32 +59,80 @@ pub enum PendingDownloadState {
     /// It failed, and will show an error indicator for a few seconds.
     JustFailed,
 }
-impl PendingDownloadState {
-    pub fn display(&self, kind: TransferKind) -> DownloadDisplayState {
-        match self {
-            Self::InProgress => DownloadDisplayState::InProgress,
-            Self::JustSucceeded => DownloadDisplayState::Succeeded(kind),
-            Self::JustFailed => DownloadDisplayState::Failed,
+
+/// What the download section below a message should show.
+#[derive(Copy, Clone, Debug, Default, PartialEq, Eq)]
+pub struct DownloadDisplayState {
+    /// Whether the attachment was saved to a file that can be opened,
+    /// in which case the open button replaces the download button.
+    pub is_downloaded: bool,
+    /// The attachment's download or share that is in progress or that just finished, if any.
+    pub transfer: Option<(TransferKind, PendingDownloadState)>,
+}
+impl DownloadDisplayState {
+    /// Returns the kind of transfer that is in progress, if any.
+    pub fn in_progress(&self) -> Option<TransferKind> {
+        match self.transfer {
+            Some((kind, PendingDownloadState::InProgress)) => Some(kind),
+            _ => None,
+        }
+    }
+
+    /// Returns the status to show after the download section's buttons, if any.
+    pub fn status(&self) -> Option<DownloadStatus> {
+        match self.transfer {
+            Some((_, PendingDownloadState::InProgress)) => Some(DownloadStatus::InProgress),
+            Some((TransferKind::Download, PendingDownloadState::JustSucceeded)) => Some(DownloadStatus::Downloaded),
+            Some((TransferKind::Share, PendingDownloadState::JustSucceeded)) => Some(DownloadStatus::Shared),
+            Some((_, PendingDownloadState::JustFailed)) => Some(DownloadStatus::Failed),
+            None => self.is_downloaded.then_some(DownloadStatus::Downloaded),
         }
     }
 }
 
-/// What the download section below a message should show.
-#[derive(Copy, Clone, Debug, Default, PartialEq, Eq)]
-pub enum DownloadDisplayState {
-    /// Default: show the download and share buttons.
-    #[default]
-    Idle,
-    /// Show a loading spinner and cancel button.
+/// The status shown after the buttons in the download section below a message.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub enum DownloadStatus {
+    /// A download, or the download that a share begins with, is in progress.
     InProgress,
-    /// Briefly show a green success button ("Downloaded" or "Shared").
-    Succeeded(TransferKind),
-    /// Briefly show a red failed button.
+    /// The attachment was downloaded. This stays for as long as we know where it was saved.
+    Downloaded,
+    /// The attachment was just shared.
+    Shared,
+    /// The attachment just failed to download.
     Failed,
 }
+impl DownloadStatus {
+    /// Returns the text that describes this status.
+    pub fn text(&self) -> &'static str {
+        match self {
+            Self::InProgress => "Downloading…",
+            Self::Downloaded => "Downloaded",
+            Self::Shared => "Shared",
+            Self::Failed => "Download failed",
+        }
+    }
+}
 
-/// How long (in seconds) the success/failure state stays visible before resetting the button.
+/// How long (in seconds) the result of a download or share stays visible.
 pub const DOWNLOAD_RESULT_DURATION_SECS: f64 = 5.0;
+
+/// Returns what the download section below the message with the attachment
+/// that has the given mxc URI should show.
+///
+/// `downloaded_files` comes from the `AppState`, if it's available.
+pub fn download_display_state(
+    mxc: &OwnedMxcUri,
+    pending_downloads: &[PendingDownload],
+    downloaded_files: Option<&DownloadedFiles>,
+) -> DownloadDisplayState {
+    DownloadDisplayState {
+        is_downloaded: downloaded_files.is_some_and(|files| files.contains(mxc)),
+        transfer: pending_downloads.iter()
+            .find(|p| &p.mxc == mxc)
+            .map(|p| (p.kind, p.state)),
+    }
+}
 
 /// Metadata describing an attachment/media file to be downloaded.
 #[derive(Clone, Debug)]
@@ -149,8 +201,9 @@ pub fn start_attachment_download(
 }
 
 /// Saves an attachment already in memory directly into the user's Downloads directory.
-pub fn save_loaded_attachment(filename: String, bytes: Arc<[u8]>) {
-    save_to_downloads(filename, bytes, None, None);
+pub fn save_loaded_attachment(info: &DownloadableAttachment, bytes: Arc<[u8]>) {
+    let mxc = media_source_mxc(&info.media_source).clone();
+    save_to_downloads(info.filename.clone(), bytes, Some(mxc), None);
 }
 
 /// Downloads the attachment and opens the native share sheet for it (via a temp file,
@@ -255,6 +308,9 @@ fn save_to_downloads(
                     format!("Saved \"{saved_name}\" to your Downloads folder.")
                 };
                 enqueue_popup_notification(message, PopupKind::Success, Some(DOWNLOAD_RESULT_DURATION_SECS));
+                if let Some(mxc) = &mxc {
+                    remember_downloaded_file(mxc, &saved_file);
+                }
                 finish_download_indicator(&update_sender, mxc.as_ref(), DownloadOutcome::Succeeded);
             }
             // The user dismissed the save dialog that's shown on platforms
@@ -308,12 +364,15 @@ fn show_save_dialog<D: AsRef<[u8]> + Send + 'static>(
     let sender2 = update_sender.clone();
     let on_done = move |result: robius_file_picker::Result<Option<PickedFile>>| {
         match result {
-            Ok(Some(_)) => {
+            Ok(Some(saved_file)) => {
                 enqueue_popup_notification(
                     format!("Downloaded \"{filename2}\"."),
                     PopupKind::Success,
                     Some(DOWNLOAD_RESULT_DURATION_SECS),
                 );
+                if let Some(mxc) = &mxc {
+                    remember_downloaded_file(mxc, &saved_file);
+                }
                 finish_download_indicator(&update_sender, mxc.as_ref(), DownloadOutcome::Succeeded);
             }
             // User dismissed the save dialog. The bytes are discarded, but the
@@ -372,7 +431,7 @@ fn finish_download_indicator(
             let mxc = mxc.clone();
             crate::sliding_sync::spawn_async_task(async move {
                 tokio::time::sleep(Duration::from_secs_f64(DOWNLOAD_RESULT_DURATION_SECS)).await;
-                let _ = sender.send(TimelineUpdate::AttachmentDownloadReset(mxc));
+                let _ = sender.send(TimelineUpdate::AttachmentDownloadResultExpired(mxc));
                 SignalToUI::set_ui_signal();
             });
         }

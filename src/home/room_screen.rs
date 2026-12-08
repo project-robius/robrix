@@ -3,6 +3,7 @@
 
 use std::{borrow::Cow, cell::RefCell, ops::{DerefMut, Range}, path::PathBuf, sync::Arc, time::{Duration, Instant}};
 
+use bitflags::bitflags;
 use hashbrown::{HashMap, HashSet};
 use imbl::Vector;
 use makepad_widgets::{image_cache::ImageBuffer, makepad_platform::event::finger::TouchState, *};
@@ -27,14 +28,14 @@ use ruma::{OwnedUserId, api::client::receipt::create_receipt::v3::ReceiptType, e
 
 use matrix_sdk_ui::sync_service::State;
 use crate::{
-    app::{AppStateAction, SelectedRoom}, event_preview::{plaintext_body_of_timeline_item, text_preview_of_thread_reply, text_preview_of_timeline_item}, home::{edited_indicator::EditedIndicatorWidgetRefExt, invite_modal::InviteModalAction, link_preview::{LinkPreviewCache, LinkPreviewRef, LinkPreviewWidgetRefExt}, loading_pane::LoadingPaneWidgetExt, message_shield::MessageShieldWidgetRefExt, navigation_tab_bar::NavigationBarAction, room_image_viewer::{fetch_full_image_for_viewer, get_image_file_details, open_mxc_media}, rooms_list::{RoomsListAction, RoomsListRef, RoomsListUpdate, enqueue_rooms_list_update}, rooms_list_header::RoomsListHeaderAction, tombstone_footer::SuccessorRoomDetails}, media_cache::{get_image_cache_key, MediaCache, MediaCacheEntry}, moderation::ReportTarget, moderation_modal::{ModerationModalAction, ModerationRequest}, profile::{
+    app::{AppState, AppStateAction, SelectedRoom}, event_preview::{plaintext_body_of_timeline_item, text_preview_of_thread_reply, text_preview_of_timeline_item}, home::{edited_indicator::EditedIndicatorWidgetRefExt, home_screen::effective_is_desktop, invite_modal::InviteModalAction, link_preview::{LinkPreviewCache, LinkPreviewRef, LinkPreviewWidgetRefExt}, loading_pane::LoadingPaneWidgetExt, message_shield::MessageShieldWidgetRefExt, navigation_tab_bar::NavigationBarAction, room_image_viewer::{fetch_full_image_for_viewer, get_image_file_details, open_mxc_media}, rooms_list::{RoomsListAction, RoomsListRef, RoomsListUpdate, enqueue_rooms_list_update}, rooms_list_header::RoomsListHeaderAction, tombstone_footer::SuccessorRoomDetails}, media_cache::{get_image_cache_key, MediaCache, MediaCacheEntry}, moderation::ReportTarget, moderation_modal::{ModerationModalAction, ModerationRequest}, profile::{
         user_profile::{RoomMembershipInfo, ShowUserProfileAction, UserProfile, UserProfileAndRoomId, UserProfilePaneAction, UserProfilePaneInfo, UserProfileSlidingPaneRef, UserProfileSlidingPaneWidgetExt},
         user_profile_cache,
         user_verification_cache::{UserVerificationStatesUpdated, get_or_fetch_user_verification_state},
     },
     room::{reply_preview::{CollapsiblePreviewRef, CollapsiblePreviewWidgetRefExt}, room_input_bar::{RoomInputBarState, RoomInputBarWidgetRefExt}, typing_notice::TypingNoticeWidgetExt},
     shared::{
-        attachment_download::{enqueue_already_downloading_notification, DownloadDisplayState, DownloadKind, DownloadableAttachment, PendingDownload, PendingDownloadState, TimelineUpdateSenderOption, TransferKind, media_source_mxc, start_attachment_download, start_attachment_share}, avatar::{AvatarState, AvatarWidgetRefExt}, confirmation_modal::ConfirmationModalContent, emoji_picker_popup::get_emoji_picker_popup, file_upload_modal::FileUploadAttemptId, hover_highlight::handle_hover_hit, html_or_plaintext::{HtmlOrPlaintextRef, HtmlOrPlaintextWidgetRefExt, RobrixHtmlLinkAction}, image_viewer::{ImageViewerAction, ImageViewerMetaData, LoadState}, jump_to_bottom_button::{JumpToBottomButtonRef, JumpToBottomButtonWidgetExt, UnreadMessageCount, SCROLL_TO_BOTTOM_SPEED}, lazy_view::{LazyViewRef, LazyViewWidgetExt, LazyViewWidgetRefExt}, popup_list::{PopupKind, enqueue_popup_notification}, restore_status_view::RestoreStatusViewWidgetExt, room_input_popup_menu::{RoomInputPopupMenuAction, RoomInputPopupMenuRef, RoomInputPopupMenuWidgetExt}, styles::set_view_bg_color, text_or_image::{TextOrImageAction, TextOrImageRef, TextOrImageWidgetRefExt}, timestamp::TimestampWidgetRefExt, verification_badge::UserVerificationBadgeWidgetRefExt
+        attachment_download::{enqueue_already_downloading_notification, download_display_state, DownloadDisplayState, DownloadKind, DownloadStatus, DownloadableAttachment, PendingDownload, PendingDownloadState, TimelineUpdateSenderOption, TransferKind, media_source_mxc, start_attachment_download, start_attachment_share}, avatar::{AvatarState, AvatarWidgetRefExt}, confirmation_modal::ConfirmationModalContent, downloaded_files::DownloadedFiles, emoji_picker_popup::get_emoji_picker_popup, file_upload_modal::FileUploadAttemptId, hover_highlight::handle_hover_hit, html_or_plaintext::{HtmlOrPlaintextRef, HtmlOrPlaintextWidgetRefExt, RobrixHtmlLinkAction}, image_viewer::{ImageViewerAction, ImageViewerMetaData, LoadState}, jump_to_bottom_button::{JumpToBottomButtonRef, JumpToBottomButtonWidgetExt, UnreadMessageCount, SCROLL_TO_BOTTOM_SPEED}, lazy_view::{LazyViewRef, LazyViewWidgetExt, LazyViewWidgetRefExt}, popup_list::{PopupKind, enqueue_popup_notification}, restore_status_view::RestoreStatusViewWidgetExt, room_input_popup_menu::{RoomInputPopupMenuAction, RoomInputPopupMenuRef, RoomInputPopupMenuWidgetExt}, styles::set_view_bg_color, text_or_image::{TextOrImageAction, TextOrImageRef, TextOrImageWidgetRefExt}, timestamp::TimestampWidgetRefExt, verification_badge::UserVerificationBadgeWidgetRefExt
     },
     sliding_sync::{BackwardsPaginateUntilEventRequest, MatrixRequest, PaginationDirection, TimelineEndpoints, TimelineKind, TimelineRequestSender, UserPowerLevels, submit_async_request, take_timeline_endpoints, TimelineEndpointsRecreated}, utils::{self, ANIMATED_MEDIA_THUMBNAIL_FORMAT, MEDIA_THUMBNAIL_FORMAT, RoomNameId, unix_time_millis_to_datetime}
 };
@@ -88,6 +89,13 @@ const READ_RECEIPT_SEND_DELAY: f64 = 0.5;
 /// When offline, every try fails right away and pops up an error, so we shouldn't retry on every draw or scroll.
 const RETRY_PAGINATION_AFTER_ERROR_DELAY: Duration = Duration::from_secs(3);
 
+/// The download, cancel, and open buttons beneath a message take turns in the same place,
+/// so they all get at least the width of the widest one (the download button).
+const DOWNLOAD_SLOT_MIN_WIDTH: f64 = 112.0;
+/// The share and cancel buttons beneath a message take turns in the same place,
+/// so they both get at least the width of the wider one (the cancel button).
+const SHARE_SLOT_MIN_WIDTH: f64 = 92.0;
+
 
 static UNNAMED_ROOM: &str = "Unnamed Room";
 
@@ -100,7 +108,30 @@ script_mod! {
         width: Fill, height: 0
     }
 
-    // A download button or loading spinner shown beneath a message.
+    // One status in the download section beneath a message: an icon followed by a label.
+    let DownloadStatusView = View {
+        visible: false,
+        width: Fit, height: Fit
+        flow: Right,
+        align: Align{y: 0.5}
+        spacing: 6,
+    }
+
+    // The text of a status in the download section beneath a message, in the color of its icon.
+    // The narrow view hides it and only shows the icon.
+    let DownloadStatusLabel = Label {
+        width: Fit, height: Fit,
+        padding: 0
+        margin: 0
+        draw_text +: {
+            text_style: REGULAR_TEXT { font_size: 10 },
+        }
+        text: ""
+    }
+
+    // The buttons for an attachment shown beneath a message, followed by its download status.
+    // Each button keeps its place and width as the download progresses, and the status
+    // comes last, so that changing any of them doesn't move anything else.
     mod.widgets.MessageDownloadSection = View {
         visible: false,
         width: Fill, height: Fit,
@@ -109,74 +140,103 @@ script_mod! {
         wrap_spacing: 8
         margin: Inset{top: 8, bottom: 2}
 
+        // The first slot holds the download button, which becomes a cancel button
+        // while downloading, and an open button once the attachment has been downloaded.
         download_button := RobrixIconButton {
+            width: Fit{min: FitBound.Abs(#(DOWNLOAD_SLOT_MIN_WIDTH))}
             height: mod.widgets.SETTINGS_BUTTON_HEIGHT,
             padding: Inset{left: 12, right: 12}
             margin: 0
+            align: Align{x: 0.5, y: 0.5}
             draw_icon.svg: (ICON_DOWNLOAD)
             icon_walk: Walk{width: 16, height: 16}
             text: "Download"
         }
 
-        share_button := RobrixIconButton {
+        cancel_download_button := RobrixNegativeIconButton {
+            visible: false,
+            width: Fit{min: FitBound.Abs(#(DOWNLOAD_SLOT_MIN_WIDTH))}
             height: mod.widgets.SETTINGS_BUTTON_HEIGHT,
             padding: Inset{left: 12, right: 12}
             margin: 0
+            align: Align{x: 0.5, y: 0.5}
+            draw_icon.svg: (ICON_CLOSE)
+            icon_walk: Walk{width: 16, height: 16}
+            text: "Cancel"
+        }
+
+        open_button := RobrixIconButton {
+            visible: false,
+            width: Fit{min: FitBound.Abs(#(DOWNLOAD_SLOT_MIN_WIDTH))}
+            height: mod.widgets.SETTINGS_BUTTON_HEIGHT,
+            padding: Inset{left: 12, right: 12}
+            margin: 0
+            align: Align{x: 0.5, y: 0.5}
+            draw_icon.svg: (ICON_EXTERNAL_LINK)
+            icon_walk: Walk{width: 16, height: 16}
+            text: "Open"
+        }
+
+        // The second slot holds the share button, which becomes a cancel button while sharing.
+        share_button := RobrixIconButton {
+            width: Fit{min: FitBound.Abs(#(SHARE_SLOT_MIN_WIDTH))}
+            height: mod.widgets.SETTINGS_BUTTON_HEIGHT,
+            padding: Inset{left: 12, right: 12}
+            margin: 0
+            align: Align{x: 0.5, y: 0.5}
             draw_icon.svg: (ICON_SHARE)
             icon_walk: Walk{width: 16, height: 16}
             text: "Share"
         }
 
-        downloading_view := View {
+        cancel_share_button := RobrixNegativeIconButton {
+            visible: false,
+            width: Fit{min: FitBound.Abs(#(SHARE_SLOT_MIN_WIDTH))}
+            height: mod.widgets.SETTINGS_BUTTON_HEIGHT,
+            padding: Inset{left: 12, right: 12}
+            margin: 0
+            align: Align{x: 0.5, y: 0.5}
+            draw_icon.svg: (ICON_CLOSE)
+            icon_walk: Walk{width: 16, height: 16}
+            text: "Cancel"
+        }
+
+        // Whether the attachment is downloading, has been downloaded, or was just shared,
+        // or whether its download just failed. Only one of these statuses is shown at a time.
+        status_view := View {
             visible: false,
             width: Fit, height: mod.widgets.SETTINGS_BUTTON_HEIGHT
             flow: Right,
             align: Align{y: 0.5}
-            spacing: 8,
-            padding: Inset{left: 12, right: 6}
+            padding: Inset{left: 4, right: 4}
 
-            spinner := LoadingSpinner {
-                width: 16, height: 16
-                draw_bg.color: (COLOR_ACTIVE_PRIMARY)
-            }
-            status_label := Label {
-                width: Fit, height: Fit,
-                padding: 0
-                margin: 0
-                draw_text +: {
-                    text_style: REGULAR_TEXT { font_size: 11 },
-                    color: (COLOR_ACTIVE_PRIMARY_DARKER)
+            in_progress_status := DownloadStatusView {
+                LoadingSpinner {
+                    width: 16, height: 16
+                    draw_bg.color: (COLOR_ACTIVE_PRIMARY)
                 }
-                text: "Downloading…"
+                label := DownloadStatusLabel { draw_text +: { color: (COLOR_TEXT_MUTED) } }
             }
-            cancel_button := RobrixNegativeIconButton {
-                height: mod.widgets.SETTINGS_BUTTON_HEIGHT,
-                padding: Inset{left: 12, right: 12}
-                margin: 0
-                draw_icon.svg: (ICON_CLOSE)
-                icon_walk: Walk{width: 16, height: 16}
-                text: "Cancel"
+            success_status := DownloadStatusView {
+                Icon {
+                    draw_icon +: {
+                        svg: (ICON_CHECKMARK)
+                        color: (COLOR_FG_ACCEPT_GREEN)
+                    }
+                    icon_walk: Walk{width: 16, height: 16}
+                }
+                label := DownloadStatusLabel { draw_text +: { color: (COLOR_FG_ACCEPT_GREEN) } }
             }
-        }
-
-        success_button := RobrixPositiveIconButton {
-            visible: false,
-            height: mod.widgets.SETTINGS_BUTTON_HEIGHT,
-            padding: Inset{left: 12, right: 12}
-            margin: 0
-            draw_icon.svg: (ICON_CHECKMARK)
-            icon_walk: Walk{width: 16, height: 16}
-            text: "Downloaded"
-        }
-
-        failure_button := RobrixNegativeIconButton {
-            visible: false,
-            height: mod.widgets.SETTINGS_BUTTON_HEIGHT,
-            padding: Inset{left: 12, right: 12}
-            margin: 0
-            draw_icon.svg: (ICON_CLOSE)
-            icon_walk: Walk{width: 16, height: 16}
-            text: "Download Failed"
+            failure_status := DownloadStatusView {
+                Icon {
+                    draw_icon +: {
+                        svg: (ICON_WARNING)
+                        color: (COLOR_FG_DANGER_RED)
+                    }
+                    icon_walk: Walk{width: 16, height: 16}
+                }
+                label := DownloadStatusLabel { draw_text +: { color: (COLOR_FG_DANGER_RED) } }
+            }
         }
     }
 
@@ -240,6 +300,8 @@ script_mod! {
 
         thread_summary_bg_color: (COLOR_THREAD_SUMMARY_BG)
         thread_summary_bg_color_hover: (COLOR_THREAD_SUMMARY_BG_HOVER)
+        transfer_icon_color: (COLOR_TEXT_ON_ACCENT)
+        transfer_icon_color_disabled: (COLOR_FG_DISABLED)
 
         show_bg: true
         draw_bg +: {
@@ -909,7 +971,7 @@ impl ScriptHook for RoomScreen {
 
 impl Widget for RoomScreen {
     // Handle events and actions for the RoomScreen widget and its inner Timeline view.
-    fn handle_event(&mut self, cx: &mut Cx, event: &Event, _scope: &mut Scope) {
+    fn handle_event(&mut self, cx: &mut Cx, event: &Event, scope: &mut Scope) {
         // Skip event handling if this RoomScreen is uninitialized (a background dock tab after dock restore).
         if self.tl_state.is_none() && self.room_name_id.is_none() {
             return;
@@ -1136,7 +1198,7 @@ impl Widget for RoomScreen {
                 }
             }
 
-            self.handle_message_actions(cx, actions, &portal_list, &loading_pane);
+            self.handle_message_actions(cx, actions, &portal_list, &loading_pane, scope);
 
             // If we're showing the room member pane, refresh this timeline's member list.
             if actions.iter().any(|a| a.downcast_ref::<RoomMembersChanged>()
@@ -1649,6 +1711,7 @@ impl Widget for RoomScreen {
                                 &user_power,
                                 &self.pinned_events,
                                 &tl_state.pending_downloads,
+                                scope.data.get::<AppState>().map(|app_state| &app_state.downloaded_files),
                                 &tl_state.expanded_reply_previews,
                                 &tl_state.expanded_link_previews,
                                 is_newest_sent,
@@ -2331,6 +2394,10 @@ impl RoomScreen {
                     }
                     portal_list.redraw(cx);
                 }
+                TimelineUpdate::AttachmentDownloadResultExpired(mxc) => {
+                    tl.pending_downloads.retain(|p| p.mxc != mxc || p.state == PendingDownloadState::InProgress);
+                    portal_list.redraw(cx);
+                }
                 TimelineUpdate::AttachmentDownloadReset(mxc) => {
                     tl.pending_downloads.retain(|p| p.mxc != mxc);
                     portal_list.redraw(cx);
@@ -2663,7 +2730,7 @@ impl RoomScreen {
     /// Registers a pending download for a media transfer (e.g., download, share)
     /// and shows the loading spinner, then calls `start` to kick off the transfer.
     ///
-    /// Does nothing if the transfer was already in progress.
+    /// Does nothing if a transfer of that attachment is already in progress.
     fn begin_media_transfer(
         &mut self,
         cx: &mut Cx,
@@ -2674,9 +2741,13 @@ impl RoomScreen {
     ) {
         let Some(tl) = self.tl_state.as_mut() else { return };
         let mxc = media_source_mxc(&info.media_source);
-        if tl.pending_downloads.iter().any(|p| &p.mxc == mxc) {
-            enqueue_already_downloading_notification();
-            return;
+        if let Some(i) = tl.pending_downloads.iter().position(|p| &p.mxc == mxc) {
+            if tl.pending_downloads[i].state == PendingDownloadState::InProgress {
+                enqueue_already_downloading_notification();
+                return;
+            }
+            // A finished transfer is only showing its status, which the new transfer replaces.
+            tl.pending_downloads.swap_remove(i);
         }
         tl.pending_downloads.push(PendingDownload {
             mxc: mxc.clone(),
@@ -2695,6 +2766,7 @@ impl RoomScreen {
         actions: &ActionsBuf,
         portal_list: &PortalListRef,
         loading_pane: &LoadingPaneRef,
+        scope: &mut Scope,
     ) {
         let room_screen_widget_uid = self.widget_uid();
         for action in actions {
@@ -3062,6 +3134,13 @@ impl RoomScreen {
                 }
                 MessageAction::DownloadAttachment(info) => {
                     self.begin_media_transfer(cx, portal_list, info, TransferKind::Download, start_attachment_download);
+                }
+                MessageAction::OpenAttachment(info) => {
+                    if let Some(app_state) = scope.data.get_mut::<AppState>() {
+                        app_state.downloaded_files.open(info);
+                    }
+                    // If that file was gone, its message shows the download button again.
+                    portal_list.redraw(cx);
                 }
                 MessageAction::ShareAttachment(info) => {
                     self.begin_media_transfer(cx, portal_list, info, TransferKind::Share, start_attachment_share);
@@ -4326,10 +4405,13 @@ pub enum TimelineUpdate {
         upload_id: FileUploadAttemptId,
     },
     /// Download finished. `Ok` if bytes hit disk, `Err(msg)` otherwise.
-    /// The inline button briefly shows a success/failure indicator, then
-    /// `AttachmentDownloadReset` clears the entry from `pending_downloads`.
+    /// The download section briefly shows its success/failure status, then
+    /// `AttachmentDownloadResultExpired` clears the entry from `pending_downloads`.
     AttachmentDownloadFinished(OwnedMxcUri, Result<(), String>),
-    /// Drop the entry so the inline button goes back to its default "Download …" label.
+    /// The status of a finished download has been shown for long enough, so drop its entry,
+    /// unless a new download of that attachment has begun since then.
+    AttachmentDownloadResultExpired(OwnedMxcUri),
+    /// Drop the entry so the download section goes back to its default buttons.
     AttachmentDownloadReset(OwnedMxcUri),
 }
 
@@ -4905,6 +4987,7 @@ fn populate_message_view(
     user_power_levels: &UserPowerLevels,
     pinned_events: &[OwnedEventId],
     pending_downloads: &[PendingDownload],
+    downloaded_files: Option<&DownloadedFiles>,
     expanded_reply_previews: &HashSet<TimelineEventItemId>,
     expanded_link_previews: &HashSet<TimelineEventItemId>,
     is_newest_sent: bool,
@@ -5402,12 +5485,7 @@ fn populate_message_view(
     }
 
     let download_state = download_info.as_ref()
-        .and_then(|info| {
-            let mxc = media_source_mxc(&info.media_source);
-            pending_downloads.iter()
-                .find(|p| &p.mxc == mxc)
-                .map(|p| p.state.display(p.kind))
-        })
+        .map(|info| download_display_state(media_source_mxc(&info.media_source), pending_downloads, downloaded_files))
         .unwrap_or_default();
     let is_reply_expanded = expanded_reply_previews.contains(timeline_event_id);
     item.as_message().set_data(
@@ -6427,6 +6505,8 @@ pub enum MessageAction {
     Report(MessageDetails),
     /// The user clicked the "Download" button on a media/file message.
     DownloadAttachment(DownloadableAttachment),
+    /// The user clicked the "Open" button on a media/file message that they already downloaded.
+    OpenAttachment(DownloadableAttachment),
     /// The user clicked the "Share" button on a media/file message.
     ShareAttachment(DownloadableAttachment),
     /// User clicked the cancel × next to the in-progress spinner.
@@ -6471,6 +6551,9 @@ pub struct Message {
 
     #[live] thread_summary_bg_color: Vec4f,
     #[live] thread_summary_bg_color_hover: Vec4f,
+    /// The icon colors of the download and share buttons when enabled and disabled.
+    #[live] transfer_icon_color: Vec4f,
+    #[live] transfer_icon_color_disabled: Vec4f,
 
     #[rust] details: Option<MessageDetails>,
     #[rust] context_menu_trigger: ContextMenuTrigger,
@@ -6478,7 +6561,7 @@ pub struct Message {
     /// what to save when the user clicks it. `None` for plain text messages,
     /// which hide the download button entirely.
     #[rust] download_info: Option<DownloadableAttachment>,
-    /// Cached so `set_data` can reset_hover only on the button that just
+    /// Cached so `set_data` can reset_hover only on the buttons that just
     /// transitioned into visibility, not on every redraw.
     #[rust] download_state: DownloadDisplayState,
     #[rust] quick_reaction_taps: QuickReactionTaps,
@@ -6704,12 +6787,18 @@ impl Widget for Message {
                 }
             }
 
-            // Handle clicks on the media-related buttons (download, share, cancel) beneath media messages.
+            // Handle clicks on the media-related buttons (download, open, share, cancel) beneath media messages.
             if let Some(info) = self.download_info.as_ref() {
                 if self.view.button(cx, ids!(content.download_section.download_button)).clicked(actions) {
                     cx.widget_action(
                         room_screen_widget_uid,
                         MessageAction::DownloadAttachment(info.clone()),
+                    );
+                }
+                if self.view.button(cx, ids!(content.download_section.open_button)).clicked(actions) {
+                    cx.widget_action(
+                        room_screen_widget_uid,
+                        MessageAction::OpenAttachment(info.clone()),
                     );
                 }
                 if self.view.button(cx, ids!(content.download_section.share_button)).clicked(actions) {
@@ -6718,7 +6807,9 @@ impl Widget for Message {
                         MessageAction::ShareAttachment(info.clone()),
                     );
                 }
-                if self.view.button(cx, ids!(content.download_section.downloading_view.cancel_button)).clicked(actions) {
+                if self.view.button(cx, ids!(content.download_section.cancel_download_button)).clicked(actions)
+                    || self.view.button(cx, ids!(content.download_section.cancel_share_button)).clicked(actions)
+                {
                     cx.widget_action(
                         room_screen_widget_uid,
                         MessageAction::CancelDownload(media_source_mxc(&info.media_source).clone()),
@@ -6840,39 +6931,103 @@ impl Message {
             .get_or_insert_with(|| self.view.lazy_view(cx, ids!(content.download_section)))
             .set_visible(cx, section_visible);
         if section_visible {
-            let download_button  = self.view.button(cx, ids!(content.download_section.download_button));
-            let share_button     = self.view.button(cx, ids!(content.download_section.share_button));
-            let downloading_view = self.view.view(cx, ids!(content.download_section.downloading_view));
-            let cancel_button    = self.view.button(cx, ids!(content.download_section.downloading_view.cancel_button));
-            let success_button   = self.view.button(cx, ids!(content.download_section.success_button));
-            let failure_button   = self.view.button(cx, ids!(content.download_section.failure_button));
-            let is_idle = matches!(download_state, DownloadDisplayState::Idle);
-            download_button.set_visible(cx, is_idle);
-            share_button.set_visible(cx, is_idle);
-            downloading_view.set_visible(cx, matches!(download_state, DownloadDisplayState::InProgress));
-            success_button.set_visible(cx, matches!(download_state, DownloadDisplayState::Succeeded(_)));
-            failure_button.set_visible(cx, matches!(download_state, DownloadDisplayState::Failed));
-            if let DownloadDisplayState::Succeeded(kind) = download_state {
-                success_button.set_text(cx, match kind {
-                    TransferKind::Download => "Downloaded",
-                    TransferKind::Share => "Shared",
-                });
+            let shown = DownloadButtons::shown_in(&download_state);
+            // Only reset hover for the buttons that are just now becoming visible.
+            let newly_shown = if prev_section_visible {
+                shown.difference(DownloadButtons::shown_in(&prev_state))
+            } else {
+                shown
+            };
+            for (flag, path) in [
+                (DownloadButtons::Download, ids!(content.download_section.download_button)),
+                (DownloadButtons::CancelDownload, ids!(content.download_section.cancel_download_button)),
+                (DownloadButtons::Open, ids!(content.download_section.open_button)),
+                (DownloadButtons::Share, ids!(content.download_section.share_button)),
+                (DownloadButtons::CancelShare, ids!(content.download_section.cancel_share_button)),
+            ] {
+                let button = self.view.button(cx, path);
+                button.set_visible(cx, shown.contains(flag));
+                if newly_shown.contains(flag) {
+                    button.reset_hover(cx);
+                }
             }
-            // Only reset hover for the button(s) just now becoming visible.
-            let newly_visible = !prev_section_visible || prev_state != download_state;
-            if newly_visible {
-                match download_state {
-                    DownloadDisplayState::Idle => {
-                        download_button.reset_hover(cx);
-                        share_button.reset_hover(cx);
+            // Only one transfer can be in progress at a time, so grey out the button for the other one.
+            let in_progress = download_state.in_progress();
+            let download_button = self.view.button(cx, ids!(content.download_section.download_button));
+            self.set_transfer_button_enabled(cx, &download_button, in_progress != Some(TransferKind::Share));
+            let share_button = self.view.button(cx, ids!(content.download_section.share_button));
+            self.set_transfer_button_enabled(cx, &share_button, in_progress != Some(TransferKind::Download));
+
+            let status = download_state.status();
+            self.view.view(cx, ids!(content.download_section.status_view)).set_visible(cx, status.is_some());
+            if let Some(status) = status {
+                let is_desktop = effective_is_desktop(cx);
+                let status_views = [
+                    (ids!(content.download_section.status_view.in_progress_status), status == DownloadStatus::InProgress),
+                    (ids!(content.download_section.status_view.success_status), matches!(status, DownloadStatus::Downloaded | DownloadStatus::Shared)),
+                    (ids!(content.download_section.status_view.failure_status), status == DownloadStatus::Failed),
+                ];
+                for (path, is_shown) in status_views {
+                    let status_view = self.view.view(cx, path);
+                    status_view.set_visible(cx, is_shown);
+                    if is_shown {
+                        // The narrow view only shows the status icon, so that it fits beside the buttons.
+                        let label = status_view.label(cx, ids!(label));
+                        label.set_visible(cx, is_desktop);
+                        label.set_text(cx, status.text());
                     }
-                    DownloadDisplayState::InProgress => cancel_button.reset_hover(cx),
-                    DownloadDisplayState::Succeeded(_) => success_button.reset_hover(cx),
-                    DownloadDisplayState::Failed => failure_button.reset_hover(cx),
                 }
             }
         }
         self.download_state = download_state;
+    }
+
+    /// Sets whether the given download or share button can be clicked, and makes it look that way too.
+    fn set_transfer_button_enabled(&self, cx: &mut Cx, button: &ButtonRef, is_enabled: bool) {
+        // This runs on every draw, and changing a button redraws it, so only change it when needed.
+        if button.borrow().is_none_or(|inner| inner.enabled() == is_enabled) {
+            return;
+        }
+        button.set_enabled(cx, is_enabled);
+        button.set_disabled(cx, !is_enabled);
+        if let Some(mut button) = button.borrow_mut() {
+            button.draw_icon.color = if is_enabled { self.transfer_icon_color } else { self.transfer_icon_color_disabled };
+        }
+    }
+}
+
+bitflags! {
+    /// A set of the buttons in the download section beneath a message.
+    #[derive(Copy, Clone, Debug)]
+    struct DownloadButtons: u8 {
+        const Download = 1 << 0;
+        const CancelDownload = 1 << 1;
+        const Open = 1 << 2;
+        const Share = 1 << 3;
+        const CancelShare = 1 << 4;
+    }
+}
+
+impl DownloadButtons {
+    /// Returns the buttons that are shown in the given state.
+    ///
+    /// The download, cancel download, and open buttons take turns in one place,
+    /// and the share and cancel share buttons take turns in another.
+    fn shown_in(state: &DownloadDisplayState) -> Self {
+        let in_progress = state.in_progress();
+        let download_slot = if in_progress == Some(TransferKind::Download) {
+            Self::CancelDownload
+        } else if state.is_downloaded {
+            Self::Open
+        } else {
+            Self::Download
+        };
+        let share_slot = if in_progress == Some(TransferKind::Share) {
+            Self::CancelShare
+        } else {
+            Self::Share
+        };
+        download_slot | share_slot
     }
 }
 

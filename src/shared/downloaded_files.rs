@@ -1,0 +1,138 @@
+//! Remembers where the user's downloaded attachments were saved, so they can open them later.
+
+use std::{collections::BTreeMap, path::{Path, PathBuf}};
+use makepad_widgets::Cx;
+use matrix_sdk::ruma::{MxcUri, OwnedMxcUri};
+use robius_file_picker::PickedFile;
+use serde::{Deserialize, Serialize};
+use crate::shared::{
+    attachment_download::{DownloadableAttachment, media_source_mxc},
+    popup_list::{PopupKind, enqueue_popup_notification},
+};
+
+/// Where each downloaded attachment was saved, keyed by the mxc URI of its media.
+///
+/// This is part of the `AppState`.
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[serde(transparent)]
+pub struct DownloadedFiles(BTreeMap<OwnedMxcUri, DownloadedFile>);
+
+impl DownloadedFiles {
+    /// Returns whether the attachment with the given mxc URI was downloaded (as far as we know).
+    pub fn contains(&self, mxc: &MxcUri) -> bool {
+        self.0.contains_key(mxc)
+    }
+
+    /// Remembers where the attachment in the given action was saved.
+    pub fn remember(&mut self, saved: &AttachmentSavedAction) {
+        self.0.insert(saved.mxc.clone(), saved.file.clone());
+    }
+
+    /// Adds the given downloads to these, replacing any of these for the same attachments.
+    pub fn append(&mut self, newer: Self) {
+        self.0.extend(newer.0);
+    }
+
+    /// Opens the file that the given attachment was downloaded to, in the default app for its type.
+    ///
+    /// If that file was moved or deleted, this forgets about it, so the attachment can be downloaded again.
+    pub fn open(&mut self, info: &DownloadableAttachment) {
+        let mxc = media_source_mxc(&info.media_source);
+        let Some(file) = self.0.get(mxc) else { return };
+        let filename = &info.filename;
+        // A file that we can't make a URI for is as good as gone.
+        let result = file.uri().map_or(Err(robius_open::Error::NotFound), |uri| robius_open::Uri::new(&uri).open());
+        match result {
+            Ok(()) => {}
+            Err(robius_open::Error::NotFound) => {
+                self.0.remove(mxc);
+                enqueue_popup_notification(
+                    format!("\"{filename}\" was moved or deleted, so please download it again."),
+                    PopupKind::Warning,
+                    Some(8.0),
+                );
+            }
+            Err(robius_open::Error::NoHandler) => enqueue_popup_notification(
+                format!("None of your apps can open \"{filename}\"."),
+                PopupKind::Error,
+                None,
+            ),
+            Err(e) => enqueue_popup_notification(
+                format!("Couldn't open \"{filename}\". Error: {e:?}"),
+                PopupKind::Error,
+                None,
+            ),
+        }
+    }
+}
+
+/// Where a downloaded attachment was saved.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+enum DownloadedFile {
+    /// The file's path. On iOS, it's relative to the app's home directory,
+    /// since that directory can move whenever the app is updated.
+    Path(String),
+    /// The file's URI, e.g., a `content://` URI on Android.
+    Uri(String),
+}
+
+impl DownloadedFile {
+    /// Returns where the given file was saved, if we can find it again later.
+    fn new(file: &PickedFile) -> Option<Self> {
+        let Some(path) = file.path() else {
+            return file.uri().map(|uri| Self::Uri(uri.to_owned()));
+        };
+        #[cfg(target_os = "ios")]
+        let relative_path = path_in_home_dir(path);
+        #[cfg(target_os = "ios")]
+        let path = relative_path.as_deref().unwrap_or(path);
+        // We couldn't save a path that isn't valid UTF-8 as part of the `AppState`.
+        path.to_str().map(|path| Self::Path(path.to_owned()))
+    }
+
+    /// Returns the URI for opening this file.
+    fn uri(&self) -> Option<String> {
+        match self {
+            Self::Path(path) => {
+                let path = Path::new(path);
+                let path = if path.is_relative() { home_dir()?.join(path) } else { path.to_owned() };
+                url::Url::from_file_path(path).ok().map(String::from)
+            }
+            Self::Uri(uri) => Some(uri.clone()),
+        }
+    }
+}
+
+fn home_dir() -> Option<PathBuf> {
+    std::env::var_os("HOME").map(PathBuf::from)
+}
+
+/// Returns the given path relative to the app's home directory, if it's in there.
+#[cfg(target_os = "ios")]
+fn path_in_home_dir(path: &Path) -> Option<PathBuf> {
+    // Either path could go through a symlink, e.g., `/var` is a link to `/private/var`.
+    let home = home_dir()?.canonicalize().ok()?;
+    let path = path.canonicalize().ok()?;
+    path.strip_prefix(home).ok().map(Path::to_owned)
+}
+
+/// Posted by `remember_downloaded_file()`, so that the app can remember where an attachment was saved.
+#[derive(Debug)]
+pub struct AttachmentSavedAction {
+    mxc: OwnedMxcUri,
+    file: DownloadedFile,
+}
+
+/// Remembers that the attachment with the given mxc URI was saved to the given file,
+/// so the user can open it later.
+///
+/// This can be called from any thread, since it posts an action that the app handles
+/// by saving this in its `AppState`. Call this before telling the timeline that
+/// the download finished, so the app has saved this by the time the timeline redraws.
+///
+/// This does nothing if the platform didn't tell us where that file is.
+pub fn remember_downloaded_file(mxc: &OwnedMxcUri, file: &PickedFile) {
+    if let Some(file) = DownloadedFile::new(file) {
+        Cx::post_action(AttachmentSavedAction { mxc: mxc.clone(), file });
+    }
+}
