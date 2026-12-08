@@ -28,7 +28,7 @@ use ruma::{OwnedUserId, api::client::receipt::create_receipt::v3::ReceiptType, e
 
 use matrix_sdk_ui::sync_service::State;
 use crate::{
-    app::{AppState, AppStateAction, SelectedRoom}, event_preview::{plaintext_body_of_timeline_item, text_preview_of_thread_reply, text_preview_of_timeline_item}, home::{edited_indicator::EditedIndicatorWidgetRefExt, home_screen::effective_is_desktop, invite_modal::InviteModalAction, link_preview::{LinkPreviewCache, LinkPreviewRef, LinkPreviewWidgetRefExt}, loading_pane::LoadingPaneWidgetExt, message_shield::MessageShieldWidgetRefExt, navigation_tab_bar::NavigationBarAction, room_image_viewer::{fetch_full_image_for_viewer, get_image_file_details, open_mxc_media}, rooms_list::{RoomsListAction, RoomsListRef, RoomsListUpdate, enqueue_rooms_list_update}, rooms_list_header::RoomsListHeaderAction, tombstone_footer::SuccessorRoomDetails}, media_cache::{get_image_cache_key, MediaCache, MediaCacheEntry}, moderation::ReportTarget, moderation_modal::{ModerationModalAction, ModerationRequest}, profile::{
+    app::{AppState, AppStateAction, SelectedRoom}, event_preview::{plaintext_body_of_timeline_item, text_preview_of_thread_reply, text_preview_of_timeline_item}, home::{edited_indicator::EditedIndicatorWidgetRefExt, invite_modal::InviteModalAction, link_preview::{LinkPreviewCache, LinkPreviewRef, LinkPreviewWidgetRefExt}, loading_pane::LoadingPaneWidgetExt, message_shield::MessageShieldWidgetRefExt, navigation_tab_bar::NavigationBarAction, room_image_viewer::{fetch_full_image_for_viewer, get_image_file_details, open_mxc_media}, rooms_list::{RoomsListAction, RoomsListRef, RoomsListUpdate, enqueue_rooms_list_update}, rooms_list_header::RoomsListHeaderAction, tombstone_footer::SuccessorRoomDetails}, media_cache::{get_image_cache_key, MediaCache, MediaCacheEntry}, moderation::ReportTarget, moderation_modal::{ModerationModalAction, ModerationRequest}, profile::{
         user_profile::{RoomMembershipInfo, ShowUserProfileAction, UserProfile, UserProfileAndRoomId, UserProfilePaneAction, UserProfilePaneInfo, UserProfileSlidingPaneRef, UserProfileSlidingPaneWidgetExt},
         user_profile_cache,
         user_verification_cache::{UserVerificationStatesUpdated, get_or_fetch_user_verification_state},
@@ -108,25 +108,25 @@ script_mod! {
         width: Fill, height: 0
     }
 
-    // One status in the download section beneath a message: an icon followed by a label.
-    let DownloadStatusView = View {
+    // The icon of a status in the download section beneath a message,
+    // in a view so that it can be hidden.
+    let DownloadStatusIcon = View {
         visible: false,
         width: Fit, height: Fit
-        flow: Right,
-        align: Align{y: 0.5}
-        spacing: 6,
+        // A bit more space between the buttons and the status than between the buttons.
+        margin: Inset{left: 4}
     }
 
     // The text of a status in the download section beneath a message, in the color of its icon.
-    // The narrow view hides it and only shows the icon.
-    let DownloadStatusLabel = Label {
+    mod.widgets.DownloadStatusLabel = #(DownloadStatusLabel::register_widget(vm)) {
+        ..mod.widgets.Label
+        visible: false,
         width: Fit, height: Fit,
         padding: 0
         margin: 0
         draw_text +: {
             text_style: REGULAR_TEXT { font_size: 10 },
         }
-        text: ""
     }
 
     // The buttons for an attachment shown beneath a message, followed by its download status.
@@ -135,7 +135,7 @@ script_mod! {
     mod.widgets.MessageDownloadSection = View {
         visible: false,
         width: Fill, height: Fit,
-        flow: Flow.Right{wrap: true},
+        flow: Flow.Right{wrap: true, row_align: RowAlign.Center},
         spacing: 8,
         wrap_spacing: 8
         margin: Inset{top: 8, bottom: 2}
@@ -201,42 +201,45 @@ script_mod! {
             text: "Cancel"
         }
 
-        // Whether the attachment is downloading, has been downloaded, or was just shared,
-        // or whether its download just failed. Only one of these statuses is shown at a time.
-        status_view := View {
+        // After the buttons comes the status: whether the attachment is downloading or has been
+        // downloaded, or whether its download just failed. Only one status is shown at a time,
+        // and only its icon if its text doesn't fit in the rest of the row.
+        // These are in the same row as the buttons so that the text can tell whether it fits.
+        in_progress_icon := LoadingSpinner {
             visible: false,
-            width: Fit, height: mod.widgets.SETTINGS_BUTTON_HEIGHT
-            flow: Right,
-            align: Align{y: 0.5}
-            padding: Inset{left: 4, right: 4}
-
-            in_progress_status := DownloadStatusView {
-                LoadingSpinner {
-                    width: 16, height: 16
-                    draw_bg.color: (COLOR_ACTIVE_PRIMARY)
+            width: 16, height: 16
+            margin: Inset{left: 4}
+            draw_bg.color: (COLOR_ACTIVE_PRIMARY)
+        }
+        in_progress_label := mod.widgets.DownloadStatusLabel {
+            text: "Downloading…"
+            draw_text +: { color: (COLOR_TEXT_MUTED) }
+        }
+        downloaded_icon := DownloadStatusIcon {
+            Icon {
+                draw_icon +: {
+                    svg: (ICON_CHECKMARK)
+                    color: (COLOR_FG_ACCEPT_GREEN)
                 }
-                label := DownloadStatusLabel { draw_text +: { color: (COLOR_TEXT_MUTED) } }
+                icon_walk: Walk{width: 16, height: 16}
             }
-            success_status := DownloadStatusView {
-                Icon {
-                    draw_icon +: {
-                        svg: (ICON_CHECKMARK)
-                        color: (COLOR_FG_ACCEPT_GREEN)
-                    }
-                    icon_walk: Walk{width: 16, height: 16}
+        }
+        downloaded_label := mod.widgets.DownloadStatusLabel {
+            text: "Downloaded"
+            draw_text +: { color: (COLOR_FG_ACCEPT_GREEN) }
+        }
+        failed_icon := DownloadStatusIcon {
+            Icon {
+                draw_icon +: {
+                    svg: (ICON_WARNING)
+                    color: (COLOR_FG_DANGER_RED)
                 }
-                label := DownloadStatusLabel { draw_text +: { color: (COLOR_FG_ACCEPT_GREEN) } }
+                icon_walk: Walk{width: 16, height: 16}
             }
-            failure_status := DownloadStatusView {
-                Icon {
-                    draw_icon +: {
-                        svg: (ICON_WARNING)
-                        color: (COLOR_FG_DANGER_RED)
-                    }
-                    icon_walk: Walk{width: 16, height: 16}
-                }
-                label := DownloadStatusLabel { draw_text +: { color: (COLOR_FG_DANGER_RED) } }
-            }
+        }
+        failed_label := mod.widgets.DownloadStatusLabel {
+            text: "Download failed"
+            draw_text +: { color: (COLOR_FG_DANGER_RED) }
         }
     }
 
@@ -6959,24 +6962,14 @@ impl Message {
             self.set_transfer_button_enabled(cx, &share_button, in_progress != Some(TransferKind::Download));
 
             let status = download_state.status();
-            self.view.view(cx, ids!(content.download_section.status_view)).set_visible(cx, status.is_some());
-            if let Some(status) = status {
-                let is_desktop = effective_is_desktop(cx);
-                let status_views = [
-                    (ids!(content.download_section.status_view.in_progress_status), status == DownloadStatus::InProgress),
-                    (ids!(content.download_section.status_view.success_status), matches!(status, DownloadStatus::Downloaded | DownloadStatus::Shared)),
-                    (ids!(content.download_section.status_view.failure_status), status == DownloadStatus::Failed),
-                ];
-                for (path, is_shown) in status_views {
-                    let status_view = self.view.view(cx, path);
-                    status_view.set_visible(cx, is_shown);
-                    if is_shown {
-                        // The narrow view only shows the status icon, so that it fits beside the buttons.
-                        let label = status_view.label(cx, ids!(label));
-                        label.set_visible(cx, is_desktop);
-                        label.set_text(cx, status.text());
-                    }
-                }
+            for (shown_status, icon, label) in [
+                (DownloadStatus::InProgress, ids!(content.download_section.in_progress_icon), ids!(content.download_section.in_progress_label)),
+                (DownloadStatus::Downloaded, ids!(content.download_section.downloaded_icon), ids!(content.download_section.downloaded_label)),
+                (DownloadStatus::Failed, ids!(content.download_section.failed_icon), ids!(content.download_section.failed_label)),
+            ] {
+                let is_shown = status == Some(shown_status);
+                self.view.widget(cx, icon).set_visible(cx, is_shown);
+                self.view.widget(cx, label).set_visible(cx, is_shown);
             }
         }
         self.download_state = download_state;
@@ -7028,6 +7021,42 @@ impl DownloadButtons {
             Self::Share
         };
         download_slot | share_slot
+    }
+}
+
+/// The text of a status in the download section beneath a message, e.g., "Downloaded".
+///
+/// This is only drawn if it fits in the rest of the row after its icon,
+/// so a message that's too narrow for it only shows the icon.
+#[derive(Script, ScriptHook, Widget)]
+struct DownloadStatusLabel {
+    #[source] source: ScriptObjectRef,
+    #[deref] label: Label,
+}
+
+impl Widget for DownloadStatusLabel {
+    fn draw_walk(&mut self, cx: &mut Cx2d, scope: &mut Scope, walk: Walk) -> DrawStep {
+        if !self.label.visible() {
+            return DrawStep::done();
+        }
+        let text = self.label.text();
+        let text_width = self.label.draw_text.layout(cx, 0.0, 0.0, None, false, Align::default(), &text)
+            .size_in_lpxs.width as f64
+            * self.label.draw_text.font_scale as f64;
+        // The download section would wrap this onto the next row, away from its icon.
+        let width = cx.turtle_next_walk_offset().x + walk.margin.width() + text_width;
+        if width > cx.turtle().unused_inner_width_for_current_row() {
+            return DrawStep::done();
+        }
+        self.label.draw_walk(cx, scope, walk)
+    }
+
+    fn text(&self) -> String {
+        self.label.text()
+    }
+
+    fn set_text(&mut self, cx: &mut Cx, v: &str) {
+        self.label.set_text(cx, v);
     }
 }
 

@@ -82,8 +82,8 @@ impl DownloadDisplayState {
     pub fn status(&self) -> Option<DownloadStatus> {
         match self.transfer {
             Some((_, PendingDownloadState::InProgress)) => Some(DownloadStatus::InProgress),
-            Some((TransferKind::Download, PendingDownloadState::JustSucceeded)) => Some(DownloadStatus::Downloaded),
-            Some((TransferKind::Share, PendingDownloadState::JustSucceeded)) => Some(DownloadStatus::Shared),
+            // Sharing an attachment downloads it first, so a share shows the same statuses as a download.
+            Some((_, PendingDownloadState::JustSucceeded)) => Some(DownloadStatus::Downloaded),
             Some((_, PendingDownloadState::JustFailed)) => Some(DownloadStatus::Failed),
             None => self.is_downloaded.then_some(DownloadStatus::Downloaded),
         }
@@ -95,23 +95,11 @@ impl DownloadDisplayState {
 pub enum DownloadStatus {
     /// A download, or the download that a share begins with, is in progress.
     InProgress,
-    /// The attachment was downloaded. This stays for as long as we know where it was saved.
+    /// The attachment was downloaded. This stays for as long as we know where it was saved,
+    /// or for a few seconds after it was downloaded to share it.
     Downloaded,
-    /// The attachment was just shared.
-    Shared,
     /// The attachment just failed to download.
     Failed,
-}
-impl DownloadStatus {
-    /// Returns the text that describes this status.
-    pub fn text(&self) -> &'static str {
-        match self {
-            Self::InProgress => "Downloading…",
-            Self::Downloaded => "Downloaded",
-            Self::Shared => "Shared",
-            Self::Failed => "Download failed",
-        }
-    }
 }
 
 /// How long (in seconds) the result of a download or share stays visible.
