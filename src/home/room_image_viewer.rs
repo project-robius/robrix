@@ -4,11 +4,11 @@ use makepad_widgets::*;
 use matrix_sdk_ui::timeline::EventTimelineItem;
 use matrix_sdk::{
     media::{MediaFormat, MediaRequestParameters},
-    ruma::{MxcUri, events::room::{message::MessageType, MediaSource}},
+    ruma::{MxcUri, OwnedMxcUri, events::room::{message::MessageType, MediaSource}},
 };
 use matrix_sdk::reqwest::StatusCode;
 
-use crate::{home::room_screen::TimelineUpdate, media_cache::{error_to_media_cache_entry, MediaCacheEntry}, shared::{attachment_download::{DownloadKind, DownloadableAttachment}, image_viewer::{ImageViewerAction, ImageViewerError, ImageViewerMetaData, LoadState}}, sliding_sync::{submit_async_request, MatrixRequest, TimelineKind}, utils::unix_time_millis_to_datetime};
+use crate::{home::room_screen::TimelineUpdate, media_cache::{error_to_media_cache_entry, MediaCacheEntry}, shared::{attachment_download::{DownloadKind, DownloadableAttachment, media_source_mxc}, image_viewer::{ImageViewerAction, ImageViewerError, ImageViewerMetaData, LoadState}}, sliding_sync::{submit_async_request, MatrixRequest, TimelineKind}, utils::unix_time_millis_to_datetime};
 
 /// Opens the media at the given `mxc://` URI in the image viewer, e.g., when a link to it is clicked.
 ///
@@ -94,9 +94,10 @@ pub fn get_image_file_details(event_tl_item: &EventTimelineItem) -> ImageFileDet
 
 /// The result of the image viewer's request to fetch a full-size image.
 #[derive(Clone, Debug)]
-pub enum ImageViewerFetchAction {
-    Loaded(Arc<[u8]>),
-    Failed(ImageViewerError),
+pub struct ImageViewerFetchAction {
+    /// The mxc URI of the image, which the viewer may no longer be showing.
+    pub mxc: OwnedMxcUri,
+    pub result: Result<Arc<[u8]>, ImageViewerError>,
 }
 
 fn show_fetched_image_in_viewer(
@@ -105,9 +106,9 @@ fn show_fetched_image_in_viewer(
     data: matrix_sdk::Result<Vec<u8>>,
     _update_sender: Option<crossbeam_channel::Sender<TimelineUpdate>>,
 ) {
-    let action = match data {
-        Ok(data) => ImageViewerFetchAction::Loaded(data.into()),
-        Err(e) => ImageViewerFetchAction::Failed(
+    let result = match data {
+        Ok(data) => Ok(data.into()),
+        Err(e) => Err(
             match error_to_media_cache_entry(e, &request) {
                 MediaCacheEntry::Failed(StatusCode::NOT_FOUND) => ImageViewerError::NotFound,
                 MediaCacheEntry::Failed(StatusCode::INTERNAL_SERVER_ERROR) => ImageViewerError::ConnectionFailed,
@@ -117,5 +118,6 @@ fn show_fetched_image_in_viewer(
             }
         ),
     };
-    Cx::post_action(action);
+    let mxc = media_source_mxc(&request.source).clone();
+    Cx::post_action(ImageViewerFetchAction { mxc, result });
 }
