@@ -44,6 +44,8 @@ pub mod title_bar_buttons;
 pub mod welcome_screen;
 pub mod event_reaction_list;
 pub mod new_message_context_menu;
+pub mod poll;
+pub mod poll_editor_modal;
 pub mod quick_reaction;
 pub mod reaction_strip;
 pub mod room_context_menu;
@@ -67,6 +69,7 @@ pub fn script_mod(vm: &mut ScriptVm) {
     space_lobby::script_mod(vm);
     link_preview::script_mod(vm);
     event_reaction_list::script_mod(vm);
+    poll::script_mod(vm);
     room_read_receipt::script_mod(vm);
     send_status_indicator::script_mod(vm);
     message_footer::script_mod(vm);
@@ -94,6 +97,7 @@ pub fn script_mod(vm: &mut ScriptVm) {
     read_marker::script_mod(vm);
     room_creation_item::script_mod(vm);
     create_room_modal::script_mod(vm);
+    poll_editor_modal::script_mod(vm);
     room_screen::script_mod(vm);
     rooms_sidebar::script_mod(vm);
     welcome_screen::script_mod(vm);

@@ -10,7 +10,7 @@ use chrono::{DateTime, Datelike, Local};
 use hashbrown::HashMap;
 use imbl::Vector;
 use matrix_sdk_ui::timeline::{
-    self, EncryptedMessage, EventTimelineItem, MemberProfileChange, MsgLikeContent, MsgLikeKind, OtherMessageLike, PollState, RoomMembershipChange, TimelineItem, TimelineItemContent, TimelineItemKind, VirtualTimelineItem,
+    self, EncryptedMessage, EventTimelineItem, MemberProfileChange, MsgLikeContent, MsgLikeKind, OtherMessageLike, RoomMembershipChange, TimelineItem, TimelineItemContent, TimelineItemKind, VirtualTimelineItem,
 };
 use ruma::{EventId, MilliSecondsSinceUnixEpoch, OwnedEventId, OwnedUserId, UserId, uint, events::{StateEventContentChange, StateEventType, room::member::{MembershipState, RoomMemberEventContent}}};
 use crate::{
@@ -502,9 +502,8 @@ pub(super) fn item_display_kind<'a>(item: &'a TimelineItem, timeline_kind: &Time
             match &msg_like_content.kind {
                 MsgLikeKind::Message(_)
                 | MsgLikeKind::Sticker(_)
+                | MsgLikeKind::Poll(_)
                 | MsgLikeKind::Redacted => return ItemDisplayKind::Message(event_tl_item, msg_like_content),
-                // TODO: properly implement `Poll` as a regular Message-like timeline item.
-                MsgLikeKind::Poll(poll_state) => SmallStateContent::Poll(poll_state),
                 MsgLikeKind::UnableToDecrypt(utd) => SmallStateContent::UnableToDecrypt(utd),
                 MsgLikeKind::LiveLocation(_) => SmallStateContent::LiveLocation,
                 MsgLikeKind::Other(other) => SmallStateContent::OtherMessageLike(other),
@@ -570,7 +569,6 @@ fn is_no_op_membership_change(
 /// The kinds of content that get drawn with the `SmallStateEvent` widget.
 #[derive(Clone, Copy)]
 pub(super) enum SmallStateContent<'a> {
-    Poll(&'a PollState),
     UnableToDecrypt(&'a EncryptedMessage),
     LiveLocation,
     OtherMessageLike(&'a OtherMessageLike),
@@ -595,8 +593,7 @@ impl SmallStateContent<'_> {
         match self {
             Self::Membership(..) => !pending_knocks.contains(event_tl_item, self),
             Self::Profile(_) | Self::OtherState(_) => true,
-            Self::Poll(_)
-            | Self::UnableToDecrypt(_)
+            Self::UnableToDecrypt(_)
             | Self::LiveLocation
             | Self::OtherMessageLike(_)
             | Self::Unhandled => false,
@@ -606,9 +603,6 @@ impl SmallStateContent<'_> {
     /// Returns the text describing this event, where `username` is the sender's name.
     pub(super) fn text(&self, event_tl_item: &EventTimelineItem, username: &str) -> String {
         match self {
-            // TODO: once we properly display polls, we should remove this,
-            //       because polls shouldn't be displayed using the SmallStateEvent widget.
-            Self::Poll(poll) => poll.fallback_text().unwrap_or_else(|| poll.results().question),
             Self::UnableToDecrypt(encrypted) => text_preview_of_encrypted_message(encrypted).format_with(username, false),
             Self::LiveLocation => format!("{username} shared a live location."),
             Self::OtherMessageLike(other) => text_preview_of_other_message_like(other).format_with(username, false),

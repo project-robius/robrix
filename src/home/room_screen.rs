@@ -27,7 +27,7 @@ use ruma::{OwnedUserId, api::client::receipt::create_receipt::v3::ReceiptType, e
 
 use matrix_sdk_ui::sync_service::State;
 use crate::{
-    app::{AppStateAction, SelectedRoom}, event_preview::{plaintext_body_of_timeline_item, text_preview_of_thread_reply, text_preview_of_timeline_item}, home::{edited_indicator::EditedIndicatorWidgetRefExt, invite_modal::InviteModalAction, link_preview::{LinkPreviewCache, LinkPreviewRef, LinkPreviewWidgetRefExt}, loading_pane::LoadingPaneWidgetExt, message_shield::MessageShieldWidgetRefExt, navigation_tab_bar::NavigationBarAction, room_image_viewer::{fetch_full_image_for_viewer, get_image_file_details, open_mxc_media}, rooms_list::{RoomsListAction, RoomsListRef, RoomsListUpdate, enqueue_rooms_list_update}, rooms_list_header::RoomsListHeaderAction, tombstone_footer::SuccessorRoomDetails}, media_cache::{get_image_cache_key, MediaCache, MediaCacheEntry}, moderation::ReportTarget, moderation_modal::{ModerationModalAction, ModerationRequest}, profile::{
+    app::{AppStateAction, PositiveConfirmationModalAction, SelectedRoom}, event_preview::{plaintext_body_of_timeline_item, text_preview_of_thread_reply, text_preview_of_timeline_item}, home::{edited_indicator::EditedIndicatorWidgetRefExt, invite_modal::InviteModalAction, link_preview::{LinkPreviewCache, LinkPreviewRef, LinkPreviewWidgetRefExt}, loading_pane::LoadingPaneWidgetExt, message_shield::MessageShieldWidgetRefExt, navigation_tab_bar::NavigationBarAction, room_image_viewer::{fetch_full_image_for_viewer, get_image_file_details, open_mxc_media}, rooms_list::{RoomsListAction, RoomsListRef, RoomsListUpdate, enqueue_rooms_list_update}, rooms_list_header::RoomsListHeaderAction, tombstone_footer::SuccessorRoomDetails}, media_cache::{get_image_cache_key, MediaCache, MediaCacheEntry}, moderation::ReportTarget, moderation_modal::{ModerationModalAction, ModerationRequest}, profile::{
         user_profile::{RoomMembershipInfo, ShowUserProfileAction, UserProfile, UserProfileAndRoomId, UserProfilePaneAction, UserProfilePaneInfo, UserProfileSlidingPaneRef, UserProfileSlidingPaneWidgetExt},
         user_profile_cache,
         user_verification_cache::{UserVerificationStatesUpdated, get_or_fetch_user_verification_state},
@@ -36,9 +36,11 @@ use crate::{
     shared::{
         attachment_download::{enqueue_already_downloading_notification, DownloadDisplayState, DownloadKind, DownloadableAttachment, PendingDownload, PendingDownloadState, TimelineUpdateSenderOption, TransferKind, media_source_mxc, start_attachment_download, start_attachment_share}, avatar::{AvatarState, AvatarWidgetRefExt}, confirmation_modal::ConfirmationModalContent, emoji_picker_popup::get_emoji_picker_popup, file_upload_modal::FileUploadAttemptId, hover_highlight::handle_hover_hit, html_or_plaintext::{HtmlOrPlaintextRef, HtmlOrPlaintextWidgetRefExt, RobrixHtmlLinkAction}, image_viewer::{ImageViewerAction, ImageViewerMetaData, LoadState}, jump_to_bottom_button::{JumpToBottomButtonRef, JumpToBottomButtonWidgetExt, UnreadMessageCount, SCROLL_TO_BOTTOM_SPEED}, lazy_view::{LazyViewRef, LazyViewWidgetExt, LazyViewWidgetRefExt}, popup_list::{PopupKind, enqueue_popup_notification}, restore_status_view::RestoreStatusViewWidgetExt, room_input_popup_menu::{RoomInputPopupMenuAction, RoomInputPopupMenuRef, RoomInputPopupMenuWidgetExt}, styles::set_view_bg_color, text_or_image::{TextOrImageAction, TextOrImageRef, TextOrImageWidgetRefExt}, timestamp::TimestampWidgetRefExt, verification_badge::UserVerificationBadgeWidgetRefExt
     },
-    sliding_sync::{BackwardsPaginateUntilEventRequest, MatrixRequest, PaginationDirection, TimelineEndpoints, TimelineKind, TimelineRequestSender, UserPowerLevels, submit_async_request, take_timeline_endpoints, TimelineEndpointsRecreated}, utils::{self, ANIMATED_MEDIA_THUMBNAIL_FORMAT, MEDIA_THUMBNAIL_FORMAT, RoomNameId, unix_time_millis_to_datetime}
+    sliding_sync::{BackwardsPaginateUntilEventRequest, MatrixRequest, PaginationDirection, TimelineEndpoints, TimelineKind, TimelineRequestSender, UserPowerLevels, current_user_id, submit_async_request, take_timeline_endpoints, TimelineEndpointsRecreated}, utils::{self, ANIMATED_MEDIA_THUMBNAIL_FORMAT, MEDIA_THUMBNAIL_FORMAT, RoomNameId, unix_time_millis_to_datetime}
 };
 use crate::home::event_reaction_list::ReactionListWidgetRefExt;
+use crate::home::poll::{PollData, PollViewAction, PollViewRef, PollViewWidgetExt, PollViewWidgetRefExt};
+use crate::home::poll_editor_modal::{EditablePoll, PollEditorModalAction};
 use crate::home::backwards_pagination::BackwardsPaginationState;
 use crate::home::scroll_anchors::ScrollAnchors;
 use crate::home::read_marker::{ReadMarkerState, is_read_marker};
@@ -499,6 +501,20 @@ script_mod! {
         }
     }
 
+    // The view used for a poll, which the user can vote in right within the timeline.
+    mod.widgets.PollMessage = mod.widgets.Message {
+        body +: { content +: {
+            message := PollView {}
+        } }
+    }
+
+    // The condensed version of `PollMessage`.
+    mod.widgets.CondensedPollMessage = mod.widgets.CondensedMessage {
+        body +: { content +: {
+            message := PollView {}
+        } }
+    }
+
     // The view used for a notice message, which is sent by an automated bot,
     // so we show it in a different font color.
     mod.widgets.NoticeMessage = mod.widgets.Message {
@@ -626,6 +642,8 @@ script_mod! {
             CondensedMessage := mod.widgets.CondensedMessage {}
             ImageMessage := mod.widgets.ImageMessage {}
             CondensedImageMessage := mod.widgets.CondensedImageMessage {}
+            PollMessage := mod.widgets.PollMessage {}
+            CondensedPollMessage := mod.widgets.CondensedPollMessage {}
             NoticeMessage := mod.widgets.NoticeMessage {}
             CondensedNoticeMessage := mod.widgets.CondensedNoticeMessage {}
             ServerNoticeMessage := mod.widgets.ServerNoticeMessage {}
@@ -1805,6 +1823,18 @@ impl RoomScreen {
             RoomInputPopupMenuAction::SendCurrentLocation => {
                 room_input_bar.show_current_location_preview(cx);
             }
+            RoomInputPopupMenuAction::CreatePoll => {
+                let Some(tl) = self.tl_state.as_ref() else { return };
+                if tl.user_power.can_send_poll() {
+                    cx.action(PollEditorModalAction::Create(tl.kind.clone()));
+                } else {
+                    enqueue_popup_notification(
+                        "You don't have permission to create polls in this room.",
+                        PopupKind::Warning,
+                        Some(4.0),
+                    );
+                }
+            }
             RoomInputPopupMenuAction::Closed | RoomInputPopupMenuAction::None => {}
         }
     }
@@ -2769,12 +2799,7 @@ impl RoomScreen {
                 MessageAction::Edit(details) => {
                     let Some(tl) = self.tl_state.as_ref() else { return };
                     if let Some(event_tl_item) = Self::find_event_in_timeline(&tl.items, details) {
-                        self.view.room_input_bar(cx, ids!(room_input_bar))
-                            .show_editing_pane(
-                                cx,
-                                event_tl_item.clone(),
-                                tl.kind.clone(),
-                            );
+                        start_editing(cx, &self.view, event_tl_item.clone(), tl.kind.clone());
                     }
                     else {
                         enqueue_popup_notification(
@@ -2797,12 +2822,7 @@ impl RoomScreen {
                         .take(MAX_ITEMS_TO_SEARCH_THROUGH)
                         .find_map(|item| item.as_event().filter(|ev| ev.is_editable()).cloned())
                     {
-                        self.view.room_input_bar(cx, ids!(room_input_bar))
-                            .show_editing_pane(
-                                cx,
-                                latest_sent_msg,
-                                tl.kind.clone(),
-                            );
+                        start_editing(cx, &self.view, latest_sent_msg, tl.kind.clone());
                     }
                     else {
                         enqueue_popup_notification(
@@ -2811,6 +2831,31 @@ impl RoomScreen {
                             Some(5.0),
                         );
                     }
+                }
+                MessageAction::VoteInPoll { details, answers } => {
+                    let Some(tl) = self.tl_state.as_ref() else { return };
+                    let Some(poll_start_event_id) = details.event_id() else { continue };
+                    submit_async_request(MatrixRequest::RespondToPoll {
+                        timeline_kind: tl.kind.clone(),
+                        poll_start_event_id: poll_start_event_id.clone(),
+                        answers: answers.clone(),
+                    });
+                }
+                MessageAction::EndPoll(details) => {
+                    let Some(tl) = self.tl_state.as_ref() else { return };
+                    let Some(poll_start_event_id) = details.event_id().cloned() else { continue };
+                    let timeline_kind = tl.kind.clone();
+                    let content = ConfirmationModalContent {
+                        title_text: "End Poll".into(),
+                        body_text: "Are you sure you want to end this poll? Nobody will be able to vote anymore, \
+                            and everyone will see the final results.".into(),
+                        accept_button_text: Some("End Poll".into()),
+                        on_accept_clicked: Some(Box::new(move |_cx| {
+                            submit_async_request(MatrixRequest::EndPoll { timeline_kind, poll_start_event_id });
+                        })),
+                        ..Default::default()
+                    };
+                    cx.action(PositiveConfirmationModalAction::Show(RefCell::new(Some(content))));
                 }
                 MessageAction::Pin(details) => {
                     let Some(tl) = self.tl_state.as_ref() else { return };
@@ -4874,7 +4919,7 @@ fn own_send_indices(
             Some(EventSendState::SendingFailed { is_recoverable: false, .. }) => first_failed = Some(index),
             None | Some(EventSendState::Sent { .. }) => {
                 let is_message = matches!(event.content(), TimelineItemContent::MsgLike(msg_like)
-                    if matches!(msg_like.kind, MsgLikeKind::Message(_) | MsgLikeKind::Sticker(_) | MsgLikeKind::Redacted)
+                    if matches!(msg_like.kind, MsgLikeKind::Message(_) | MsgLikeKind::Sticker(_) | MsgLikeKind::Poll(_) | MsgLikeKind::Redacted)
                         && !(is_main_timeline && msg_like.thread_root.is_some())
                 );
                 if is_message { return (Some(index), first_failed) }
@@ -5305,6 +5350,32 @@ fn populate_message_view(
             };
             (item, was_cached)
         }
+        MsgLikeKind::Poll(poll_state) => {
+            has_html_body = false;
+            let template = if use_compact_view {
+                id!(CondensedPollMessage)
+            } else {
+                id!(PollMessage)
+            };
+            let (item, existed) = list.item_with_existed(cx, item_id, template);
+            if existed && item_drawn_status.content_drawn {
+                (item, true)
+            } else {
+                // Only the poll's creator, or someone who can delete others' messages, may end it.
+                let can_end = user_power_levels.can_end_poll()
+                    && (event_tl_item.is_own() || user_power_levels.can_redact_others());
+                let poll = PollData::new(
+                    poll_state,
+                    current_user_id().as_deref(),
+                    event_tl_item.event_id().is_some(),
+                    user_power_levels.can_vote_in_poll(),
+                    can_end,
+                );
+                item.poll_view(cx, ids!(content.message)).set_poll(cx, &event_tl_item.identifier(), poll);
+                new_drawn_status.content_drawn = true;
+                (item, false)
+            }
+        }
         // Handle messages that have been redacted (deleted).
         MsgLikeKind::Redacted => {
             has_html_body = false;
@@ -5464,7 +5535,12 @@ fn populate_message_view(
     // Set the "edited" indicator if this message was edited, otherwise hide it
     // (this widget may be reused for a non-edited message at the same row).
     let edited_indicator = item.lazy_view(cx, ids!(profile.edited_indicator));
-    if msg_like_content.as_message().is_some_and(|m| m.is_edited()) {
+    let is_edited = match &msg_like_content.kind {
+        MsgLikeKind::Message(msg) => msg.is_edited(),
+        MsgLikeKind::Poll(poll) => poll.is_edit(),
+        _ => false,
+    };
+    if is_edited {
         edited_indicator.set_visible(cx, true);
         edited_indicator.content().as_edited_indicator().set_latest_edit(cx, event_tl_item);
     } else {
@@ -6396,6 +6472,13 @@ pub enum MessageAction {
     Edit(MessageDetails),
     /// The user requested to edit their latest message in this room.
     EditLatest,
+    /// The user voted in a poll, choosing the given answers (none to take back their vote).
+    VoteInPoll {
+        details: MessageDetails,
+        answers: Vec<String>,
+    },
+    /// The user asked to end a poll, which we first confirm with them.
+    EndPoll(MessageDetails),
     /// The user clicked the "pin" button on a message.
     Pin(MessageDetails),
     /// The user clicked the "unpin" button on a message.
@@ -6492,6 +6575,7 @@ pub struct Message {
     #[rust] send_status_indicator: Option<SendStatusIndicatorRef>,
     #[rust] download_section: Option<LazyViewRef>,
     #[rust] footer: Option<MessageFooterRef>,
+    #[rust] poll_view: Option<PollViewRef>,
 }
 
 impl ScriptHook for Message {
@@ -6505,6 +6589,7 @@ impl ScriptHook for Message {
         self.send_status_indicator = None;
         self.download_section = None;
         self.footer = None;
+        self.poll_view = None;
     }
 }
 
@@ -6726,6 +6811,26 @@ impl Widget for Message {
                 }
             }
 
+            // Handle the user voting in a poll or ending it.
+            if let Some(details) = self.details.as_ref()
+                && details.abilities.contains(MessageAbilities::IsPoll)
+            {
+                let poll_view = self.poll_view
+                    .get_or_insert_with(|| self.view.poll_view(cx, ids!(content.message)))
+                    .clone();
+                match poll_view.action(actions) {
+                    PollViewAction::Vote(answers) => cx.widget_action(
+                        room_screen_widget_uid,
+                        MessageAction::VoteInPoll { details: details.clone(), answers },
+                    ),
+                    PollViewAction::End => cx.widget_action(
+                        room_screen_widget_uid,
+                        MessageAction::EndPoll(details.clone()),
+                    ),
+                    PollViewAction::None => {}
+                }
+            }
+
             // Clicking a failed message's status indicator opens its context menu to retry or cancel it.
             let indicator = self.send_status_indicator(cx);
             if let SendStatusIndicatorAction::Clicked { abs_pos } = actions.find_widget_action(indicator.widget_uid()).cast() {
@@ -6891,6 +6996,24 @@ impl MessageRef {
     ) {
         let Some(mut inner) = self.borrow_mut() else { return };
         inner.set_data(cx, details, event_tl_item, download_info, download_state, is_reply_expanded, is_newest_sent, is_blocked_by_failed_send, is_room_encrypted);
+    }
+}
+
+/// Lets the user edit the given message in the editing pane, or the given poll in the poll editor.
+fn start_editing(cx: &mut Cx, view: &View, event_tl_item: EventTimelineItem, timeline_kind: TimelineKind) {
+    if let Some(poll) = event_tl_item.content().as_poll() {
+        // Like the message menu, which only offers to edit a poll once it's sent.
+        if event_tl_item.is_local_echo() {
+            enqueue_popup_notification("You can edit this poll once it has been sent.", PopupKind::Info, Some(4.0));
+            return;
+        }
+        cx.action(PollEditorModalAction::Edit {
+            timeline_kind,
+            timeline_event_item_id: event_tl_item.identifier(),
+            poll: EditablePoll::new(poll),
+        });
+    } else {
+        view.room_input_bar(cx, ids!(room_input_bar)).show_editing_pane(cx, event_tl_item, timeline_kind);
     }
 }
 

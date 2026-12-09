@@ -45,8 +45,10 @@ use ruma::{
         relation::Thread,
         room::encrypted::Relation as EncryptedRelation,
         room::message::{
-            sanitize::remove_plain_reply_fallback, MessageType, Relation, RoomMessageEventContent,
+            sanitize::remove_plain_reply_fallback, MessageType, Relation, RelationWithoutReplacement,
+            RoomMessageEventContent,
         },
+        poll::unstable_start::UnstablePollStartEventContent,
         AnySyncMessageLikeEvent, AnySyncTimelineEvent,
     },
     OwnedEventId, OwnedRoomId, OwnedUserId, RoomId, UserId,
@@ -761,6 +763,13 @@ fn thread_root_of(event: &AnySyncMessageLikeEvent) -> Option<OwnedEventId> {
                 _ => None,
             }
         }
+        AnySyncMessageLikeEvent::UnstablePollStart(ev) => match &ev.as_original()?.content {
+            UnstablePollStartEventContent::New(poll) => match poll.relates_to.as_ref()? {
+                RelationWithoutReplacement::Thread(thread) => Some(thread.event_id.clone()),
+                _ => None,
+            },
+            UnstablePollStartEventContent::Replacement(_) => None,
+        },
         // `m.relates_to` stays in the clear on encrypted events, so a
         // still-undecrypted message still knows which thread it's in.
         AnySyncMessageLikeEvent::RoomEncrypted(ev) => {
@@ -799,6 +808,10 @@ fn event_preview(event: &AnySyncMessageLikeEvent) -> Option<String> {
         // An encrypted event that couldn't be decrypted (yet).
         AnySyncMessageLikeEvent::RoomEncrypted(_) => Some("New message".to_owned()),
         AnySyncMessageLikeEvent::Sticker(_) => Some("Sent a sticker".to_owned()),
+        AnySyncMessageLikeEvent::UnstablePollStart(ev) => Some(format!(
+            "Started a poll: {}",
+            ev.as_original()?.content.poll_start().question.text,
+        )),
         AnySyncMessageLikeEvent::CallInvite(_) => Some("Incoming call".to_owned()),
         _ => None,
     }

@@ -1,4 +1,4 @@
-//! A popup menu that contains buttons for sending attachments or location to a room.
+//! A popup menu that contains buttons for sending attachments, a location, or a poll to a room.
 //! 
 //! This is shown when clicking the add/plus-sign button in the RoomInputBar.
 
@@ -82,6 +82,11 @@ script_mod! {
                 draw_icon.svg: (ICON_LOCATION_PIN)
                 text: "Send current location"
             }
+
+            create_poll_button := mod.widgets.RoomInputPopupMenuButton {
+                draw_icon.svg: (ICON_POLL)
+                text: "Create a poll"
+            }
         }
     }
 }
@@ -98,6 +103,8 @@ pub enum RoomInputPopupMenuAction {
     UploadFile,
     /// Emitted by the RoomInputPopupMenu when the send location button is clicked.
     SendCurrentLocation,
+    /// Emitted by the RoomInputPopupMenu when the create poll button is clicked.
+    CreatePoll,
     /// Posted by the RoomInputPopupMenu whenever it closes, as a plain action rather than a widget action.
     Closed,
     #[default]
@@ -149,6 +156,8 @@ impl WidgetMatchEvent for RoomInputPopupMenu {
             RoomInputPopupMenuAction::UploadFile
         } else if self.button(cx, ids!(send_location_button)).clicked(actions) {
             RoomInputPopupMenuAction::SendCurrentLocation
+        } else if self.button(cx, ids!(create_poll_button)).clicked(actions) {
+            RoomInputPopupMenuAction::CreatePoll
         } else {
             RoomInputPopupMenuAction::None
         };
@@ -188,6 +197,7 @@ impl RoomInputPopupMenu {
         self.button(cx, ids!(upload_photo_video_button)).reset_hover(cx);
         self.button(cx, ids!(upload_file_button)).reset_hover(cx);
         self.button(cx, ids!(send_location_button)).reset_hover(cx);
+        self.button(cx, ids!(create_poll_button)).reset_hover(cx);
     }
 
     pub fn is_event_within_popup_menu(&self, cx: &mut Cx, event: &Event) -> bool {
