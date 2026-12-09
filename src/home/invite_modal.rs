@@ -5,7 +5,7 @@ use ruma::OwnedUserId;
 
 use crate::home::room_screen::InviteResultAction;
 use crate::sliding_sync::{MatrixRequest, submit_async_request};
-use crate::utils::RoomNameId;
+use crate::utils::{RoomNameId, has_only_soft_keyboard};
 
 
 script_mod! {
@@ -117,6 +117,8 @@ pub struct InviteModal {
 
     #[rust] state: InviteModalState,
     #[rust] room_name_id: Option<RoomNameId>,
+    /// Whether to put the key focus in the user ID input once it's drawn, since it can't take it before that.
+    #[rust] is_input_focus_pending: bool,
 }
 
 impl ScriptHook for InviteModal {
@@ -132,7 +134,11 @@ impl Widget for InviteModal {
     }
 
     fn draw_walk(&mut self, cx: &mut Cx2d, scope: &mut Scope, walk: Walk) -> DrawStep {
-        self.view.draw_walk(cx, scope, walk)
+        let step = self.view.draw_walk(cx, scope, walk);
+        if std::mem::take(&mut self.is_input_focus_pending) {
+            self.view.text_input(cx, ids!(user_id_input)).set_key_focus(cx);
+        }
+        step
     }
 }
 
@@ -282,8 +288,10 @@ impl InviteModal {
         user_id_input.set_text(cx, "");
         self.view.view(cx, ids!(status_label_view)).set_visible(cx, false);
         self.view.label(cx, ids!(status_label_view.status_label)).set_text(cx, "");
+        // The input can't take the key focus until it's drawn, and opening the modal would take it anyway.
+        // Without a physical keyboard, we leave it unfocused, since focusing it would pop up the on-screen keyboard.
+        self.is_input_focus_pending = !has_only_soft_keyboard(cx);
         self.view.redraw(cx);
-        user_id_input.set_key_focus(cx);
     }
 }
 

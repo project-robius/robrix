@@ -12,6 +12,7 @@ use crate::{
     settings::app_preferences::{AppPreferencesGlobal, AppPreferencesAction},
     shared::popup_list::{enqueue_popup_notification, PopupKind},
     sliding_sync::{submit_async_request, MatrixRequest, TimelineKind},
+    utils::has_only_soft_keyboard,
 };
 
 script_mod! {
@@ -159,6 +160,8 @@ pub struct EditingPane {
     /// Whether this edit can't be sent right now, e.g., because the user can no longer post in this room.
     #[rust] is_submit_blocked: bool,
     #[rust] last_content_height: f64,
+    /// Whether to put the key focus in the text input once it's drawn, since it can't take it before that.
+    #[rust] is_input_focus_pending: bool,
     /// Used to force this widget's parent to do a re-draw
     /// after the hide animation completes on this pane.
     #[rust] next_frame: NextFrame,
@@ -435,6 +438,9 @@ impl Widget for EditingPane {
         }
 
         let step = self.view.draw_walk(cx, scope, walk);
+        if step.is_done() && std::mem::take(&mut self.is_input_focus_pending) {
+            self.mentionable_text_input(cx, ids!(editing_content.edit_text_input)).text_input_ref().set_key_focus(cx);
+        }
 
         // Read area rect AFTER drawing to capture this frame's layout.
         let ec_height = editing_content.area().rect(cx).size.y;
@@ -451,6 +457,7 @@ impl EditingPane {
         let input = self.mentionable_text_input(cx, ids!(editing_content.edit_text_input));
         input.cancel_dictation(cx);
         input.hide_popup(cx);
+        self.is_input_focus_pending = false;
         self.is_animating_out = true;
         self.animator_play(cx, ids!(panel.hide));
         self.redraw(cx);
@@ -564,7 +571,7 @@ impl EditingPane {
         self.button(cx, ids!(cancel_button)).reset_hover(cx);
         self.animator_play(cx, ids!(panel.show));
 
-        // Set the text input's cursor to the end and give it key focus.
+        // Put the text input's cursor at the end of the message.
         let inner_text_input = edit_text_input.text_input_ref();
         let text_len = edit_text_input.text().len();
         inner_text_input.set_cursor(
@@ -572,9 +579,9 @@ impl EditingPane {
             Cursor { index: text_len, prefer_next_row: false },
             false,
         );
-        // TODO: this doesn't work, likely because of Makepad's bug in which you cannot
-        // give key focus to a widget that hasn't been drawn yet (as it has no Area).
-        inner_text_input.set_key_focus(cx);
+        // The text input can't take the key focus until it's drawn. Without a physical keyboard,
+        // we leave it unfocused, since focusing it would pop up the on-screen keyboard.
+        self.is_input_focus_pending = !has_only_soft_keyboard(cx);
         self.redraw(cx); 
     }
 
