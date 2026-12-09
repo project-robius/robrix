@@ -38,7 +38,7 @@ use std::io;
 use hashbrown::{HashMap, HashSet};
 use crate::{
     app::AppStateAction, app_data_dir, cache_dir, avatar_cache::AvatarUpdate, event_preview::{BeforeText, TextPreview, text_preview_of_raw_timeline_event, text_preview_of_timeline_item}, home::{
-        add_room::KnockResultAction, create_room_modal::{CreateRoomAction, NewRoomDetails, create_room}, invite_screen::{JoinRoomResultAction, LeaveRoomResultAction}, link_preview::LinkPreviewData, main_desktop_ui::MainDesktopUiAction, navigation_tab_bar::NavigationBarAction, poll::{ChosenPollVote, PollVoteStatus, poll_end_fallback_text}, poll_editor_modal::{PollEditError, PollEditorModalAction}, room_screen::{InviteResultAction, RoomLink, RoomLinkDestination, RoomLinkResolved, TimelineUpdate}, rooms_list::{self, InvitedRoomInfo, InviterInfo, JoinedRoomInfo, LatestEventPreview, RoomsListUpdate, enqueue_rooms_list_update}, rooms_list_header::{RoomListSyncStatus, RoomsListHeaderAction}, send_status_indicator::{stringify_send_error, stringify_timeline_send_error, upload_percent}, timeline_items::index_of_event, tombstone_footer::SuccessorRoomDetails
+        add_room::KnockResultAction, create_room_modal::{CreateRoomAction, NewRoomDetails, create_room}, invite_screen::{JoinRoomResultAction, LeaveRoomResultAction}, link_preview::LinkPreviewData, main_desktop_ui::MainDesktopUiAction, navigation_tab_bar::NavigationBarAction, poll::{ChosenPollVote, PollVoteStatus, poll_end_fallback_text}, poll_editor_modal::{PollEditError, PollEditorModalAction, PollVoters}, room_screen::{InviteResultAction, RoomLink, RoomLinkDestination, RoomLinkResolved, TimelineUpdate}, rooms_list::{self, InvitedRoomInfo, InviterInfo, JoinedRoomInfo, LatestEventPreview, RoomsListUpdate, enqueue_rooms_list_update}, rooms_list_header::{RoomListSyncStatus, RoomsListHeaderAction}, send_status_indicator::{stringify_send_error, stringify_timeline_send_error, upload_percent}, timeline_items::index_of_event, tombstone_footer::SuccessorRoomDetails
     }, login::login_screen::LoginAction, logout::{logout_confirm_modal::LogoutAction, logout_state_machine::{LogoutConfig, is_logout_in_progress, logout_with_state_machine}}, media_cache::{MediaCacheEntry, MediaCacheEntryRef}, moderation::{self, MemberModeration, ReportTarget, UserMessage}, persistence::{self, ClientSessionPersisted, load_app_state}, profile::{
         user_profile::UserProfile,
         user_profile_cache::{UserProfileUpdate, enqueue_user_profile_update},
@@ -950,13 +950,17 @@ pub enum MatrixRequest {
         timeline_kind: TimelineKind,
         poll: NewUnstablePollStartEventContent,
     },
-    /// Edits the given poll, unless it has ended or anyone has voted in it,
+    /// Edits the given poll, unless it has ended, or `only_if_no_other_votes` and other people have voted in it,
     /// and says whether it did with a [`PollEditorModalAction::EditResult`].
     EditPoll {
         timeline_kind: TimelineKind,
         timeline_event_item_id: TimelineEventItemId,
         fallback_text: String,
         poll: UnstablePollStartContentBlock,
+        /// Whether to edit the poll only if nobody else has voted in it, because the edit would clear
+        /// or change the meaning of other people's votes, and the user wasn't asked to confirm that,
+        /// since nobody else had voted when the poll editor opened.
+        only_if_no_other_votes: bool,
     },
     /// Votes in the given poll, which replaces the user's earlier vote.
     ///
@@ -3354,7 +3358,7 @@ async fn matrix_worker_task(
                 });
             }
 
-            MatrixRequest::EditPoll { timeline_kind, timeline_event_item_id, fallback_text, poll } => {
+            MatrixRequest::EditPoll { timeline_kind, timeline_event_item_id, fallback_text, poll, only_if_no_other_votes } => {
                 let Some(timeline) = get_timeline(&timeline_kind) else {
                     log!("BUG: {timeline_kind} not found for edit poll request");
                     Cx::post_action(PollEditorModalAction::EditResult {
@@ -3365,7 +3369,7 @@ async fn matrix_worker_task(
                     continue;
                 };
                 let _edit_poll_task = Handle::current().spawn(async move {
-                    let result = edit_poll(&timeline, &timeline_event_item_id, fallback_text, poll).await;
+                    let result = edit_poll(&timeline, &timeline_event_item_id, fallback_text, poll, only_if_no_other_votes).await;
                     match &result {
                         Ok(()) => log!("Edited poll {timeline_event_item_id:?} in {timeline_kind}."),
                         Err(e) => error!("Didn't edit poll {timeline_event_item_id:?} in {timeline_kind}: {e:?}"),
@@ -4174,15 +4178,17 @@ fn update_poll_vote_in_room(room_id: &RoomId, poll_start_event_id: &OwnedEventId
     SignalToUI::set_ui_signal();
 }
 
-/// Edits the given poll, unless it has ended or anyone has voted in it.
+/// Edits the given poll, unless it has ended, or `only_if_no_other_votes` and other people have voted in it.
 ///
-/// The poll editor only opens for a poll that nobody has voted in yet, but votes can arrive
-/// while its creator is editing it, and an edit could change what those votes mean.
+/// An edit can clear people's votes or change what they mean. The poll editor asks the user to confirm that
+/// if other people had voted when it opened, but votes can also arrive while the user is editing the poll.
+/// Then we don't send an edit that would affect those votes, so that the poll editor can tell the user about them.
 async fn edit_poll(
     timeline: &Timeline,
     timeline_event_item_id: &TimelineEventItemId,
     fallback_text: String,
     poll: UnstablePollStartContentBlock,
+    only_if_no_other_votes: bool,
 ) -> Result<(), PollEditError> {
     // Only a poll that has been sent can be edited, since we need its event ID to look it up.
     let TimelineEventItemId::EventId(event_id) = timeline_event_item_id else {
@@ -4194,12 +4200,13 @@ async fn edit_poll(
     let Some(poll_state) = item.content().as_poll() else {
         return Err(PollEditError::Failed("that message isn't a poll.".into()));
     };
-    if poll_state.results().end_time.is_some() {
+    let results = poll_state.results();
+    if results.end_time.is_some() {
         return Err(PollEditError::Ended);
     }
-    // The user can only edit their own polls, so this means that someone has voted in it.
-    if !item.is_editable() {
-        return Err(PollEditError::HasVotes);
+    let voters = PollVoters::new(&results, timeline.room().own_user_id());
+    if only_if_no_other_votes && voters.others > 0 {
+        return Err(PollEditError::GotVotes(voters));
     }
     let edited_content = EditedContent::PollStart { fallback_text, new_content: poll };
     timeline.edit(timeline_event_item_id, edited_content).await

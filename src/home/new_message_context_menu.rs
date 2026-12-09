@@ -7,7 +7,7 @@ use matrix_sdk::ruma::{OwnedEventId, events::room::message::MessageType};
 use matrix_sdk_ui::timeline::{EventSendState, EventTimelineItem, TimelineEventItemId};
 
 use crate::{
-    home::{event_reaction_list::get_typed_reaction, reaction_strip::ReactionStripWidgetExt, send_status_indicator::is_send_error_retryable},
+    home::{event_reaction_list::get_typed_reaction, poll::is_editable, reaction_strip::ReactionStripWidgetExt, send_status_indicator::is_send_error_retryable},
     shared::context_menu::{BUTTON_HEIGHT, ContextMenuClosed, expected_menu_size, is_context_menu_cancelled, is_tap_outside, menu_position_margin},
     sliding_sync::{TimelineKind, UserPowerLevels},
 };
@@ -231,9 +231,9 @@ impl MessageAbilities {
         // Editing a poll replaces it with a new poll, which the user must be allowed to start.
         let can_send_edit = if poll.is_some() { user_power_levels.can_send_poll() } else { can_send_message };
         // A poll can only be edited once it's sent: right before sending the edit, we look the poll up
-        // by its event ID to check that nobody has voted in it.
+        // by its event ID to check that it hasn't ended, and whether anyone has voted in it since the editor opened.
         let is_unsent_poll = is_local_echo && poll.is_some();
-        abilities.set(Self::CanEdit, can_send_edit && event_tl_item.is_editable() && !is_unsent_upload && !is_unsent_poll);
+        abilities.set(Self::CanEdit, can_send_edit && is_editable(event_tl_item) && !is_unsent_upload && !is_unsent_poll);
         // For unsent messages, we show "Cancel Sending" instead of "Delete".
         if is_message && !is_local_echo && !is_redacted {
             abilities.set(Self::CanDelete, if event_tl_item.is_own() {
