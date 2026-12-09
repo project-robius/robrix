@@ -945,7 +945,7 @@ impl MatchEvent for ImageViewer {
             if self.view.button(cx, ids!(download_button)).clicked(actions) {
                 was_overlay_button_clicked = true;
                 if let Some(bytes) = self.loaded_bytes.clone() {
-                    save_loaded_attachment(info.filename.clone(), bytes);
+                    save_loaded_attachment(info, bytes);
                 } else {
                     start_attachment_download(info.clone(), None);
                 }
