@@ -1,7 +1,8 @@
-//! `AttachmentButtons`: the room input bar's buttons for uploading a photo, video or file, or sending a location.
+//! `AttachmentButtons`: the room input bar's buttons for uploading a photo, video or file,
+//! sending a location, or creating a poll.
 //!
 //! While the message input is empty and the user hasn't focused it (the app focusing it doesn't count),
-//! all three buttons show in a row, as long as the input's empty text still fits on one line beside them.
+//! all four buttons show in a row, as long as the input's empty text still fits on one line beside them.
 //! Otherwise they slide away behind one "+" button, which shows them in a popup menu instead.
 
 use makepad_widgets::{animator::Ease, text_input::TextInputAction, *};
@@ -11,8 +12,11 @@ use crate::shared::{
     speech_text_input::SpeechTextInputRef,
 };
 
-/// How long the row takes to slide between the "+" button and the three attachment buttons.
+/// How long the row takes to slide between the "+" button and the other buttons.
 const ANIMATION_DURATION_SECS: f64 = 0.25;
+
+/// How many buttons the row shows while it's expanded, instead of the "+" button.
+const NUM_EXPANDED_BUTTONS: f64 = 4.0;
 
 script_mod! {
     use mod.prelude.widgets.*
@@ -50,6 +54,7 @@ script_mod! {
             upload_photo_video_button := mod.widgets.AttachmentButton { draw_icon.svg: (ICON_ADD_PHOTO) }
             upload_file_button := mod.widgets.AttachmentButton { draw_icon.svg: (ICON_ADD_ATTACHMENT) }
             send_location_button := mod.widgets.AttachmentButton { draw_icon.svg: (ICON_LOCATION_PIN) }
+            create_poll_button := mod.widgets.AttachmentButton { draw_icon.svg: (ICON_POLL) }
         }
     }
 }
@@ -83,6 +88,7 @@ struct ChildRefs {
     upload_photo_video_button: ButtonRef,
     upload_file_button: ButtonRef,
     send_location_button: ButtonRef,
+    create_poll_button: ButtonRef,
 }
 
 struct ExpandAnimation {
@@ -130,7 +136,7 @@ impl Widget for AttachmentButtons {
             self.last_bar_width = bar_width;
             self.fit_check_frame = Some(cx.new_next_frame());
         }
-        // At rest, only the "+" button or only the other three are shown, so the row draws just like its DSL says.
+        // At rest, only the "+" button or only the other four are shown, so the row draws just like its DSL says.
         if self.animation.is_none() {
             return self.view.draw_walk(cx, scope, walk);
         }
@@ -143,7 +149,7 @@ impl Widget for AttachmentButtons {
         if let Some(mut row) = row.borrow_mut() {
             row.walk.margin.left = margin_left - step * self.expanded_fraction;
         }
-        let walk = Walk { width: Size::Fixed(step - spacing + 2.0 * step * self.expanded_fraction), ..walk };
+        let walk = Walk { width: Size::Fixed(step - spacing + (NUM_EXPANDED_BUTTONS - 1.0) * step * self.expanded_fraction), ..walk };
         let draw_step = self.view.draw_walk(cx, scope, walk);
         if let Some(mut row) = row.borrow_mut() {
             row.walk.margin.left = margin_left;
@@ -160,6 +166,7 @@ impl AttachmentButtons {
             upload_photo_video_button: self.view.button(cx, ids!(upload_photo_video_button)),
             upload_file_button: self.view.button(cx, ids!(upload_file_button)),
             send_location_button: self.view.button(cx, ids!(send_location_button)),
+            create_poll_button: self.view.button(cx, ids!(create_poll_button)),
         })
     }
 
@@ -178,6 +185,7 @@ impl AttachmentButtons {
             upload_photo_video_button,
             upload_file_button,
             send_location_button,
+            create_poll_button,
             ..
         } = self.child_refs(cx).clone();
 
@@ -190,6 +198,8 @@ impl AttachmentButtons {
             RoomInputPopupMenuAction::UploadFile
         } else if send_location_button.clicked(actions) {
             RoomInputPopupMenuAction::SendCurrentLocation
+        } else if create_poll_button.clicked(actions) {
+            RoomInputPopupMenuAction::CreatePoll
         } else {
             RoomInputPopupMenuAction::None
         };
@@ -240,7 +250,7 @@ impl AttachmentButtons {
     /// Returns whether the message input's empty text would still fit on one line beside the fully expanded row.
     fn does_expanded_row_fit(&mut self, cx: &mut Cx) -> bool {
         let spacing = self.child_refs(cx).row.borrow().map_or(0.0, |row| row.layout.spacing);
-        let expanded_width = 3.0 * self.get_button_width(cx) + 2.0 * spacing;
+        let expanded_width = NUM_EXPANDED_BUTTONS * self.get_button_width(cx) + (NUM_EXPANDED_BUTTONS - 1.0) * spacing;
         let narrower_by = expanded_width - self.view.area().rect(cx).size.x;
         self.input.does_empty_text_fit(cx, narrower_by)
     }
@@ -253,10 +263,11 @@ impl AttachmentButtons {
             upload_photo_video_button,
             upload_file_button,
             send_location_button,
+            create_poll_button,
             ..
         } = self.child_refs(cx).clone();
         open_popup_menu_button.set_visible(cx, is_animating || self.expanded_fraction < 1.0);
-        for button in [upload_photo_video_button, upload_file_button, send_location_button] {
+        for button in [upload_photo_video_button, upload_file_button, send_location_button, create_poll_button] {
             button.set_visible(cx, is_animating || self.expanded_fraction > 0.0);
         }
     }

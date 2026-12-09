@@ -105,16 +105,7 @@ pub fn text_preview_of_timeline_item(
                     format!("[Sticker]: <i>{}</i>", utils::escape_text_and_line_breaks(&sticker.content().body)),
                     BeforeText::UsernameWithColon,
                 )),
-                MsgLikeKind::Poll(poll_state) => TextPreview::from((
-                    format!(
-                        "[Poll]: {}",
-                        utils::escape_text_and_line_breaks(
-                            &poll_state.fallback_text()
-                                .unwrap_or_else(|| poll_state.results().question)
-                        ),
-                    ),
-                    BeforeText::UsernameWithColon,
-                )),
+                MsgLikeKind::Poll(poll_state) => text_preview_of_poll(&poll_state.results().question),
                 MsgLikeKind::Redacted => {
                     let mut preview = text_preview_of_redacted_message(
                         None,
@@ -173,8 +164,10 @@ pub fn plaintext_body_of_timeline_item(
                     sticker.content().body.clone()
                 }
                 MsgLikeKind::Poll(poll_state) => {
-                    format!("[Poll]: {}", 
-                        poll_state.fallback_text().unwrap_or_else(|| poll_state.results().question)
+                    let results = poll_state.results();
+                    crate::home::poll_editor_modal::poll_fallback_text(
+                        &results.question,
+                        results.answers.iter().map(|answer| answer.text.as_str()),
                     )
                 }
                 MsgLikeKind::Redacted => {
@@ -317,6 +310,17 @@ fn text_preview_of_message(
     TextPreview::from((text, BeforeText::UsernameWithColon))
 }
 
+/// Returns an HTML preview of a poll with the given question.
+///
+/// Only the question is shown, on a single line, as the answers would make the preview too long.
+fn text_preview_of_poll(question: &str) -> TextPreview {
+    let single_line_question = question.split_whitespace().collect::<Vec<_>>().join(" ");
+    TextPreview::from((
+        format!("[Poll]: {}", htmlize::escape_text(single_line_question)),
+        BeforeText::UsernameWithColon,
+    ))
+}
+
 /// Returns a preview of the given raw timeline event.
 pub fn text_preview_of_raw_timeline_event(
     raw_event: &Raw<AnySyncTimelineEvent>,
@@ -343,6 +347,11 @@ pub fn text_preview_of_raw_timeline_event(
                 sender_username,
             ))
         }
+        AnySyncTimelineEvent::MessageLike(
+            AnySyncMessageLikeEvent::UnstablePollStart(
+                SyncMessageLikeEvent::Original(ev)
+            )
+        ) => Some(text_preview_of_poll(&ev.content.poll_start().question.text)),
         _ => None,
     }
 }

@@ -14,7 +14,7 @@ use matrix_sdk::{
             receipt::{ReceiptThread, ReceiptType as ReceiptEventType},
             room::{
                 encrypted::Relation as EncryptedRelation, member::MembershipState, message::{MessageType, Relation, RoomMessageEventContent, TextMessageEventContent}, pinned_events::RoomPinnedEventsEventContent, power_levels::{RoomPowerLevels, SyncRoomPowerLevelsEvent}, redaction::SyncRoomRedactionEvent, tombstone::RoomTombstoneEventContent, MediaSource
-            }, AnyMessageLikeEventContent, AnySyncMessageLikeEvent, AnySyncTimelineEvent, MessageLikeEventType, StateEventType
+            }, poll::{unstable_end::UnstablePollEndEventContent, unstable_response::UnstablePollResponseEventContent, unstable_start::{NewUnstablePollStartEventContent, UnstablePollStartContentBlock, UnstablePollStartEventContent}}, AnyMessageLikeEventContent, AnySyncMessageLikeEvent, AnySyncTimelineEvent, MessageLikeEventType, StateEventType
         }, MilliSecondsSinceUnixEpoch, OwnedEventId, OwnedMxcUri, OwnedRoomId, OwnedTransactionId, OwnedUserId, RoomOrAliasId, TransactionId, UserId, serde::Raw
     }, notification_settings::RoomNotificationMode, send_queue::{LocalEcho, LocalEchoContent, RoomSendQueueUpdate, SendQueueUpdate}, sliding_sync::VersionBuilder, Client, ClientBuildError, OwnedServerName, Room, RoomDisplayName, RoomMemberships, RoomState, SessionChange, SuccessorRoom
 };
@@ -38,7 +38,7 @@ use std::io;
 use hashbrown::{HashMap, HashSet};
 use crate::{
     app::AppStateAction, app_data_dir, cache_dir, avatar_cache::AvatarUpdate, event_preview::{BeforeText, TextPreview, text_preview_of_raw_timeline_event, text_preview_of_timeline_item}, home::{
-        add_room::KnockResultAction, create_room_modal::{CreateRoomAction, NewRoomDetails, create_room}, invite_screen::{JoinRoomResultAction, LeaveRoomResultAction}, link_preview::LinkPreviewData, main_desktop_ui::MainDesktopUiAction, navigation_tab_bar::NavigationBarAction, room_screen::{InviteResultAction, RoomLink, RoomLinkDestination, RoomLinkResolved, TimelineUpdate}, rooms_list::{self, InvitedRoomInfo, InviterInfo, JoinedRoomInfo, LatestEventPreview, RoomsListUpdate, enqueue_rooms_list_update}, rooms_list_header::{RoomListSyncStatus, RoomsListHeaderAction}, send_status_indicator::{stringify_send_error, upload_percent}, timeline_items::index_of_event, tombstone_footer::SuccessorRoomDetails
+        add_room::KnockResultAction, create_room_modal::{CreateRoomAction, NewRoomDetails, create_room}, invite_screen::{JoinRoomResultAction, LeaveRoomResultAction}, link_preview::LinkPreviewData, main_desktop_ui::MainDesktopUiAction, navigation_tab_bar::NavigationBarAction, poll::poll_end_fallback_text, poll_editor_modal::{PollEditError, PollEditorModalAction}, room_screen::{InviteResultAction, RoomLink, RoomLinkDestination, RoomLinkResolved, TimelineUpdate}, rooms_list::{self, InvitedRoomInfo, InviterInfo, JoinedRoomInfo, LatestEventPreview, RoomsListUpdate, enqueue_rooms_list_update}, rooms_list_header::{RoomListSyncStatus, RoomsListHeaderAction}, send_status_indicator::{stringify_send_error, upload_percent}, timeline_items::index_of_event, tombstone_footer::SuccessorRoomDetails
     }, login::login_screen::LoginAction, logout::{logout_confirm_modal::LogoutAction, logout_state_machine::{LogoutConfig, is_logout_in_progress, logout_with_state_machine}}, media_cache::{MediaCacheEntry, MediaCacheEntryRef}, moderation::{self, MemberModeration, ReportTarget, UserMessage}, persistence::{self, ClientSessionPersisted, load_app_state}, profile::{
         user_profile::UserProfile,
         user_profile_cache::{UserProfileUpdate, enqueue_user_profile_update},
@@ -944,6 +944,32 @@ pub enum MatrixRequest {
         timeline_kind: TimelineKind,
         timeline_event_id: TimelineEventItemId,
         reaction: String,
+    },
+    /// Sends the given new poll to the given room or thread.
+    SendPoll {
+        timeline_kind: TimelineKind,
+        poll: NewUnstablePollStartEventContent,
+    },
+    /// Edits the given poll, unless it has ended or anyone has voted in it,
+    /// and says whether it did with a [`PollEditorModalAction::EditResult`].
+    EditPoll {
+        timeline_kind: TimelineKind,
+        timeline_event_item_id: TimelineEventItemId,
+        fallback_text: String,
+        poll: UnstablePollStartContentBlock,
+    },
+    /// Votes in the given poll for the given answers, which replaces the user's earlier vote.
+    ///
+    /// No answers takes back the user's vote.
+    RespondToPoll {
+        timeline_kind: TimelineKind,
+        poll_start_event_id: OwnedEventId,
+        answers: Vec<String>,
+    },
+    /// Ends the given poll, after which nobody can vote in it and its results are final.
+    EndPoll {
+        timeline_kind: TimelineKind,
+        poll_start_event_id: OwnedEventId,
     },
     /// Request to add the given emoji to the front of the account's recently used emoji.
     ///
@@ -3290,6 +3316,92 @@ async fn matrix_worker_task(
                 });
             },
 
+            MatrixRequest::SendPoll { timeline_kind, poll } => {
+                let Some(timeline) = get_timeline(&timeline_kind) else {
+                    log!("BUG: {timeline_kind} not found for send poll request");
+                    enqueue_popup_notification("Couldn't send your poll: this room isn't available right now.", PopupKind::Error, None);
+                    continue;
+                };
+                let _send_poll_task = Handle::current().spawn(async move {
+                    let content = AnyMessageLikeEventContent::UnstablePollStart(UnstablePollStartEventContent::New(poll));
+                    match timeline.send(content).await {
+                        Ok(_send_handle) => log!("Sent poll to {timeline_kind}."),
+                        Err(e) => {
+                            error!("Failed to send poll to {timeline_kind}: {e:?}");
+                            enqueue_popup_notification(format!("Failed to send your poll: {e}"), PopupKind::Error, None);
+                        }
+                    }
+                    SignalToUI::set_ui_signal();
+                });
+            }
+
+            MatrixRequest::EditPoll { timeline_kind, timeline_event_item_id, fallback_text, poll } => {
+                let Some(timeline) = get_timeline(&timeline_kind) else {
+                    log!("BUG: {timeline_kind} not found for edit poll request");
+                    Cx::post_action(PollEditorModalAction::EditResult {
+                        timeline_event_item_id,
+                        result: Err(PollEditError::Failed("this room isn't available right now.".into())),
+                    });
+                    SignalToUI::set_ui_signal();
+                    continue;
+                };
+                let _edit_poll_task = Handle::current().spawn(async move {
+                    let result = edit_poll(&timeline, &timeline_event_item_id, fallback_text, poll).await;
+                    match &result {
+                        Ok(()) => log!("Edited poll {timeline_event_item_id:?} in {timeline_kind}."),
+                        Err(e) => error!("Didn't edit poll {timeline_event_item_id:?} in {timeline_kind}: {e:?}"),
+                    }
+                    Cx::post_action(PollEditorModalAction::EditResult { timeline_event_item_id, result });
+                    SignalToUI::set_ui_signal();
+                });
+            }
+
+            MatrixRequest::RespondToPoll { timeline_kind, poll_start_event_id, answers } => {
+                let Some(timeline) = get_timeline(&timeline_kind) else {
+                    log!("BUG: {timeline_kind} not found for poll response request");
+                    enqueue_popup_notification("Couldn't send your vote: this room isn't available right now.", PopupKind::Error, None);
+                    continue;
+                };
+                let _respond_to_poll_task = Handle::current().spawn(async move {
+                    let content = AnyMessageLikeEventContent::UnstablePollResponse(
+                        UnstablePollResponseEventContent::new(answers, poll_start_event_id)
+                    );
+                    match timeline.send(content).await {
+                        Ok(_send_handle) => log!("Sent poll response to {timeline_kind}."),
+                        Err(e) => {
+                            error!("Failed to send poll response to {timeline_kind}: {e:?}");
+                            enqueue_popup_notification(format!("Failed to send your vote: {e}"), PopupKind::Error, None);
+                        }
+                    }
+                    SignalToUI::set_ui_signal();
+                });
+            }
+
+            MatrixRequest::EndPoll { timeline_kind, poll_start_event_id } => {
+                let Some(timeline) = get_timeline(&timeline_kind) else {
+                    log!("BUG: {timeline_kind} not found for end poll request");
+                    enqueue_popup_notification("Couldn't end the poll: this room isn't available right now.", PopupKind::Error, None);
+                    continue;
+                };
+                let _end_poll_task = Handle::current().spawn(async move {
+                    // Like other clients, we name the poll's top answers in the fallback text.
+                    let fallback_text = timeline.item_by_event_id(&poll_start_event_id).await
+                        .and_then(|item| item.content().as_poll().map(poll_end_fallback_text))
+                        .unwrap_or_else(|| "The poll has closed.".into());
+                    let content = AnyMessageLikeEventContent::UnstablePollEnd(
+                        UnstablePollEndEventContent::new(fallback_text, poll_start_event_id)
+                    );
+                    match timeline.send(content).await {
+                        Ok(_send_handle) => log!("Sent poll end to {timeline_kind}."),
+                        Err(e) => {
+                            error!("Failed to end poll in {timeline_kind}: {e:?}");
+                            enqueue_popup_notification(format!("Failed to end the poll: {e}"), PopupKind::Error, None);
+                        }
+                    }
+                    SignalToUI::set_ui_signal();
+                });
+            }
+
             MatrixRequest::AddRecentEmoji { emoji } => {
                 let Some(user_id) = current_user_id() else { continue };
                 let _ = recent_emoji_writer.send((user_id, emoji));
@@ -3894,6 +4006,38 @@ fn get_per_timeline_details<'a>(
 fn get_timeline(kind: &TimelineKind) -> Option<Arc<Timeline>> {
     get_per_timeline_details(ALL_JOINED_ROOMS.lock().unwrap().deref_mut(), kind)
         .map(|details| details.timeline.clone())
+}
+
+/// Edits the given poll, unless it has ended or anyone has voted in it.
+///
+/// The poll editor only opens for a poll that nobody has voted in yet, but votes can arrive
+/// while its creator is editing it, and an edit could change what those votes mean.
+async fn edit_poll(
+    timeline: &Timeline,
+    timeline_event_item_id: &TimelineEventItemId,
+    fallback_text: String,
+    poll: UnstablePollStartContentBlock,
+) -> Result<(), PollEditError> {
+    // Only a poll that has been sent can be edited, since we need its event ID to look it up.
+    let TimelineEventItemId::EventId(event_id) = timeline_event_item_id else {
+        return Err(PollEditError::Failed("the poll hasn't been sent yet.".into()));
+    };
+    let Some(item) = timeline.item_by_event_id(event_id).await else {
+        return Err(PollEditError::Failed("the poll couldn't be found.".into()));
+    };
+    let Some(poll_state) = item.content().as_poll() else {
+        return Err(PollEditError::Failed("that message isn't a poll.".into()));
+    };
+    if poll_state.results().end_time.is_some() {
+        return Err(PollEditError::Ended);
+    }
+    // The user can only edit their own polls, so this means that someone has voted in it.
+    if !item.is_editable() {
+        return Err(PollEditError::HasVotes);
+    }
+    let edited_content = EditedContent::PollStart { fallback_text, new_content: poll };
+    timeline.edit(timeline_event_item_id, edited_content).await
+        .map_err(|e| PollEditError::Failed(e.to_string()))
 }
 
 /// Obtains the lock on `ALL_JOINED_ROOMS` and returns the timeline and timeline update sender for the given timeline kind.
@@ -7673,11 +7817,11 @@ bitflags! {
         const Location = 1 << 20;
         const Message = 1 << 21;
         // const PollStart = 1 << 22;
-        // const UnstablePollStart = 1 << 23;
+        const UnstablePollStart = 1 << 23;
         // const PollResponse = 1 << 24;
-        // const UnstablePollResponse = 1 << 25;
+        const UnstablePollResponse = 1 << 25;
         // const PollEnd = 1 << 26;
-        // const UnstablePollEnd = 1 << 27;
+        const UnstablePollEnd = 1 << 27;
         // const Beacon = 1 << 28;
         const Reaction = 1 << 29;
         // const RoomEncrypted = 1 << 30;
@@ -7729,6 +7873,9 @@ impl UserPowerLevels {
         retval.set(UserPowerLevels::RoomMessage, user_power >= power_levels.for_message(MessageLikeEventType::RoomMessage));
         retval.set(UserPowerLevels::RoomRedaction, user_power >= power_levels.for_message(MessageLikeEventType::RoomRedaction));
         retval.set(UserPowerLevels::Sticker, user_power >= power_levels.for_message(MessageLikeEventType::Sticker));
+        retval.set(UserPowerLevels::UnstablePollStart, user_power >= power_levels.for_message(MessageLikeEventType::UnstablePollStart));
+        retval.set(UserPowerLevels::UnstablePollResponse, user_power >= power_levels.for_message(MessageLikeEventType::UnstablePollResponse));
+        retval.set(UserPowerLevels::UnstablePollEnd, user_power >= power_levels.for_message(MessageLikeEventType::UnstablePollEnd));
         retval.set(UserPowerLevels::RoomPinnedEvents, user_power >= power_levels.for_state(StateEventType::RoomPinnedEvents));
         retval.set(UserPowerLevels::ModOrAdmin, RoomMemberRole::suggested_role_for_power_level(user_power) != RoomMemberRole::User);
         retval
@@ -7794,6 +7941,21 @@ impl UserPowerLevels {
 
     pub fn can_send_sticker(self) -> bool {
         self.contains(UserPowerLevels::Sticker)
+    }
+
+    /// Returns whether the user can start a poll.
+    pub fn can_send_poll(self) -> bool {
+        self.contains(UserPowerLevels::UnstablePollStart)
+    }
+
+    /// Returns whether the user can vote in a poll.
+    pub fn can_vote_in_poll(self) -> bool {
+        self.contains(UserPowerLevels::UnstablePollResponse)
+    }
+
+    /// Returns whether the user can end a poll, as long as they started it or can delete others' messages.
+    pub fn can_end_poll(self) -> bool {
+        self.contains(UserPowerLevels::UnstablePollEnd)
     }
 
     #[doc(alias("unpin"))]
