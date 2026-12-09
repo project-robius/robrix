@@ -38,7 +38,7 @@ use std::io;
 use hashbrown::{HashMap, HashSet};
 use crate::{
     app::AppStateAction, app_data_dir, cache_dir, avatar_cache::AvatarUpdate, event_preview::{BeforeText, TextPreview, text_preview_of_raw_timeline_event, text_preview_of_timeline_item}, home::{
-        add_room::KnockResultAction, create_room_modal::{CreateRoomAction, NewRoomDetails, create_room}, invite_screen::{JoinRoomResultAction, LeaveRoomResultAction}, link_preview::LinkPreviewData, main_desktop_ui::MainDesktopUiAction, navigation_tab_bar::NavigationBarAction, poll::{ChosenPollVote, PollVoteStatus, poll_end_fallback_text}, poll_editor_modal::{PollEditError, PollEditorModalAction}, room_screen::{InviteResultAction, RoomLink, RoomLinkDestination, RoomLinkResolved, TimelineUpdate}, rooms_list::{self, InvitedRoomInfo, InviterInfo, JoinedRoomInfo, LatestEventPreview, RoomsListUpdate, enqueue_rooms_list_update}, rooms_list_header::{RoomListSyncStatus, RoomsListHeaderAction}, send_status_indicator::{stringify_send_error, upload_percent}, timeline_items::index_of_event, tombstone_footer::SuccessorRoomDetails
+        add_room::KnockResultAction, create_room_modal::{CreateRoomAction, NewRoomDetails, create_room}, invite_screen::{JoinRoomResultAction, LeaveRoomResultAction}, link_preview::LinkPreviewData, main_desktop_ui::MainDesktopUiAction, navigation_tab_bar::NavigationBarAction, poll::{ChosenPollVote, PollVoteStatus, poll_end_fallback_text}, poll_editor_modal::{PollEditError, PollEditorModalAction}, room_screen::{InviteResultAction, RoomLink, RoomLinkDestination, RoomLinkResolved, TimelineUpdate}, rooms_list::{self, InvitedRoomInfo, InviterInfo, JoinedRoomInfo, LatestEventPreview, RoomsListUpdate, enqueue_rooms_list_update}, rooms_list_header::{RoomListSyncStatus, RoomsListHeaderAction}, send_status_indicator::{stringify_send_error, stringify_timeline_send_error, upload_percent}, timeline_items::index_of_event, tombstone_footer::SuccessorRoomDetails
     }, login::login_screen::LoginAction, logout::{logout_confirm_modal::LogoutAction, logout_state_machine::{LogoutConfig, is_logout_in_progress, logout_with_state_machine}}, media_cache::{MediaCacheEntry, MediaCacheEntryRef}, moderation::{self, MemberModeration, ReportTarget, UserMessage}, persistence::{self, ClientSessionPersisted, load_app_state}, profile::{
         user_profile::UserProfile,
         user_profile_cache::{UserProfileUpdate, enqueue_user_profile_update},
@@ -2937,9 +2937,14 @@ async fn matrix_worker_task(
                         };
                         match timeline.room().make_reply_event(message.clone().into(), reply).await {
                             Ok(content) => content.into(),
-                            Err(_e) => {
-                                error!("Failed to build reply content to send to {timeline_kind}: {_e:?}");
-                                enqueue_popup_notification(format!("Failed to send reply: {_e}"), PopupKind::Error, None);
+                            Err(e) => {
+                                error!("Failed to build reply content to send to {timeline_kind}: {e:?}");
+                                let room_name = RoomNameId::from_room(timeline.room()).await;
+                                enqueue_popup_notification(
+                                    format!("Couldn't send your reply in {room_name}: the message you're replying to couldn't be loaded."),
+                                    PopupKind::Error,
+                                    None,
+                                );
                                 let _ = sender.send(TimelineUpdate::SendFailedBeforeBeingQueued { message, replied_to });
                                 SignalToUI::set_ui_signal();
                                 return;
@@ -2950,9 +2955,14 @@ async fn matrix_worker_task(
                     };
                     match timeline.send(content).await {
                         Ok(_send_handle) => log!("Sent {r_or_m} to {timeline_kind}."),
-                        Err(_e) => {
-                            error!("Failed to send {r_or_m} to {timeline_kind}: {_e:?}");
-                            enqueue_popup_notification(format!("Failed to send {r_or_m}: {_e}"), PopupKind::Error, None);
+                        Err(e) => {
+                            error!("Failed to send {r_or_m} to {timeline_kind}: {e:?}");
+                            let room_name = RoomNameId::from_room(timeline.room()).await;
+                            enqueue_popup_notification(
+                                format!("Couldn't send your {r_or_m} in {room_name}: {}", stringify_timeline_send_error(&e)),
+                                PopupKind::Error,
+                                None,
+                            );
                             let _ = sender.send(TimelineUpdate::SendFailedBeforeBeingQueued { message, replied_to });
                         }
                     }
@@ -3332,7 +3342,12 @@ async fn matrix_worker_task(
                         Ok(_send_handle) => log!("Sent poll to {timeline_kind}."),
                         Err(e) => {
                             error!("Failed to send poll to {timeline_kind}: {e:?}");
-                            enqueue_popup_notification(format!("Failed to send your poll: {e}"), PopupKind::Error, None);
+                            let room_name = RoomNameId::from_room(timeline.room()).await;
+                            enqueue_popup_notification(
+                                format!("Couldn't send your poll in {room_name}: {}", stringify_timeline_send_error(&e)),
+                                PopupKind::Error,
+                                None,
+                            );
                         }
                     }
                     SignalToUI::set_ui_signal();
@@ -3394,7 +3409,12 @@ async fn matrix_worker_task(
                         Ok(_send_handle) => log!("Sent poll end to {timeline_kind}."),
                         Err(e) => {
                             error!("Failed to end poll in {timeline_kind}: {e:?}");
-                            enqueue_popup_notification(format!("Failed to end the poll: {e}"), PopupKind::Error, None);
+                            let room_name = RoomNameId::from_room(timeline.room()).await;
+                            enqueue_popup_notification(
+                                format!("Couldn't end the poll in {room_name}: {}", stringify_timeline_send_error(&e)),
+                                PopupKind::Error,
+                                None,
+                            );
                         }
                     }
                     SignalToUI::set_ui_signal();
@@ -4083,7 +4103,7 @@ async fn send_poll_vote(timeline_kind: &TimelineKind, poll_start_event_id: &Owne
         Ok(send_handle) => send_handle,
         Err(e) => {
             error!("Failed to send poll response to {timeline_kind}: {e:?}");
-            report_failed_vote(room, takes_back, &format!("{e}")).await;
+            report_failed_vote(room, takes_back, stringify_timeline_send_error(&e)).await;
             return false;
         }
     };

@@ -559,12 +559,26 @@ pub fn stringify_send_error(error: &matrix_sdk::Error) -> &'static str {
             },
             matrix_sdk::Error::Media(MediaError::MediaTooLargeToUpload { .. }) => "the file is too large to upload.",
             matrix_sdk::Error::Media(_) => "the file couldn't be uploaded.",
-            matrix_sdk::Error::WrongRoomState(_) => "you're no longer in this room.",
+            matrix_sdk::Error::WrongRoomState(_) => NOT_IN_ROOM_TEXT,
             _ => stringify_matrix_error(error),
         }
     }
 }
 
+/// Returns a nice short description of why `Timeline::send()` couldn't queue something to be sent.
+pub fn stringify_timeline_send_error(error: &matrix_sdk_ui::timeline::Error) -> &'static str {
+    use matrix_sdk::send_queue::RoomSendQueueError;
+    use matrix_sdk_ui::timeline::Error as TimelineError;
+    match error {
+        TimelineError::SendQueueError(RoomSendQueueError::RoomNotJoined) => NOT_IN_ROOM_TEXT,
+        TimelineError::SendQueueError(RoomSendQueueError::RoomDisappeared) => "this room isn't available right now.",
+        TimelineError::SendQueueError(RoomSendQueueError::StorageError(_)) => "this device's storage had a problem.",
+        TimelineError::Sdk(error) => stringify_send_error(error),
+        _ => UNKNOWN_ERROR_TEXT,
+    }
+}
+
+const NOT_IN_ROOM_TEXT: &str = "you're no longer in this room.";
 const UNVERIFIED_DEVICES_TEXT: &str = "some recipients have unverified devices.";
 const IDENTITY_CHANGED_TEXT: &str = "someone's verified identity has changed.";
 const OWN_VERIFICATION_TEXT: &str = "this device isn't verified yet.";
