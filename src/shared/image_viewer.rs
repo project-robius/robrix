@@ -16,7 +16,7 @@ use crate::home::room_image_viewer::ImageViewerFetchAction;
 use crate::utils::{self, format_decimal_file_size};
 use thiserror::Error;
 use crate::{
-    shared::{attachment_download::{DownloadableAttachment, save_loaded_attachment, share_loaded_attachment, start_attachment_download, start_attachment_share}, avatar::AvatarWidgetExt, pinch_zoom::{PinchZoom, ReleasedPress}, timestamp::TimestampWidgetExt},
+    shared::{attachment_download::{DownloadableAttachment, media_source_mxc, save_loaded_attachment, share_loaded_attachment, start_attachment_download, start_attachment_share}, avatar::AvatarWidgetExt, pinch_zoom::{PinchZoom, ReleasedPress}, timestamp::TimestampWidgetExt},
     sliding_sync::TimelineKind,
 };
 
@@ -565,7 +565,7 @@ struct ImageViewer {
     #[rust] rotation_anim_start_time: Option<f64>,
     /// Drives the per-frame rotation animation.
     #[rust] rotation_next_frame: NextFrame,
-    /// Info about how to download the image being shown.
+    /// Info about how to download the image being shown, which is `None` while nothing is shown.
     #[rust] downloadable: Option<DownloadableAttachment>,
     /// A reference to the image being shown so we can easily save it to storage.
     #[rust] loaded_bytes: Option<Arc<[u8]>>,
@@ -967,14 +967,15 @@ impl MatchEvent for ImageViewer {
         }
 
         for action in actions.iter() {
-            match action.downcast_ref() {
-                Some(ImageViewerFetchAction::Loaded(bytes)) => {
-                    cx.action(ImageViewerAction::Show(LoadState::Loaded(bytes.clone())));
-                }
-                Some(ImageViewerFetchAction::Failed(error)) => {
-                    cx.action(ImageViewerAction::Show(LoadState::Error(error.clone())));
-                }
-                None => {}
+            // Ignore an image that was fetched for an earlier opening of this viewer.
+            if let Some(fetched) = action.downcast_ref::<ImageViewerFetchAction>()
+                && self.downloadable.as_ref().is_some_and(|info| media_source_mxc(&info.media_source) == &fetched.mxc)
+            {
+                let state = match &fetched.result {
+                    Ok(bytes) => LoadState::Loaded(bytes.clone()),
+                    Err(error) => LoadState::Error(error.clone()),
+                };
+                cx.action(ImageViewerAction::Show(state));
             }
             if let Some(ImageViewerAction::Show(state)) = action.downcast_ref() {
                 match state {
@@ -1083,6 +1084,8 @@ impl ImageViewer {
         self.receiver = None;
         self.is_loaded = false;
         self.loaded_bytes = None;
+        // So that an image still being fetched for this opening of the viewer is ignored.
+        self.downloadable = None;
         self.texture = None;
         self.image_container_size = DVec2::new();
         self.ui_overlay_visible = true;
