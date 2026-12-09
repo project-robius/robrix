@@ -1,14 +1,16 @@
-//! A modal dialog for creating a new poll, or for editing a poll that nobody has voted in yet.
+//! A modal dialog for creating a new poll, or for editing one of the user's polls.
+
+use std::collections::HashSet;
 
 use makepad_widgets::{text::selection::Cursor, *};
 use matrix_sdk::ruma::{
-    UInt,
+    OwnedUserId, UInt, UserId,
     events::poll::{
         start::PollKind,
         unstable_start::{NewUnstablePollStartEventContent, UnstablePollAnswer, UnstablePollAnswers, UnstablePollStartContentBlock},
     },
 };
-use matrix_sdk_ui::timeline::{PollState, TimelineEventItemId};
+use matrix_sdk_ui::timeline::{PollResult, PollState, TimelineEventItemId};
 use rand::{Rng, distributions::Alphanumeric, thread_rng};
 
 use crate::{
@@ -104,42 +106,61 @@ script_mod! {
             text: "Create a Poll"
         }
 
-        FieldLabel {
-            margin: Inset{top: 0, bottom: 8}
-            text: "Question"
-        }
-        question_input := FormTextInput {
-            empty_text: "What would you like to ask?"
-        }
+        // The form, which makes way for `confirm_label` while the user confirms what saving would do to the votes.
+        form_view := View {
+            width: Fill, height: Fit
+            flow: Down
 
-        FieldLabel { text: "Answers" }
-        answer_inputs := mod.widgets.PollAnswerInputs {}
-
-        add_answer_button := RobrixIconButton {
-            margin: Inset{top: 6, left: -2}
-            padding: Inset{top: 8, bottom: 8, left: 8, right: 12}
-            spacing: 6
-            draw_bg +: {
-                color: (COLOR_TRANSPARENT)
-                color_hover: (COLOR_BG_ACCENT_TINT)
-                color_down: (COLOR_BG_ACCENT_TINT_DOWN)
+            // When editing a poll that people have voted in, says what changing it does to their votes.
+            votes_notice := ModalWarning {
+                padding: 0
+                margin: Inset{top: 0, bottom: 18}
             }
-            draw_icon.svg: (ICON_ADD)
-            draw_icon.color: (COLOR_ACTIVE_PRIMARY_DARKER)
-            icon_walk: Walk{width: 14, height: 14}
-            draw_text +: {
-                color: (COLOR_ACTIVE_PRIMARY_DARKER)
-                color_hover: (COLOR_ACTIVE_PRIMARY_DARKER)
-                color_down: (COLOR_ACTIVE_PRIMARY_DARKER)
-                text_style: REGULAR_TEXT {font_size: 10.5}
+
+            FieldLabel {
+                margin: Inset{top: 0, bottom: 8}
+                text: "Question"
             }
-            text: "Add an answer"
+            question_input := FormTextInput {
+                empty_text: "What would you like to ask?"
+            }
+
+            FieldLabel { text: "Answers" }
+            answer_inputs := mod.widgets.PollAnswerInputs {}
+
+            add_answer_button := RobrixIconButton {
+                margin: Inset{top: 6, left: -2}
+                padding: Inset{top: 8, bottom: 8, left: 8, right: 12}
+                spacing: 6
+                draw_bg +: {
+                    color: (COLOR_TRANSPARENT)
+                    color_hover: (COLOR_BG_ACCENT_TINT)
+                    color_down: (COLOR_BG_ACCENT_TINT_DOWN)
+                }
+                draw_icon.svg: (ICON_ADD)
+                draw_icon.color: (COLOR_ACTIVE_PRIMARY_DARKER)
+                icon_walk: Walk{width: 14, height: 14}
+                draw_text +: {
+                    color: (COLOR_ACTIVE_PRIMARY_DARKER)
+                    color_hover: (COLOR_ACTIVE_PRIMARY_DARKER)
+                    color_down: (COLOR_ACTIVE_PRIMARY_DARKER)
+                    text_style: REGULAR_TEXT {font_size: 10.5}
+                }
+                text: "Add an answer"
+            }
+
+            multiple_choice_toggle := FormToggle { text: "Let people choose more than one answer" }
+
+            disclosed_toggle := FormToggle { text: "Show the results before the poll ends" }
+            FieldDescription { text: "People can see the results once they vote. Otherwise, nobody sees them until the poll ends." }
         }
 
-        multiple_choice_toggle := FormToggle { text: "Let people choose more than one answer" }
-
-        disclosed_toggle := FormToggle { text: "Show the results before the poll ends" }
-        FieldDescription { text: "People can see the results once they vote. Otherwise, nobody sees them until the poll ends." }
+        // What saving the user's changes would do to other people's votes, which the user must confirm.
+        confirm_label := ModalBody {
+            visible: false
+            padding: 0
+            text: ""
+        }
 
         error_label := ModalBody {
             visible: false
@@ -158,6 +179,17 @@ script_mod! {
                 text: "Cancel"
             }
 
+            // Takes the cancel button's place while the user confirms what saving would do to the votes.
+            back_button := RobrixNeutralIconButton {
+                visible: false
+                width: Fit{min: FitBound.Abs(120.0)}
+                align: Align{x: 0.5, y: 0.5}
+                padding: 15,
+                draw_icon.svg: (ICON_ARROW_LEFT)
+                icon_walk: Walk{width: 16, height: 16, margin: Inset{left: -2, right: -1} }
+                text: "Go Back"
+            }
+
             submit_button := RobrixIconButton {
                 width: Fit{min: FitBound.Abs(120.0)}
                 align: Align{x: 0.5, y: 0.5}
@@ -165,6 +197,17 @@ script_mod! {
                 draw_icon.svg: (ICON_POLL)
                 icon_walk: Walk{width: 16, height: 16, margin: Inset{left: -2, right: -1} }
                 text: "Create Poll"
+            }
+
+            // Takes the submit button's place while the user confirms what saving would do to the votes.
+            save_anyway_button := RobrixNegativeIconButton {
+                visible: false
+                width: Fit{min: FitBound.Abs(120.0)}
+                align: Align{x: 0.5, y: 0.5}
+                padding: 15,
+                draw_icon.svg: (ICON_POLL)
+                icon_walk: Walk{width: 16, height: 16, margin: Inset{left: -2, right: -1} }
+                text: "Save Anyway"
             }
         }
     }
@@ -178,7 +221,7 @@ script_mod! {
 pub enum PollEditorModalAction {
     /// Opens the modal with an empty form, to create a new poll in the given room or thread.
     Create(TimelineKind),
-    /// Opens the modal to edit the given poll, which nobody has voted in yet.
+    /// Opens the modal to edit the given poll, which is one of the user's own.
     Edit {
         timeline_kind: TimelineKind,
         timeline_event_item_id: TimelineEventItemId,
@@ -198,8 +241,10 @@ pub enum PollEditorModalAction {
 pub enum PollEditError {
     /// The poll ended while its creator was editing it.
     Ended,
-    /// Someone voted in the poll while its creator was editing it.
-    HasVotes,
+    /// Other people voted in the poll while its creator was editing it, when nobody else had voted before,
+    /// and the edit would clear or change the meaning of their votes, which its creator wasn't asked to confirm.
+    /// Holds who has voted now.
+    GotVotes(PollVoters),
     /// The edit couldn't be sent, for the given reason.
     Failed(String),
 }
@@ -208,16 +253,36 @@ impl std::fmt::Display for PollEditError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Self::Ended => f.write_str("Your changes weren't saved, because the poll ended while you were editing it."),
-            Self::HasVotes => f.write_str(
-                "Your changes weren't saved, because someone voted in the poll while you were editing it. \
-                A poll can't be changed once people have voted, since that could change what their votes mean."
-            ),
+            Self::GotVotes(_) => f.write_str("Your changes weren't saved, because someone voted in the poll while you were editing it."),
             Self::Failed(reason) => write!(f, "Your changes weren't saved: {reason}"),
         }
     }
 }
 
-/// The parts of a poll that its creator can choose.
+/// Who has voted in a poll, as far as its editor needs to know.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct PollVoters {
+    /// How many people other than the current user have voted.
+    pub others: usize,
+    /// Whether the current user has voted.
+    pub includes_user: bool,
+}
+
+impl PollVoters {
+    /// Returns who has voted, according to the given poll results.
+    ///
+    /// Like the poll itself, this only counts each voter's latest vote, and not if they took it back.
+    pub fn new(results: &PollResult, own_user_id: &UserId) -> Self {
+        let voters: HashSet<&OwnedUserId> = results.votes.values().flatten().collect();
+        let includes_user = voters.iter().any(|voter| own_user_id == *voter);
+        Self {
+            others: voters.len() - includes_user as usize,
+            includes_user,
+        }
+    }
+}
+
+/// The parts of a poll that its creator can choose, and who has voted in it.
 #[derive(Clone, Debug, Default)]
 pub struct EditablePoll {
     pub question: String,
@@ -226,16 +291,20 @@ pub struct EditablePoll {
     /// The most answers that a voter may choose.
     pub max_selections: usize,
     pub is_disclosed: bool,
+    pub voters: PollVoters,
 }
 
 impl EditablePoll {
-    pub fn new(poll: &PollState) -> Self {
+    /// Returns the given poll as `own_user_id` can edit it.
+    pub fn new(poll: &PollState, own_user_id: &UserId) -> Self {
         let results = poll.results();
+        let voters = PollVoters::new(&results, own_user_id);
         Self {
             question: results.question,
             answers: results.answers.into_iter().map(|answer| (answer.id, answer.text)).collect(),
             max_selections: usize::try_from(results.max_selections).unwrap_or(usize::MAX),
             is_disclosed: matches!(results.kind, PollKind::Disclosed),
+            voters,
         }
     }
 }
@@ -256,9 +325,10 @@ fn new_answer_id() -> String {
 
 /// Gives a new ID to each of an edited poll's answers whose text the user changed.
 ///
-/// Votes name answers by ID, so if a vote for an answer's old text arrived after the edit,
-/// it would count for the new text. With a new ID, that vote is discarded instead,
-/// and the voter can vote again.
+/// Votes name answers by ID, so a vote for an answer's old text, whether it was sent before the edit
+/// or arrives after it, would count for the new text. With a new ID, that vote is discarded instead,
+/// and the voter can vote again. Since a vote that names an answer the poll doesn't have
+/// doesn't count at all (MSC3381), this clears the rest of that voter's vote too.
 fn renew_changed_answer_ids(answers: Vec<(String, String)>, original_answers: &[(String, String)]) -> Vec<(String, String)> {
     answers.into_iter()
         .map(|(id, text)| {
@@ -268,6 +338,107 @@ fn renew_changed_answer_ids(answers: Vec<(String, String)>, original_answers: &[
             if is_changed { (new_answer_id(), text) } else { (id, text) }
         })
         .collect()
+}
+
+/// The changes in an edit to a poll that matter to the people who have voted in it.
+#[derive(Debug, Default)]
+struct EditEffects {
+    /// How many answers the user reworded, which clears the vote of everyone who chose them
+    /// (see [`renew_changed_answer_ids()`]).
+    reworded_answers: usize,
+    /// How many answers the user removed, which also clears the vote of everyone who chose them.
+    removed_answers: usize,
+    /// Whether the user changed the question, which leaves everyone's votes as they are.
+    changed_question: bool,
+    /// Whether voters could choose more than one answer before, but only one now,
+    /// after which only the first answer in each vote counts (MSC3381).
+    became_single_choice: bool,
+}
+
+impl EditEffects {
+    /// Compares the poll being edited with the given question, answers (each an ID and trimmed text,
+    /// before [`renew_changed_answer_ids()`]), and the most answers that a voter may choose.
+    fn new(original: &PollBeingEdited, question: &str, answers: &[(String, String)], max_selections: usize) -> Self {
+        let mut effects = Self {
+            changed_question: question != original.question.trim(),
+            became_single_choice: original.max_selections > 1 && max_selections <= 1,
+            ..Default::default()
+        };
+        for (original_id, original_text) in &original.answers {
+            match answers.iter().find(|(id, _)| id == original_id) {
+                Some((_, text)) if text != original_text.trim() => effects.reworded_answers += 1,
+                Some(_) => {}
+                None => effects.removed_answers += 1,
+            }
+        }
+        effects
+    }
+
+    fn is_empty(&self) -> bool {
+        self.reworded_answers == 0 && self.removed_answers == 0 && !self.changed_question && !self.became_single_choice
+    }
+}
+
+/// Returns who has voted, e.g., "3 people have voted in this poll."
+fn voters_text(voters: PollVoters) -> String {
+    match (voters.includes_user, voters.others) {
+        (false, 1) => "1 person has voted in this poll.".into(),
+        (false, others) => format!("{others} people have voted in this poll."),
+        (true, 0) => "You've voted in this poll.".into(),
+        (true, 1) => "You and 1 other person have voted in this poll.".into(),
+        (true, others) => format!("You and {others} others have voted in this poll."),
+    }
+}
+
+/// Returns the notice above an edited poll's form, which says what changing the poll does to its votes,
+/// or `None` if nobody has voted in it.
+fn votes_notice_text(voters: PollVoters) -> Option<String> {
+    let consequences = match voters {
+        PollVoters { others: 0, includes_user: false } => return None,
+        PollVoters { others: 0, includes_user: true } =>
+            "Rewording or removing an answer you chose clears your vote, but changing the question keeps it.",
+        _ => "Rewording or removing an answer clears the vote of everyone who chose it, \
+            but changing the question keeps everyone's votes.",
+    };
+    Some(format!("{} {consequences}", voters_text(voters)))
+}
+
+/// Returns what saving an edit with the given effects would do to other people's votes,
+/// which the user must confirm first, or `None` if there's nothing to confirm.
+fn confirmation_text(voters: PollVoters, effects: &EditEffects) -> Option<String> {
+    if voters.others == 0 || effects.is_empty() {
+        return None;
+    }
+    // Each effect gets its own paragraph.
+    let mut text = voters_text(voters);
+    let changed_answers = effects.reworded_answers + effects.removed_answers;
+    if changed_answers > 0 {
+        let changes = match (effects.reworded_answers, effects.removed_answers) {
+            (reworded, 0) => format!("reworded {}", answers_text(reworded)),
+            (0, removed) => format!("removed {}", answers_text(removed)),
+            (1, 1) => "reworded one answer and removed another".into(),
+            (reworded, 1) => format!("reworded {} and removed one", answers_text(reworded)),
+            (reworded, removed) => format!("reworded {} and removed {removed}", answers_text(reworded)),
+        };
+        let chosen = match changed_answers {
+            1 => "it",
+            2 => "either of them",
+            _ => "any of them",
+        };
+        text.push_str(&format!("\n\nYou {changes}, so everyone who chose {chosen} will have their vote cleared and need to vote again."));
+    }
+    if effects.changed_question {
+        text.push_str("\n\nYou changed the question, but everyone's votes will stay as they are, so make sure they still fit the new question.");
+    }
+    if effects.became_single_choice {
+        text.push_str("\n\nNow that people can choose only one answer, anyone who chose more than one will have only one of them counted.");
+    }
+    Some(text)
+}
+
+/// Returns "an answer" or "N answers".
+fn answers_text(count: usize) -> String {
+    if count == 1 { "an answer".into() } else { format!("{count} answers") }
 }
 
 
@@ -467,7 +638,11 @@ impl PollAnswerInputsRef {
 }
 
 
-/// A modal dialog for creating a new poll, or for editing a poll that nobody has voted in yet.
+/// A modal dialog for creating a new poll, or for editing one of the user's polls.
+///
+/// A poll can be edited even after people have voted in it, which MSC3381 allows.
+/// The editor says what the user's changes would do to their votes, and asks the user to confirm
+/// any changes that would clear other people's votes or change what they mean.
 #[derive(Script, ScriptHook, Widget)]
 pub struct PollEditorModal {
     #[source] source: ScriptObjectRef,
@@ -481,15 +656,24 @@ pub struct PollEditorModal {
     #[rust] editing: Option<PollBeingEdited>,
     /// Whether to put the key focus in the question once it's drawn, since it can't take it before that.
     #[rust] is_question_focus_pending: bool,
+    /// Where the form was scrolled to when the user was asked to confirm what saving would do to the votes,
+    /// to return to if the user goes back to the form.
+    #[rust] form_scroll_pos: Vec2d,
 }
 
 /// The poll that a [`PollEditorModal`] is editing.
 struct PollBeingEdited {
     timeline_event_item_id: TimelineEventItemId,
+    /// Its question before the user edited it.
+    question: String,
     /// The most answers that its voters could choose.
     max_selections: usize,
     /// Its answers before the user edited them, each an ID and text.
     answers: Vec<(String, String)>,
+    /// Who had voted in it, the last we heard.
+    voters: PollVoters,
+    /// What saving the user's changes would do to other people's votes, while the user is being asked to confirm that.
+    confirmation: Option<String>,
     /// Whether its edit went to the background worker, which hasn't yet said whether the edit was sent.
     is_saving: bool,
 }
@@ -516,6 +700,10 @@ impl WidgetMatchEvent for PollEditorModal {
             return;
         }
 
+        if self.view.button(cx, ids!(back_button)).clicked(actions) {
+            self.hide_confirmation(cx);
+        }
+
         let answer_inputs = self.view.poll_answer_inputs(cx, ids!(answer_inputs));
         if answer_inputs.handle_actions(cx, actions) {
             self.update_add_answer_button(cx);
@@ -530,7 +718,10 @@ impl WidgetMatchEvent for PollEditorModal {
         }
 
         if self.view.button(cx, ids!(submit_button)).clicked(actions) {
-            self.submit(cx);
+            self.submit(cx, false);
+        }
+        if self.view.button(cx, ids!(save_anyway_button)).clicked(actions) {
+            self.submit(cx, true);
         }
     }
 }
@@ -544,8 +735,11 @@ impl PollEditorModal {
             Some((timeline_event_item_id, poll)) => {
                 let editing = PollBeingEdited {
                     timeline_event_item_id,
+                    question: poll.question.clone(),
                     max_selections: poll.max_selections,
                     answers: poll.answers.clone(),
+                    voters: poll.voters,
+                    confirmation: None,
                     is_saving: false,
                 };
                 (poll, Some(editing))
@@ -561,7 +755,10 @@ impl PollEditorModal {
         };
         self.editing = editing;
 
-        self.view.label(cx, ids!(title)).set_text(cx, if is_editing { "Edit Poll" } else { "Create a Poll" });
+        // Start at the top of the form, even if the modal was closed while scrolled down,
+        // or while it was asking the user to confirm an edit.
+        self.show_page(cx, false);
+        self.view.set_scroll_pos(cx, Vec2d::default());
         let submit_button = self.view.button(cx, ids!(submit_button));
         submit_button.set_text(cx, if is_editing { "Save Changes" } else { "Create Poll" });
         // An earlier edit that couldn't be saved may have disabled this button.
@@ -574,10 +771,8 @@ impl PollEditorModal {
         self.view.check_box(cx, ids!(multiple_choice_toggle)).set_active(cx, poll.max_selections > 1, Animate::No);
         self.view.check_box(cx, ids!(disclosed_toggle)).set_active(cx, poll.is_disclosed, Animate::No);
         self.view.label(cx, ids!(error_label)).set_visible(cx, false);
+        self.update_votes_notice(cx);
         self.update_add_answer_button(cx);
-        for button in [ids!(cancel_button), ids!(submit_button), ids!(add_answer_button)] {
-            self.view.button(cx, button).reset_hover(cx);
-        }
         // On a touchscreen, focusing the question would pop up a keyboard that covers most of the form.
         self.is_question_focus_pending = !has_only_soft_keyboard(cx);
         self.redraw(cx);
@@ -601,7 +796,10 @@ impl PollEditorModal {
 
     /// Sends the new poll and closes the modal, or sends the edit to the existing poll
     /// and waits to hear whether it was sent.
-    fn submit(&mut self, cx: &mut Cx) {
+    ///
+    /// If saving the edit would clear other people's votes or change what they mean, this first asks
+    /// the user to confirm that, unless `is_confirmed`: the user clicked "Save Anyway" after reading it.
+    fn submit(&mut self, cx: &mut Cx, is_confirmed: bool) {
         if self.editing.as_ref().is_some_and(|editing| editing.is_saving) {
             return;
         }
@@ -618,13 +816,37 @@ impl PollEditorModal {
             self.show_error(cx, "Please enter at least two answers.");
             return;
         }
+        // A multiple-choice poll lets voters choose any of its answers, unless an edited poll had a lower limit.
+        let num_answers = answers.len();
+        let max_selections = if self.view.check_box(cx, ids!(multiple_choice_toggle)).active(cx) {
+            match &self.editing {
+                Some(editing) if (2..num_answers).contains(&editing.max_selections) => editing.max_selections,
+                _ => num_answers,
+            }
+        } else {
+            1
+        };
+
+        // Whether to save the edit only if nobody else has voted: the edit would clear or change the meaning
+        // of other people's votes, and the user wasn't asked to confirm that, since nobody else had voted.
+        let mut only_if_no_other_votes = false;
+        if let Some(editing) = self.editing.as_mut() {
+            let effects = EditEffects::new(editing, &question, &answers, max_selections);
+            let confirmation = confirmation_text(editing.voters, &effects);
+            // The user confirmed what saving would do only if it hasn't changed since they read it.
+            if confirmation.is_some() && !(is_confirmed && editing.confirmation == confirmation) {
+                editing.confirmation = confirmation;
+                self.show_confirmation(cx);
+                return;
+            }
+            only_if_no_other_votes = editing.voters.others == 0 && !effects.is_empty();
+        }
         let answers = match &self.editing {
             Some(editing) => renew_changed_answer_ids(answers, &editing.answers),
             None => answers,
         };
 
         let fallback_text = poll_fallback_text(&question, answers.iter().map(|(_, text)| text.as_str()));
-        let num_answers = answers.len();
         let Ok(poll_answers) = UnstablePollAnswers::try_from(
             answers.into_iter().map(|(id, text)| UnstablePollAnswer::new(id, text)).collect::<Vec<_>>()
         ) else {
@@ -636,15 +858,6 @@ impl PollEditorModal {
             PollKind::Disclosed
         } else {
             PollKind::Undisclosed
-        };
-        // A multiple-choice poll lets voters choose any of its answers, unless an edited poll had a lower limit.
-        let max_selections = if self.view.check_box(cx, ids!(multiple_choice_toggle)).active(cx) {
-            match &self.editing {
-                Some(editing) if (2..num_answers).contains(&editing.max_selections) => editing.max_selections,
-                _ => num_answers,
-            }
-        } else {
-            1
         };
         poll.max_selections = UInt::new(max_selections as u64).unwrap_or(UInt::from(1u32));
 
@@ -661,10 +874,12 @@ impl PollEditorModal {
             timeline_event_item_id: editing.timeline_event_item_id.clone(),
             fallback_text,
             poll,
+            only_if_no_other_votes,
         });
         // Stay open until we hear whether the edit was sent, so if it wasn't, the user can see why
         // without losing their changes.
         editing.is_saving = true;
+        self.hide_confirmation(cx);
         self.view.button(cx, ids!(submit_button)).set_text(cx, "Saving…");
         self.set_submit_button_enabled(cx, false);
         self.view.label(cx, ids!(error_label)).set_visible(cx, false);
@@ -678,12 +893,81 @@ impl PollEditorModal {
         self.view.button(cx, ids!(submit_button)).set_text(cx, "Save Changes");
         match result {
             Ok(()) => cx.action(PollEditorModalAction::Close),
+            Err(error @ PollEditError::GotVotes(voters)) => {
+                // Now the notice says what the user's changes do to those votes, and saving again
+                // asks the user to confirm any changes that would clear them.
+                editing.voters = voters;
+                self.update_votes_notice(cx);
+                self.set_submit_button_enabled(cx, true);
+                self.show_error(cx, &format!("{error} Check what your changes would do to their votes, then save again."));
+            }
             Err(error) => {
-                // Saving again can't work once the poll has ended or anyone has voted in it.
+                // Saving again can't work once the poll has ended.
                 self.set_submit_button_enabled(cx, matches!(error, PollEditError::Failed(_)));
                 self.show_error(cx, &error.to_string());
             }
         }
+    }
+
+    /// Shows or hides the notice about what changing the poll being edited does to its votes.
+    fn update_votes_notice(&mut self, cx: &mut Cx) {
+        let notice = self.editing.as_ref().and_then(|editing| votes_notice_text(editing.voters));
+        let notice_label = self.view.label(cx, ids!(votes_notice));
+        notice_label.set_visible(cx, notice.is_some());
+        notice_label.set_text(cx, notice.as_deref().unwrap_or_default());
+        self.redraw(cx);
+    }
+
+    /// Asks the user to confirm what saving their changes would do to other people's votes,
+    /// which replaces the form until the user goes back to it or saves anyway.
+    fn show_confirmation(&mut self, cx: &mut Cx) {
+        let Some(confirmation) = self.editing.as_ref().and_then(|editing| editing.confirmation.clone()) else { return };
+        if self.view.view(cx, ids!(form_view)).visible() {
+            self.form_scroll_pos = self.view.scroll_pos();
+        }
+        self.view.label(cx, ids!(confirm_label)).set_text(cx, &confirmation);
+        self.view.label(cx, ids!(error_label)).set_visible(cx, false);
+        self.show_page(cx, true);
+        // The confirmation replaces the form, which the user may have scrolled down.
+        self.view.set_scroll_pos(cx, Vec2d::default());
+    }
+
+    /// Brings back the form, if the user was being asked to confirm what saving would do to other people's votes.
+    fn hide_confirmation(&mut self, cx: &mut Cx) {
+        if self.editing.as_mut().and_then(|editing| editing.confirmation.take()).is_none() {
+            return;
+        }
+        self.show_page(cx, false);
+        // The form wasn't drawn while it was hidden, so its scroll position can't be limited to what was drawn.
+        self.view.set_scroll_pos_no_clip(cx, self.form_scroll_pos);
+    }
+
+    /// Shows the form, or in its place, what saving the user's changes would do to other people's votes,
+    /// each with its own buttons.
+    fn show_page(&mut self, cx: &mut Cx, is_confirmation: bool) {
+        // Hidden text inputs still get key presses, so we take key focus away from the form's inputs.
+        if is_confirmation {
+            cx.set_key_focus(Area::Empty);
+        }
+        let title = match (is_confirmation, self.editing.is_some()) {
+            (true, _) => "Save Changes?",
+            (false, true) => "Edit Poll",
+            (false, false) => "Create a Poll",
+        };
+        self.view.label(cx, ids!(title)).set_text(cx, title);
+        self.view.view(cx, ids!(form_view)).set_visible(cx, !is_confirmation);
+        self.view.label(cx, ids!(confirm_label)).set_visible(cx, is_confirmation);
+        for (button, is_shown) in [
+            (ids!(cancel_button), !is_confirmation),
+            (ids!(submit_button), !is_confirmation),
+            (ids!(back_button), is_confirmation),
+            (ids!(save_anyway_button), is_confirmation),
+        ] {
+            let button = self.view.button(cx, button);
+            button.set_visible(cx, is_shown);
+            button.reset_hover(cx);
+        }
+        self.redraw(cx);
     }
 
     /// Sets whether the submit button can be clicked, and makes it look that way too.

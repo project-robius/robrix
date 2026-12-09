@@ -5,7 +5,7 @@ use std::{collections::HashSet, time::Instant};
 
 use makepad_widgets::{animator::Ease, *};
 use matrix_sdk::ruma::{OwnedUserId, UserId, events::poll::start::PollKind};
-use matrix_sdk_ui::timeline::{PollState, TimelineEventItemId};
+use matrix_sdk_ui::timeline::{EventTimelineItem, PollState, TimelineEventItemId};
 
 use crate::{
     LivePtr, widget_ref_from_live_ptr,
@@ -571,6 +571,18 @@ enum VoteChange {
     Unchanged,
     /// The user has already chosen as many answers as they can.
     TooManyAnswers,
+}
+
+/// Returns whether the current user can edit the given event: one of their own messages,
+/// or one of their own polls that hasn't ended.
+///
+/// Unlike [`EventTimelineItem::is_editable()`], this lets the user edit a poll after people have voted,
+/// which MSC3381 allows. The poll editor tells the user what their changes do to the existing votes.
+pub fn is_editable(event_tl_item: &EventTimelineItem) -> bool {
+    match event_tl_item.content().as_poll() {
+        Some(poll) => event_tl_item.is_own() && poll.results().end_time.is_none(),
+        None => event_tl_item.is_editable(),
+    }
 }
 
 /// Returns "1 vote" or "N votes".

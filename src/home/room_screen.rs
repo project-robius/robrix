@@ -40,7 +40,7 @@ use crate::{
     sliding_sync::{BackwardsPaginateUntilEventRequest, MatrixRequest, PaginationDirection, TimelineEndpoints, TimelineKind, TimelineRequestSender, UserPowerLevels, current_user_id, submit_async_request, take_timeline_endpoints, TimelineEndpointsRecreated}, utils::{self, ANIMATED_MEDIA_THUMBNAIL_FORMAT, MEDIA_THUMBNAIL_FORMAT, RoomNameId, unix_time_millis_to_datetime}
 };
 use crate::home::event_reaction_list::ReactionListWidgetRefExt;
-use crate::home::poll::{ChosenPollVote, PollData, PollViewAction, PollViewRef, PollViewWidgetExt, PollViewWidgetRefExt, PollVoteStatus};
+use crate::home::poll::{ChosenPollVote, PollData, PollViewAction, PollViewRef, PollViewWidgetExt, PollViewWidgetRefExt, PollVoteStatus, is_editable};
 use crate::home::poll_editor_modal::{EditablePoll, PollEditorModalAction};
 use crate::home::backwards_pagination::BackwardsPaginationState;
 use crate::home::scroll_anchors::ScrollAnchors;
@@ -2900,7 +2900,7 @@ impl RoomScreen {
                         .iter()
                         .rev()
                         .take(MAX_ITEMS_TO_SEARCH_THROUGH)
-                        .find_map(|item| item.as_event().filter(|ev| ev.is_editable()).cloned())
+                        .find_map(|item| item.as_event().filter(|ev| is_editable(ev)).cloned())
                     {
                         start_editing(cx, &self.view, latest_sent_msg, tl.kind.clone());
                     }
@@ -7262,7 +7262,8 @@ fn start_editing(cx: &mut Cx, view: &View, event_tl_item: EventTimelineItem, tim
         cx.action(PollEditorModalAction::Edit {
             timeline_kind,
             timeline_event_item_id: event_tl_item.identifier(),
-            poll: EditablePoll::new(poll),
+            // Only the user's own polls can be edited, so the poll's sender is the user.
+            poll: EditablePoll::new(poll, event_tl_item.sender()),
         });
     } else {
         view.room_input_bar(cx, ids!(room_input_bar)).show_editing_pane(cx, event_tl_item, timeline_kind);
