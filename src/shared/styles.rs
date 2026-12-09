@@ -44,6 +44,8 @@ script_mod! {
     mod.widgets.ICON_MUTE             = crate_resource("self://resources/icons/microphone_off.svg")
     mod.widgets.ICON_LINK             = crate_resource("self://resources/icons/link.svg")
     mod.widgets.ICON_PIN              = crate_resource("self://resources/icons/pin.svg")
+    mod.widgets.ICON_POLL             = crate_resource("self://resources/icons/poll.svg")
+    mod.widgets.ICON_POLL_END         = crate_resource("self://resources/icons/poll_end.svg")
     mod.widgets.ICON_UNPIN            = crate_resource("self://resources/icons/unpin.svg")
     mod.widgets.ICON_REPLY            = crate_resource("self://resources/icons/reply.svg")
     mod.widgets.ICON_REPLY_IN_THREAD  = crate_resource("self://resources/icons/double_chat.svg")
@@ -59,6 +61,7 @@ script_mod! {
     mod.widgets.ICON_SQUARES          = crate_resource("self://resources/icons/squares_filled.svg")
     mod.widgets.ICON_TOMBSTONE        = crate_resource("self://resources/icons/tombstone.svg")
     mod.widgets.ICON_TRASH            = crate_resource("self://resources/icons/trash.svg")
+    mod.widgets.ICON_TROPHY           = crate_resource("self://resources/icons/trophy.svg")
     mod.widgets.ICON_TRIANGLE_DOWN    = crate_resource("self://resources/icons/triangle_down_fill.svg")
     mod.widgets.ICON_TRIANGLE_UP      = crate_resource("self://resources/icons/triangle_up_fill.svg")
     mod.widgets.ICON_PANE_TO_LEFT     = crate_resource("self://resources/icons/square_chevron_left.svg")
@@ -388,6 +391,28 @@ script_mod! {
     mod.widgets.COLOR_LINK_PILL_AVATAR_BG = #xFFFFFF
 
     mod.widgets.COLOR_REACTION_HOVER_TINT = #xFEF65B
+
+    // Polls: the card around a poll, its answer options, and their result bars.
+    mod.widgets.COLOR_POLL_CARD_BG = #xF7F9FB
+    mod.widgets.COLOR_POLL_CARD_BORDER = #xE1E6EC
+    mod.widgets.COLOR_POLL_LABEL = #x0D67C0
+    mod.widgets.COLOR_POLL_OPTION_BG = #xFFFFFF
+    mod.widgets.COLOR_POLL_OPTION_BG_HOVER = #xF0F5FB
+    mod.widgets.COLOR_POLL_OPTION_BORDER = #xD5DCE4
+    mod.widgets.COLOR_POLL_OPTION_BORDER_HOVER = #xAFBFD1
+    mod.widgets.COLOR_POLL_OPTION_BG_SELECTED = #xEAF4FF
+    mod.widgets.COLOR_POLL_OPTION_BORDER_SELECTED = #x0F88FE
+    mod.widgets.COLOR_POLL_OPTION_BG_WINNER = #xEDF8F0
+    mod.widgets.COLOR_POLL_OPTION_BORDER_WINNER = #x2DA44E
+    // The radio button or checkbox beside each option.
+    mod.widgets.COLOR_POLL_INDICATOR_BORDER = #x9AA7B6
+    mod.widgets.COLOR_POLL_INDICATOR_CHECKED = #x0F88FE
+    mod.widgets.COLOR_POLL_INDICATOR_CHECK_MARK = #xFFFFFF
+    mod.widgets.COLOR_POLL_BAR_TRACK = #xE4E9EF
+    mod.widgets.COLOR_POLL_BAR_FILL = #x9DBBDD
+    mod.widgets.COLOR_POLL_BAR_FILL_SELECTED = #x0F88FE
+    mod.widgets.COLOR_POLL_BAR_FILL_WINNER = #x2DA44E
+    mod.widgets.COLOR_POLL_TROPHY = #xB8860B
 
     mod.widgets.COLOR_INPUT_BAR_HEADER_TEXT = #x222222
     mod.widgets.COLOR_INPUT_BAR_ADD_BUTTON_BG_HOVER = #xE0E8F0

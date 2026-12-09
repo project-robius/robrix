@@ -103,6 +103,11 @@ script_mod! {
                 text: "Edit Message"
             }
 
+            end_poll_button := mod.widgets.ContextMenuButton {
+                draw_icon +: { svg: (ICON_POLL_END) }
+                text: "End Poll"
+            }
+
             // TODO: check if the current user is allowed to pin/unpin messages:
             //       <https://matrix-org.github.io/matrix-rust-sdk/matrix_sdk_base/struct.RoomMember.html#method.can_pin_or_unpin_event>
             pin_button := mod.widgets.ContextMenuButton {
@@ -188,6 +193,10 @@ bitflags! {
         const IsMessage = 1 << 12;
         /// Whether the user is allowed to react to anything in this room.
         const CanReactInRoom = 1 << 13;
+        /// Whether this message is a poll.
+        const IsPoll = 1 << 14;
+        /// Whether the user can end this poll, i.e., it's still open and they started it or can delete others' messages.
+        const CanEndPoll = 1 << 15;
     }
 }
 impl MessageAbilities {
@@ -212,7 +221,19 @@ impl MessageAbilities {
         // An edit or a reply is a new message, which the user must be allowed to send.
         let can_send_message = user_power_levels.can_send_message();
         abilities.set(Self::IsMessage, is_message);
-        abilities.set(Self::CanEdit, can_send_message && event_tl_item.is_editable() && !is_unsent_upload);
+        let poll = content.as_poll();
+        abilities.set(Self::IsPoll, poll.is_some());
+        abilities.set(Self::CanEndPoll, poll.is_some_and(|poll| poll.results().end_time.is_none())
+            && event_tl_item.event_id().is_some()
+            && user_power_levels.can_end_poll()
+            && (event_tl_item.is_own() || user_power_levels.can_redact_others())
+        );
+        // Editing a poll replaces it with a new poll, which the user must be allowed to start.
+        let can_send_edit = if poll.is_some() { user_power_levels.can_send_poll() } else { can_send_message };
+        // A poll can only be edited once it's sent: right before sending the edit, we look the poll up
+        // by its event ID to check that nobody has voted in it.
+        let is_unsent_poll = is_local_echo && poll.is_some();
+        abilities.set(Self::CanEdit, can_send_edit && event_tl_item.is_editable() && !is_unsent_upload && !is_unsent_poll);
         // For unsent messages, we show "Cancel Sending" instead of "Delete".
         if is_message && !is_local_echo && !is_redacted {
             abilities.set(Self::CanDelete, if event_tl_item.is_own() {
@@ -542,6 +563,13 @@ impl WidgetMatchEvent for NewMessageContextMenu {
             );
             close_menu = true;
         }
+        else if self.button(cx, ids!(end_poll_button)).clicked(actions) {
+            cx.widget_action(
+                details.room_screen_widget_uid,
+                MessageAction::EndPoll(details.clone()),
+            );
+            close_menu = true;
+        }
         else if self.button(cx, ids!(pin_button)).clicked(actions) {
             if details.abilities.contains(MessageAbilities::CanPin) {
                 cx.widget_action(
@@ -648,6 +676,7 @@ impl NewMessageContextMenu {
         let reply_button = self.view.button(cx, ids!(reply_button));
         let reply_in_thread_button = self.view.button(cx, ids!(reply_in_thread_button));
         let edit_button = self.view.button(cx, ids!(edit_message_button));
+        let end_poll_button = self.view.button(cx, ids!(end_poll_button));
         let pin_button = self.view.button(cx, ids!(pin_button));
         let copy_text_button = self.view.button(cx, ids!(copy_text_button));
         let copy_html_button = self.view.button(cx, ids!(copy_html_button));
@@ -666,6 +695,7 @@ impl NewMessageContextMenu {
         let show_reply_in_thread = details.abilities.contains(MessageAbilities::CanReplyInThread);
         let show_divider_after_react_reply = show_react || show_reply_to;
         let show_edit = details.abilities.contains(MessageAbilities::CanEdit);
+        let show_end_poll = details.abilities.contains(MessageAbilities::CanEndPoll);
         let show_pin: bool;
         let show_copy_text = true;
         let show_copy_html = details.abilities.contains(MessageAbilities::HasHtml);
@@ -686,7 +716,9 @@ impl NewMessageContextMenu {
         reply_button.set_visible(cx, show_reply_to);
         reply_in_thread_button.set_visible(cx, show_reply_in_thread);
         self.view.view(cx, ids!(divider_after_react_reply)).set_visible(cx, show_divider_after_react_reply);
+        edit_button.set_text(cx, if details.abilities.contains(MessageAbilities::IsPoll) { "Edit Poll" } else { "Edit Message" });
         edit_button.set_visible(cx, show_edit);
+        end_poll_button.set_visible(cx, show_end_poll);
         if details.abilities.contains(MessageAbilities::CanPin) {
             pin_button.set_text(cx, "Pin Message");
             show_pin = true;
@@ -719,6 +751,7 @@ impl NewMessageContextMenu {
         reply_button.reset_hover(cx);
         reply_in_thread_button.reset_hover(cx);
         edit_button.reset_hover(cx);
+        end_poll_button.reset_hover(cx);
         pin_button.reset_hover(cx);
         copy_text_button.reset_hover(cx);
         copy_html_button.reset_hover(cx);
@@ -741,6 +774,7 @@ impl NewMessageContextMenu {
             + show_reply_to as usize
             + show_reply_in_thread as usize
             + show_edit as usize
+            + show_end_poll as usize
             + show_pin as usize
             + show_copy_text as usize
             + show_copy_html as usize

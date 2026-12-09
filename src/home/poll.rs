@@ -1,0 +1,878 @@
+//! Polls (MSC3381): the card that shows a poll in a room timeline,
+//! where the user can vote, see the results, and end the poll.
+
+use std::collections::HashSet;
+
+use makepad_widgets::{animator::Ease, *};
+use matrix_sdk::ruma::{OwnedUserId, UserId, events::poll::start::PollKind};
+use matrix_sdk_ui::timeline::{PollState, TimelineEventItemId};
+
+use crate::{
+    LivePtr, widget_ref_from_live_ptr,
+    shared::popup_list::{PopupKind, enqueue_popup_notification},
+};
+
+/// How long the result bars take to grow or shrink to their new length.
+const BAR_ANIMATION_SECS: f64 = 0.45;
+
+script_mod! {
+    use mod.prelude.widgets.*
+    use mod.widgets.*
+
+    // The radio button (single-choice poll) or checkbox (multiple-choice poll) beside an answer.
+    mod.widgets.PollOptionIndicator = View {
+        width: 18, height: 18
+        // Centers it on the first line of the answer's text.
+        baseline: Baseline.At(13)
+        show_bg: true
+        draw_bg +: {
+            checked: instance(0.0)
+            is_checkbox: instance(0.0)
+            // Shown more faintly when the user can't (or can no longer) vote.
+            dimmed: instance(0.0)
+            ring_color: uniform(COLOR_POLL_INDICATOR_BORDER)
+            checked_color: uniform(COLOR_POLL_INDICATOR_CHECKED)
+            mark_color: uniform(COLOR_POLL_INDICATOR_CHECK_MARK)
+
+            pixel: fn() {
+                let sdf = Sdf2d.viewport(self.pos * self.rect_size)
+                let size = min(self.rect_size.x, self.rect_size.y)
+                let c = size * 0.5
+                let ring = vec4(self.ring_color.x, self.ring_color.y, self.ring_color.z, self.ring_color.w * (1.0 - 0.55 * self.dimmed))
+                if self.is_checkbox > 0.5 {
+                    // `box` draws twice this radius.
+                    sdf.box(1.0, 1.0, size - 2.0, size - 2.0, 2.0)
+                    if self.checked > 0.5 {
+                        sdf.fill(self.checked_color)
+                        sdf.move_to(size * 0.28, size * 0.52)
+                        sdf.line_to(size * 0.44, size * 0.68)
+                        sdf.line_to(size * 0.73, size * 0.35)
+                        sdf.stroke(self.mark_color, 1.8)
+                    } else {
+                        sdf.stroke(ring, 1.5)
+                    }
+                } else {
+                    sdf.circle(c, c, c - 1.0)
+                    if self.checked > 0.5 {
+                        sdf.stroke(self.checked_color, 1.5)
+                        sdf.circle(c, c, c * 0.42)
+                        sdf.fill(self.checked_color)
+                    } else {
+                        sdf.stroke(ring, 1.5)
+                    }
+                }
+                return sdf.result
+            }
+        }
+    }
+
+    // A thin bar that fills up with the share of voters who chose an answer.
+    mod.widgets.PollResultBar = View {
+        width: Fill, height: 6
+        show_bg: true
+        draw_bg +: {
+            progress: instance(0.0)
+            selected: instance(0.0)
+            winner: instance(0.0)
+            track_color: uniform(COLOR_POLL_BAR_TRACK)
+            fill_color: uniform(COLOR_POLL_BAR_FILL)
+            fill_color_selected: uniform(COLOR_POLL_BAR_FILL_SELECTED)
+            fill_color_winner: uniform(COLOR_POLL_BAR_FILL_WINNER)
+
+            pixel: fn() {
+                let sdf = Sdf2d.viewport(self.pos * self.rect_size)
+                let h = self.rect_size.y
+                sdf.box(0.0, 0.0, self.rect_size.x, h, h * 0.5)
+                sdf.fill(self.track_color)
+                if self.progress > 0.001 {
+                    sdf.box(0.0, 0.0, max(h, self.rect_size.x * self.progress), h, h * 0.5)
+                    sdf.fill(self.fill_color.mix(self.fill_color_selected, self.selected).mix(self.fill_color_winner, self.winner))
+                }
+                return sdf.result
+            }
+        }
+    }
+
+    // The list of a poll's answers, each one drawn from the `item` template.
+    mod.widgets.PollOptionList = #(PollOptionList::register_widget(vm)) {
+        width: Fill, height: Fit
+        flow: Down
+        spacing: 7
+        item: View {
+            width: Fill, height: Fit
+            flow: Down
+            padding: Inset{top: 9, bottom: 10, left: 11, right: 12}
+            spacing: 8
+
+            show_bg: true
+            draw_bg +: {
+                hover: instance(0.0)
+                selected: instance(0.0)
+                winner: instance(0.0)
+                bg_color: uniform(COLOR_POLL_OPTION_BG)
+                bg_color_hover: uniform(COLOR_POLL_OPTION_BG_HOVER)
+                bg_color_selected: uniform(COLOR_POLL_OPTION_BG_SELECTED)
+                bg_color_winner: uniform(COLOR_POLL_OPTION_BG_WINNER)
+                border_color: uniform(COLOR_POLL_OPTION_BORDER)
+                border_color_hover: uniform(COLOR_POLL_OPTION_BORDER_HOVER)
+                border_color_selected: uniform(COLOR_POLL_OPTION_BORDER_SELECTED)
+                border_color_winner: uniform(COLOR_POLL_OPTION_BORDER_WINNER)
+                border_size: uniform(1.0)
+                border_radius: uniform(4.0)
+
+                pixel: fn() {
+                    let sdf = Sdf2d.viewport(self.pos * self.rect_size)
+                    sdf.box(
+                        self.border_size,
+                        self.border_size,
+                        self.rect_size.x - self.border_size * 2.0,
+                        self.rect_size.y - self.border_size * 2.0,
+                        self.border_radius
+                    )
+                    sdf.fill_keep(self.bg_color
+                        .mix(self.bg_color_hover, self.hover)
+                        .mix(self.bg_color_selected, self.selected)
+                        .mix(self.bg_color_winner, self.winner))
+                    sdf.stroke(self.border_color
+                        .mix(self.border_color_hover, self.hover)
+                        .mix(self.border_color_selected, self.selected)
+                        .mix(self.border_color_winner, self.winner), self.border_size)
+                    return sdf.result
+                }
+            }
+
+            animator: Animator{
+                hover: {
+                    default: @off
+                    off: AnimatorState{
+                        from: {all: Snap}
+                        apply: { draw_bg: {hover: 0.0} }
+                    }
+                    on: AnimatorState{
+                        from: {all: Snap}
+                        apply: { draw_bg: {hover: 1.0} }
+                    }
+                }
+            }
+
+            top_row := View {
+                width: Fill, height: Fit
+                flow: Flow.Right{row_align: RowAlign.Baseline}
+                spacing: 10
+                indicator := mod.widgets.PollOptionIndicator {}
+                answer_text := Label {
+                    width: Fill, height: Fit
+                    flow: Flow.Right{wrap: true}
+                    padding: 0
+                    draw_text +: {
+                        text_style: MESSAGE_TEXT_STYLE {}
+                        color: (MESSAGE_TEXT_COLOR)
+                    }
+                    text: ""
+                }
+                trophy := View {
+                    visible: false
+                    width: Fit, height: Fit
+                    // Sits closer to the vote count than the row's spacing, so they read as one unit,
+                    // and is centered on the vote count's digits.
+                    margin: Inset{right: -5}
+                    baseline: Baseline.At(12)
+                    Icon {
+                        draw_icon +: {
+                            svg: (ICON_TROPHY)
+                            color: (COLOR_POLL_TROPHY)
+                        }
+                        icon_walk: Walk{width: 15, height: 15}
+                    }
+                }
+                vote_count := Label {
+                    width: Fit, height: Fit
+                    padding: 0
+                    draw_text +: {
+                        text_style: REGULAR_TEXT {font_size: 9.5}
+                        color: (COLOR_TEXT_SUBTLE)
+                    }
+                    text: ""
+                }
+            }
+
+            // Indented to line up with the answer's text, past its radio button or checkbox.
+            bar := mod.widgets.PollResultBar {
+                margin: Inset{left: 28}
+            }
+        }
+    }
+
+    // A poll as shown in a room timeline: its question, its answers, and its results.
+    mod.widgets.PollView = set_type_default() do #(PollView::register_widget(vm)) {
+        ..mod.widgets.RoundedView
+        width: Fill{max: 520}
+        height: Fit
+        flow: Down
+        margin: Inset{top: 2, bottom: 4}
+        padding: Inset{top: 11, bottom: 12, left: 13, right: 13}
+        draw_bg +: {
+            color: (COLOR_POLL_CARD_BG)
+            border_color: (COLOR_POLL_CARD_BORDER)
+            border_size: 1.0
+            border_radius: 5.0
+        }
+
+        header := View {
+            width: Fill, height: Fit
+            flow: Right
+            spacing: 6
+            align: Align{y: 0.5}
+            margin: Inset{bottom: 6}
+            poll_icon := Icon {
+                draw_icon +: {
+                    svg: (ICON_POLL)
+                    color: (COLOR_POLL_LABEL)
+                }
+                icon_walk: Walk{width: 14, height: 14}
+            }
+            poll_label := Label {
+                padding: 0
+                draw_text +: {
+                    text_style: theme.font_bold {font_size: 9}
+                    color: (COLOR_POLL_LABEL)
+                }
+                text: "Poll"
+            }
+            ended_label := Label {
+                visible: false
+                padding: 0
+                draw_text +: {
+                    text_style: theme.font_bold {font_size: 9}
+                    color: (COLOR_TEXT_SUBTLE)
+                }
+                text: "· Ended"
+            }
+        }
+
+        question := Label {
+            width: Fill, height: Fit
+            flow: Flow.Right{wrap: true}
+            padding: 0
+            draw_text +: {
+                text_style: theme.font_bold {font_size: 12, line_spacing: 1.3}
+                color: (COLOR_TEXT_TITLE)
+            }
+            text: ""
+        }
+
+        hint := Label {
+            width: Fill, height: Fit
+            flow: Flow.Right{wrap: true}
+            padding: 0
+            margin: Inset{top: 3}
+            draw_text +: {
+                text_style: REGULAR_TEXT {font_size: 9.5}
+                color: (COLOR_TEXT_SUBTLE)
+            }
+            text: ""
+        }
+
+        options := mod.widgets.PollOptionList {
+            margin: Inset{top: 10}
+        }
+
+        footer := View {
+            width: Fill, height: Fit
+            flow: Right
+            spacing: 10
+            align: Align{y: 0.5}
+            margin: Inset{top: 10}
+
+            status := Label {
+                width: Fill, height: Fit
+                flow: Flow.Right{wrap: true}
+                padding: 0
+                draw_text +: {
+                    text_style: REGULAR_TEXT {font_size: 9.5}
+                    color: (COLOR_TEXT_SUBTLE)
+                }
+                text: ""
+            }
+
+            end_poll_button := RobrixIconButton {
+                visible: false
+                padding: Inset{top: 6, bottom: 6, left: 9, right: 11}
+                spacing: 6
+                draw_bg +: {
+                    color: (COLOR_POLL_OPTION_BG)
+                    color_hover: (COLOR_POLL_OPTION_BG_HOVER)
+                    color_down: (COLOR_BG_ACCENT_TINT_DOWN)
+                    border_size: 1.0
+                    border_color: (COLOR_POLL_OPTION_BORDER)
+                    border_color_hover: (COLOR_POLL_OPTION_BORDER_HOVER)
+                    border_color_down: (COLOR_POLL_OPTION_BORDER_HOVER)
+                }
+                draw_icon.color: (COLOR_TEXT_BODY)
+                icon_walk: Walk{width: 14, height: 14}
+                draw_icon.svg: (ICON_POLL_END)
+                draw_text +: {
+                    color: (COLOR_TEXT_BODY)
+                    color_hover: (COLOR_TEXT_BODY)
+                    color_down: (COLOR_TEXT_BODY)
+                    text_style: REGULAR_TEXT {font_size: 9.5}
+                }
+                text: "End poll"
+            }
+        }
+    }
+}
+
+
+/// Everything a [`PollView`] shows about a poll, from the current user's point of view.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct PollData {
+    pub question: String,
+    pub answers: Vec<PollAnswer>,
+    /// The most answers that a voter may choose.
+    pub max_selections: usize,
+    /// Whether voters may see the results before the poll ends.
+    pub is_disclosed: bool,
+    /// How many people other than the current user have voted.
+    pub other_voters: usize,
+    pub has_ended: bool,
+    /// Whether the current user can vote right now: the poll was sent, hasn't ended, and they're allowed to.
+    pub can_vote: bool,
+    /// Whether the current user isn't allowed to vote in this room at all.
+    pub lacks_vote_permission: bool,
+    /// Whether the current user can end the poll right now.
+    pub can_end: bool,
+}
+
+/// One of the answers that a poll's voters can choose.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct PollAnswer {
+    pub id: String,
+    pub text: String,
+    /// How many people other than the current user chose this answer.
+    pub other_votes: usize,
+    /// Whether the current user chose this answer.
+    pub is_own_vote: bool,
+}
+
+impl PollAnswer {
+    pub fn votes(&self) -> usize {
+        self.other_votes + self.is_own_vote as usize
+    }
+}
+
+impl PollData {
+    /// Returns the data to show for the given poll.
+    ///
+    /// * `own_user_id`: the current user, whose votes are shown as selected.
+    /// * `is_sent`: whether the poll was sent, since nobody can vote in (or end) a local echo.
+    /// * `can_vote_in_room`: whether the current user is allowed to respond to polls in this room.
+    /// * `can_end`: whether the current user is allowed to end this poll, ended or not.
+    pub fn new(
+        poll: &PollState,
+        own_user_id: Option<&UserId>,
+        is_sent: bool,
+        can_vote_in_room: bool,
+        can_end: bool,
+    ) -> Self {
+        let results = poll.results();
+        let is_own = |user: &OwnedUserId| own_user_id.is_some_and(|own| own == user);
+        let other_voters = results.votes.values()
+            .flatten()
+            .filter(|user| !is_own(user))
+            .collect::<HashSet<_>>()
+            .len();
+        let answers = results.answers.into_iter()
+            .map(|answer| {
+                let voters = results.votes.get(&answer.id).map_or(&[][..], Vec::as_slice);
+                let is_own_vote = voters.iter().any(is_own);
+                PollAnswer {
+                    other_votes: voters.len() - is_own_vote as usize,
+                    is_own_vote,
+                    id: answer.id,
+                    text: answer.text,
+                }
+            })
+            .collect();
+        let has_ended = results.end_time.is_some();
+        Self {
+            question: results.question,
+            answers,
+            max_selections: usize::try_from(results.max_selections).unwrap_or(usize::MAX).max(1),
+            is_disclosed: matches!(results.kind, PollKind::Disclosed),
+            other_voters,
+            has_ended,
+            can_vote: is_sent && !has_ended && can_vote_in_room,
+            lacks_vote_permission: !can_vote_in_room,
+            can_end: is_sent && !has_ended && can_end,
+        }
+    }
+
+    pub fn is_multiple_choice(&self) -> bool {
+        self.max_selections > 1
+    }
+
+    pub fn has_voted(&self) -> bool {
+        self.answers.iter().any(|answer| answer.is_own_vote)
+    }
+
+    /// Returns how many people voted, including the current user.
+    pub fn total_voters(&self) -> usize {
+        self.other_voters + self.has_voted() as usize
+    }
+
+    /// Returns the IDs of the answers that the current user chose.
+    pub fn own_answer_ids(&self) -> Vec<String> {
+        self.answers.iter()
+            .filter(|answer| answer.is_own_vote)
+            .map(|answer| answer.id.clone())
+            .collect()
+    }
+
+    /// Returns whether to show how many votes each answer got.
+    ///
+    /// Everyone sees the results of an ended poll. Before that, the results of a disclosed poll
+    /// are shown once the user has voted (or if they can't vote), so they don't sway the user's vote.
+    pub fn shows_results(&self) -> bool {
+        self.has_ended || (self.is_disclosed && (self.has_voted() || !self.can_vote))
+    }
+
+    /// Returns the answers that got the most votes, once the poll has ended.
+    fn is_winner(&self, answer: &PollAnswer) -> bool {
+        self.has_ended
+            && answer.votes() > 0
+            && self.answers.iter().all(|other| other.votes() <= answer.votes())
+    }
+
+    /// Returns how much of each answer's result bar to fill, or `None` if the results are hidden.
+    fn bar_fractions(&self) -> Option<Vec<f64>> {
+        self.shows_results().then(|| {
+            let total = self.total_voters();
+            self.answers.iter()
+                .map(|answer| if total == 0 { 0.0 } else { answer.votes() as f64 / total as f64 })
+                .collect()
+        })
+    }
+
+    /// Returns the line beneath the question that tells the user how to vote, if there's anything to say.
+    fn hint_text(&self) -> Option<String> {
+        if self.has_ended {
+            None
+        } else if self.lacks_vote_permission {
+            Some("You don't have permission to vote in this room.".into())
+        } else if !self.is_multiple_choice() {
+            Some("Choose one answer".into())
+        } else if self.max_selections >= self.answers.len() {
+            Some("Choose as many answers as you like".into())
+        } else {
+            Some(format!("Choose up to {} answers", self.max_selections))
+        }
+    }
+
+    /// Returns how the user's vote changes when they choose the answer at `index`.
+    ///
+    /// In a single-choice poll, this votes for that answer instead of any other.
+    /// In a multiple-choice poll, this adds or removes that answer, up to the most that the user can choose.
+    fn choose_answer(&self, index: usize) -> VoteChange {
+        let Some(answer) = self.answers.get(index) else { return VoteChange::Unchanged };
+        let mut new_poll = self.clone();
+        if !self.is_multiple_choice() {
+            // Choosing the answer that the user already voted for changes nothing.
+            if answer.is_own_vote {
+                return VoteChange::Unchanged;
+            }
+            for (i, answer) in new_poll.answers.iter_mut().enumerate() {
+                answer.is_own_vote = i == index;
+            }
+        } else if answer.is_own_vote {
+            new_poll.answers[index].is_own_vote = false;
+        } else if self.own_answer_ids().len() >= self.max_selections {
+            return VoteChange::TooManyAnswers;
+        } else {
+            new_poll.answers[index].is_own_vote = true;
+        }
+        VoteChange::Changed(new_poll)
+    }
+
+    /// Returns the poll's status, shown at the bottom of the poll.
+    fn status_text(&self) -> String {
+        let total = self.total_voters();
+        if self.has_ended {
+            return match total {
+                0 => "The poll ended with no votes".into(),
+                _ => format!("Final results based on {}", votes_text(total)),
+            };
+        }
+        let votes = match total {
+            0 => "No votes yet".to_string(),
+            _ => votes_text(total),
+        };
+        if !self.is_disclosed {
+            format!("{votes} · Results will be shown when the poll ends")
+        } else if self.shows_results() {
+            votes
+        } else {
+            format!("{votes} · Vote to see the results")
+        }
+    }
+}
+
+/// How the user's vote changes when they choose an answer.
+#[derive(Debug, PartialEq)]
+enum VoteChange {
+    /// The user's vote is now the one in this poll.
+    Changed(PollData),
+    /// The user chose the answer they had already voted for in a single-choice poll.
+    Unchanged,
+    /// The user has already chosen as many answers as they can.
+    TooManyAnswers,
+}
+
+/// Returns "1 vote" or "N votes".
+pub fn votes_text(count: usize) -> String {
+    if count == 1 { "1 vote".into() } else { format!("{count} votes") }
+}
+
+/// Returns the fallback text of a poll end event, which names the answers that got the most votes.
+///
+/// This is the same text that other clients (via Ruma) generate.
+pub fn poll_end_fallback_text(poll: &PollState) -> String {
+    let results = poll.results();
+    let max_votes = results.votes.values().map(Vec::len).max().unwrap_or(0);
+    let top_answers: Vec<&str> = results.answers.iter()
+        .filter(|answer| max_votes > 0 && results.votes.get(&answer.id).is_some_and(|voters| voters.len() == max_votes))
+        .map(|answer| answer.text.as_str())
+        .collect();
+    match top_answers.as_slice() {
+        [] => "The poll has closed with no top answer".into(),
+        [answer] => format!("The poll has closed. Top answer: {answer}"),
+        answers => format!("The poll has closed. Top answers: {}", answers.join(", ")),
+    }
+}
+
+
+/// Actions emitted by a [`PollView`] when the user votes or ends the poll.
+#[derive(Clone, Debug, Default)]
+pub enum PollViewAction {
+    /// The user changed their vote, which is now the given answer IDs (none to take back their vote).
+    Vote(Vec<String>),
+    /// The user clicked the "End poll" button.
+    End,
+    #[default]
+    None,
+}
+
+/// The list of a poll's answers, which [`PollView`] fills in and handles clicks on.
+#[derive(Script, Widget)]
+pub struct PollOptionList {
+    #[uid] uid: WidgetUid,
+    #[source] source: ScriptObjectRef,
+    #[redraw] #[rust] area: Area,
+    #[walk] walk: Walk,
+    #[layout] layout: Layout,
+    /// The template for each answer's row.
+    #[live] item: Option<LivePtr>,
+    #[rust] rows: Vec<ViewRef>,
+}
+
+impl ScriptHook for PollOptionList {
+    fn on_after_reload(&mut self, _vm: &mut ScriptVm) {
+        // The rows were built from the old template, so we let the `PollView` rebuild them.
+        self.rows.clear();
+    }
+}
+
+impl Widget for PollOptionList {
+    fn draw_walk(&mut self, cx: &mut Cx2d, scope: &mut Scope, walk: Walk) -> DrawStep {
+        if self.rows.is_empty() {
+            self.area = Area::Empty;
+            return DrawStep::done();
+        }
+        cx.begin_turtle(walk, self.layout);
+        for row in self.rows.iter_mut() {
+            let _ = row.draw(cx, scope);
+        }
+        cx.end_turtle_with_area(&mut self.area);
+        DrawStep::done()
+    }
+
+    fn handle_event(&mut self, _cx: &mut Cx, _event: &Event, _scope: &mut Scope) { }
+}
+
+impl PollOptionList {
+    /// Returns exactly `count` rows, building any that are missing from our template.
+    fn rows(&mut self, cx: &mut Cx, count: usize) -> Vec<ViewRef> {
+        self.rows.truncate(count);
+        while self.rows.len() < count {
+            self.rows.push(widget_ref_from_live_ptr(cx, self.item).as_view());
+        }
+        self.rows.clone()
+    }
+}
+
+/// The result bars' animation from one set of results to another.
+struct BarAnimation {
+    /// When the animation started, from [`Cx::monotonic_now()`].
+    started_at: f64,
+    from: Vec<f64>,
+    to: Vec<f64>,
+    next_frame: NextFrame,
+}
+
+/// A poll as shown in a room timeline, where the user can vote, see the results, and end the poll.
+#[derive(Script, Widget)]
+pub struct PollView {
+    #[source] source: ScriptObjectRef,
+    #[deref] view: View,
+    /// The poll being shown, including any vote that the user just cast.
+    #[rust] poll: Option<PollData>,
+    /// The poll's timeline item, so we can tell when we're given a different poll.
+    #[rust] poll_id: Option<TimelineEventItemId>,
+    #[rust] option_list: Option<PollOptionListRef>,
+    #[rust] bar_animation: Option<BarAnimation>,
+    /// Whether to rebuild our answer rows at the next draw, e.g., after a script reload dropped them.
+    #[rust] needs_rebuild: bool,
+}
+
+impl ScriptHook for PollView {
+    fn on_after_reload(&mut self, _vm: &mut ScriptVm) {
+        self.option_list = None;
+        self.bar_animation = None;
+        self.needs_rebuild = true;
+    }
+}
+
+impl Widget for PollView {
+    fn handle_event(&mut self, cx: &mut Cx, event: &Event, scope: &mut Scope) {
+        if let Some(animation) = &mut self.bar_animation
+            && animation.next_frame.is_event(event).is_some()
+        {
+            let progress = ((Cx::monotonic_now() - animation.started_at) / BAR_ANIMATION_SECS).min(1.0);
+            let eased = Ease::OutCubic.map(progress);
+            let fractions: Vec<f64> = animation.from.iter().zip(&animation.to)
+                .map(|(from, to)| from + (to - from) * eased)
+                .collect();
+            if progress < 1.0 {
+                animation.next_frame = cx.new_next_frame();
+            } else {
+                self.bar_animation = None;
+            }
+            self.set_bar_fractions(cx, &fractions);
+            self.view.redraw(cx);
+        }
+
+        // Like a view's children, the answers get the first chance at each press and hover,
+        // since whatever claims one first (e.g., a view with a cursor) hides it from the rest.
+        self.handle_answer_hits(cx, event);
+
+        self.view.handle_event(cx, event, scope);
+
+        if let Event::Actions(actions) = event
+            && self.view.button(cx, ids!(end_poll_button)).clicked(actions)
+        {
+            cx.widget_action(self.widget_uid(), PollViewAction::End);
+        }
+    }
+
+    fn draw_walk(&mut self, cx: &mut Cx2d, scope: &mut Scope, walk: Walk) -> DrawStep {
+        if self.needs_rebuild {
+            self.needs_rebuild = false;
+            self.bar_animation = None;
+            self.show_poll(cx, None);
+        }
+        self.view.draw_walk(cx, scope, walk)
+    }
+}
+
+impl PollView {
+    fn option_list(&mut self, cx: &mut Cx) -> PollOptionListRef {
+        self.option_list
+            .get_or_insert_with(|| self.view.poll_option_list(cx, ids!(options)))
+            .clone()
+    }
+
+    /// Returns the rows of our answers, building any that are missing.
+    fn answer_rows(&mut self, cx: &mut Cx) -> Vec<ViewRef> {
+        let count = self.poll.as_ref().map_or(0, |poll| poll.answers.len());
+        let option_list = self.option_list(cx);
+        let Some(mut option_list) = option_list.borrow_mut() else { return Vec::new() };
+        option_list.rows(cx, count)
+    }
+
+    /// Clicking/tapping an answer votes for it, or, in a multiple-choice poll, toggles it.
+    fn handle_answer_hits(&mut self, cx: &mut Cx, event: &Event) {
+        if !self.poll.as_ref().is_some_and(|poll| poll.can_vote) {
+            return;
+        }
+        let rows = self.answer_rows(cx);
+        for (index, row) in rows.iter().enumerate() {
+            match event.hits(cx, row.area()) {
+                Hit::FingerHoverIn(_) | Hit::FingerHoverOver(_) => {
+                    cx.set_cursor(MouseCursor::Hand);
+                    row.animator_cut(cx, ids!(hover.on));
+                }
+                Hit::FingerHoverOut(_) => {
+                    row.animator_cut(cx, ids!(hover.off));
+                }
+                Hit::FingerDown(fde) => {
+                    // A touch has no hover, so we show the press instead.
+                    if fde.device.is_touch() {
+                        row.animator_cut(cx, ids!(hover.on));
+                    }
+                }
+                Hit::FingerUp(fue) => {
+                    if !(fue.device.has_hovers() && fue.is_over) {
+                        row.animator_cut(cx, ids!(hover.off));
+                    }
+                    if fue.is_over && fue.is_primary_hit() && fue.was_tap() {
+                        self.toggle_answer(cx, index);
+                        return;
+                    }
+                }
+                Hit::FingerScroll(_) => {
+                    row.animator_cut(cx, ids!(hover.off));
+                }
+                _ => {}
+            }
+        }
+    }
+
+    /// Votes for the answer at `index`, or, in a multiple-choice poll, toggles it.
+    fn toggle_answer(&mut self, cx: &mut Cx, index: usize) {
+        let Some(poll) = self.poll.as_ref() else { return };
+        match poll.choose_answer(index) {
+            VoteChange::Changed(new_poll) => {
+                let answer_ids = new_poll.own_answer_ids();
+                // We show the user's vote right away, before it's sent.
+                let old_poll = self.poll.replace(new_poll);
+                self.show_poll(cx, old_poll.as_ref());
+                cx.widget_action(self.widget_uid(), PollViewAction::Vote(answer_ids));
+            }
+            VoteChange::TooManyAnswers => enqueue_popup_notification(
+                format!("You can choose up to {} answers in this poll.", poll.max_selections),
+                PopupKind::Info,
+                Some(4.0),
+            ),
+            VoteChange::Unchanged => {}
+        }
+    }
+
+    /// Shows the given poll, which is the timeline item `poll_id`.
+    fn set_poll(&mut self, cx: &mut Cx, poll_id: &TimelineEventItemId, poll: PollData) {
+        let is_same_poll = self.poll_id.as_ref() == Some(poll_id);
+        if is_same_poll && self.poll.as_ref() == Some(&poll) {
+            return;
+        }
+        self.poll_id = Some(poll_id.clone());
+        let old_poll = self.poll.replace(poll);
+        // Only animate a change to the poll that the user is looking at, not a recycled widget.
+        self.show_poll(cx, old_poll.as_ref().filter(|_| is_same_poll));
+    }
+
+    /// Shows our poll, animating the result bars from `old_poll`'s results if they changed.
+    fn show_poll(&mut self, cx: &mut Cx, old_poll: Option<&PollData>) {
+        let Some(poll) = self.poll.clone() else { return };
+        // Each answer's "0 votes" and empty bar would say nothing that the status doesn't already.
+        let shows_results = poll.shows_results() && poll.total_voters() > 0;
+
+        self.view.label(cx, ids!(header.ended_label)).set_visible(cx, poll.has_ended);
+        self.view.label(cx, ids!(question)).set_text(cx, &poll.question);
+        let hint_label = self.view.label(cx, ids!(hint));
+        let hint = poll.hint_text();
+        hint_label.set_visible(cx, hint.is_some());
+        hint_label.set_text(cx, hint.as_deref().unwrap_or_default());
+
+        let is_checkbox = if poll.is_multiple_choice() { 1.0 } else { 0.0 };
+        let dimmed = if poll.can_vote { 0.0 } else { 1.0 };
+        let rows = self.answer_rows(cx);
+        for (row, answer) in rows.iter().zip(&poll.answers) {
+            let selected = if answer.is_own_vote { 1.0 } else { 0.0 };
+            let winner = if poll.is_winner(answer) { 1.0 } else { 0.0 };
+            let mut row = row.clone();
+            script_apply_eval!(cx, row, {
+                draw_bg +: {
+                    selected: #(selected)
+                    winner: #(winner)
+                }
+            });
+            if !poll.can_vote {
+                row.animator_cut(cx, ids!(hover.off));
+            }
+            let mut indicator = row.view(cx, ids!(indicator));
+            script_apply_eval!(cx, indicator, {
+                draw_bg +: {
+                    checked: #(selected)
+                    is_checkbox: #(is_checkbox)
+                    dimmed: #(dimmed)
+                }
+            });
+            row.label(cx, ids!(answer_text)).set_text(cx, &answer.text);
+            row.view(cx, ids!(trophy)).set_visible(cx, winner > 0.5);
+            let vote_count = row.label(cx, ids!(vote_count));
+            vote_count.set_visible(cx, shows_results);
+            vote_count.set_text(cx, &votes_text(answer.votes()));
+            let mut bar = row.view(cx, ids!(bar));
+            bar.set_visible(cx, shows_results);
+            script_apply_eval!(cx, bar, {
+                draw_bg +: {
+                    selected: #(selected)
+                    winner: #(winner)
+                }
+            });
+        }
+
+        // The result bars grow into place when the results first appear or change.
+        self.bar_animation = None;
+        let new_fractions = poll.bar_fractions();
+        if let Some(to) = new_fractions {
+            let from = old_poll
+                .filter(|old| old.answers.len() == to.len())
+                .map(|old| old.bar_fractions().unwrap_or_else(|| vec![0.0; to.len()]));
+            match from {
+                Some(from) if from != to => {
+                    self.set_bar_fractions(cx, &from);
+                    self.bar_animation = Some(BarAnimation {
+                        started_at: Cx::monotonic_now(),
+                        from,
+                        to,
+                        next_frame: cx.new_next_frame(),
+                    });
+                }
+                _ => self.set_bar_fractions(cx, &to),
+            }
+        }
+
+        self.view.label(cx, ids!(footer.status)).set_text(cx, &poll.status_text());
+        let end_poll_button = self.view.button(cx, ids!(footer.end_poll_button));
+        if end_poll_button.visible() != poll.can_end {
+            end_poll_button.reset_hover(cx);
+        }
+        end_poll_button.set_visible(cx, poll.can_end);
+        self.view.redraw(cx);
+    }
+
+    /// Sets how much of each result bar is filled.
+    fn set_bar_fractions(&mut self, cx: &mut Cx, fractions: &[f64]) {
+        let rows = self.answer_rows(cx);
+        for (row, fraction) in rows.iter().zip(fractions) {
+            let mut bar = row.view(cx, ids!(bar));
+            let fraction = *fraction;
+            script_apply_eval!(cx, bar, {
+                draw_bg +: { progress: #(fraction) }
+            });
+        }
+    }
+}
+
+impl PollViewRef {
+    /// Shows the given poll, which is the timeline item `poll_id`.
+    pub fn set_poll(&self, cx: &mut Cx, poll_id: &TimelineEventItemId, poll: PollData) {
+        let Some(mut inner) = self.borrow_mut() else { return };
+        inner.set_poll(cx, poll_id, poll);
+    }
+
+    /// Returns the action that this poll emitted, if any.
+    pub fn action(&self, actions: &Actions) -> PollViewAction {
+        actions.find_widget_action(self.widget_uid()).cast()
+    }
+}

@@ -2,10 +2,7 @@ use makepad_widgets::{text::selection::Cursor, *};
 use matrix_sdk::{
     room::edit::EditedContent,
     ruma::{
-        events::{
-            poll::unstable_start::{UnstablePollAnswer, UnstablePollStartContentBlock},
-            room::message::{FormattedBody, MessageType, RoomMessageEventContentWithoutRelation},
-        },
+        events::room::message::{FormattedBody, MessageType, RoomMessageEventContentWithoutRelation},
     },
 };
 use matrix_sdk_ui::timeline::{EventTimelineItem, MsgLikeKind, TimelineEventItemId, TimelineItemContent};
@@ -359,39 +356,7 @@ impl Widget for EditingPane {
 
                                 edited_content
                             }
-
-                            MsgLikeKind::Poll(poll) => {
-                                let poll_result = poll.results();
-                                let poll_answers = poll_result.answers;
-                                // TODO: support editing poll answers. For now, just keep the same answers.
-                                let Ok(new_poll_answers) = poll_answers
-                                    .into_iter()
-                                    .map(|answer| UnstablePollAnswer::new(answer.id, answer.text))
-                                    .collect::<Vec<_>>()
-                                    .try_into()
-                                else {
-                                    enqueue_popup_notification(
-                                        "Failed to obtain existing poll answers while editing poll.",
-                                        PopupKind::Error,
-                                        None,
-                                    );
-                                    return;
-                                };
-                                let mut new_content_block = UnstablePollStartContentBlock::new(
-                                    edited_text.clone(),
-                                    new_poll_answers,
-                                );
-                                new_content_block.kind = poll_result.kind;
-                                new_content_block.max_selections = poll_result.max_selections
-                                    .try_into()
-                                    .inspect_err(|e| error!("BUG: failed to obtain existing poll max selections while editing: {}", e))
-                                    .unwrap_or_default();
-                                EditedContent::PollStart {
-                                    fallback_text: edited_text,
-                                    new_content: new_content_block,
-                                }
-
-                            }
+                            // Polls are edited in the poll editor modal, not here.
                             _ => {
                                 enqueue_popup_notification(
                                     "That event type cannot be edited.",
@@ -578,8 +543,6 @@ impl EditingPane {
 
         if let Some(message) = event_tl_item.content().as_message() {
             edit_text_input.set_text(cx, message.body());
-        } else if let Some(poll) = event_tl_item.content().as_poll() {
-            edit_text_input.set_text(cx, &poll.results().question);
         } else {
             enqueue_popup_notification(
                 "That message cannot be edited.",
