@@ -183,15 +183,29 @@ pub fn start_attachment_download(
     info: DownloadableAttachment,
     update_sender: TimelineUpdateSenderOption,
 ) {
-    download_media(info, update_sender, |filename, mxc, bytes, sender| {
-        save_to_downloads(filename, bytes.into(), Some(mxc), sender);
+    download_and_save(info, update_sender, false);
+}
+
+/// Like [`start_attachment_download()`], and then opens the file that the attachment was saved to.
+pub fn start_attachment_download_and_open(
+    info: DownloadableAttachment,
+    update_sender: TimelineUpdateSenderOption,
+) {
+    download_and_save(info, update_sender, true);
+}
+
+/// Downloads the attachment and saves it into the user's Downloads directory,
+/// and then opens the saved file if `open` is true.
+fn download_and_save(info: DownloadableAttachment, update_sender: TimelineUpdateSenderOption, open: bool) {
+    download_media(info, update_sender, move |filename, mxc, bytes, sender| {
+        save_to_downloads(filename, bytes.into(), Some(mxc), sender, open);
     });
 }
 
 /// Saves an attachment already in memory directly into the user's Downloads directory.
 pub fn save_loaded_attachment(info: &DownloadableAttachment, bytes: Arc<[u8]>) {
     let mxc = media_source_mxc(&info.media_source).clone();
-    save_to_downloads(info.filename.clone(), bytes, Some(mxc), None);
+    save_to_downloads(info.filename.clone(), bytes, Some(mxc), None, false);
 }
 
 /// Downloads the attachment and opens the native share sheet for it (via a temp file,
@@ -265,7 +279,8 @@ enum DownloadOutcome {
     Cancelled,
 }
 
-/// Saves `data` as a new file in the user's Downloads directory, without showing any dialog.
+/// Saves `data` as a new file in the user's Downloads directory, without showing any dialog,
+/// and then opens that file if `open` is true.
 ///
 /// If that fails (e.g., because the user denied Robrix access to their Downloads folder),
 /// this falls back to the native save dialog so the user can choose where to save it.
@@ -276,6 +291,7 @@ fn save_to_downloads(
     data: Arc<[u8]>,
     mxc: Option<OwnedMxcUri>,
     update_sender: TimelineUpdateSenderOption,
+    open: bool,
 ) {
     use robius_file_picker::{FileDialog, PickedFile};
     // The attachment's sender chose its name, so we can't save it to a file as-is.
@@ -297,7 +313,7 @@ fn save_to_downloads(
                 };
                 enqueue_popup_notification(message, PopupKind::Success, Some(DOWNLOAD_RESULT_DURATION_SECS));
                 if let Some(mxc) = &mxc {
-                    remember_downloaded_file(mxc, &saved_file);
+                    remember_downloaded_file(mxc, &saved_file, &filename, open);
                 }
                 finish_download_indicator(&update_sender, mxc.as_ref(), DownloadOutcome::Succeeded);
             }
@@ -312,7 +328,7 @@ fn save_to_downloads(
                     PopupKind::Warning,
                     Some(10.0),
                 );
-                show_save_dialog(file_name, fallback_data, mxc, update_sender);
+                show_save_dialog(file_name, fallback_data, mxc, update_sender, open);
             }
         }
     };
@@ -339,12 +355,14 @@ fn sanitize_file_name(filename: &str) -> String {
     }
 }
 
-/// Shows the native save-file dialog and writes `data` to the user-chosen location.
+/// Shows the native save-file dialog and writes `data` to the user-chosen location,
+/// and then opens that file if `open` is true.
 fn show_save_dialog<D: AsRef<[u8]> + Send + 'static>(
     filename: String,
     data: D,
     mxc: Option<OwnedMxcUri>,
     update_sender: TimelineUpdateSenderOption,
+    open: bool,
 ) {
     use robius_file_picker::{PickedFile, FileDialog, StartLocation};
     let filename2 = filename.clone();
@@ -359,7 +377,7 @@ fn show_save_dialog<D: AsRef<[u8]> + Send + 'static>(
                     Some(DOWNLOAD_RESULT_DURATION_SECS),
                 );
                 if let Some(mxc) = &mxc {
-                    remember_downloaded_file(mxc, &saved_file);
+                    remember_downloaded_file(mxc, &saved_file, &filename2, open);
                 }
                 finish_download_indicator(&update_sender, mxc.as_ref(), DownloadOutcome::Succeeded);
             }
