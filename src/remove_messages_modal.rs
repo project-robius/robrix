@@ -40,7 +40,7 @@ script_mod! {
         remove_icon_color: (COLOR_FG_DANGER_RED)
         remove_icon_color_disabled: (COLOR_FG_DISABLED)
 
-        title := ModalTitle { margin: Inset{bottom: 12} }
+        title := ModalTitle {}
 
         body := ModalBody {}
 
