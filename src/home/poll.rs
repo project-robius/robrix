@@ -15,6 +15,10 @@ use crate::{
 /// How long the result bars take to grow or shrink to their new length.
 const BAR_ANIMATION_SECS: f64 = 0.45;
 
+/// How far each answer's result bar is indented when the answers have radio buttons or checkboxes,
+/// past one (18) and the space after it (10), so that the bar lines up with the answer's text.
+const RESULT_BAR_INDENT: f64 = 28.0;
+
 script_mod! {
     use mod.prelude.widgets.*
     use mod.widgets.*
@@ -22,19 +26,26 @@ script_mod! {
     // The radio button (single-choice poll) or checkbox (multiple-choice poll) beside an answer.
     mod.widgets.PollOptionIndicator = View {
         width: 18, height: 18
-        // Centers it on the first line of the answer's text.
-        baseline: Baseline.At(13)
+        // Centers it on the first line of the answer's text,
+        // between the middle of its capital letters and the middle of its lowercase ones.
+        baseline: Baseline.At(14)
         show_bg: true
         draw_bg +: {
             checked: instance(0.0)
             is_checkbox: instance(0.0)
             // Shown more faintly when the user can't (or can no longer) vote.
             dimmed: instance(0.0)
+            // Once a poll has ended, only the answers that the user chose show theirs,
+            // since the others' empty ones would look like they could still be chosen.
+            ended: instance(0.0)
             ring_color: uniform(COLOR_POLL_INDICATOR_BORDER)
             checked_color: uniform(COLOR_POLL_INDICATOR_CHECKED)
             mark_color: uniform(COLOR_POLL_INDICATOR_CHECK_MARK)
 
             pixel: fn() {
+                if self.ended > 0.5 && self.checked < 0.5 {
+                    return vec4(0.0)
+                }
                 let sdf = Sdf2d.viewport(self.pos * self.rect_size)
                 let size = min(self.rect_size.x, self.rect_size.y)
                 let c = size * 0.5
@@ -101,7 +112,7 @@ script_mod! {
         item: View {
             width: Fill, height: Fit
             flow: Down
-            padding: Inset{top: 9, bottom: 10, left: 11, right: 12}
+            padding: Inset{top: 10, bottom: 10, left: 11, right: 12}
             spacing: 8
 
             show_bg: true
@@ -196,7 +207,8 @@ script_mod! {
                 }
             }
 
-            // Indented to line up with the answer's text, past its radio button or checkbox.
+            // Indented to line up with the answer's text, past its radio button or checkbox
+            // (see `RESULT_BAR_INDENT`).
             bar := mod.widgets.PollResultBar {
                 margin: Inset{left: 28}
             }
@@ -856,6 +868,12 @@ impl PollView {
 
         let is_checkbox = if poll.is_multiple_choice() { 1.0 } else { 0.0 };
         let dimmed = if poll.can_vote { 0.0 } else { 1.0 };
+        let ended = if poll.has_ended { 1.0 } else { 0.0 };
+        // An ended poll shows only the radio buttons or checkboxes that the user checked (each answer
+        // keeps room for one, so that the answers' text lines up), or none at all if they didn't vote.
+        let has_indicators = !poll.has_ended || poll.has_voted();
+        // The result bars line up with the answers' text, which is past the radio buttons or checkboxes, if any.
+        let bar_indent = if has_indicators { RESULT_BAR_INDENT } else { 0.0 };
         let rows = self.answer_rows(cx);
         for (row, answer) in rows.iter().zip(&poll.answers) {
             let selected = if answer.is_own_vote { 1.0 } else { 0.0 };
@@ -871,11 +889,13 @@ impl PollView {
                 row.animator_cut(cx, ids!(hover.off));
             }
             let mut indicator = row.view(cx, ids!(indicator));
+            indicator.set_visible(cx, has_indicators);
             script_apply_eval!(cx, indicator, {
                 draw_bg +: {
                     checked: #(selected)
                     is_checkbox: #(is_checkbox)
                     dimmed: #(dimmed)
+                    ended: #(ended)
                 }
             });
             row.label(cx, ids!(answer_text)).set_text(cx, &answer.text);
@@ -886,6 +906,7 @@ impl PollView {
             let mut bar = row.view(cx, ids!(bar));
             bar.set_visible(cx, shows_results);
             script_apply_eval!(cx, bar, {
+                margin +: { left: #(bar_indent) }
                 draw_bg +: {
                     selected: #(selected)
                     winner: #(winner)
