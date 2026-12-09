@@ -1,4 +1,4 @@
-use std::{borrow::Cow, ops::{Deref, DerefMut}};
+use std::{borrow::Cow, ops::{Deref, DerefMut}, sync::{Arc, atomic::{AtomicU8, Ordering}}};
 use serde::{Deserialize, Serialize};
 use url::Url;
 
@@ -21,14 +21,46 @@ pub const GEO_URI_SCHEME: &str = "geo:";
 /// Opens the given URL or shows an error popup.
 pub fn open_url(url: &str) {
     log!("Opening URL \"{}\"", url);
-    if let Err(e) = robius_open::Uri::new(url).open() {
+    let on_late_failure = {
+        let url = url.to_owned();
+        move || {
+            error!("Failed to open URL {:?}", url);
+            enqueue_open_url_failed_notification(&url);
+        }
+    };
+    if let Err(e) = open_uri(url, on_late_failure) {
         error!("Failed to open URL {:?}. Error: {:?}", url, e);
-        enqueue_popup_notification(
-            format!("Could not open URL: {url}"),
-            PopupKind::Error,
-            Some(6.0),
-        );
+        enqueue_open_url_failed_notification(url);
     }
+}
+
+fn enqueue_open_url_failed_notification(url: &str) {
+    enqueue_popup_notification(
+        format!("Could not open URL: {url}"),
+        PopupKind::Error,
+        Some(6.0),
+    );
+}
+
+/// Opens the given URI, returning an error if the platform couldn't open it right away,
+/// or calling `on_late_failure` (possibly on another thread) if it fails later on, e.g., on Linux.
+pub fn open_uri(uri: &str, on_late_failure: impl Fn() + Send + Sync + 'static) -> robius_open::Result<()> {
+    const RETURNED_OK: u8 = 1;
+    const FAILED: u8 = 2;
+    let outcome = Arc::new(AtomicU8::new(0));
+    let on_late_failure = Arc::new(on_late_failure);
+    let result = robius_open::Uri::new(uri).open_with_completion({
+        let (outcome, on_late_failure) = (outcome.clone(), on_late_failure.clone());
+        move |opened| {
+            if !opened && outcome.fetch_or(FAILED, Ordering::AcqRel) & RETURNED_OK != 0 {
+                on_late_failure();
+            }
+        }
+    });
+    if result.is_ok() && outcome.fetch_or(RETURNED_OK, Ordering::AcqRel) & FAILED != 0 {
+        on_late_failure();
+    }
+    result
 }
 
 /// Parses a `https://matrix.to/#/...` or `matrix:` link into its Matrix ID and `via` servers.
