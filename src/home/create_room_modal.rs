@@ -41,7 +41,7 @@ use crate::{
         styles::set_view_bg_color,
     },
     sliding_sync::{MatrixRequest, current_user_id, submit_async_request, upload_avatar_image, wait_for_create_event},
-    utils::{self, RoomNameId},
+    utils::{self, RoomNameId, has_only_soft_keyboard},
 };
 
 /// The join rules that the user can choose from, each with its label and description.
@@ -452,6 +452,8 @@ pub struct CreateRoomModal {
     /// The keys of the rows whose content is up to date, which needn't be set again when drawn.
     #[rust] populated_invitee_rows: FxHashSet<LiveId>,
     #[rust] populated_result_rows: FxHashSet<LiveId>,
+    /// Whether to put the key focus in the name input once it's drawn, since it can't take it before that.
+    #[rust] is_name_focus_pending: bool,
 }
 
 impl Widget for CreateRoomModal {
@@ -504,6 +506,9 @@ impl Widget for CreateRoomModal {
             }
             // Drop the rows that we didn't draw this time.
             list.items.retain_visible();
+        }
+        if std::mem::take(&mut self.is_name_focus_pending) {
+            self.view.text_input(cx, ids!(name_input)).set_key_focus(cx);
         }
         DrawStep::done()
     }
@@ -704,9 +709,7 @@ impl CreateRoomModal {
         self.show_state(cx);
         submit_async_request(MatrixRequest::GetRoomVersions);
         // On a touchscreen, focusing the name input would pop up a keyboard that covers most of the form.
-        if !cfg!(any(target_os = "android", target_os = "ios")) || cx.keyboard.has_physical_keyboard() {
-            self.view.text_input(cx, ids!(name_input)).set_key_focus(cx);
-        }
+        self.is_name_focus_pending = !has_only_soft_keyboard(cx);
     }
 
     /// Shows the form or the new room's summary, and the buttons for our current state.

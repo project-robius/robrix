@@ -38,7 +38,7 @@ use std::io;
 use hashbrown::{HashMap, HashSet};
 use crate::{
     app::AppStateAction, app_data_dir, cache_dir, avatar_cache::AvatarUpdate, event_preview::{BeforeText, TextPreview, text_preview_of_raw_timeline_event, text_preview_of_timeline_item}, home::{
-        add_room::KnockResultAction, create_room_modal::{CreateRoomAction, NewRoomDetails, create_room}, invite_screen::{JoinRoomResultAction, LeaveRoomResultAction}, link_preview::LinkPreviewData, main_desktop_ui::MainDesktopUiAction, navigation_tab_bar::NavigationBarAction, poll::poll_end_fallback_text, poll_editor_modal::{PollEditError, PollEditorModalAction}, room_screen::{InviteResultAction, RoomLink, RoomLinkDestination, RoomLinkResolved, TimelineUpdate}, rooms_list::{self, InvitedRoomInfo, InviterInfo, JoinedRoomInfo, LatestEventPreview, RoomsListUpdate, enqueue_rooms_list_update}, rooms_list_header::{RoomListSyncStatus, RoomsListHeaderAction}, send_status_indicator::{stringify_send_error, upload_percent}, timeline_items::index_of_event, tombstone_footer::SuccessorRoomDetails
+        add_room::KnockResultAction, create_room_modal::{CreateRoomAction, NewRoomDetails, create_room}, invite_screen::{JoinRoomResultAction, LeaveRoomResultAction}, link_preview::LinkPreviewData, main_desktop_ui::MainDesktopUiAction, navigation_tab_bar::NavigationBarAction, poll::{ChosenPollVote, PollVoteStatus, poll_end_fallback_text}, poll_editor_modal::{PollEditError, PollEditorModalAction}, room_screen::{InviteResultAction, RoomLink, RoomLinkDestination, RoomLinkResolved, TimelineUpdate}, rooms_list::{self, InvitedRoomInfo, InviterInfo, JoinedRoomInfo, LatestEventPreview, RoomsListUpdate, enqueue_rooms_list_update}, rooms_list_header::{RoomListSyncStatus, RoomsListHeaderAction}, send_status_indicator::{stringify_send_error, stringify_timeline_send_error, upload_percent}, timeline_items::index_of_event, tombstone_footer::SuccessorRoomDetails
     }, login::login_screen::LoginAction, logout::{logout_confirm_modal::LogoutAction, logout_state_machine::{LogoutConfig, is_logout_in_progress, logout_with_state_machine}}, media_cache::{MediaCacheEntry, MediaCacheEntryRef}, moderation::{self, MemberModeration, ReportTarget, UserMessage}, persistence::{self, ClientSessionPersisted, load_app_state}, profile::{
         user_profile::UserProfile,
         user_profile_cache::{UserProfileUpdate, enqueue_user_profile_update},
@@ -958,13 +958,14 @@ pub enum MatrixRequest {
         fallback_text: String,
         poll: UnstablePollStartContentBlock,
     },
-    /// Votes in the given poll for the given answers, which replaces the user's earlier vote.
+    /// Votes in the given poll, which replaces the user's earlier vote.
     ///
-    /// No answers takes back the user's vote.
+    /// No answers takes back the user's vote. We tell every timeline of the poll's room
+    /// how the vote is going (see `TimelineUpdate::PollVote`).
     RespondToPoll {
         timeline_kind: TimelineKind,
         poll_start_event_id: OwnedEventId,
-        answers: Vec<String>,
+        vote: ChosenPollVote,
     },
     /// Ends the given poll, after which nobody can vote in it and its results are final.
     EndPoll {
@@ -1194,6 +1195,9 @@ async fn matrix_worker_task(
     // The async tasks spawned to handle media downloads, keyed by MxcUri.
     // Here we intentionally use a `std` Mutex, not async, since it's cheaper under no contention.
     let download_tasks: Arc<Mutex<HashMap<OwnedMxcUri, ActiveDownload>>> = Arc::new(Mutex::new(HashMap::new()));
+    // The user's latest vote in each poll they've voted in (and the timeline they voted from),
+    // which that poll's `send_poll_votes` task sends.
+    let mut poll_vote_senders: HashMap<OwnedEventId, watch::Sender<(TimelineKind, ChosenPollVote)>> = HashMap::new();
     let recent_emoji_writer = spawn_recent_emoji_writer();
 
     while let Some(request) = request_receiver.recv().await {
@@ -2933,9 +2937,14 @@ async fn matrix_worker_task(
                         };
                         match timeline.room().make_reply_event(message.clone().into(), reply).await {
                             Ok(content) => content.into(),
-                            Err(_e) => {
-                                error!("Failed to build reply content to send to {timeline_kind}: {_e:?}");
-                                enqueue_popup_notification(format!("Failed to send reply: {_e}"), PopupKind::Error, None);
+                            Err(e) => {
+                                error!("Failed to build reply content to send to {timeline_kind}: {e:?}");
+                                let room_name = RoomNameId::from_room(timeline.room()).await;
+                                enqueue_popup_notification(
+                                    format!("Couldn't send your reply in {room_name}: the message you're replying to couldn't be loaded."),
+                                    PopupKind::Error,
+                                    None,
+                                );
                                 let _ = sender.send(TimelineUpdate::SendFailedBeforeBeingQueued { message, replied_to });
                                 SignalToUI::set_ui_signal();
                                 return;
@@ -2946,9 +2955,14 @@ async fn matrix_worker_task(
                     };
                     match timeline.send(content).await {
                         Ok(_send_handle) => log!("Sent {r_or_m} to {timeline_kind}."),
-                        Err(_e) => {
-                            error!("Failed to send {r_or_m} to {timeline_kind}: {_e:?}");
-                            enqueue_popup_notification(format!("Failed to send {r_or_m}: {_e}"), PopupKind::Error, None);
+                        Err(e) => {
+                            error!("Failed to send {r_or_m} to {timeline_kind}: {e:?}");
+                            let room_name = RoomNameId::from_room(timeline.room()).await;
+                            enqueue_popup_notification(
+                                format!("Couldn't send your {r_or_m} in {room_name}: {}", stringify_timeline_send_error(&e)),
+                                PopupKind::Error,
+                                None,
+                            );
                             let _ = sender.send(TimelineUpdate::SendFailedBeforeBeingQueued { message, replied_to });
                         }
                     }
@@ -3328,7 +3342,12 @@ async fn matrix_worker_task(
                         Ok(_send_handle) => log!("Sent poll to {timeline_kind}."),
                         Err(e) => {
                             error!("Failed to send poll to {timeline_kind}: {e:?}");
-                            enqueue_popup_notification(format!("Failed to send your poll: {e}"), PopupKind::Error, None);
+                            let room_name = RoomNameId::from_room(timeline.room()).await;
+                            enqueue_popup_notification(
+                                format!("Couldn't send your poll in {room_name}: {}", stringify_timeline_send_error(&e)),
+                                PopupKind::Error,
+                                None,
+                            );
                         }
                     }
                     SignalToUI::set_ui_signal();
@@ -3356,25 +3375,20 @@ async fn matrix_worker_task(
                 });
             }
 
-            MatrixRequest::RespondToPoll { timeline_kind, poll_start_event_id, answers } => {
-                let Some(timeline) = get_timeline(&timeline_kind) else {
-                    log!("BUG: {timeline_kind} not found for poll response request");
-                    enqueue_popup_notification("Couldn't send your vote: this room isn't available right now.", PopupKind::Error, None);
+            MatrixRequest::RespondToPoll { timeline_kind, poll_start_event_id, vote } => {
+                // Every timeline of this room shows this vote in the poll until it has been sent.
+                update_poll_vote_in_room(timeline_kind.room_id(), &poll_start_event_id, &vote);
+                // If we've sent a vote in this poll already, its task sends this one when it's ready.
+                if let Some(sender) = poll_vote_senders.get(&poll_start_event_id)
+                    && sender.send((timeline_kind.clone(), vote.clone())).is_ok()
+                {
                     continue;
-                };
-                let _respond_to_poll_task = Handle::current().spawn(async move {
-                    let content = AnyMessageLikeEventContent::UnstablePollResponse(
-                        UnstablePollResponseEventContent::new(answers, poll_start_event_id)
-                    );
-                    match timeline.send(content).await {
-                        Ok(_send_handle) => log!("Sent poll response to {timeline_kind}."),
-                        Err(e) => {
-                            error!("Failed to send poll response to {timeline_kind}: {e:?}");
-                            enqueue_popup_notification(format!("Failed to send your vote: {e}"), PopupKind::Error, None);
-                        }
-                    }
-                    SignalToUI::set_ui_signal();
-                });
+                }
+                let (sender, receiver) = watch::channel((timeline_kind, vote));
+                poll_vote_senders.insert(poll_start_event_id.clone(), sender);
+                let _send_poll_votes_task = Handle::current().spawn(
+                    send_poll_votes(poll_start_event_id, receiver)
+                );
             }
 
             MatrixRequest::EndPoll { timeline_kind, poll_start_event_id } => {
@@ -3395,7 +3409,12 @@ async fn matrix_worker_task(
                         Ok(_send_handle) => log!("Sent poll end to {timeline_kind}."),
                         Err(e) => {
                             error!("Failed to end poll in {timeline_kind}: {e:?}");
-                            enqueue_popup_notification(format!("Failed to end the poll: {e}"), PopupKind::Error, None);
+                            let room_name = RoomNameId::from_room(timeline.room()).await;
+                            enqueue_popup_notification(
+                                format!("Couldn't end the poll in {room_name}: {}", stringify_timeline_send_error(&e)),
+                                PopupKind::Error,
+                                None,
+                            );
                         }
                     }
                     SignalToUI::set_ui_signal();
@@ -4006,6 +4025,153 @@ fn get_per_timeline_details<'a>(
 fn get_timeline(kind: &TimelineKind) -> Option<Arc<Timeline>> {
     get_per_timeline_details(ALL_JOINED_ROOMS.lock().unwrap().deref_mut(), kind)
         .map(|details| details.timeline.clone())
+}
+
+/// How long to wait after one of the user's votes in a poll has been sent before sending another one.
+///
+/// Clicking through a poll's answers would otherwise send votes as fast as the homeserver takes them,
+/// until it rate-limits them, which holds up the room's other messages too.
+const POLL_VOTE_INTERVAL: Duration = Duration::from_secs(1);
+
+/// Sends the user's votes in the given poll one at a time, whenever `votes` changes.
+///
+/// Each vote waits until the one before it has been sent (plus [`POLL_VOTE_INTERVAL`]),
+/// so the user's newer choices replace each other meanwhile, and only the latest one is sent next.
+/// Sending a vote before the one before it was sent would let the timeline show the earlier one
+/// in place of the newer one, once it finally got sent (e.g., after being rate-limited).
+///
+/// Each vote comes with the timeline it was chosen in. We tell every timeline of the poll's room
+/// how each vote went, which they show until the user's latest vote has been sent.
+async fn send_poll_votes(
+    poll_start_event_id: OwnedEventId,
+    mut votes: watch::Receiver<(TimelineKind, ChosenPollVote)>,
+) {
+    // The first vote hasn't been sent yet.
+    votes.mark_changed();
+    while votes.changed().await.is_ok() {
+        let (timeline_kind, mut vote) = votes.borrow_and_update().clone();
+        vote.status = if send_poll_vote(&timeline_kind, &poll_start_event_id, vote.answers.clone()).await {
+            PollVoteStatus::Sent
+        } else {
+            PollVoteStatus::Failed
+        };
+        update_poll_vote_in_room(timeline_kind.room_id(), &poll_start_event_id, &vote);
+        tokio::time::sleep(POLL_VOTE_INTERVAL).await;
+    }
+}
+
+/// Sends a vote for the given answers in the given poll, and waits until it has been sent.
+///
+/// Returns whether it was sent. If it wasn't, the user has been told why, and it won't be sent later.
+async fn send_poll_vote(timeline_kind: &TimelineKind, poll_start_event_id: &OwnedEventId, answers: Vec<String>) -> bool {
+    // A vote for no answers takes back the user's earlier vote.
+    let takes_back = answers.is_empty();
+    let Some(timeline) = get_timeline(timeline_kind) else {
+        log!("BUG: {timeline_kind} not found for poll response request");
+        enqueue_popup_notification(
+            format!("Couldn't {}: this room isn't available right now.", vote_action_text(takes_back)),
+            PopupKind::Error,
+            None,
+        );
+        return false;
+    };
+    let room = timeline.room();
+    // We'd rather tell the user than send their vote whenever we're back online.
+    if is_offline() {
+        report_failed_vote(room, takes_back, "you're offline.").await;
+        return false;
+    }
+    let send_queue = room.send_queue();
+    // We listen before sending, so we can't miss our vote's updates.
+    let (echoes, mut updates) = match send_queue.subscribe().await {
+        Ok(subscription) => subscription,
+        Err(e) => {
+            error!("Failed to subscribe to the send queue before voting in poll {poll_start_event_id}: {e:?}");
+            report_failed_vote(room, takes_back, "its outgoing messages couldn't be checked.").await;
+            return false;
+        }
+    };
+    // A message that failed to send holds up everything queued after it, including our vote.
+    if echoes.iter().any(|echo| matches!(echo.content, LocalEchoContent::Event { send_error: Some(_), .. })) {
+        report_failed_vote(room, takes_back, "an earlier message there couldn't be sent. Retry or cancel it, then try again.").await;
+        return false;
+    }
+    let content = AnyMessageLikeEventContent::UnstablePollResponse(
+        UnstablePollResponseEventContent::new(answers, poll_start_event_id.clone())
+    );
+    let send_handle = match timeline.send(content).await {
+        Ok(send_handle) => send_handle,
+        Err(e) => {
+            error!("Failed to send poll response to {timeline_kind}: {e:?}");
+            report_failed_vote(room, takes_back, stringify_timeline_send_error(&e)).await;
+            return false;
+        }
+    };
+    let txn_id = send_handle.transaction_id().to_owned();
+    loop {
+        match updates.recv().await {
+            Ok(RoomSendQueueUpdate::SentEvent { transaction_id, .. }) if transaction_id == txn_id => {
+                log!("Sent poll response to {timeline_kind}.");
+                return true;
+            }
+            // `handle_send_queue_subscriber` tells the user about our vote failing for good, and cancels it.
+            Ok(RoomSendQueueUpdate::SendError { transaction_id, is_recoverable: false, .. }
+                | RoomSendQueueUpdate::CancelledLocalEvent { transaction_id }
+            ) if transaction_id == txn_id => return false,
+            // Any error that gets retried pauses the room's send queue, which holds up our vote until then,
+            // possibly for a long time (e.g., until we're back online), so we cancel it and tell the user.
+            // Being rate-limited is the exception, since that only delays it for a few seconds.
+            Ok(RoomSendQueueUpdate::SendError { error, is_recoverable: true, .. })
+                if !matches!(error.client_api_error_kind(), Some(ErrorKind::LimitExceeded(_))) =>
+            {
+                // If our vote is being sent already, we let it finish.
+                if let Ok(true) = send_handle.abort().await {
+                    report_failed_vote(room, takes_back, stringify_send_error(&error)).await;
+                    return false;
+                }
+            }
+            Ok(_) => {}
+            // We may have missed our vote's update, so we check whether it's still waiting to be sent.
+            Err(broadcast::error::RecvError::Lagged(_)) => match send_queue.subscribe().await {
+                Ok((echoes, new_updates)) if echoes.iter().any(|echo| echo.transaction_id == txn_id) => {
+                    updates = new_updates;
+                }
+                _ => return true,
+            },
+            Err(broadcast::error::RecvError::Closed) => return false,
+        }
+    }
+}
+
+/// Tells the user that their vote in a poll in the given room couldn't be sent, and why.
+async fn report_failed_vote(room: &Room, takes_back: bool, reason: &str) {
+    let room_name = RoomNameId::from_room(room).await;
+    enqueue_popup_notification(
+        format!("Couldn't {} in {room_name}: {reason}", vote_action_text(takes_back)),
+        PopupKind::Error,
+        Some(8.0),
+    );
+}
+
+/// Returns what the user was doing with their vote in a poll, as in "Couldn't send your vote".
+///
+/// `takes_back` is whether the vote was for no answers, which takes back their earlier vote.
+fn vote_action_text(takes_back: bool) -> &'static str {
+    if takes_back { "take back your vote" } else { "send your vote" }
+}
+
+/// Tells every timeline of the given room how the user's vote in the given poll is going.
+fn update_poll_vote_in_room(room_id: &RoomId, poll_start_event_id: &OwnedEventId, vote: &ChosenPollVote) {
+    let senders = ALL_JOINED_ROOMS.lock().unwrap().get(room_id)
+        .map(|room_info| room_info.all_timeline_update_senders())
+        .unwrap_or_default();
+    for sender in senders {
+        let _ = sender.send(TimelineUpdate::PollVote {
+            poll_start_event_id: poll_start_event_id.clone(),
+            vote: vote.clone(),
+        });
+    }
+    SignalToUI::set_ui_signal();
 }
 
 /// Edits the given poll, unless it has ended or anyone has voted in it.
@@ -5929,6 +6095,9 @@ enum LocalSendKind {
     Edit,
     Reaction { key: String },
     Redaction,
+    /// A vote in a poll, which takes back the user's earlier vote if it's for no answers.
+    Vote { takes_back: bool },
+    PollEnd,
 }
 
 /// Watches the send queue for any failures and handles them appropriately.
@@ -5939,7 +6108,7 @@ enum LocalSendKind {
 fn handle_send_queue_subscriber(client: Client) -> JoinHandle<()> {
     let mut updates = client.send_queue().subscribe();
     Handle::current().spawn(async move {
-        // Failed edits, reactions, and deletions from a previous run would block their room's queue.
+        // Failed edits, reactions, deletions, and poll updates from a previous run would block their room's queue.
         match client.send_queue().local_echoes().await {
             Ok(echoes) => for (_, echoes) in echoes { cancel_hidden_failed_sends(echoes).await },
             Err(e) => warning!("Couldn't check for previously failed send requests: {e}"),
@@ -5966,6 +6135,10 @@ fn handle_send_queue_subscriber(client: Client) -> JoinHandle<()> {
                                         | MessageType::File(_) | MessageType::Audio(_) => LocalSendKind::Attachment,
                                         _ => LocalSendKind::Message,
                                     },
+                                    Ok(AnyMessageLikeEventContent::UnstablePollResponse(response)) => LocalSendKind::Vote {
+                                        takes_back: response.poll_response.answers.is_empty(),
+                                    },
+                                    Ok(AnyMessageLikeEventContent::UnstablePollEnd(_)) => LocalSendKind::PollEnd,
                                     _ => LocalSendKind::Message,
                                 },
                                 LocalEchoContent::React { key, .. } => LocalSendKind::Reaction { key },
@@ -6032,6 +6205,8 @@ fn handle_send_queue_subscriber(client: Client) -> JoinHandle<()> {
                                 Some(LocalSendKind::Edit) => format!("Couldn't send your edit in {room_name}: {desc}\n\n{edit_outcome}"),
                                 Some(LocalSendKind::Reaction { key }) => format!("Couldn't send your {key} reaction in {room_name}: {desc}"),
                                 Some(LocalSendKind::Redaction) => format!("Couldn't delete a message in {room_name}: {desc}"),
+                                Some(LocalSendKind::Vote { takes_back }) => format!("Couldn't {} in {room_name}: {desc}", vote_action_text(*takes_back)),
+                                Some(LocalSendKind::PollEnd) => format!("Couldn't end the poll in {room_name}: {desc}"),
                                 None => format!("Couldn't send to {room_name}: {desc}"),
                             };
                             enqueue_popup_notification(msg, PopupKind::Error, popup_duration);
@@ -6104,7 +6279,7 @@ async fn return_failed_edit(room_id: &RoomId, event_id: &OwnedEventId, edited_te
     false
 }
 
-/// Cancels failed requests that user can't retry or cancel (edits, reactions, deletions),
+/// Cancels failed requests that user can't retry or cancel (edits, reactions, deletions, votes, and poll ends),
 /// since you can't see them as timeline events, and they'll block everything queued after it.
 async fn cancel_hidden_failed_sends(echoes: Vec<LocalEcho>) {
     for echo in echoes {
@@ -6113,7 +6288,10 @@ async fn cancel_hidden_failed_sends(echoes: Vec<LocalEcho>) {
             LocalEchoContent::Event { serialized_event, send_handle, send_error: Some(_) } => {
                 let has_own_item = match serialized_event.deserialize() {
                     Ok(AnyMessageLikeEventContent::RoomMessage(msg)) => !matches!(msg.relates_to, Some(Relation::Replacement(_))),
-                    Ok(AnyMessageLikeEventContent::Reaction(_)) => false,
+                    Ok(AnyMessageLikeEventContent::Reaction(_)
+                        | AnyMessageLikeEventContent::UnstablePollResponse(_)
+                        | AnyMessageLikeEventContent::UnstablePollEnd(_)
+                    ) => false,
                     _ => true,
                 };
                 if has_own_item { continue }

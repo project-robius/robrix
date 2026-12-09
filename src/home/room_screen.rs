@@ -40,7 +40,7 @@ use crate::{
     sliding_sync::{BackwardsPaginateUntilEventRequest, MatrixRequest, PaginationDirection, TimelineEndpoints, TimelineKind, TimelineRequestSender, UserPowerLevels, current_user_id, submit_async_request, take_timeline_endpoints, TimelineEndpointsRecreated}, utils::{self, ANIMATED_MEDIA_THUMBNAIL_FORMAT, MEDIA_THUMBNAIL_FORMAT, RoomNameId, unix_time_millis_to_datetime}
 };
 use crate::home::event_reaction_list::ReactionListWidgetRefExt;
-use crate::home::poll::{PollData, PollViewAction, PollViewRef, PollViewWidgetExt, PollViewWidgetRefExt};
+use crate::home::poll::{ChosenPollVote, PollData, PollViewAction, PollViewRef, PollViewWidgetExt, PollViewWidgetRefExt, PollVoteStatus};
 use crate::home::poll_editor_modal::{EditablePoll, PollEditorModalAction};
 use crate::home::backwards_pagination::BackwardsPaginationState;
 use crate::home::scroll_anchors::ScrollAnchors;
@@ -1735,6 +1735,7 @@ impl Widget for RoomScreen {
                                 scope.data.get::<AppState>().map(|app_state| &app_state.downloaded_files),
                                 &tl_state.expanded_reply_previews,
                                 &tl_state.expanded_link_previews,
+                                &tl_state.poll_votes,
                                 is_newest_sent,
                                 is_blocked_by_failed_send,
                                 tl_state.is_encrypted,
@@ -2435,8 +2436,12 @@ impl RoomScreen {
                     tl.pending_downloads.retain(|p| p.mxc != mxc);
                     portal_list.redraw(cx);
                 }
+                TimelineUpdate::PollVote { poll_start_event_id, vote } => {
+                    tl.update_poll_vote(poll_start_event_id, vote);
+                }
             }
         }
+        tl.forget_synced_poll_votes();
 
         // If older items came in during a jump, its target is now at a different index,
         // so re-start the jump procedure that targets it (unless another jump is already waiting).
@@ -2908,12 +2913,19 @@ impl RoomScreen {
                     }
                 }
                 MessageAction::VoteInPoll { details, answers } => {
-                    let Some(tl) = self.tl_state.as_ref() else { return };
+                    let Some(tl) = self.tl_state.as_mut() else { return };
                     let Some(poll_start_event_id) = details.event_id() else { continue };
+                    let vote = ChosenPollVote {
+                        answers: answers.clone(),
+                        chosen_at: Instant::now(),
+                        status: PollVoteStatus::Sending,
+                    };
+                    // The poll keeps showing this vote while it's being sent, even if it's redrawn from scratch.
+                    tl.update_poll_vote(poll_start_event_id.clone(), vote.clone());
                     submit_async_request(MatrixRequest::RespondToPoll {
                         timeline_kind: tl.kind.clone(),
                         poll_start_event_id: poll_start_event_id.clone(),
-                        answers: answers.clone(),
+                        vote,
                     });
                 }
                 MessageAction::EndPoll(details) => {
@@ -3476,6 +3488,7 @@ impl RoomScreen {
                     pending_downloads: SmallVec::new(),
                     expanded_reply_previews: HashSet::new(),
                     expanded_link_previews: HashSet::new(),
+                    poll_votes: HashMap::new(),
                     state_event_groups: StateEventGroups::default(),
                     pending_knocks: PendingKnocks::default(),
                     scroll_anchors: None,
@@ -4461,6 +4474,12 @@ pub enum TimelineUpdate {
     AttachmentDownloadResultExpired(OwnedMxcUri),
     /// Drop the entry so the download section goes back to its default buttons.
     AttachmentDownloadReset(OwnedMxcUri),
+    /// How the user's latest vote in a poll in this room is going, which the poll shows until it has been sent
+    /// (see [`ChosenPollVote`]).
+    PollVote {
+        poll_start_event_id: OwnedEventId,
+        vote: ChosenPollVote,
+    },
 }
 
 /// An action indicating that the main UI thread can now free the given set
@@ -4797,6 +4816,10 @@ struct TimelineUiState {
     /// Messages whose link previews the user has expanded to show all of them, not just the first few.
     expanded_link_previews: HashSet<TimelineEventItemId>,
 
+    /// The votes that the user chose last in this room's polls, keyed by each poll's start event,
+    /// which those polls show until they've been sent and this timeline shows them too.
+    poll_votes: HashMap<OwnedEventId, ChosenPollVote>,
+
     /// Contiguous groups of small state events that can be collapsed together.
     state_event_groups: StateEventGroups,
 
@@ -4817,6 +4840,49 @@ struct TimelineUiState {
 }
 
 impl TimelineUiState {
+    /// Updates the user's latest vote in the poll started by the given event, unless we know of a newer one.
+    fn update_poll_vote(&mut self, poll_start_event_id: OwnedEventId, vote: ChosenPollVote) {
+        if self.poll_votes.get(&poll_start_event_id).is_some_and(|latest| latest.chosen_at > vote.chosen_at) {
+            return;
+        }
+        self.forget_drawn_event(&poll_start_event_id);
+        if vote.status == PollVoteStatus::Failed {
+            // The poll goes back to the vote that the timeline shows, which was sent.
+            self.poll_votes.remove(&poll_start_event_id);
+        } else {
+            self.poll_votes.insert(poll_start_event_id, vote);
+        }
+    }
+
+    /// Forgets the user's votes in polls that have been sent and that this timeline shows now.
+    ///
+    /// After that, the timeline can't show one of their earlier votes anymore, since those were all sent before.
+    fn forget_synced_poll_votes(&mut self) {
+        if self.poll_votes.is_empty() {
+            return;
+        }
+        let Some(own_user_id) = current_user_id() else { return };
+        let synced: Vec<OwnedEventId> = self.poll_votes.iter()
+            .filter(|(event_id, vote)| vote.status == PollVoteStatus::Sent
+                && index_of_event(&self.items, event_id, self.items.len(), usize::MAX)
+                    .and_then(|index| self.items.get(index)?.as_event()?.content().as_poll())
+                    .is_some_and(|poll| vote.is_shown_in(poll, &own_user_id))
+            )
+            .map(|(event_id, _)| event_id.clone())
+            .collect();
+        for event_id in synced {
+            self.poll_votes.remove(&event_id);
+            self.forget_drawn_event(&event_id);
+        }
+    }
+
+    /// Makes the given event's item get populated again the next time it's drawn.
+    fn forget_drawn_event(&mut self, event_id: &EventId) {
+        if let Some(index) = index_of_event(&self.items, event_id, self.items.len(), usize::MAX) {
+            self.content_drawn_since_last_update.remove(index .. index + 1);
+        }
+    }
+
     /// Returns this timeline's items, kind and pending knocks, which decide how items get drawn and grouped.
     fn timeline_info(&self) -> TimelineInfo<'_> {
         TimelineInfo { items: &self.items, kind: &self.kind, pending_knocks: &self.pending_knocks }
@@ -5038,6 +5104,7 @@ fn populate_message_view(
     downloaded_files: Option<&DownloadedFiles>,
     expanded_reply_previews: &HashSet<TimelineEventItemId>,
     expanded_link_previews: &HashSet<TimelineEventItemId>,
+    poll_votes: &HashMap<OwnedEventId, ChosenPollVote>,
     is_newest_sent: bool,
     is_blocked_by_failed_send: bool,
     is_room_encrypted: bool,
@@ -5450,13 +5517,14 @@ fn populate_message_view(
                 // Only the poll's creator, or someone who can delete others' messages, may end it.
                 let can_end = user_power_levels.can_end_poll()
                     && (event_tl_item.is_own() || user_power_levels.can_redact_others());
-                let poll = PollData::new(
+                let mut poll = PollData::new(
                     poll_state,
                     current_user_id().as_deref(),
                     event_tl_item.event_id().is_some(),
                     user_power_levels.can_vote_in_poll(),
                     can_end,
                 );
+                poll.show_chosen_vote(event_tl_item.event_id().and_then(|event_id| poll_votes.get(event_id)));
                 item.poll_view(cx, ids!(content.message)).set_poll(cx, &event_tl_item.identifier(), poll);
                 new_drawn_status.content_drawn = true;
                 (item, false)
