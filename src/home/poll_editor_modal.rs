@@ -102,7 +102,6 @@ script_mod! {
         submit_icon_color_disabled: (COLOR_FG_DISABLED)
 
         title := ModalTitle {
-            margin: Inset{bottom: 12}
             text: "Create a Poll"
         }
 
@@ -164,7 +163,9 @@ script_mod! {
 
         error_label := ModalBody {
             visible: false
-            margin: Inset{top: 15}
+            // Lines up with the form, like `votes_notice`.
+            padding: 0
+            margin: Inset{top: 18}
             draw_text +: { color: (COLOR_FG_DANGER_RED) }
             text: ""
         }
@@ -656,6 +657,8 @@ pub struct PollEditorModal {
     #[rust] editing: Option<PollBeingEdited>,
     /// Whether to put the key focus in the question once it's drawn, since it can't take it before that.
     #[rust] is_question_focus_pending: bool,
+    /// Whether to scroll down to the error once it's drawn, since only then do we know how far down it is.
+    #[rust] is_error_scroll_pending: bool,
     /// Where the form was scrolled to when the user was asked to confirm what saving would do to the votes,
     /// to return to if the user goes back to the form.
     #[rust] form_scroll_pos: Vec2d,
@@ -688,6 +691,13 @@ impl Widget for PollEditorModal {
         let step = self.view.draw_walk(cx, scope, walk);
         if std::mem::take(&mut self.is_question_focus_pending) {
             self.view.text_input(cx, ids!(question_input)).set_key_focus(cx);
+        }
+        if std::mem::take(&mut self.is_error_scroll_pending) {
+            let max_scroll_pos = self.view.max_scroll_pos();
+            if self.view.scroll_pos() != max_scroll_pos {
+                self.view.set_scroll_pos(cx, max_scroll_pos);
+                cx.redraw_area_in_draw(self.view.area());
+            }
         }
         step
     }
@@ -770,7 +780,7 @@ impl PollEditorModal {
         self.view.poll_answer_inputs(cx, ids!(answer_inputs)).set_answers(cx, poll.answers);
         self.view.check_box(cx, ids!(multiple_choice_toggle)).set_active(cx, poll.max_selections > 1, Animate::No);
         self.view.check_box(cx, ids!(disclosed_toggle)).set_active(cx, poll.is_disclosed, Animate::No);
-        self.view.label(cx, ids!(error_label)).set_visible(cx, false);
+        self.hide_error(cx);
         self.update_votes_notice(cx);
         self.update_add_answer_button(cx);
         // On a touchscreen, focusing the question would pop up a keyboard that covers most of the form.
@@ -791,7 +801,15 @@ impl PollEditorModal {
         let error_label = self.view.label(cx, ids!(error_label));
         error_label.set_text(cx, error);
         error_label.set_visible(cx, true);
+        // The error is at the bottom of the form, just above the buttons, which a modal that's too tall
+        // for the window can leave out of view, so we scroll all the way down to them.
+        self.is_error_scroll_pending = true;
         self.redraw(cx);
+    }
+
+    fn hide_error(&mut self, cx: &mut Cx) {
+        self.view.label(cx, ids!(error_label)).set_visible(cx, false);
+        self.is_error_scroll_pending = false;
     }
 
     /// Sends the new poll and closes the modal, or sends the edit to the existing poll
@@ -882,7 +900,7 @@ impl PollEditorModal {
         self.hide_confirmation(cx);
         self.view.button(cx, ids!(submit_button)).set_text(cx, "Saving…");
         self.set_submit_button_enabled(cx, false);
-        self.view.label(cx, ids!(error_label)).set_visible(cx, false);
+        self.hide_error(cx);
         self.redraw(cx);
     }
 
@@ -926,7 +944,7 @@ impl PollEditorModal {
             self.form_scroll_pos = self.view.scroll_pos();
         }
         self.view.label(cx, ids!(confirm_label)).set_text(cx, &confirmation);
-        self.view.label(cx, ids!(error_label)).set_visible(cx, false);
+        self.hide_error(cx);
         self.show_page(cx, true);
         // The confirmation replaces the form, which the user may have scrolled down.
         self.view.set_scroll_pos(cx, Vec2d::default());

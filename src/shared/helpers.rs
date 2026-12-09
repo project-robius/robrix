@@ -295,7 +295,7 @@ script_mod! {
         width: Fill, height: Fit
         flow: Flow.Right{wrap: true}
         align: Align{x: 0.5}
-        margin: Inset{bottom: 25}
+        margin: Inset{bottom: 12}
         draw_text +: {
             text_style: TITLE_TEXT {font_size: 13},
             color: (COLOR_TEXT_TITLE)
@@ -326,6 +326,8 @@ script_mod! {
         flow: Flow.Right{wrap: true}
         align: Align{x: 1.0, y: 0.5}
         spacing: 15
-        padding: Inset{top: 20, bottom: 20}
+        // Sets the buttons apart from the modal's content above them. Below them, the modal's own
+        // bottom padding adds up to the same space as beside them.
+        padding: Inset{top: 30, bottom: 5}
     }
 }

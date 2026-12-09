@@ -65,8 +65,6 @@ script_mod! {
         }
 
         buttons_view := ModalButtonsRow {
-            margin: Inset{top: 30}
-
             cancel_button := RobrixNegativeIconButton {
                 align: Align{x: 0.5, y: 0.5}
                 padding: 15,
