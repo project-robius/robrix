@@ -1,7 +1,7 @@
 //! Polls (MSC3381): the card that shows a poll in a room timeline,
 //! where the user can vote, see the results, and end the poll.
 
-use std::collections::HashSet;
+use std::{collections::HashSet, time::Instant};
 
 use makepad_widgets::{animator::Ease, *};
 use matrix_sdk::ruma::{OwnedUserId, UserId, events::poll::start::PollKind};
@@ -284,6 +284,17 @@ script_mod! {
             align: Align{y: 0.5}
             margin: Inset{top: 10}
 
+            // Shown while the user's latest vote is being sent, like a message's.
+            sending_spinner := LoadingSpinner {
+                visible: false
+                width: 13, height: 13
+                margin: Inset{right: -4}
+                draw_bg +: {
+                    color: (COLOR_ACTIVE_PRIMARY)
+                    stroke_width: 2.0
+                }
+            }
+
             status := Label {
                 width: Fill, height: Fit
                 flow: Flow.Right{wrap: true}
@@ -342,6 +353,8 @@ pub struct PollData {
     pub lacks_vote_permission: bool,
     /// Whether the current user can end the poll right now.
     pub can_end: bool,
+    /// Whether the user's latest vote is still being sent, or hasn't reached the timeline yet.
+    pub is_vote_pending: bool,
 }
 
 /// One of the answers that a poll's voters can choose.
@@ -405,7 +418,23 @@ impl PollData {
             can_vote: is_sent && !has_ended && can_vote_in_room,
             lacks_vote_permission: !can_vote_in_room,
             can_end: is_sent && !has_ended && can_end,
+            is_vote_pending: false,
         }
+    }
+
+    /// Shows the given vote as the user's vote, if it hasn't been sent and shown by the timeline yet.
+    ///
+    /// Until then, the timeline may show one of their earlier votes instead.
+    pub fn show_chosen_vote(&mut self, vote: Option<&ChosenPollVote>) {
+        let Some(vote) = vote else { return };
+        // An ended poll shows the votes that made it in before it ended.
+        if !self.can_vote {
+            return;
+        }
+        for answer in &mut self.answers {
+            answer.is_own_vote = vote.answers.contains(&answer.id);
+        }
+        self.is_vote_pending = true;
     }
 
     pub fn is_multiple_choice(&self) -> bool {
@@ -496,6 +525,10 @@ impl PollData {
 
     /// Returns the poll's status, shown at the bottom of the poll.
     fn status_text(&self) -> String {
+        if self.is_vote_pending {
+            // A vote for no answers takes back the user's earlier vote.
+            return if self.has_voted() { "Sending your vote…" } else { "Taking back your vote…" }.into();
+        }
         let total = self.total_voters();
         if self.has_ended {
             return match total {
@@ -550,6 +583,44 @@ pub fn poll_end_fallback_text(poll: &PollState) -> String {
     }
 }
 
+
+/// The answers that the user chose last in a poll, which the poll shows as their vote
+/// until it has been sent and the timeline shows it too.
+///
+/// Until then, the timeline may show one of their earlier votes instead, since the SDK ranks
+/// each sent vote by when it finished sending, which puts it ahead of the newer votes still waiting.
+/// Every timeline of the poll's room keeps these (see `TimelineUpdate::PollVote`),
+/// so the poll shows them even when its widget is redrawn from scratch.
+#[derive(Clone, Debug)]
+pub struct ChosenPollVote {
+    pub answers: Vec<String>,
+    /// When the user chose these answers, which tells this vote apart from (and orders it among) their others.
+    pub chosen_at: Instant,
+    pub status: PollVoteStatus,
+}
+
+/// How far along the user's vote in a poll is.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PollVoteStatus {
+    /// It's waiting to be sent, or being sent.
+    Sending,
+    /// It has been sent, but the timeline may not show it yet.
+    Sent,
+    /// It couldn't be sent, which the user has been told about.
+    Failed,
+}
+
+impl ChosenPollVote {
+    /// Returns whether the given poll, as the timeline shows it, shows this vote as the given user's vote.
+    pub fn is_shown_in(&self, poll: &PollState, user_id: &UserId) -> bool {
+        let results = poll.results();
+        results.answers.iter().all(|answer| {
+            let is_users_vote = results.votes.get(&answer.id)
+                .is_some_and(|voters| voters.iter().any(|voter| voter == user_id));
+            is_users_vote == self.answers.contains(&answer.id)
+        })
+    }
+}
 
 /// Actions emitted by a [`PollView`] when the user votes or ends the poll.
 #[derive(Clone, Debug, Default)]
@@ -741,9 +812,10 @@ impl PollView {
     fn toggle_answer(&mut self, cx: &mut Cx, index: usize) {
         let Some(poll) = self.poll.as_ref() else { return };
         match poll.choose_answer(index) {
-            VoteChange::Changed(new_poll) => {
+            VoteChange::Changed(mut new_poll) => {
                 let answer_ids = new_poll.own_answer_ids();
                 // We show the user's vote right away, before it's sent.
+                new_poll.is_vote_pending = true;
                 let old_poll = self.poll.replace(new_poll);
                 self.show_poll(cx, old_poll.as_ref());
                 cx.widget_action(self.widget_uid(), PollViewAction::Vote(answer_ids));
@@ -842,6 +914,7 @@ impl PollView {
             }
         }
 
+        self.view.widget(cx, ids!(footer.sending_spinner)).set_visible(cx, poll.is_vote_pending);
         self.view.label(cx, ids!(footer.status)).set_text(cx, &poll.status_text());
         let end_poll_button = self.view.button(cx, ids!(footer.end_poll_button));
         if end_poll_button.visible() != poll.can_end {
