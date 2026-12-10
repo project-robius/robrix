@@ -485,6 +485,24 @@ impl PollData {
             && self.answers.iter().all(|other| other.votes() <= answer.votes())
     }
 
+    /// Returns a few words about the poll's votes: how many people voted, or which answers won once the poll has ended.
+    ///
+    /// Returns `None` if nobody has voted yet.
+    pub fn votes_summary(&self) -> Option<String> {
+        if self.has_ended {
+            // A tie has more than one winner.
+            let winners: Vec<&str> = self.answers.iter()
+                .filter(|answer| self.is_winner(answer))
+                .map(|answer| answer.text.as_str())
+                .collect();
+            return Some(if winners.is_empty() { "No votes".into() } else { format!("🏆 {}", winners.join(", ")) });
+        }
+        match self.total_voters() {
+            0 => None,
+            votes => Some(votes_text(votes)),
+        }
+    }
+
     /// Returns how much of each answer's result bar to fill, or `None` if the results are hidden.
     fn bar_fractions(&self) -> Option<Vec<f64>> {
         self.shows_results().then(|| {

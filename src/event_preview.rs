@@ -11,7 +11,7 @@ use matrix_sdk::{ruma::{OwnedUserId, events::{room::{guest_access::GuestAccess, 
 use matrix_sdk_base::crypto::types::events::UtdCause;
 use matrix_sdk_ui::timeline::{self, AnyOtherStateEventContentChange, EncryptedMessage, EventTimelineItem, MemberProfileChange, MembershipChange, MsgLikeKind, OtherMessageLike, RoomMembershipChange, TimelineItemContent};
 
-use crate::{home::state_event_summary::{Membership, MembershipTransition, membership_transition}, utils};
+use crate::{home::{poll::PollData, state_event_summary::{Membership, MembershipTransition, membership_transition}}, utils};
 use matrix_sdk::ruma::events::room::third_party_invite::RoomThirdPartyInviteEventContent;
 
 /// What should be displayed before the text preview of an event.
@@ -314,11 +314,28 @@ fn text_preview_of_message(
 ///
 /// Only the question is shown, on a single line, as the answers would make the preview too long.
 fn text_preview_of_poll(question: &str) -> TextPreview {
-    let single_line_question = question.split_whitespace().collect::<Vec<_>>().join(" ");
     TextPreview::from((
-        format!("[Poll]: {}", htmlize::escape_text(single_line_question)),
+        format!("[Poll]: {}", escape_single_line(question)),
         BeforeText::UsernameWithColon,
     ))
+}
+
+/// Returns an HTML preview of a poll that also shows how many people voted, or which answers won once it has ended.
+///
+/// The given poll must come from a timeline, since the SDK doesn't know a poll's votes anywhere else.
+pub fn text_preview_of_poll_with_votes(poll: &PollData) -> TextPreview {
+    let label = if poll.has_ended { "[Poll ended]" } else { "[Poll]" };
+    let mut text = format!("{label}: {}", escape_single_line(&poll.question));
+    if let Some(votes) = poll.votes_summary() {
+        text.push_str(" · ");
+        text.push_str(&escape_single_line(&votes));
+    }
+    TextPreview::from((text, BeforeText::UsernameWithColon))
+}
+
+/// Escapes the given plaintext for use in HTML, and puts it all on a single line.
+fn escape_single_line(text: &str) -> String {
+    htmlize::escape_text(text.split_whitespace().collect::<Vec<_>>().join(" ")).into_owned()
 }
 
 /// Returns a preview of the given raw timeline event.
