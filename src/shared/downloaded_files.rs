@@ -26,9 +26,15 @@ impl DownloadedFiles {
         self.0.contains_key(mxc)
     }
 
-    /// Remembers where the attachment in the given action was saved.
+    /// Remembers where the attachment in the given action was saved,
+    /// and opens that file if the attachment was downloaded in order to open it.
     pub fn remember(&mut self, saved: &AttachmentSavedAction) {
         self.0.insert(saved.mxc.clone(), saved.file.clone());
+        if saved.open
+            && let Err(e) = open_file(&saved.file, &saved.filename)
+        {
+            enqueue_open_error(&saved.filename, &e);
+        }
     }
 
     /// Adds the given downloads to these, replacing any of these for the same attachments.
@@ -38,41 +44,43 @@ impl DownloadedFiles {
 
     /// Opens the file that the given attachment was downloaded to, in the default app for its type.
     ///
-    /// If that file was moved or deleted, this forgets about it, so the attachment can be downloaded again.
-    pub fn open(&mut self, info: &DownloadableAttachment) {
+    /// Returns false if the attachment must be downloaded (again) to open it: if it wasn't
+    /// downloaded, or if that file was moved or deleted, in which case this forgets about it.
+    pub fn open(&mut self, info: &DownloadableAttachment) -> bool {
         let mxc = media_source_mxc(&info.media_source);
-        let Some(file) = self.0.get(mxc) else { return };
-        let filename = &info.filename;
-        // A file that we can't make a URI for is as good as gone.
-        let result = file.uri().map_or(Err(robius_open::Error::NotFound), |uri| {
-            let on_late_failure = {
-                let (uri, filename) = (uri.clone(), filename.clone());
-                move || enqueue_open_failed_notification(&uri, &filename)
-            };
-            open_uri(&uri, on_late_failure)
-        });
-        match result {
-            Ok(()) => {}
+        let Some(file) = self.0.get(mxc) else { return false };
+        match open_file(file, &info.filename) {
+            Ok(()) => true,
             Err(robius_open::Error::NotFound) => {
                 self.0.remove(mxc);
-                enqueue_popup_notification(
-                    format!("\"{filename}\" was moved or deleted, so please download it again."),
-                    PopupKind::Warning,
-                    Some(8.0),
-                );
+                false
             }
-            Err(robius_open::Error::NoHandler) => enqueue_popup_notification(
-                format!("None of your apps can open \"{filename}\"."),
-                PopupKind::Error,
-                None,
-            ),
-            Err(e) => enqueue_popup_notification(
-                format!("Couldn't open \"{filename}\". Error: {e:?}"),
-                PopupKind::Error,
-                None,
-            ),
+            Err(e) => {
+                enqueue_open_error(&info.filename, &e);
+                true
+            }
         }
     }
+}
+
+/// Opens the given file of the attachment with the given name, in the default app for its type.
+fn open_file(file: &DownloadedFile, filename: &str) -> robius_open::Result<()> {
+    // A file that we can't make a URI for is as good as gone.
+    let Some(uri) = file.uri() else { return Err(robius_open::Error::NotFound) };
+    let on_late_failure = {
+        let (uri, filename) = (uri.clone(), filename.to_owned());
+        move || enqueue_open_failed_notification(&uri, &filename)
+    };
+    open_uri(&uri, on_late_failure)
+}
+
+/// Shows an error for a file that couldn't be opened.
+fn enqueue_open_error(filename: &str, error: &robius_open::Error) {
+    let message = match error {
+        robius_open::Error::NoHandler => format!("None of your apps can open \"{filename}\"."),
+        e => format!("Couldn't open \"{filename}\". Error: {e:?}"),
+    };
+    enqueue_popup_notification(message, PopupKind::Error, None);
 }
 
 /// Shows an error for a file that couldn't be opened, for a reason that the platform didn't tell us.
@@ -133,18 +141,28 @@ fn path_in_home_dir(path: &Path) -> Option<PathBuf> {
 pub struct AttachmentSavedAction {
     mxc: OwnedMxcUri,
     file: DownloadedFile,
+    /// The attachment's name, which is shown if opening the file fails.
+    filename: String,
+    /// Whether to open the file now, since the attachment was downloaded in order to open it.
+    open: bool,
 }
 
-/// Remembers that the attachment with the given mxc URI was saved to the given file,
-/// so the user can open it later.
+/// Remembers that the attachment with the given mxc URI and name was saved to the given file,
+/// so the user can open it later, and opens that file now if `open` is true.
 ///
 /// This can be called from any thread, since it posts an action that the app handles
-/// by saving this in its `AppState`. Call this before telling the timeline that
-/// the download finished, so the app has saved this by the time the timeline redraws.
+/// by saving this in its `AppState` (and opening the file on the main thread, as it must be).
+/// Call this before telling the timeline that the download finished,
+/// so the app has saved this by the time the timeline redraws.
 ///
 /// This does nothing if the platform didn't tell us where that file is.
-pub fn remember_downloaded_file(mxc: &OwnedMxcUri, file: &PickedFile) {
+pub fn remember_downloaded_file(mxc: &OwnedMxcUri, file: &PickedFile, filename: &str, open: bool) {
     if let Some(file) = DownloadedFile::new(file) {
-        Cx::post_action(AttachmentSavedAction { mxc: mxc.clone(), file });
+        Cx::post_action(AttachmentSavedAction {
+            mxc: mxc.clone(),
+            file,
+            filename: filename.to_owned(),
+            open,
+        });
     }
 }
