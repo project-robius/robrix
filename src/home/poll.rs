@@ -485,16 +485,20 @@ impl PollData {
             && self.answers.iter().all(|other| other.votes() <= answer.votes())
     }
 
-    /// Returns a few words about the poll's votes: how many people voted, or which answer won once the poll has ended.
+    /// Returns a few words about the poll's votes: how many people voted, or which answers won once the poll has ended.
     ///
-    /// A tie has no winner, so that shows how many people voted too. Returns `None` if nobody has voted yet.
+    /// Returns `None` if nobody has voted yet.
     pub fn votes_summary(&self) -> Option<String> {
-        let mut winners = self.answers.iter().filter(|answer| self.is_winner(answer));
-        if let (Some(winner), None) = (winners.next(), winners.next()) {
-            return Some(format!("{} won", winner.text));
+        if self.has_ended {
+            // A tie has more than one winner.
+            let winners: Vec<&str> = self.answers.iter()
+                .filter(|answer| self.is_winner(answer))
+                .map(|answer| answer.text.as_str())
+                .collect();
+            return Some(if winners.is_empty() { "No votes".into() } else { format!("🏆 {}", winners.join(", ")) });
         }
         match self.total_voters() {
-            0 => self.has_ended.then(|| "No votes".into()),
+            0 => None,
             votes => Some(votes_text(votes)),
         }
     }

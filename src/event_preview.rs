@@ -320,7 +320,7 @@ fn text_preview_of_poll(question: &str) -> TextPreview {
     ))
 }
 
-/// Returns an HTML preview of a poll that also shows how many people voted, or which answer won once it has ended.
+/// Returns an HTML preview of a poll that also shows how many people voted, or which answers won once it has ended.
 ///
 /// The given poll must come from a timeline, since the SDK doesn't know a poll's votes anywhere else.
 pub fn text_preview_of_poll_with_votes(poll: &PollData) -> TextPreview {
