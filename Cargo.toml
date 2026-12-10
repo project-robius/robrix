@@ -184,12 +184,12 @@ askar-storage = { git = "https://github.com/openwallet-foundation/askar.git" }
 ruma = { git = "https://github.com/project-robius/ruma.git", branch = "tsp" }
 
 ## Our PR <https://github.com/matrix-org/matrix-rust-sdk/pull/7198> plus more thread fixes, pagination completion fixes,
-## and support for replying to state events.
+## support for replying to state events, and latest event fixes for edited polls, unencrypted edits, and deleted messages.
 ## Remove this once they're all merged upstream.
 [patch."https://github.com/matrix-org/matrix-rust-sdk"]
-matrix-sdk = { git = "https://github.com/project-robius/matrix-rust-sdk", branch = "robrix_pagination_completion" }
-matrix-sdk-base = { git = "https://github.com/project-robius/matrix-rust-sdk", branch = "robrix_pagination_completion" }
-matrix-sdk-ui = { git = "https://github.com/project-robius/matrix-rust-sdk", branch = "robrix_pagination_completion" }
+matrix-sdk = { git = "https://github.com/project-robius/matrix-rust-sdk", branch = "robrix_poll_edits" }
+matrix-sdk-base = { git = "https://github.com/project-robius/matrix-rust-sdk", branch = "robrix_poll_edits" }
+matrix-sdk-ui = { git = "https://github.com/project-robius/matrix-rust-sdk", branch = "robrix_poll_edits" }
 
 [build-dependencies]
 toml = "1"
