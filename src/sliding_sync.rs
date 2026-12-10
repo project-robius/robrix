@@ -7,11 +7,12 @@ use eyeball_im::VectorDiff;
 use futures_util::{future::{Abortable, join_all}, pin_mut, stream, StreamExt};
 use imbl::Vector;
 use makepad_widgets::{error, image_cache::image_size_by_data, log, warning, Cx, SignalToUI, WidgetUid};
-use matrix_sdk_base::crypto::{DecryptionSettings, TrustRequirement};
+use matrix_sdk_base::{crypto::{DecryptionSettings, TrustRequirement}, latest_event::LatestEventValue as BaseLatestEventValue};
 use matrix_sdk::{
-    authentication::oauth::{error::{OAuthDiscoveryError, OAuthError}, registration::{ApplicationType, ClientMetadata, Localized, OAuthGrantType}, OAuthAuthorizationData}, config::RequestConfig, encryption::{identities::Device, recovery::{IdentityResetHandle, RecoveryError, RecoveryState}, secret_storage::SecretStorageError, CrossSigningResetAuthType, EncryptionSettings}, event_handler::EventHandlerDropGuard, media::MediaRequestParameters, room::{edit::EditedContent, reply::Reply, Receipts, RoomMemberRole}, serde_helpers::extract_thread_root, ruma::{
+    authentication::oauth::{error::{OAuthDiscoveryError, OAuthError}, registration::{ApplicationType, ClientMetadata, Localized, OAuthGrantType}, OAuthAuthorizationData}, config::RequestConfig, encryption::{identities::Device, recovery::{IdentityResetHandle, RecoveryError, RecoveryState}, secret_storage::SecretStorageError, CrossSigningResetAuthType, EncryptionSettings}, event_handler::EventHandlerDropGuard, media::MediaRequestParameters, room::{edit::EditedContent, reply::Reply, Receipts, RoomMemberRole}, serde_helpers::{extract_relation, extract_thread_root}, ruma::{
         api::{client::{alias::get_alias, authenticated_media::get_media_preview, discovery::get_authorization_server_metadata::v1::{AccountManagementAction, AccountManagementActionData, Prompt}, profile::{AvatarUrl, DisplayName}, receipt::create_receipt::v3::ReceiptType, session::get_login_types::v3::LoginType, uiaa::{self, AuthData, AuthType, MatrixUserIdentifier, UserIdentifier}}, error::{ErrorKind, RetryAfter}}, events::{
             receipt::{ReceiptThread, ReceiptType as ReceiptEventType},
+            relation::RelationType,
             room::{
                 encrypted::Relation as EncryptedRelation, member::MembershipState, message::{MessageType, Relation, RoomMessageEventContent, TextMessageEventContent}, pinned_events::RoomPinnedEventsEventContent, power_levels::{RoomPowerLevels, SyncRoomPowerLevelsEvent}, redaction::SyncRoomRedactionEvent, tombstone::RoomTombstoneEventContent, MediaSource
             }, poll::{unstable_end::UnstablePollEndEventContent, unstable_response::UnstablePollResponseEventContent, unstable_start::{NewUnstablePollStartEventContent, UnstablePollStartContentBlock, UnstablePollStartEventContent}}, AnyMessageLikeEventContent, AnySyncMessageLikeEvent, AnySyncTimelineEvent, MessageLikeEventType, StateEventType
@@ -6772,8 +6773,7 @@ async fn get_latest_event_details(
 /// to update the latest event in the RoomsListEntry for the given room.
 async fn update_latest_event(room: &Room) {
     let latest_event = room.latest_event().await;
-    // Some latest events have no preview, like an edit to a poll, so we leave the current preview as is.
-    // If that shows the edited poll, its task is still running, which then updates the preview.
+    // Some latest events have no preview, like one from a blocked user, so we leave the current preview as is.
     let Some(latest) = get_latest_event_details(&latest_event, None, &room.client()).await else { return };
     // Wait for the previous poll's task to stop, or else it could still replace this newer preview.
     let old_subscriber = ALL_JOINED_ROOMS.lock().unwrap()
@@ -6799,7 +6799,14 @@ fn start_latest_poll_subscriber(room: &Room, latest_event: LatestEventValue) {
     }
     // Only the base room's version of the latest event includes its ID.
     // There isn't one until the poll has been sent, upon which we update the latest event again.
-    let Some(poll_id) = room.deref().latest_event().event_id() else { return };
+    let base_latest_event = room.deref().latest_event();
+    let Some(mut poll_id) = base_latest_event.event_id() else { return };
+    // The latest event of an edited poll is its newest edit, but the timeline only has the poll itself.
+    if let BaseLatestEventValue::Remote(event) = &base_latest_event
+        && let Some((RelationType::Replacement, edited_poll_id)) = extract_relation(event.raw())
+    {
+        poll_id = edited_poll_id;
+    }
     let mut all_joined_rooms = ALL_JOINED_ROOMS.lock().unwrap();
     let Some(jrd) = all_joined_rooms.get_mut(room.room_id()) else { return };
     jrd.latest_poll_subscriber = Some(Handle::current().spawn(
