@@ -150,6 +150,7 @@ impl Widget for TombstoneFooter {
                 cx.action(AppStateAction::NavigateToRoom {
                     room_to_close: self.room_id.clone(),
                     destination_room,
+                    thread_root_event_id: None,
                 });
             }
         }

@@ -372,6 +372,13 @@ enum TspReceiveLoopRequest {
 }
 
 pub fn tsp_init(rt_handle: tokio::runtime::Handle) -> anyhow::Result<()> {
+    // A later UI in this process keeps the existing TSP worker, and just reloads
+    // the wallets that the previous UI's shutdown saved and closed.
+    if TSP_REQUEST_SENDER.get().is_some() {
+        rt_handle.spawn(restore_tsp_state());
+        return Ok(());
+    }
+
     CryptoProvider::install_default(aws_lc_rs::default_provider())
         .map_err(|_| anyhow!("BUG: default CryptoProvider was already set."))?;
 
@@ -383,20 +390,7 @@ pub fn tsp_init(rt_handle: tokio::runtime::Handle) -> anyhow::Result<()> {
     // Start a high-level async task that will start and monitor all other tasks.
     let _monitor = rt_handle.spawn(async move {
         // First, run the inner TSP initialization logic to load prior TSP state.
-        match inner_tsp_init().await {
-            Ok(()) => log!("TSP state initialized successfully."),
-            Err(e) => {
-                error!("Failed to initialize TSP state: {e:?}");
-                enqueue_popup_notification(
-                    format!(
-                        "Failed to initialize TSP state. \
-                        Your TSP wallets may not be fully available. Error: {e}",
-                    ),
-                    PopupKind::Error,
-                    None,
-                );
-            }
-        }
+        restore_tsp_state().await;
 
         // Spawn the actual async worker thread.
         let mut tsp_worker_join_handle = Handle::current().spawn(async_tsp_worker(receiver));
@@ -445,6 +439,24 @@ pub fn tsp_init(rt_handle: tokio::runtime::Handle) -> anyhow::Result<()> {
     Ok(())
 }
 
+
+/// Loads the TSP wallets saved earlier, telling the user if that failed.
+async fn restore_tsp_state() {
+    match inner_tsp_init().await {
+        Ok(()) => log!("TSP state initialized successfully."),
+        Err(e) => {
+            error!("Failed to initialize TSP state: {e:?}");
+            enqueue_popup_notification(
+                format!(
+                    "Failed to initialize TSP state. \
+                    Your TSP wallets may not be fully available. Error: {e}",
+                ),
+                PopupKind::Error,
+                None,
+            );
+        }
+    }
+}
 
 async fn inner_tsp_init() -> anyhow::Result<()> {
     // Load the TSP state from persistent storage.
@@ -1069,7 +1081,9 @@ async fn receive_messages_for_vid(
             // in case the new request affects the message handling logic.
             biased;
 
-            Some(request) = request_rx.recv() => {
+            request = request_rx.recv() => {
+                // The `TspState` that started us was closed or replaced, so we stop too.
+                let Some(request) = request else { break };
                 log!("Received TSP receive loop request: {:?}", request);
                 match request {
                     TspReceiveLoopRequest::Stop { vid } if vid == private_vid_to_receive_on => {

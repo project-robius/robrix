@@ -299,6 +299,7 @@ impl Widget for RoomCreationItem {
                 cx.action(AppStateAction::NavigateToRoom {
                     room_to_close: None,
                     destination_room: predecessor_room.into(),
+                    thread_root_event_id: None,
                 });
             }
             for action in actions {

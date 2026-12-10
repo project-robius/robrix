@@ -2,7 +2,7 @@
 
 use std::path::PathBuf;
 use anyhow::{anyhow, bail};
-use makepad_widgets::{log, Cx};
+use makepad_widgets::{error, log, Cx};
 use matrix_sdk::{
     authentication::{matrix::MatrixSession, oauth::{ClientId, OAuthSession, UserSession}},
     ruma::{OwnedUserId, UserId},
@@ -10,12 +10,13 @@ use matrix_sdk::{
     AuthSession, Client,
 };
 use serde::{Deserialize, Serialize};
+use tokio::runtime::Handle;
 
 use crate::{
     app_data_dir,
     cache_dir,
     login::login_screen::LoginAction,
-    persistence::delete_space_graph,
+    persistence::{delete_space_graph, write_file_atomically},
 };
 
 /// The data needed to re-build a client.
@@ -368,6 +369,7 @@ pub async fn restore_session(
         .homeserver_url(client_session.homeserver)
         .build()
         .await?;
+    set_session_callbacks(&client);
     client.set_sliding_sync_version(sliding_sync_version.into());
     let status_str = format!("Authenticating previous login session for {}...", user_session.meta.user_id);
     log!("{status_str}");
@@ -422,28 +424,40 @@ pub async fn save_session(
         sync_token: None,
         sliding_sync_version
     })?;
-    if let Some(parent) = session_file.parent() {
-        tokio::fs::create_dir_all(parent).await?;
-    }
-    tokio::fs::write(&session_file, serialized_session).await?;
+    write_file_atomically(&session_file, serialized_session.as_bytes(), true).await?;
 
     log!("Session persisted to: {}", session_file.display());
     Ok(())
 }
 
-/// Re-writes the client's current tokens to the persisted session.
-pub async fn save_session_tokens(client: &Client) -> anyhow::Result<()> {
-    let user_id = client.user_id()
-        .ok_or_else(|| anyhow!("A logged-in client should have a user ID"))?;
-    let tokens = client.session_tokens()
-        .ok_or_else(|| anyhow!("A logged-in client should have session tokens"))?;
-    let session_file = session_file_path(user_id);
-    let mut session: FullSessionPersisted = serde_json::from_str(
-        &tokio::fs::read_to_string(&session_file).await?
-    )?;
-    session.user_session.tokens = tokens;
-    tokio::fs::write(&session_file, serde_json::to_string(&session)?).await?;
-    Ok(())
+/// Makes the client save its tokens every time a refresh rotates them, before it uses the new ones.
+///
+/// That way, no exit or kill in between can lose a refresh token that the server already rotated.
+pub fn set_session_callbacks(client: &Client) {
+    let rt = Handle::current();
+    let result = client.set_session_callbacks(
+        // Only the cross-process refresh lock reloads tokens, and we don't use it.
+        Box::new(|client| client.session_tokens().ok_or_else(|| "the client has no session tokens".into())),
+        Box::new(move |client| {
+            tokio::task::block_in_place(|| rt.block_on(async {
+                let user_id = client.user_id()
+                    .ok_or_else(|| anyhow!("A logged-in client should have a user ID"))?;
+                let tokens = client.session_tokens()
+                    .ok_or_else(|| anyhow!("A logged-in client should have session tokens"))?;
+                let session_file = session_file_path(user_id);
+                let mut session: FullSessionPersisted = serde_json::from_str(
+                    &tokio::fs::read_to_string(&session_file).await?
+                )?;
+                session.user_session.tokens = tokens;
+                // We sync this to disk, since losing a refresh token that was just rotated would sign the user out.
+                write_file_atomically(&session_file, serde_json::to_string(&session)?.as_bytes(), true).await?;
+                Ok::<_, anyhow::Error>(())
+            })).map_err(Into::into)
+        }),
+    );
+    if let Err(e) = result {
+        error!("Failed to set the client's session callbacks: {e}");
+    }
 }
 
 /// Remove the LATEST_USER_ID_FILE_NAME file if it exists

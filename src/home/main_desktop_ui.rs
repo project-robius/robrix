@@ -197,7 +197,7 @@ impl MainDesktopUI {
         if room.as_ref().map_or(id!(home_tab), SelectedRoom::tab_id) != current_tab_id {
             self.previously_selected_tab = Some(current_tab_id);
             cancel_all_dictation();
-            dock.item(current_tab_id).as_room_screen().cancel_pending_input_bar_focus();
+            dock.item(current_tab_id).as_room_screen().cancel_pending_focus_and_read_receipt_timer_start();
         }
         if let Some(room) = room {
             dock.select_tab(cx, room.tab_id());
@@ -500,6 +500,7 @@ impl MainDesktopUI {
         // The other dock's screens aren't in this dock, so we start a fresh nav history.
         app_state.nav_history.clear();
         self.load_dock_state_from(cx, app_state);
+        self.save_visible_rooms_to(cx, app_state);
     }
 
     /// Saves a copy of the current UI state of the dock into the given app state,
@@ -514,6 +515,16 @@ impl MainDesktopUI {
         } else {
             app_state.saved_dock_state_home = saved_dock_state;
         }
+        self.save_visible_rooms_to(cx, app_state);
+    }
+
+    fn save_visible_rooms_to(&self, cx: &mut Cx, app_state: &mut AppState) {
+        let dock = self.view.dock(cx, ids!(dock));
+        let Some(mut dock) = dock.borrow_mut() else { return };
+        let visible_rooms = dock.visible_items()
+            .filter_map(|(tab_id, _)| self.open_rooms.get(&tab_id).cloned())
+            .collect();
+        app_state.set_visible_dock_rooms(cx, visible_rooms);
     }
 
     /// An inner function that creates a `SavedDockState` from the current contents of this widget. 
@@ -544,7 +555,8 @@ impl MainDesktopUI {
         } else if is_home_shown {
             self.select_room(cx, None);
         }
-        app_state.selected_room = self.most_recently_selected_room.clone();
+        app_state.set_selected_room(cx, self.most_recently_selected_room.clone());
+        self.save_visible_rooms_to(cx, app_state);
         // We hold this scope for as long as we exist, so modals opened later take precedence.
         if self.cancel_scope.is_none() {
             self.cancel_scope = Some(self.begin_cancel_scope_for(cx, CancelScopeKind::Back));
@@ -647,7 +659,7 @@ impl MainDesktopUI {
         }
         // The previous dock's selection isn't in this dock.
         self.previously_selected_tab = None;
-        app_state.selected_room = selected_room;
+        app_state.set_selected_room(cx, selected_room);
         self.redraw(cx);
     }
 

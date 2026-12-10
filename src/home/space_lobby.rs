@@ -1140,6 +1140,7 @@ impl Widget for SpaceLobbyScreen {
                         cx.action(AppStateAction::NavigateToRoom {
                             room_to_close: None,
                             destination_room: self.basic_room_details_for(room_id),
+                            thread_root_event_id: None,
                         });
                     }
                     SubspaceEntryAction::None => { }

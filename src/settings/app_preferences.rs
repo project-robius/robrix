@@ -1,13 +1,13 @@
 //! App-wide preferences and related types.
 
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 use makepad_widgets::*;
 use matrix_sdk::ruma::api::client::receipt::create_receipt::v3::ReceiptType;
 use robius_theme::Theme;
 use serde::{Deserialize, Serialize};
 
-use crate::{directory_search::RoomDirectories, home::quick_reaction::QuickReaction, persistence, settings::system_theme};
+use crate::{directory_search::RoomDirectories, home::quick_reaction::QuickReaction, notifications::NotificationPrefs, persistence, settings::system_theme};
 
 /// App-wide user preferences controlled by the App Settings UI.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -73,6 +73,12 @@ pub struct AppPreferences {
     /// Whether the rooms list's Unreads and Mentions filters also show the rooms we've been invited to.
     #[serde(default, deserialize_with = "crate::utils::deserialize_or_default")]
     pub show_invites_in_unread_filters: bool,
+    /// Whether to show system notifications for new messages and invites.
+    #[serde(default = "default_true", deserialize_with = "deserialize_or_true")]
+    pub show_system_notifications: bool,
+    /// Whether system notifications show what each message says, not just who sent it.
+    #[serde(default = "default_true", deserialize_with = "deserialize_or_true")]
+    pub show_notification_content: bool,
 
     // Note: if you add a new preference here, be sure to add a new
     // function `on_<NEW_PREFERENCE>_changed` and update `broadcast_all()`.
@@ -100,7 +106,25 @@ impl Default for AppPreferences {
             show_message_shields: false,
             room_directories: RoomDirectories::default(),
             show_invites_in_unread_filters: false,
+            show_system_notifications: true,
+            show_notification_content: true,
         }
+    }
+}
+
+impl From<&AppPreferences> for NotificationPrefs {
+    fn from(prefs: &AppPreferences) -> Self {
+        Self {
+            is_enabled: prefs.show_system_notifications,
+            is_content_shown: prefs.show_notification_content,
+            receipt_type: prefs.read_receipts_privacy.to_receipt_type(),
+        }
+    }
+}
+
+impl Default for NotificationPrefs {
+    fn default() -> Self {
+        Self::from(&AppPreferences::default())
     }
 }
 
@@ -224,10 +248,8 @@ impl AppPreferences {
     /// Applies the current `read_receipts_privacy` value for all receipt senders.
     pub fn on_read_receipts_privacy_changed(&self, cx: &mut Cx) {
         cx.global::<AppPreferencesGlobal>().0.read_receipts_privacy = self.read_receipts_privacy;
-        SEND_PUBLIC_READ_RECEIPTS.store(
-            self.read_receipts_privacy == ReadReceiptsPrivacy::Everyone,
-            Ordering::Relaxed,
-        );
+        READ_RECEIPTS_PRIVACY.store(self.read_receipts_privacy.to_index(), Ordering::Relaxed);
+        cx.action(AppPreferencesAction::ReadReceiptsPrivacyChanged(self.read_receipts_privacy));
     }
 
     /// Applies the current `mark_as_read_behavior` value.
@@ -273,6 +295,18 @@ impl AppPreferences {
         cx.action(AppPreferencesAction::ShowInvitesInUnreadFiltersChanged(self.show_invites_in_unread_filters));
     }
 
+    /// Applies the current `show_system_notifications` value.
+    pub fn on_show_system_notifications_changed(&self, cx: &mut Cx) {
+        cx.global::<AppPreferencesGlobal>().0.show_system_notifications = self.show_system_notifications;
+        cx.action(AppPreferencesAction::ShowSystemNotificationsChanged(self.show_system_notifications));
+    }
+
+    /// Applies the current `show_notification_content` value.
+    pub fn on_show_notification_content_changed(&self, cx: &mut Cx) {
+        cx.global::<AppPreferencesGlobal>().0.show_notification_content = self.show_notification_content;
+        cx.action(AppPreferencesAction::ShowNotificationContentChanged(self.show_notification_content));
+    }
+
     /// Broadcasts every preference to listening widgets.
     ///
     /// Used upon app-state restore so every listener picks up the loaded
@@ -299,6 +333,8 @@ impl AppPreferences {
         self.on_show_message_shields_changed(cx);
         self.on_room_directories_changed(cx);
         self.on_show_invites_in_unread_filters_changed(cx);
+        self.on_show_system_notifications_changed(cx);
+        self.on_show_notification_content_changed(cx);
     }
 }
 
@@ -441,10 +477,16 @@ impl ReadReceiptsPrivacy {
             _ => Self::Everyone,
         }
     }
-    pub fn to_index(self) -> usize {
+    pub const fn to_index(self) -> usize {
         match self {
             Self::Everyone => 0,
             Self::OnlyMyDevices => 1,
+        }
+    }
+    pub fn to_receipt_type(self) -> ReceiptType {
+        match self {
+            Self::Everyone => ReceiptType::Read,
+            Self::OnlyMyDevices => ReceiptType::ReadPrivate,
         }
     }
 }
@@ -475,15 +517,11 @@ impl MarkAsReadBehavior {
 }
 
 /// A way to allow `read_receipts_privacy` to be accessed by all threads.
-static SEND_PUBLIC_READ_RECEIPTS: AtomicBool = AtomicBool::new(true);
+static READ_RECEIPTS_PRIVACY: AtomicUsize = AtomicUsize::new(ReadReceiptsPrivacy::Everyone.to_index());
 
 /// Returns the user's current preference of read receipt type.
 pub fn preferred_receipt_type() -> ReceiptType {
-    if SEND_PUBLIC_READ_RECEIPTS.load(Ordering::Relaxed) {
-        ReceiptType::Read
-    } else {
-        ReceiptType::ReadPrivate
-    }
+    ReadReceiptsPrivacy::from_index(READ_RECEIPTS_PRIVACY.load(Ordering::Relaxed)).to_receipt_type()
 }
 
 fn default_true() -> bool {
@@ -572,6 +610,9 @@ pub enum AppPreferencesAction {
     /// See [`AppPreferencesGlobal`] for the new room directories.
     RoomDirectoriesChanged,
     ShowInvitesInUnreadFiltersChanged(bool),
+    ReadReceiptsPrivacyChanged(ReadReceiptsPrivacy),
+    ShowSystemNotificationsChanged(bool),
+    ShowNotificationContentChanged(bool),
 }
 
 /// A `Cx` global mirror of the current [`AppPreferences`].

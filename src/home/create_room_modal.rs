@@ -1073,6 +1073,7 @@ pub async fn create_room(client: Client, details: NewRoomDetails) {
     Cx::post_action(AppStateAction::NavigateToRoom {
         room_to_close: None,
         destination_room: BasicRoomDetails::RoomId(RoomNameId::from_room(&room).await),
+        thread_root_event_id: None,
     });
 
     let mut failed_invitees = Vec::new();
