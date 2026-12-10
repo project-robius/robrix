@@ -4,7 +4,7 @@ use mime::Mime;
 use clap::Parser;
 use eyeball::Subscriber;
 use eyeball_im::VectorDiff;
-use futures_util::{future::{Abortable, join_all}, pin_mut, stream, StreamExt};
+use futures_util::{future::{Abortable, OptionFuture, join_all}, pin_mut, stream, StreamExt};
 use imbl::Vector;
 use makepad_widgets::{error, image_cache::image_size_by_data, log, warning, Cx, SignalToUI, WidgetUid};
 use matrix_sdk_base::{crypto::{DecryptionSettings, TrustRequirement}, latest_event::LatestEventValue as BaseLatestEventValue};
@@ -17,7 +17,7 @@ use matrix_sdk::{
                 encrypted::Relation as EncryptedRelation, member::MembershipState, message::{MessageType, Relation, RoomMessageEventContent, TextMessageEventContent}, pinned_events::RoomPinnedEventsEventContent, power_levels::{RoomPowerLevels, SyncRoomPowerLevelsEvent}, redaction::SyncRoomRedactionEvent, tombstone::RoomTombstoneEventContent, MediaSource
             }, poll::{unstable_end::UnstablePollEndEventContent, unstable_response::UnstablePollResponseEventContent, unstable_start::{NewUnstablePollStartEventContent, UnstablePollStartContentBlock, UnstablePollStartEventContent}}, AnyMessageLikeEventContent, AnySyncMessageLikeEvent, AnySyncTimelineEvent, MessageLikeEventType, StateEventType
         }, MilliSecondsSinceUnixEpoch, OwnedEventId, OwnedMxcUri, OwnedRoomId, OwnedTransactionId, OwnedUserId, RoomOrAliasId, TransactionId, UserId, serde::Raw
-    }, notification_settings::RoomNotificationMode, send_queue::{LocalEcho, LocalEchoContent, RoomSendQueueUpdate, SendQueueUpdate}, sliding_sync::VersionBuilder, Client, ClientBuildError, OwnedServerName, Room, RoomDisplayName, RoomMemberships, RoomState, SessionChange, SuccessorRoom
+    }, notification_settings::RoomNotificationMode, send_queue::{LocalEcho, LocalEchoContent, RoomSendQueueUpdate, SendQueueUpdate}, sliding_sync::VersionBuilder, store::SerializableEventContent, Client, ClientBuildError, OwnedServerName, Room, RoomDisplayName, RoomMemberships, RoomState, SessionChange, SuccessorRoom
 };
 use matrix_sdk::Error;
 #[cfg(not(target_os = "ios"))]
@@ -25,6 +25,7 @@ use matrix_sdk::utils::local_server::{LocalServerBuilder, LocalServerResponse};
 use matrix_sdk_ui::{
     RoomListService, Timeline, encryption_sync_service, room_list_service::{self, RoomListItem, RoomListLoadingState, filters}, sync_service::{self, SyncService}, timeline::{AttachmentSource, EventSendState, LatestEventValue, RedactError, RoomExt, TimelineEventItemId, TimelineFocus, TimelineItem, TimelineItemContent, TimelineReadReceiptTracking, TimelineDetails}
 };
+use robius_notifications::Completion;
 #[cfg(not(target_os = "ios"))]
 use robius_open::Uri;
 use ruma::{OwnedRoomAliasId, OwnedRoomOrAliasId, RoomId, events::tag::Tags, room::JoinRuleSummary};
@@ -40,7 +41,7 @@ use hashbrown::{HashMap, HashSet};
 use crate::{
     app::AppStateAction, app_data_dir, cache_dir, avatar_cache::AvatarUpdate, event_preview::{BeforeText, TextPreview, text_preview_of_poll_with_votes, text_preview_of_raw_timeline_event, text_preview_of_timeline_item}, home::{
         add_room::KnockResultAction, create_room_modal::{CreateRoomAction, NewRoomDetails, create_room}, invite_screen::{JoinRoomResultAction, LeaveRoomResultAction}, link_preview::LinkPreviewData, main_desktop_ui::MainDesktopUiAction, navigation_tab_bar::NavigationBarAction, poll::{ChosenPollVote, PollData, PollVoteStatus, poll_end_fallback_text}, poll_editor_modal::{PollEditError, PollEditorModalAction, PollVoters}, room_screen::{InviteResultAction, RoomLink, RoomLinkDestination, RoomLinkResolved, TimelineUpdate}, rooms_list::{self, InvitedRoomInfo, InviterInfo, JoinedRoomInfo, LatestEventPreview, RoomsListUpdate, enqueue_rooms_list_update}, rooms_list_header::{RoomListSyncStatus, RoomsListHeaderAction}, send_status_indicator::{stringify_send_error, stringify_timeline_send_error, upload_percent}, timeline_items::index_of_event, tombstone_footer::SuccessorRoomDetails
-    }, login::login_screen::LoginAction, logout::{logout_confirm_modal::LogoutAction, logout_state_machine::{LogoutConfig, is_logout_in_progress, logout_with_state_machine}}, media_cache::{MediaCacheEntry, MediaCacheEntryRef}, moderation::{self, MemberModeration, ReportTarget, UserMessage}, persistence::{self, ClientSessionPersisted, load_app_state}, profile::{
+    }, login::login_screen::LoginAction, logout::{logout_confirm_modal::LogoutAction, logout_state_machine::{LogoutConfig, is_logout_in_progress, is_logout_past_point_of_no_return, logout_with_state_machine}}, media_cache::{MediaCacheEntry, MediaCacheEntryRef}, moderation::{self, MemberModeration, ReportTarget, UserMessage}, notifications::{self, ExecutorRequest, ExecutorSender, NotificationKey, NotificationPrefs, NotificationsRequestSender, NotificationsTask, OwnReceipt, PendingAction, SessionEnd, SessionState}, persistence::{self, ClientSessionPersisted, load_app_state}, profile::{
         user_profile::UserProfile,
         user_profile_cache::{UserProfileUpdate, enqueue_user_profile_update},
         user_verification_cache::{UserVerificationState, UserVerificationUpdate, enqueue_user_verification_update},
@@ -208,6 +209,7 @@ async fn build_client(
     }
 
     let client = builder.build().await?;
+    persistence::set_session_callbacks(&client);
     let homeserver_url =  client.homeserver().to_string();
     Ok((
         client,
@@ -516,6 +518,24 @@ pub enum MatrixRequest {
     Logout {
         is_desktop: bool,
     },
+    /// Request from a new UI to attach to the Matrix core, which starts the session's UI phase
+    /// (sync, the rooms list, notifications) or gives this UI its own copies of the UI-facing tasks.
+    AttachUi,
+    /// Request to run the Reply or Mark as read action that the user picked on a notification.
+    NotificationAction {
+        action: PendingAction,
+        /// Dropping this tells the OS that we're done with this action.
+        completion: Completion,
+    },
+    /// The user dismissed the given notification.
+    NotificationDismissed {
+        key: NotificationKey,
+    },
+    /// Request to finish the notification work that the OS started Robrix for.
+    ResumeNotificationWork {
+        /// Dropping this tells the OS that we're done with this work.
+        completion: Completion,
+    },
     /// Request to paginate the older (or newer) events of a room or thread timeline.
     PaginateTimeline {
         timeline_kind: TimelineKind,
@@ -628,7 +648,7 @@ pub enum MatrixRequest {
     /// Request to load the given room if it's outdated, i.e., replaced by a newer room that we've joined.
     ///
     /// This posts `AppStateAction::RoomLoadedSuccessfully` once it's loaded, or else an [`OutdatedRoomNotLoaded`] action.
-    /// For a joined room that the rooms list just hasn't loaded yet, the rooms list posts the former once it does.
+    /// For a joined or invited room that the rooms list just hasn't loaded yet, the rooms list posts the former once it does.
     LoadOutdatedRoom {
         room_id: OwnedRoomId,
     },
@@ -1186,6 +1206,8 @@ pub struct LoginByPassword {
 async fn matrix_worker_task(
     mut request_receiver: UnboundedReceiver<MatrixRequest>,
     login_sender: Sender<LoginRequest>,
+    ui_generation: watch::Sender<u64>,
+    executor: ExecutorSender,
     identity_reset: IdentityResetSlot,
     e2ee_ready: watch::Receiver<bool>,
 ) -> Result<()> {
@@ -1230,6 +1252,20 @@ async fn matrix_worker_task(
                         }
                     }
                 });
+            }
+
+            MatrixRequest::AttachUi => ui_generation.send_modify(|generation| *generation += 1),
+
+            MatrixRequest::NotificationAction { action, completion } => {
+                let _ = executor.send(ExecutorRequest::Submit { action, completion });
+            }
+
+            MatrixRequest::NotificationDismissed { key } => {
+                let _ = executor.send(ExecutorRequest::Dismissed { key });
+            }
+
+            MatrixRequest::ResumeNotificationWork { completion } => {
+                let _ = executor.send(ExecutorRequest::Replay { completion: Some(completion) });
             }
 
             MatrixRequest::PaginateTimeline {timeline_kind, num_events, direction} => {
@@ -1727,7 +1763,9 @@ async fn matrix_worker_task(
                 let _load_outdated_room_task = Handle::current().spawn(async move {
                     let will_be_loaded = match client.get_room(&room_id) {
                         // The rooms list will load a room we just joined or created, it just hasn't yet.
-                        Some(room) if room.state() == RoomState::Joined && !room.is_space() && !is_outdated_room(&room) => true,
+                        Some(room) if is_listed_joined_room(&room) => true,
+                        // It loads every invite too, e.g., one opened from a notification at startup.
+                        Some(room) if room.state() == RoomState::Invited => true,
                         Some(room) => load_outdated_room(&room).await,
                         None => false,
                     };
@@ -1997,6 +2035,7 @@ async fn matrix_worker_task(
                     log!("BUG: skipping mark-as-read request for not-yet-known room {room_id}");
                     continue;
                 };
+                let executor = executor.clone();
                 let _mark_read_task = Handle::current().spawn(async move {
                     let Some(latest_event_id) = main_timeline.latest_event_id().await else {
                         if main_timeline.room().num_unread_messages() > 0 {
@@ -2013,15 +2052,12 @@ async fn matrix_worker_task(
                         return;
                     };
 
-                    let receipts = Receipts::new().fully_read_marker(latest_event_id.clone());
-                    let receipts = if matches!(receipt_type, ReceiptType::ReadPrivate) {
-                        receipts.private_read_receipt(latest_event_id)
-                    } else {
-                        receipts.public_read_receipt(latest_event_id)
-                    };
-                    match main_timeline.send_multiple_receipts(receipts).await {
+                    match main_timeline.send_multiple_receipts(build_read_receipts(latest_event_id, &receipt_type)).await {
                         Ok(()) => {
                             log!("Marked room {room_id} as fully read");
+                            let user_id = main_timeline.room().own_user_id().to_owned();
+                            let receipt = OwnReceipt::Room { room_id: room_id.clone() };
+                            let _ = executor.send(ExecutorRequest::OwnReceiptSent { user_id, receipt });
                             enqueue_rooms_list_update(RoomsListUpdate::UpdateNumUnreadMessages {
                                 room_id,
                                 is_marked_unread: Some(false),
@@ -3206,12 +3242,18 @@ async fn matrix_worker_task(
                     log!("BUG: {timeline_kind} not found when sending read receipt, {event_id}");
                     continue;
                 };
+                let executor = executor.clone();
 
                 // Unread counts get refreshed by the own_user_read_receipts subscriber,
                 // so we don't need to send any updates to the UI here.
                 let _send_rr_task = Handle::current().spawn(async move {
                     match timeline.send_single_receipt(receipt_type.clone(), event_id.clone()).await {
-                        Ok(sent) => log!("{} {receipt_type} read receipt to {timeline_kind} for event {event_id}", if sent { "Sent" } else { "Already sent" }),
+                        Ok(sent) => {
+                            log!("{} {receipt_type} read receipt to {timeline_kind} for event {event_id}", if sent { "Sent" } else { "Already sent" });
+                            let user_id = timeline.room().own_user_id().to_owned();
+                            let receipt = OwnReceipt::Timeline { timeline: timeline_kind, event_id };
+                            let _ = executor.send(ExecutorRequest::OwnReceiptSent { user_id, receipt });
+                        }
                         Err(_e) => {
                             error!("Failed to send {receipt_type} read receipt to {timeline_kind} for event {event_id}; error: {_e:?}");
                             // Tell the RoomScreen to forget that it sent this read receipt so it can retry later.
@@ -3663,6 +3705,17 @@ async fn matrix_worker_task(
     bail!("matrix_worker_task task ended unexpectedly")
 }
 
+/// Builds the receipts that mark a room as read up to `event_id`:
+/// the fully-read marker, plus a public or private read receipt as `receipt_type` says.
+pub(crate) fn build_read_receipts(event_id: OwnedEventId, receipt_type: &ReceiptType) -> Receipts {
+    let receipts = Receipts::new().fully_read_marker(event_id.clone());
+    if matches!(receipt_type, ReceiptType::ReadPrivate) {
+        receipts.private_read_receipt(event_id)
+    } else {
+        receipts.public_read_receipt(event_id)
+    }
+}
+
 
 /// Returns the global Tokio runtime, creating it on first use.
 fn get_or_create_tokio_runtime() -> &'static tokio::runtime::Runtime {
@@ -3711,19 +3764,31 @@ pub fn block_on_async_with_timeout<T>(
 }
 
 
-/// The primary initialization routine for starting the Matrix client sync
-/// and the async tokio runtime.
+/// Starts the Matrix core (the tokio runtime, session restore, the send queue) if it isn't running yet.
+///
+/// Safe to call from any thread, with or without a UI. Returns a handle to the Tokio runtime.
+pub fn start_matrix_core() -> Handle {
+    let rt = get_or_create_tokio_runtime().handle().clone();
+    // Holding this lock while we start the core means that a concurrent caller can't start a second one,
+    // and requests submitted before the worker task starts just wait in the channel.
+    let mut request_sender = REQUEST_SENDER.lock().unwrap();
+    if request_sender.is_none() {
+        let (sender, receiver) = tokio::sync::mpsc::unbounded_channel::<MatrixRequest>();
+        *request_sender = Some(sender);
+        // Spawn the main async task that drives the Matrix client SDK
+        // and monitors the related background tasks.
+        rt.spawn(start_matrix_client_login_and_sync(rt.clone(), receiver));
+    }
+    rt
+}
+
+/// The UI's entry point: starts the Matrix core, or attaches this UI to the one that's already running.
 ///
 /// Returns a handle to the Tokio runtime that is used to run async background tasks.
-pub fn start_matrix_tokio() -> Result<tokio::runtime::Handle> {
-    let rt_handle = get_or_create_tokio_runtime().handle().clone();
-
-    let rt = rt_handle.clone();
-    // Spawn the main async task that drives the Matrix client SDK
-    // and monitors the related background tasks.
-    rt_handle.spawn(start_matrix_client_login_and_sync(rt));
-
-    Ok(rt_handle)
+pub fn start_matrix_tokio() -> Result<Handle> {
+    let rt = start_matrix_core();
+    submit_async_request(MatrixRequest::AttachUi);
+    Ok(rt)
 }
 
 
@@ -4562,30 +4627,68 @@ async fn abort_and_await_handles(handles: &mut Vec<JoinHandle<()>>) {
     }
 }
 
-/// Performs the Matrix client login or session restore, and starts the main sync service.
+/// The loops and subscribers that keep a UI up to date with the current session.
 ///
-/// After starting the sync service, this also starts the main room list service loop
-/// and the main space service loop.
-async fn start_matrix_client_login_and_sync(rt: Handle) {
-    // Run clean up before anything else, like creating new db dirs.
-    persistence::cleanup_orphan_db_dirs().await;
+/// Each UI that attaches to this process gets its own, since a new UI starts out knowing nothing.
+#[derive(Default)]
+struct UiTasks {
+    subscriber_task_handles: Vec<JoinHandle<()>>,
+    room_list_service_task: Option<JoinHandle<Result<()>>>,
+    space_service_task: Option<JoinHandle<Result<()>>>,
+}
+impl UiTasks {
+    fn spawn(
+        client: &Client,
+        sync_service: &SyncService,
+        e2ee_ready_sender: &watch::Sender<bool>,
+        executor: &ExecutorSender,
+    ) -> Self {
+        Self {
+            subscriber_task_handles: vec![
+                // Listen for changes to users' identities, e.g., after we verify someone.
+                handle_user_identities_subscriber(client.clone()),
+                handle_recovery_state_subscriber(client.clone(), e2ee_ready_sender.subscribe()),
+                // Listen for updates to the blocked user list.
+                handle_blocked_user_list_subscriber(client.clone()),
+                handle_recent_emojis_subscriber(client.clone()),
+                handle_room_list_service_state_subscriber(sync_service.room_list_service().state()),
+                handle_sync_service_state_subscriber(sync_service.state(), executor.clone()),
+            ],
+            room_list_service_task: Some(Handle::current().spawn(room_list_service_loop(sync_service.room_list_service()))),
+            space_service_task: Some(Handle::current().spawn(space_service_loop(client.clone()))),
+        }
+    }
 
-    // Create a channel for sending requests from the main UI thread to a background worker task.
-    let (sender, receiver) = tokio::sync::mpsc::unbounded_channel::<MatrixRequest>();
-    REQUEST_SENDER.lock().unwrap().replace(sender);
+    async fn abort_and_await(&mut self) {
+        abort_and_await_handles(&mut self.subscriber_task_handles).await;
+        for task in [self.room_list_service_task.take(), self.space_service_task.take()].into_iter().flatten() {
+            task.abort();
+            let _ = task.await;
+        }
+    }
+}
 
+/// Performs the Matrix client login or session restore, and then runs that session until it ends.
+///
+/// Its core (send queue, token refreshes) runs with or without a UI, but its UI phase (sync, rooms list, notifications) waits for one.
+async fn start_matrix_client_login_and_sync(rt: Handle, requests: UnboundedReceiver<MatrixRequest>) {
     let (login_sender, mut login_receiver) = tokio::sync::mpsc::channel(1);
     let identity_reset: IdentityResetSlot = Arc::new(Mutex::new(None));
     // Set once the SDK finishes each session's post-login e2ee setup.
     let (e2ee_ready_sender, e2ee_ready) = watch::channel(false);
+    // Counts the UIs that have attached to this process, see `MatrixRequest::AttachUi`.
+    let (ui_generation_sender, mut ui_generation) = watch::channel(0_u64);
+    let (session_sender, session_receiver) = watch::channel(SessionState::Restoring);
+    let executor = notifications::spawn_executor(session_receiver);
 
     // Spawn the async worker task that handles matrix requests.
     // We must do this now such that the matrix worker task can listen for incoming login requests
     // from the UI, and forward them to this task (via the login_sender --> login_receiver).
-    let mut matrix_worker_task_handle = rt.spawn(matrix_worker_task(receiver, login_sender, identity_reset.clone(), e2ee_ready));
+    let mut matrix_worker_task_handle = rt.spawn(matrix_worker_task(requests, login_sender, ui_generation_sender, executor.clone(), identity_reset.clone(), e2ee_ready));
 
     let most_recent_user_id = persistence::most_recent_user_id().await;
     log!("Most recent user ID: {most_recent_user_id:?}");
+    // The OS can add its own arguments when it launches Robrix (e.g., for a notification), which just fail this parse.
     let cli_parse_result = Cli::try_parse();
     let cli_has_valid_username_password = cli_parse_result.as_ref()
         .is_ok_and(|cli| !cli.user_id.is_empty() && !cli.password.is_empty());
@@ -4599,6 +4702,9 @@ async fn start_matrix_client_login_and_sync(rt: Handle) {
     );
     log!("Waiting for login? {}", wait_for_login);
 
+    // A login failure for the login screen, which we show once a UI is attached,
+    // since this process may have started without one.
+    let mut login_failure: Option<String> = None;
     let new_login_opt = if !wait_for_login {
         let specified_username = cli_parse_result.as_ref().ok().and_then(|cli|
             username_to_full_user_id(
@@ -4614,7 +4720,6 @@ async fn start_matrix_client_login_and_sync(rt: Handle) {
             Err(e) => {
                 let status_err = "Could not restore previous user session.\n\nPlease login again.";
                 log!("{status_err} Error: {e:?}");
-                Cx::post_action(LoginAction::LoginFailure(status_err.to_string()));
 
                 if let Ok(cli) = &cli_parse_result {
                     log!("Attempting auto-login from CLI arguments as user '{}'...", cli.user_id);
@@ -4626,9 +4731,7 @@ async fn start_matrix_client_login_and_sync(rt: Handle) {
                         Ok(new_login) => Some(new_login),
                         Err(e) => {
                             error!("CLI-based login failed: {e:?}");
-                            Cx::post_action(LoginAction::LoginFailure(
-                                format!("Could not login with CLI-provided arguments.\n\nPlease login manually.\n\nError: {e}")
-                            ));
+                            login_failure = Some(format!("Could not login with CLI-provided arguments.\n\nPlease login manually.\n\nError: {e}"));
                             enqueue_rooms_list_update(RoomsListUpdate::Status {
                                 status: format!("Login failed: {e:?}"),
                             });
@@ -4636,6 +4739,7 @@ async fn start_matrix_client_login_and_sync(rt: Handle) {
                         }
                     }
                 } else {
+                    login_failure = Some(status_err.to_string());
                     None
                 }
             }
@@ -4650,17 +4754,45 @@ async fn start_matrix_client_login_and_sync(rt: Handle) {
     let mut initial_client_opt = new_login_opt;
     // The account whose session ended without a logout, e.g., because its token expired.
     let mut expired_user_id: Option<OwnedUserId> = None;
+    // How the last session ended, if a logout or an expired token ended it.
+    let mut session_end: Option<SessionEnd> = None;
+    // We clean up orphaned db dirs once per process, before the login screen builds any new client.
+    let mut cleanup_orphan_db_dirs = Some(persistence::cleanup_orphan_db_dirs());
 
     'login_loop: loop {
         let (client, _sync_token) = match initial_client_opt.take() {
             Some(login) => login,
             None => {
-                // The login screen is about to show, so find out how
-                // the default homeserver logs in.
-                rt.spawn(discover_login_methods(String::new()));
+                session_sender.send_replace(SessionState::SignedOut { ended: session_end });
+                // The login screen needs a UI, which a process the OS started for a notification won't have yet.
+                let has_ui_attached = ui_generation.wait_for(|generation| *generation > 0).await.is_ok();
+                if !has_ui_attached {
+                    error!("BUG: the matrix worker task ended before any UI attached.");
+                    return;
+                }
+                if let Some(cleanup) = cleanup_orphan_db_dirs.take() {
+                    cleanup.await;
+                }
+                // Each UI's login screen starts out knowing nothing, so it gets the failure
+                // and finds out how the default homeserver logs in.
+                let login_failure = login_failure.take();
+                let prepare_login_screen = || {
+                    if let Some(failure) = &login_failure {
+                        Cx::post_action(LoginAction::LoginFailure(failure.clone()));
+                    }
+                    rt.spawn(discover_login_methods(String::new()));
+                };
+                prepare_login_screen();
                 loop {
                     log!("Waiting for login request...");
-                    match login_receiver.recv().await {
+                    let login_request = tokio::select! {
+                        login_request = login_receiver.recv() => login_request,
+                        Ok(()) = ui_generation.changed() => {
+                            prepare_login_screen();
+                            continue;
+                        }
+                    };
+                    match login_request {
                         Some(login_request) => {
                             match login(&cli, login_request).await {
                                 Ok((client, sync_token)) => break (client, sync_token),
@@ -4694,7 +4826,8 @@ async fn start_matrix_client_login_and_sync(rt: Handle) {
             .expect("BUG: Client::user_id() returned None after successful login!")
             .to_owned();
         // Logging in as a different account than the expired one starts fresh, as if we had logged out.
-        if expired_user_id.take().is_some_and(|expired| expired != logged_in_user_id) {
+        let is_account_switch = expired_user_id.take().is_some_and(|expired| expired != logged_in_user_id);
+        if is_account_switch {
             log!("Logged in as a different account; clearing the previous account's state.");
             Cx::post_action(MainDesktopUiAction::CloseAllTabs { on_close_all: Arc::new(Notify::new()) });
             Cx::post_action(NavigationBarAction::CloseSettings);
@@ -4710,11 +4843,6 @@ async fn start_matrix_client_login_and_sync(rt: Handle) {
             error!("BUG: unexpectedly replaced an existing client when initializing the matrix client.");
         }
 
-        // Eagerly fetch the homeserver's supported versions such that it gets cached locally.
-        if let Err(e) = client.supported_versions().await {
-            warning!("Couldn't cache the homeserver's supported versions: {e:?}");
-        }
-
         // Event caches written by builds from before the thread fixes hold stale thread data,
         // so we clear them once, before any room uses them.
         let event_cache_cleared_file = persistence::persistent_state_dir(&logged_in_user_id).join("event_cache_cleared_for_thread_fixes");
@@ -4727,89 +4855,135 @@ async fn start_matrix_client_login_and_sync(rt: Handle) {
             }
         }
 
+        // An earlier run that crashed mid-write can leave temp files in this account's state dir.
+        persistence::remove_leftover_temp_files(&persistence::persistent_state_dir(&logged_in_user_id)).await;
+
+        // Cleared before this session's tasks start, since any of them can set it.
+        TOKEN_EXPIRED.store(false, Ordering::Release);
+        e2ee_ready_sender.send_replace(false);
+        // Why the homeserver rejected this session's token, if it does.
+        let (expiry_message_sender, mut expiry_message) = oneshot::channel();
         // Track all async tasks so we can nicely clean them up with abort+await.
         // Generally anything that holds a reference to `Client` should be here.
-        e2ee_ready_sender.send_replace(false);
-        let mut subscriber_task_handles: Vec<JoinHandle<()>> = vec![
-            // Listen for changes to our verification status and incoming verification requests.
-            add_verification_event_handlers_and_sync_client(client.clone()),
-            // Listen for changes to users' identities, e.g., after we verify someone.
-            handle_user_identities_subscriber(client.clone()),
-            handle_recovery_state_subscriber(client.clone(), e2ee_ready_sender.clone()),
-            // Listen for updates to the blocked user list.
-            handle_blocked_user_list_subscriber(client.clone()),
-            handle_recent_emojis_subscriber(client.clone()),
-            // Listen for changes to our membership in any room, e.g., when we get kicked or banned.
-            handle_room_membership_subscriber(client.clone()),
+        let mut session_task_handles: Vec<JoinHandle<()>> = vec![
             // Listen for session changes, e.g., when the access token becomes invalid.
-            handle_session_changes(client.clone()),
+            handle_session_changes(&client, expiry_message_sender),
+            // Subscribe before enabling the send queue so we get ALL the updates possible,
+            // especially for pending messages that were not yet sent.
+            handle_send_queue_subscriber(client.clone()),
+            // The SDK lets only one caller wait on its e2ee setup, so we tell everyone else when it's done.
+            rt.spawn({
+                let (client, e2ee_ready_sender) = (client.clone(), e2ee_ready_sender.clone());
+                async move {
+                    client.encryption().wait_for_e2ee_initialization_tasks().await;
+                    e2ee_ready_sender.send_replace(true);
+                }
+            }),
         ];
-        add_room_member_event_handlers(&client);
-
-        Cx::post_action(LoginAction::Status {
-            title: "Connecting".into(),
-            status: "Setting up sync service...".into(),
-        });
-        let sync_service = match SyncService::builder(client.clone())
-            .with_offline_mode()
-            .build()
-            .await
-        {
-            Ok(ss) => ss,
-            Err(e) => {
-                error!("Failed to create SyncService: {e:?}");
-                let err_msg = if is_invalid_token_error(&e) {
-                    INVALID_TOKEN_TEXT.to_string()
-                } else {
-                    format!("Please restart Robrix.\n\nFailed to create Matrix sync service: {e}.")
-                };
-                Cx::post_action(LoginAction::LoginFailure(err_msg.clone()));
-                enqueue_popup_notification(err_msg.clone(), PopupKind::Error, None);
-                enqueue_rooms_list_update(RoomsListUpdate::Status { status: err_msg });
-                // Clear the stored client so the next login attempt doesn't trigger the
-                // "unexpectedly replaced an existing client" warning.
-                let _ = CLIENT.lock().unwrap().take();
-                abort_and_await_handles(&mut subscriber_task_handles).await;
-                continue 'login_loop;
-            }
-        };
-
-        // Signal login success now that SyncService::build() has already succeeded,
-        // which is the only step that can fail with an invalid/expired token.
-        // Doing this before sync_service.start() lets the UI transition to the home screen
-        // without waiting for the sync loop to begin.
-        TOKEN_EXPIRED.store(false, Ordering::Release);
-        Cx::post_action(LoginAction::LoginSuccess);
-
-        // Attempt to load the previously-saved app state.
-        // One-shot, drops on its own; not tracked.
-        handle_load_app_state(logged_in_user_id.to_owned());
-        subscriber_task_handles.push(handle_room_list_service_state_subscriber(sync_service.room_list_service().state()));
-        subscriber_task_handles.push(handle_sync_service_state_subscriber(sync_service.state()));
-
-        let room_list_service = sync_service.room_list_service();
-        let sync_service = Arc::new(sync_service);
-
-        if let Some(_existing) = SYNC_SERVICE.lock().unwrap().replace(sync_service) {
-            error!("BUG: unexpectedly replaced an existing sync service when initializing the matrix client.");
-        }
-        apply_sync_service_desired_state("initial Matrix sync startup").await;
-
-        // Subscribe before enabling the send queue so we get ALL the updates possible,
-        // especially for pending messages that were not yet sent.
-        subscriber_task_handles.push(handle_send_queue_subscriber(client.clone()));
         client.send_queue().enable_upload_progress(true);
         client.send_queue().set_enabled(true).await;
+        session_sender.send_replace(SessionState::Ready(client.clone()));
+        let _ = executor.send(ExecutorRequest::Replay { completion: None });
 
-        let mut room_list_service_task = rt.spawn(room_list_service_loop(room_list_service));
-        let mut space_service_task = rt.spawn(space_service_loop(client));
-        // If the space service fails, we shouldn't kill everything, room sync can still happen.
-        let mut is_space_service_alive = true;
+        // The session's UI phase: the first UI to attach sets up sync and notifications,
+        // and each UI after it gets its own `UiTasks` on the same client and sync service.
+        let mut ui_generation_started = 0;
+        let mut sync_service: Option<Arc<SyncService>> = None;
+        let mut notifications_sender: Option<NotificationsRequestSender> = None;
+        let mut ui_tasks = UiTasks::default();
+        let mut has_sync_service_failed = false;
 
-        // Now, this task becomes an infinite loop that monitors the state of the
-        // three core matrix-related background tasks that we just spawned above.
+        // Now, this task becomes an infinite loop that starts the UI phase whenever a UI attaches,
+        // and monitors the state of the core matrix-related background tasks.
         #[allow(clippy::never_loop)] // unsure if needed, just following tokio's examples.
         loop {
+            let latest_ui_generation = *ui_generation.borrow_and_update();
+            if latest_ui_generation != ui_generation_started {
+                // A session that already ended gets no UI phase, so it never posts a LoginSuccess.
+                // A logout can still fail until its point of no return, so until then the session goes on.
+                if TOKEN_EXPIRED.load(Ordering::Acquire) || (is_logout_in_progress() && is_logout_past_point_of_no_return()) { break }
+                ui_generation_started = latest_ui_generation;
+                if let Some(sync_service) = &sync_service
+                    && let Some(notifications_sender) = &notifications_sender
+                {
+                    log!("A new UI attached; restarting the tasks that keep it up to date.");
+                    ui_tasks.abort_and_await().await;
+                    ui_tasks = UiTasks::spawn(&client, sync_service, &e2ee_ready_sender, &executor);
+                    Cx::post_action(LoginAction::LoginSuccess);
+                    notifications_sender.notify_ui_attached();
+                    handle_load_app_state(logged_in_user_id.clone(), notifications_sender.clone());
+                } else {
+                    if let Some(cleanup) = cleanup_orphan_db_dirs.take() {
+                        cleanup.await;
+                    }
+                    // Eagerly fetch the homeserver's supported versions such that it gets cached locally.
+                    if let Err(e) = client.supported_versions().await {
+                        warning!("Couldn't cache the homeserver's supported versions: {e:?}");
+                    }
+                    session_task_handles.extend([
+                        // Listen for changes to our verification status and incoming verification requests.
+                        add_verification_event_handlers_and_sync_client(client.clone()),
+                        // Listen for changes to our membership in any room, e.g., when we get kicked or banned.
+                        handle_room_membership_subscriber(client.clone()),
+                    ]);
+                    add_room_member_event_handlers(&client);
+
+                    Cx::post_action(LoginAction::Status {
+                        title: "Connecting".into(),
+                        status: "Setting up sync service...".into(),
+                    });
+                    let new_sync_service = match SyncService::builder(client.clone())
+                        .with_offline_mode()
+                        .build()
+                        .await
+                    {
+                        Ok(ss) => Arc::new(ss),
+                        Err(e) => {
+                            error!("Failed to create SyncService: {e:?}");
+                            let err_msg = if is_invalid_token_error(&e) {
+                                INVALID_TOKEN_TEXT.to_string()
+                            } else {
+                                format!("Please restart Robrix.\n\nFailed to create Matrix sync service: {e}.")
+                            };
+                            login_failure = Some(err_msg.clone());
+                            enqueue_popup_notification(err_msg.clone(), PopupKind::Error, None);
+                            enqueue_rooms_list_update(RoomsListUpdate::Status { status: err_msg });
+                            has_sync_service_failed = true;
+                            break;
+                        }
+                    };
+
+                    // Signal login success now that SyncService::build() has already succeeded,
+                    // which is the only step that can fail with an invalid/expired token.
+                    // Doing this before sync_service.start() lets the UI transition to the home screen
+                    // without waiting for the sync loop to begin.
+                    Cx::post_action(LoginAction::LoginSuccess);
+
+                    // The notifications task must be ready before the first sync, so it sees every message in it.
+                    let NotificationsTask { join_handle, requests } = notifications::spawn_notifications_task(
+                        &client,
+                        new_sync_service.room_list_service(),
+                        &executor,
+                        is_account_switch,
+                    ).await;
+                    session_task_handles.push(join_handle);
+                    // Attempt to load the previously-saved app state.
+                    // One-shot, drops on its own; not tracked.
+                    handle_load_app_state(logged_in_user_id.clone(), requests.clone());
+                    // These subscribe to the sync service's states before it starts, so they see all of them.
+                    ui_tasks = UiTasks::spawn(&client, &new_sync_service, &e2ee_ready_sender, &executor);
+
+                    if let Some(_existing) = SYNC_SERVICE.lock().unwrap().replace(new_sync_service.clone()) {
+                        error!("BUG: unexpectedly replaced an existing sync service when initializing the matrix client.");
+                    }
+                    apply_sync_service_desired_state("initial Matrix sync startup").await;
+                    sync_service = Some(new_sync_service);
+                    notifications_sender = Some(requests);
+                }
+                // A UI coming up is a good time to retry any notification actions that haven't finished yet.
+                let _ = executor.send(ExecutorRequest::Replay { completion: None });
+            }
+
             tokio::select! {
                 // If we were notified but it got cancelled, check the TOKEN_EXPIRED bool.
                 _ = TOKEN_EXPIRED_NOTIFY.notified() => {
@@ -4825,6 +4999,8 @@ async fn start_matrix_client_login_and_sync(rt: Handle) {
                     log!("Login loop received logout signal");
                     break;
                 }
+                // The next iteration starts the UI phase for the UI that just attached.
+                Ok(()) = ui_generation.changed() => continue,
                 result = &mut matrix_worker_task_handle => {
                     match result {
                         Ok(Ok(())) => {
@@ -4849,7 +5025,8 @@ async fn start_matrix_client_login_and_sync(rt: Handle) {
                     }
                     break;
                 }
-                result = &mut room_list_service_task => {
+                Some(result) = OptionFuture::from(ui_tasks.room_list_service_task.as_mut()) => {
+                    ui_tasks.room_list_service_task = None;
                     match result {
                         Ok(Ok(())) => {
                             error!("BUG: room list service loop task ended unexpectedly!");
@@ -4871,8 +5048,9 @@ async fn start_matrix_client_login_and_sync(rt: Handle) {
                     }
                     break;
                 }
-                result = &mut space_service_task, if is_space_service_alive => {
-                    is_space_service_alive = false;
+                // If the space service fails, we shouldn't kill everything, room sync can still happen.
+                Some(result) = OptionFuture::from(ui_tasks.space_service_task.as_mut()) => {
+                    ui_tasks.space_service_task = None;
                     match result {
                         Ok(Ok(())) => {
                             error!("BUG: space service loop task ended unexpectedly!");
@@ -4896,31 +5074,27 @@ async fn start_matrix_client_login_and_sync(rt: Handle) {
 
         let was_token_expired = TOKEN_EXPIRED.load(Ordering::Acquire);
         let was_logout = is_logout_in_progress();
-        if was_token_expired || was_logout {
+        if was_token_expired || was_logout || has_sync_service_failed {
             if was_token_expired {
                 log!("Token expired; cleaning up session state and waiting for re-login.");
                 expired_user_id = Some(logged_in_user_id.clone());
-            } else {
+                login_failure = Some(expiry_message.try_recv().unwrap_or(INVALID_TOKEN_TEXT).to_owned());
+            } else if was_logout {
                 log!("Logout in progress; cleaning up session state and waiting for re-login.");
             }
-            // `is_finished()` skips handles already consumed by the select!
-            // above; awaiting them again would block forever.
-            room_list_service_task.abort();
-            space_service_task.abort();
-            for h in &subscriber_task_handles {
-                h.abort();
+            session_end = if was_logout {
+                Some(SessionEnd::Logout)
+            } else {
+                was_token_expired.then_some(SessionEnd::TokenExpired)
+            };
+            // This waits until the notifications task has cancelled the session's notifications.
+            if let Some(notifications_sender) = &notifications_sender
+                && let Some(end) = session_end
+            {
+                notifications_sender.end_session(end).await;
             }
-            if !room_list_service_task.is_finished() {
-                let _ = room_list_service_task.await;
-            }
-            if !space_service_task.is_finished() {
-                let _ = space_service_task.await;
-            }
-            for h in subscriber_task_handles.drain(..) {
-                if !h.is_finished() {
-                    let _ = h.await;
-                }
-            }
+            ui_tasks.abort_and_await().await;
+            abort_and_await_handles(&mut session_task_handles).await;
             // An identity reset still waiting on approval belongs to the old session.
             if let Some(reset) = identity_reset.lock().unwrap().take() {
                 reset.abandon.notify_one();
@@ -4932,22 +5106,12 @@ async fn start_matrix_client_login_and_sync(rt: Handle) {
             continue 'login_loop;
         }
         // Unexpected break (e.g. matrix_worker_task panicked).
-        room_list_service_task.abort();
-        space_service_task.abort();
-        for h in &subscriber_task_handles {
-            h.abort();
+        // This leaves the session's notifications up for the next run, so the task saves its state first.
+        if let Some(notifications_sender) = &notifications_sender {
+            notifications_sender.notify_ui_detached().await;
         }
-        if !room_list_service_task.is_finished() {
-            let _ = room_list_service_task.await;
-        }
-        if !space_service_task.is_finished() {
-            let _ = space_service_task.await;
-        }
-        for h in subscriber_task_handles.drain(..) {
-            if !h.is_finished() {
-                let _ = h.await;
-            }
-        }
+        ui_tasks.abort_and_await().await;
+        abort_and_await_handles(&mut session_task_handles).await;
         return;
     }
 }
@@ -4991,14 +5155,32 @@ async fn room_list_service_loop(room_list_service: Arc<RoomListService>) -> Resu
     let mut all_known_rooms: Vector<RoomListServiceRoomInfo> = Vector::new();
     let mut subscribed_rooms: HashSet<OwnedRoomId, ConstHasher> = HashSet::default();
     let current_user_id = current_user_id();
+    let mut room_list_service_state = room_list_service.state();
 
     // The previous session's rooms are still loaded if it ended without a full logout, e.g., an expired token.
+    // A new UI needs fresh ones too, since the earlier UI already took their timeline endpoints.
     ALL_JOINED_ROOMS.lock().unwrap().clear();
     enqueue_rooms_list_update(RoomsListUpdate::ClearRooms);
     enqueue_rooms_list_update(RoomsListUpdate::RoomOrderUpdate(VecDiff::Clear));
 
     pin_mut!(room_diff_stream);
-    while let Some(batch) = room_diff_stream.next().await {
+    loop {
+        let batch = tokio::select! {
+            batch = room_diff_stream.next() => {
+                let Some(batch) = batch else { break };
+                batch
+            }
+            Some(state) = room_list_service_state.next() => {
+                // The SDK drops our room subscriptions when the homeserver expires the sync session,
+                // which it recovers from by setting up again, so then we resubscribe to every room.
+                if !matches!(state, room_list_service::State::SettingUp | room_list_service::State::Recovering) {
+                    continue;
+                }
+                subscribed_rooms.clear();
+                // No room changes here, just the resubscription below.
+                Vec::new()
+            }
+        };
         let mut peekable_diffs = batch.into_iter().peekable();
         while let Some(diff) = peekable_diffs.next() {
             let is_reset = matches!(diff, VectorDiff::Reset { .. });
@@ -5807,11 +5989,16 @@ pub fn refresh_rooms_restricted_to(client: &Client, room_id: &RoomId) {
 /// even though we've joined (or since left) the newer room that replaced it.
 ///
 /// The room list service hides outdated rooms (see `room_list_service_loop()`).
-fn is_outdated_room(room: &Room) -> bool {
+pub(crate) fn is_outdated_room(room: &Room) -> bool {
     room.state() == RoomState::Joined
         && room.successor_room()
             .and_then(|successor| room.client().get_room(&successor.room_id))
             .is_some_and(|successor| matches!(successor.state(), RoomState::Joined | RoomState::Left | RoomState::Banned))
+}
+
+/// Returns whether the rooms list shows the given room as a joined room, i.e., not as a space or an outdated room.
+pub(crate) fn is_listed_joined_room(room: &Room) -> bool {
+    room.state() == RoomState::Joined && !room.is_space() && !is_outdated_room(room)
 }
 
 /// Loads the given room if it's an outdated room that isn't loaded yet, since the rooms list never loads those.
@@ -5956,17 +6143,22 @@ async fn room_membership(room: &Room) -> RoomMembership {
 /// When a saved state file is found, this emits a `RestoreAppStateFromPersistentState` action
 /// so that the app can restore preferences and the dock layout (on desktop).
 /// We emit this action even if the dock state is empty to ensure that prefs always get restored.
-fn handle_load_app_state(user_id: OwnedUserId) {
+///
+/// The notifications task gets the saved prefs straight from here, so it never waits on the UI for them.
+fn handle_load_app_state(user_id: OwnedUserId, notifications_sender: NotificationsRequestSender) {
     Handle::current().spawn(async move {
         match load_app_state(&user_id).await {
             Ok(Some(app_state)) => {
                 log!("Loaded app state from persistent storage. Restoring now...");
+                notifications_sender.set_prefs(NotificationPrefs::from(&app_state.app_prefs));
                 Cx::post_action(AppStateAction::RestoreAppStateFromPersistentState(Box::new(app_state)));
             }
             Ok(None) => {
                 // No saved file (fresh install) or file was unreadable; nothing to restore.
+                notifications_sender.set_prefs(NotificationPrefs::default());
             }
             Err(_e) => {
+                notifications_sender.set_prefs(NotificationPrefs::default());
                 log!("Failed to restore app state from persistent storage: {_e}");
                 enqueue_popup_notification(
                     "Could not restore the previous session's app state.",
@@ -6000,13 +6192,11 @@ fn is_invalid_token_error(e: &sync_service::Error) -> bool {
 }
 
 /// Subscribes to changes in the device's recovery state, and sends updates to the UI.
-fn handle_recovery_state_subscriber(client: Client, e2ee_ready: watch::Sender<bool>) -> JoinHandle<()> {
+fn handle_recovery_state_subscriber(client: Client, mut e2ee_ready: watch::Receiver<bool>) -> JoinHandle<()> {
     use matrix_sdk::encryption::VerificationState;
     use matrix_sdk::ruma::events::secret_storage::default_key::SecretStorageDefaultKeyEventContent;
     Handle::current().spawn(async move {
-        // The SDK lets only one caller wait on its e2ee setup, so we tell everyone else when it's done.
-        client.encryption().wait_for_e2ee_initialization_tasks().await;
-        e2ee_ready.send_replace(true);
+        let _ = e2ee_ready.wait_for(|is_ready| *is_ready).await;
         // The SDK always returns that it's disabled until we have a real sync update,
         // so we need to ask the homeserver for the real recovery key status.
         let is_recovery_really_unset = client
@@ -6064,15 +6254,11 @@ fn handle_recovery_state_subscriber(client: Client, e2ee_ready: watch::Sender<bo
 /// Subscribes to session change notifications from the Matrix client.
 ///
 /// When the homeserver rejects the access token with a 401 `M_UNKNOWN_TOKEN` error
-/// (e.g., the token was revoked or expired), this emits a [`LoginAction::LoginFailure`]
-/// so the user is prompted to log in again.
-fn handle_session_changes(client: Client) -> JoinHandle<()> {
+/// (e.g., the token was revoked or expired), this sends the login task the message for
+/// the [`LoginAction::LoginFailure`] that prompts the user to log in again.
+fn handle_session_changes(client: &Client, expiry_message: oneshot::Sender<&'static str>) -> JoinHandle<()> {
     let mut receiver = client.subscribe_to_session_changes();
     Handle::current().spawn(async move {
-        // Restoring a session may instantly refresh tokens before we even get to subscribe.
-        if let Err(e) = persistence::save_session_tokens(&client).await {
-            error!("Failed to save session tokens after login: {e}");
-        }
         loop {
             match receiver.recv().await {
                 Ok(SessionChange::UnknownToken(data)) => {
@@ -6083,20 +6269,16 @@ fn handle_session_changes(client: Client) -> JoinHandle<()> {
                         INVALID_TOKEN_TEXT
                     };
                     error!("Session token is no longer valid (soft_logout: {soft_logout}). Prompting re-login.");
+                    // Sent first, so the login task has it once it sees the token expired.
+                    let _ = expiry_message.send(msg);
                     TOKEN_EXPIRED.store(true, Ordering::Release);
                     TOKEN_EXPIRED_NOTIFY.notify_one();
-                    Cx::post_action(LoginAction::LoginFailure(msg.to_string()));
                     // Only prompt once — the SDK will keep emitting UnknownToken
                     // for every rejected request, but one re-login prompt suffices.
                     break;
                 }
-                Ok(SessionChange::TokensRefreshed) | Err(broadcast::error::RecvError::Lagged(_)) => {
-                    // If an OAuth refresh caused tokens to rotate, try to save them such that
-                    // the user doesn't have to do a manual re-login on the next restart of robrix.
-                    if let Err(e) = persistence::save_session_tokens(&client).await {
-                        error!("Failed to save refreshed session tokens: {e}");
-                    }
-                }
+                // The client's session callbacks already saved any tokens a refresh rotated.
+                Ok(SessionChange::TokensRefreshed) | Err(broadcast::error::RecvError::Lagged(_)) => {}
                 Err(broadcast::error::RecvError::Closed) => {
                     break;
                 }
@@ -6105,7 +6287,20 @@ fn handle_session_changes(client: Client) -> JoinHandle<()> {
     })
 }
 
-const SEND_QUEUE_RETRY_DELAY: Duration = Duration::from_secs(5);
+pub(crate) const SEND_QUEUE_RETRY_DELAY: Duration = Duration::from_secs(5);
+
+/// Returns how long to wait before retrying a send that failed with the given recoverable error,
+/// which is as long as the homeserver asked us to wait if it rate-limited us.
+pub(crate) fn get_send_retry_delay(error: &matrix_sdk::Error) -> Duration {
+    match error.client_api_error_kind() {
+        Some(ErrorKind::LimitExceeded(data)) => match data.retry_after {
+            Some(RetryAfter::Delay(delay)) => delay,
+            Some(RetryAfter::DateTime(time)) => time.duration_since(SystemTime::now()).unwrap_or(SEND_QUEUE_RETRY_DELAY),
+            None => SEND_QUEUE_RETRY_DELAY,
+        },
+        _ => SEND_QUEUE_RETRY_DELAY,
+    }
+}
 
 /// What a queued send request was for.
 enum LocalSendKind {
@@ -6174,14 +6369,7 @@ fn handle_send_queue_subscriber(client: Client) -> JoinHandle<()> {
                             if is_recoverable {
                                 // If we're offline, the sync state subscriber will re-enable the send queue upon reconnect.
                                 if !is_offline() && sync_service_desired_running() {
-                                    let delay = match error.client_api_error_kind() {
-                                        Some(ErrorKind::LimitExceeded(data)) => match data.retry_after {
-                                            Some(RetryAfter::Delay(delay)) => delay,
-                                            Some(RetryAfter::DateTime(time)) => time.duration_since(SystemTime::now()).unwrap_or(SEND_QUEUE_RETRY_DELAY),
-                                            None => SEND_QUEUE_RETRY_DELAY,
-                                        },
-                                        _ => SEND_QUEUE_RETRY_DELAY,
-                                    };
+                                    let delay = get_send_retry_delay(&error);
                                     warning!("Recoverable send error in room {room_id}, retrying in {delay:?}: {error}");
                                     reenable_at.insert(room_id, Instant::now() + delay);
                                 }
@@ -6306,15 +6494,7 @@ async fn cancel_hidden_failed_sends(echoes: Vec<LocalEcho>) {
         let aborted = match echo.content {
             LocalEchoContent::Redaction { send_handle, send_error: Some(_), .. } => send_handle.abort().await,
             LocalEchoContent::Event { serialized_event, send_handle, send_error: Some(_) } => {
-                let has_own_item = match serialized_event.deserialize() {
-                    Ok(AnyMessageLikeEventContent::RoomMessage(msg)) => !matches!(msg.relates_to, Some(Relation::Replacement(_))),
-                    Ok(AnyMessageLikeEventContent::Reaction(_)
-                        | AnyMessageLikeEventContent::UnstablePollResponse(_)
-                        | AnyMessageLikeEventContent::UnstablePollEnd(_)
-                    ) => false,
-                    _ => true,
-                };
-                if has_own_item { continue }
+                if has_own_timeline_item(&serialized_event) { continue }
                 send_handle.abort().await
             }
             _ => continue,
@@ -6327,7 +6507,22 @@ async fn cancel_hidden_failed_sends(echoes: Vec<LocalEcho>) {
     }
 }
 
-fn handle_sync_service_state_subscriber(mut subscriber: Subscriber<sync_service::State>) -> JoinHandle<()> {
+/// Returns whether a queued event shows up as its own timeline event, unlike an edit, a reaction, a vote or a poll end.
+pub(crate) fn has_own_timeline_item(serialized_event: &SerializableEventContent) -> bool {
+    match serialized_event.deserialize() {
+        Ok(AnyMessageLikeEventContent::RoomMessage(msg)) => !matches!(msg.relates_to, Some(Relation::Replacement(_))),
+        Ok(AnyMessageLikeEventContent::Reaction(_)
+            | AnyMessageLikeEventContent::UnstablePollResponse(_)
+            | AnyMessageLikeEventContent::UnstablePollEnd(_)
+        ) => false,
+        _ => true,
+    }
+}
+
+fn handle_sync_service_state_subscriber(
+    mut subscriber: Subscriber<sync_service::State>,
+    executor: ExecutorSender,
+) -> JoinHandle<()> {
     log!("Initial sync service state is {:?}", subscriber.get());
     Handle::current().spawn(async move {
         while let Some(state) = subscriber.next().await {
@@ -6336,8 +6531,8 @@ fn handle_sync_service_state_subscriber(mut subscriber: Subscriber<sync_service:
                 sync_service::State::Error(e) => {
                     SYNC_SERVICE_ASSUMED_RUNNING.store(false, Ordering::Release);
                     if is_invalid_token_error(&e) {
-                        // The access token is invalid; `handle_session_changes` will have
-                        // already posted a LoginAction::LoginFailure, so just log here.
+                        // The access token is invalid; the login task posts a LoginAction::LoginFailure
+                        // once it has torn down this session, so just log here.
                         // Stop the sync service and exit this loop to prevent further
                         // state transitions (e.g., Offline) from triggering misleading
                         // "cannot reach homeserver" notifications.
@@ -6378,6 +6573,8 @@ fn handle_sync_service_state_subscriber(mut subscriber: Subscriber<sync_service:
                     Cx::post_action(RoomsListHeaderAction::StateUpdate(other));
                     if is_now_running && let Some(client) = get_client() {
                         client.send_queue().set_enabled(true).await;
+                        // Notification actions that failed while we were offline can go out now too.
+                        let _ = executor.send(ExecutorRequest::Replay { completion: None });
                     }
                 }
             }
@@ -7779,24 +7976,24 @@ fn spawn_fetch_room_avatar_inner(room: Room, room_name_id: RoomNameId) {
 /// Fetches and returns the avatar image for the given room (if one exists),
 /// otherwise returns a text avatar string of the first character of the room name.
 async fn room_avatar(room: &Room, room_name_id: &RoomNameId) -> FetchedRoomAvatar {
-    if let Some(avatar_url) = room.avatar_url() {
-        if let Ok(Some(avatar)) = room.avatar(AVATAR_THUMBNAIL_FORMAT.into()).await {
+    for avatar_url in get_room_avatar_uris(room).await.into_iter().flatten() {
+        let request = MediaRequestParameters {
+            source: MediaSource::Plain(avatar_url.clone()),
+            format: AVATAR_THUMBNAIL_FORMAT.into(),
+        };
+        if let Ok(avatar) = room.client().media().get_media_content(&request, true).await {
             return FetchedRoomAvatar::Image((avatar_url, avatar).into());
         }
     }
-    // For rooms without an avatar that have only one hero (i.e., a 2-member DM), use their avatar.
-    if let Ok([one_hero]) = <[_; 1]>::try_from(room.heroes().await) {
-        if let Some(avatar_url) = one_hero.avatar_url {
-            let request = MediaRequestParameters {
-                source: MediaSource::Plain(avatar_url.clone()),
-                format: AVATAR_THUMBNAIL_FORMAT.into(),
-            };
-            if let Ok(avatar) = room.client().media().get_media_content(&request, true).await {
-                return FetchedRoomAvatar::Image((avatar_url, avatar).into());
-            }
-        }
-    }
     utils::avatar_from_room_name(room_name_id.name_for_avatar())
+}
+
+/// Returns the URIs to try for the given room's avatar image, best first.
+///
+/// That's the room's own avatar, then for a room with only one hero (i.e., a 2-member DM), their avatar.
+pub(crate) async fn get_room_avatar_uris(room: &Room) -> [Option<OwnedMxcUri>; 2] {
+    let one_hero_avatar_url = <[_; 1]>::try_from(room.heroes().await).ok().and_then(|[one_hero]| one_hero.avatar_url);
+    [room.avatar_url(), one_hero_avatar_url]
 }
 
 /// The redirect URI for iOS, where the OAuth callback is delivered to the app itself.

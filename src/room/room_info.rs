@@ -194,18 +194,8 @@ script_mod! {
             }
             notification_mode_dropdown := mod.widgets.RobrixSettingsDropDown {
                 width: Fill {max: 320}
-                margin: Inset{left: 6, top: 4, bottom: 4}
+                margin: Inset{left: 6, top: 4, bottom: 12}
                 popup_min_width: 220
-            }
-            Label {
-                width: Fill, height: Fit
-                flow: Flow.Right{wrap: true}
-                padding: Inset{left: 9, bottom: 8}
-                draw_text +: {
-                    text_style: REGULAR_TEXT {font_size: 9}
-                    color: (COLOR_TEXT_FAINT)
-                }
-                text: "Robrix doesn't yet display notifications."
             }
 
             room_actions := View {
@@ -391,6 +381,7 @@ impl Widget for RoomInfoView {
             cx.action(AppStateAction::NavigateToRoom {
                 room_to_close: None,
                 destination_room: predecessor_room.into(),
+                thread_root_event_id: None,
             });
         }
         let room_actions = scroll.child(id!(room_actions));

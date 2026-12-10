@@ -28,6 +28,7 @@ script_mod! {
     mod.widgets.ToggleFlat.draw_bg.mark_color = (COLOR_TOGGLE_MARK)
     mod.widgets.ToggleFlat.draw_bg.mark_color_hover = (COLOR_TOGGLE_MARK)
     mod.widgets.ToggleFlat.draw_bg.mark_color_active = (COLOR_TOGGLE_MARK_ACTIVE)
+    mod.widgets.ToggleFlat.draw_bg.mark_color_disabled = (COLOR_TOGGLE_BORDER_DISABLED)
 
     mod.widgets.RadioButtonFlat.draw_bg.color = (COLOR_TOGGLE_BG)
     mod.widgets.RadioButtonFlat.draw_bg.color_hover = (COLOR_TOGGLE_BG)

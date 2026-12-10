@@ -1,6 +1,6 @@
 //! The top-level application content.
 //!
-//! See `handle_startup()` for the first code that runs on app startup.
+//! See `init_process()` and `handle_startup()` for the first code that runs on app startup.
 
 use std::{
     cell::RefCell,
@@ -257,38 +257,6 @@ impl ScriptHook for App {
 
 impl MatchEvent for App {
     fn handle_startup(&mut self, cx: &mut Cx) {
-        // only init logging/tracing once.
-        //
-        // We silence a few overly noisy SDK logs:
-        // * `matrix_sdk::latest_events` emits a per-room info log whenever it skips computing a `LatestEventValue`.
-        // * the timeline warns about "No avatar changes to update" on every user's display name change.
-        // Note that this can still be overridden by setting RUST_LOG, e.g. `RUST_LOG=matrix_sdk::latest_events=info`
-        let filter = tracing_subscriber::EnvFilter::try_from_default_env()
-            .unwrap_or_else(|_| tracing_subscriber::EnvFilter::new(
-                "info,matrix_sdk::latest_events=warn,matrix_sdk_ui::timeline::tasks=error",
-            ));
-        let _ = tracing_subscriber::fmt()
-            .with_env_filter(filter)
-            .try_init();
-
-        // On iOS (and potentially other devices), there is a very low limit
-        // (albeit a soft limit) on max file descriptors, as little as 256.
-        // We increase that preemptively to avoid running out later due to sqlite ops.
-        #[cfg(unix)]
-        unsafe {
-            let mut rlim = libc::rlimit { rlim_cur: 0, rlim_max: 0 };
-            if libc::getrlimit(libc::RLIMIT_NOFILE, &mut rlim) == 0 && rlim.rlim_cur < 4096 {
-                let new_soft = (4096 as libc::rlim_t).min(rlim.rlim_max);
-                let bumped = libc::rlimit { rlim_cur: new_soft, rlim_max: rlim.rlim_max };
-                libc::setrlimit(libc::RLIMIT_NOFILE, &bumped);
-            }
-        }
-
-        // Initialize the project directory here from the main UI thread
-        // such that background threads/tasks will be able to can access it.
-        let _app_data_dir = crate::app_data_dir();
-        log!("App::handle_startup(): app_data_dir: {:?}", _app_data_dir);
-
         let main_window = self.ui.window(cx, ids!(main_window));
         if let Err(e) = self.window_geom.restore(cx, main_window) {
             error!("Failed to load window state: {}", e);
@@ -299,6 +267,7 @@ impl MatchEvent for App {
 
         self.update_login_visibility(cx);
 
+        crate::notifications::init(cx);
         log!("App::Startup: starting matrix sdk loop");
         let _tokio_rt_handle = crate::sliding_sync::start_matrix_tokio().unwrap();
 
@@ -338,6 +307,9 @@ impl MatchEvent for App {
         for action in actions {
             if let Some(SystemThemeAction(theme)) = action.downcast_ref() {
                 system_theme::set_system_theme(cx, *theme);
+                continue;
+            }
+            if crate::notifications::handle_action(cx, action, &self.app_state, &self.ui) {
                 continue;
             }
 
@@ -541,11 +513,11 @@ impl MatchEvent for App {
             // Handle actions that instruct us to update the top-level app state.
             match action.downcast_ref() {
                 Some(AppStateAction::RoomFocused(selected_room)) => {
-                    self.app_state.selected_room = Some(selected_room.clone());
+                    self.app_state.set_selected_room(cx, Some(selected_room.clone()));
                     continue;
                 }
                 Some(AppStateAction::FocusNone) => {
-                    self.app_state.selected_room = None;
+                    self.app_state.set_selected_room(cx, None);
                     continue;
                 }
                 Some(AppStateAction::UpgradedInviteToJoinedRoom { room_id, is_space }) => {
@@ -554,7 +526,7 @@ impl MatchEvent for App {
                     {
                         self.ui.redraw(cx);
                     }
-                    for room in self.app_state.nav_history.screens_mut() {
+                    for room in self.app_state.nav_history.screens_mut().chain(self.app_state.visible_dock_rooms.iter_mut()) {
                         room.upgrade_invite_to_joined(room_id, *is_space);
                     }
                     // Make sure that saved docks (for other spaces) get updated too.
@@ -575,19 +547,23 @@ impl MatchEvent for App {
                             }
                         }
                     }
+                    // A shown invite screen is now the joined room's screen.
+                    crate::notifications::on_visible_screens_changed(cx, &self.app_state);
                     continue;
                 }
                 Some(AppStateAction::RestoreAppStateFromPersistentState(app_state)) => {
+                    let old_app_state = std::mem::replace(&mut self.app_state, (**app_state).clone());
                     // Ignore the `logged_in` state that was stored persistently.
-                    let logged_in_actual = self.app_state.logged_in;
+                    self.app_state.logged_in = old_app_state.logged_in;
                     // The recovery state isn't persisted, so keep what we already know.
-                    let recovery_state = self.app_state.recovery_state;
+                    self.app_state.recovery_state = old_app_state.recovery_state;
+                    // Nor are these, so we keep whatever the user already opened.
+                    self.app_state.selected_room = old_app_state.selected_room;
+                    self.app_state.visible_dock_rooms = old_app_state.visible_dock_rooms;
+                    self.app_state.nav_history = old_app_state.nav_history;
+                    self.app_state.selected_tab = old_app_state.selected_tab;
                     // Keep any attachments that the user downloaded before the app state was restored.
-                    let new_downloads = std::mem::take(&mut self.app_state.downloaded_files);
-                    self.app_state = (**app_state).clone();
-                    self.app_state.logged_in = logged_in_actual;
-                    self.app_state.recovery_state = recovery_state;
-                    self.app_state.downloaded_files.append(new_downloads);
+                    self.app_state.downloaded_files.append(old_app_state.downloaded_files);
                     room_pane::restore_saved_layout(self.app_state.room_pane_layout);
                     if let Some(user_id) = current_user_id() {
                         restore_recent_emojis(cx, &user_id, self.app_state.recent_emojis.clone());
@@ -858,6 +834,7 @@ impl MatchEvent for App {
                     cx.action(AppStateAction::NavigateToRoom {
                         room_to_close: None,
                         destination_room: BasicRoomDetails::RoomId(room_name_id.clone()),
+                        thread_root_event_id: None,
                     });
                 }
                 Some(DirectMessageRoomAction::DidNotExist { user_profile }) => {
@@ -965,6 +942,29 @@ impl AppStateSaveFingerprint {
 }
 
 impl AppMain for App {
+    fn init_process() {
+        // only init logging/tracing once.
+        //
+        // We silence a few overly noisy SDK logs:
+        // * `matrix_sdk::latest_events` emits a per-room info log whenever it skips computing a `LatestEventValue`.
+        // * the timeline warns about "No avatar changes to update" on every user's display name change.
+        // Note that this can still be overridden by setting RUST_LOG, e.g. `RUST_LOG=matrix_sdk::latest_events=info`
+        let filter = tracing_subscriber::EnvFilter::try_from_default_env()
+            .unwrap_or_else(|_| tracing_subscriber::EnvFilter::new(
+                "info,matrix_sdk::latest_events=warn,matrix_sdk_ui::timeline::tasks=error",
+            ));
+        let _ = tracing_subscriber::fmt()
+            .with_env_filter(filter)
+            .try_init();
+
+        crate::notifications::init_process();
+
+        // Initialize the project directory here from the main UI thread
+        // such that background threads/tasks will be able to can access it.
+        let _app_data_dir = crate::app_data_dir();
+        log!("App::init_process(): app_data_dir: {:?}", _app_data_dir);
+    }
+
     fn script_mod(vm: &mut ScriptVm) -> makepad_widgets::ScriptValue {
         let theme = system_theme::effective_theme(vm.cx_mut());
         let native_appearance = system_theme::native_appearance(vm.cx_mut());
@@ -1204,6 +1204,7 @@ impl App {
                 }
                 crate::sliding_sync::set_sync_service_desired_running(true, "app foreground");
             }
+            Event::AppActiveChanged(is_active) => crate::notifications::on_app_active_changed(cx, *is_active),
             Event::Shutdown => {
                 cancel_all_dictation();
                 self.handle_shutdown(cx);
@@ -1217,6 +1218,7 @@ impl App {
         if let Err(e) = self.window_geom.save(cx, window_ref) {
             error!("Failed to save window state during {reason}. Error: {e}");
         }
+        crate::notifications::save_state(cx);
 
         let Some(user_id) = current_user_id() else {
             log!("Skipping app state persistence during {reason}: no logged-in Matrix user.");
@@ -1256,6 +1258,7 @@ impl App {
             return;
         }
         self.lifecycle.shutdown_started = true;
+        crate::notifications::on_shutdown(cx);
 
         self.persist_runtime_state(cx, "shutdown");
 
@@ -1281,6 +1284,8 @@ impl App {
                 error!("Failed to save TSP wallet state before app shutdown. Error: Timed Out.");
             }
         }
+
+        robius_notifications::on_app_exit();
     }
 
     fn update_login_visibility(&self, cx: &mut Cx) {
@@ -1311,6 +1316,9 @@ pub struct AppState {
     /// and in desktop view mode, the selected room is obtained from the saved dock state
     #[serde(skip)]
     pub selected_room: Option<SelectedRoom>,
+    /// The rooms and screens that the dock's panes are showing in desktop view mode, one per pane.
+    #[serde(skip)]
+    pub visible_dock_rooms: Vec<SelectedRoom>,
     /// The places that going back and forward return to, in both view modes.
     #[serde(skip)]
     pub nav_history: NavHistory,
@@ -1356,6 +1364,20 @@ pub struct AppState {
     /// Where the user's downloaded attachments were saved.
     #[serde(default, deserialize_with = "crate::utils::deserialize_or_default")]
     pub downloaded_files: DownloadedFiles,
+}
+
+impl AppState {
+    /// Sets the selected room or screen, and returns the previous one.
+    pub fn set_selected_room(&mut self, cx: &mut Cx, selected_room: Option<SelectedRoom>) -> Option<SelectedRoom> {
+        let old_selected_room = std::mem::replace(&mut self.selected_room, selected_room);
+        crate::notifications::on_visible_screens_changed(cx, self);
+        old_selected_room
+    }
+
+    pub fn set_visible_dock_rooms(&mut self, cx: &mut Cx, visible_dock_rooms: Vec<SelectedRoom>) {
+        self.visible_dock_rooms = visible_dock_rooms;
+        crate::notifications::on_visible_screens_changed(cx, self);
+    }
 }
 
 /// A snapshot of the main dock: all state needed to restore the dock tabs/layout.
@@ -1575,7 +1597,7 @@ impl Eq for SelectedRoom {}
 /// Actions sent to the top-level App in order to update / restore its [`AppState`].
 ///
 /// These are *NOT* widget actions.
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 #[allow(clippy::large_enum_variant)]
 pub enum AppStateAction {
     /// The given room was focused (selected).
@@ -1608,6 +1630,8 @@ pub enum AppStateAction {
     NavigateToRoom {
         room_to_close: Option<OwnedRoomId>,
         destination_room: BasicRoomDetails,
+        /// The root of the thread to show in that room, or `None` for its main timeline.
+        thread_root_event_id: Option<OwnedEventId>,
     },
     /// A request to show the given joined space's lobby within the top-level space that it's in.
     NavigateToSpace {

@@ -349,6 +349,7 @@ impl Widget for WelcomeScreen {
                         owned_server_name!("tchncs.de"),
                     ],
                 },
+                thread_root_event_id: None,
             });
         }
 

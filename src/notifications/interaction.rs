@@ -1,0 +1,115 @@
+//! Robrix's per-process notifications setup and the crate's two interaction handlers.
+
+use makepad_widgets::{Cx, error};
+use robius_notifications::{AppIdentity, Completion, Delivery, Interaction, InteractionKind, Launch};
+use ruma::{EventId, RoomId};
+use crate::sliding_sync::{MatrixRequest, start_matrix_core, submit_async_request};
+use super::{
+    MARK_AS_READ_ACTION_ID, META_READ_TARGETS, META_ROOM_ID, META_THREAD_ROOT_EVENT_ID, NotificationKey, NotificationsAction,
+    ParsedInteraction, ParsedInteractionKind, PendingAction, REPLY_ACTION_ID, ReadTargets,
+};
+
+/// Registers Robrix with the OS's notifications; runs once per process, before any UI.
+pub fn init_process() {
+    let (id, name) = if cfg!(packaging_build) { ("rs.robius.robrix", "Robrix") } else { ("rs.robius.robrix.dev", "Robrix (dev)") };
+    let identity = AppIdentity::new(id, name)
+        .set_status_icon(include_bytes!("../../resources/icons/notification_small_icon.png"))
+        .set_single_instance(true);
+    match robius_notifications::register_app(identity) {
+        Ok(Launch::Exit) => std::process::exit(0),
+        Ok(_) => {}
+        Err(e) => error!("Couldn't register Robrix for system notifications: {e}"),
+    }
+    if let Err(e) = robius_notifications::set_interaction_handler(handle_interaction) {
+        error!("Couldn't set the notification interaction handler: {e}");
+    }
+    // A process the OS started only for notifications ends once the crate says it's idle.
+    if let Err(e) = robius_notifications::set_idle_handler(Cx::quit_background_launch) {
+        error!("Couldn't set the notification idle handler: {e}");
+    }
+}
+
+/// The crate's background handler: actions go to the executor, everything else waits for a UI.
+pub(crate) fn handle_interaction(interaction: Interaction, completion: Completion) -> Delivery {
+    let Some(parsed) = ParsedInteraction::parse(&interaction) else { return Delivery::Handled };
+    match parsed.kind {
+        ParsedInteractionKind::Action(action) => {
+            start_matrix_core();
+            submit_async_request(MatrixRequest::NotificationAction { action, completion });
+        }
+        ParsedInteractionKind::ResumeWork => {
+            start_matrix_core();
+            submit_async_request(MatrixRequest::ResumeNotificationWork { completion });
+        }
+        // Only a running core has state to clear, so a dismissal never starts one.
+        ParsedInteractionKind::Dismissed { key } => submit_async_request(MatrixRequest::NotificationDismissed { key }),
+        // Taps and the settings link need a UI; this brings one up where the OS doesn't.
+        _ => {
+            Cx::request_ui();
+            return Delivery::DeferToUi(interaction);
+        }
+    }
+    Delivery::Handled
+}
+
+/// The crate's UI handler, set at each Startup: hands the interactions it held to the UI thread.
+pub(crate) fn handle_ui_interaction(interaction: Interaction) {
+    if let Some(parsed) = ParsedInteraction::parse(&interaction) {
+        Cx::post_action(NotificationsAction::Interaction(parsed));
+    }
+}
+
+impl ParsedInteraction {
+    /// Parses an interaction with one of our notifications, or returns `None` if it's not one we act on.
+    fn parse(interaction: &Interaction) -> Option<Self> {
+        let get_metadata = |key: &str| interaction.metadata.iter().find_map(|(k, value)| (k == key).then_some(value.as_str()));
+        let get_thread_root_event_id = || get_metadata(META_THREAD_ROOT_EVENT_ID).and_then(|id| EventId::parse(id).ok());
+        let key = NotificationKey::from_notification_id(&interaction.notification_id);
+        let kind = match (&interaction.kind, &key) {
+            (InteractionKind::ResumeWork, _) => ParsedInteractionKind::ResumeWork,
+            (InteractionKind::OpenSettings, _) => ParsedInteractionKind::OpenSettings,
+            (InteractionKind::OpenConversation { conversation_id }, _) => {
+                ParsedInteractionKind::OpenConversation { room_id: RoomId::parse(conversation_id).ok()? }
+            }
+            (InteractionKind::Activated, None) if interaction.notification_id.is_empty() => ParsedInteractionKind::OpenApp,
+            // The invites notification opens the newest invite it shows.
+            (InteractionKind::Activated, Some(NotificationKey::Invites { .. })) => {
+                match get_metadata(META_ROOM_ID).and_then(|id| RoomId::parse(id).ok()) {
+                    Some(room_id) => ParsedInteractionKind::OpenRoom { room_id, thread_root_event_id: None },
+                    None => ParsedInteractionKind::OpenApp,
+                }
+            }
+            (InteractionKind::Activated, Some(key)) => ParsedInteractionKind::OpenRoom {
+                room_id: key.room_id()?.to_owned(),
+                thread_root_event_id: get_thread_root_event_id(),
+            },
+            (InteractionKind::Reply { action_id, text }, Some(NotificationKey::Room { user_id, room_id }))
+                if action_id == REPLY_ACTION_ID =>
+            {
+                ParsedInteractionKind::Action(PendingAction::Reply {
+                    user_id: user_id.clone(),
+                    room_id: room_id.clone(),
+                    text: text.trim().to_owned(),
+                    thread_root_event_id: get_thread_root_event_id(),
+                    read_targets: ReadTargets::from_metadata(get_metadata(META_READ_TARGETS)?)?,
+                })
+            }
+            (InteractionKind::Action { id }, Some(NotificationKey::Room { user_id, room_id }))
+                if id == MARK_AS_READ_ACTION_ID =>
+            {
+                ParsedInteractionKind::Action(PendingAction::MarkAsRead {
+                    user_id: user_id.clone(),
+                    room_id: room_id.clone(),
+                    read_targets: ReadTargets::from_metadata(get_metadata(META_READ_TARGETS)?)?,
+                })
+            }
+            (InteractionKind::Dismissed, Some(key)) => ParsedInteractionKind::Dismissed { key: key.clone() },
+            _ => return None,
+        };
+        Some(Self {
+            user_id: key.map(|key| key.user_id().to_owned()),
+            kind,
+            activation_token: interaction.activation_token.clone(),
+        })
+    }
+}

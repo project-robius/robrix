@@ -5,6 +5,7 @@ use makepad_widgets::*;
 use crate::{
     app::AppState,
     home::quick_reaction::QuickReaction,
+    notifications::{self, NotificationsAction, PermissionState},
     settings::{is_settings_screen_shown, app_preferences::{AppPreferences, AppPreferencesAction, AppPreferencesGlobal, Appearance, AppearanceGlobal, LinkPreviewStyle, MarkAsReadBehavior, ReadReceiptsPrivacy, ThumbnailMaxHeight, UiZoom, ViewModeOverride, set_appearance}, text_rendering::{is_simpler_text_rendering_enabled, set_simpler_text_rendering}},
     shared::popup_list::{enqueue_popup_notification, PopupKind},
 };
@@ -50,6 +51,19 @@ const SEND_TYPING_NOTICES_DESC: (&str, &str) = (
     "<ul><li>Currently: others can see when you're typing a message.</li></ul>",
     "<ul><li>Currently: others can't see when you're typing.</li></ul>",
 );
+const SHOW_SYSTEM_NOTIFICATIONS_DESC: (&str, &str) = (
+    "<ul><li>Currently: a notification appears for new messages and invites while Robrix is open, following each room's notification setting.</li></ul>",
+    "<ul><li>Currently: Robrix won't show system notifications.</li></ul>",
+);
+const SHOW_NOTIFICATION_CONTENT_DESC: (&str, &str) = (
+    "<ul><li>Currently: notifications show what each message says.</li></ul>",
+    "<ul><li>Currently: notifications only say who sent a new message.</li></ul>",
+);
+
+const NOTIFICATIONS_STATUS_DESC_DENIED: &str =
+    "<ul><li>Notifications are turned off for Robrix in your system settings.</li></ul>";
+const NOTIFICATIONS_STATUS_DESC_UNAVAILABLE: &str =
+    "<ul><li>Robrix can't show system notifications here.</li></ul>";
 
 const MARK_AS_READ_DESC_VIEWING: &str =
     "<ul><li>Currently: messages are marked as read after you scroll or interact with a timeline.</li></ul>";
@@ -746,6 +760,59 @@ script_mod! {
             }
         }
 
+        notifications_section := View {
+            width: Fill, height: Fit
+            flow: Down,
+
+            SubsectionLabel {
+                margin: Inset{top: 10}
+                text: "Notifications"
+            }
+
+            View {
+                width: Fill, height: Fit
+                flow: Down,
+                margin: Inset{left: 6},
+
+                show_system_notifications_toggle := mod.widgets.RobrixSettingsToggle {
+                    active: true,
+                    text: "Show system notifications"
+                }
+                show_system_notifications_description := mod.widgets.SettingsSectionDescription {
+                    body: "" // set dynamically, see `SHOW_SYSTEM_NOTIFICATIONS_DESC`
+                }
+
+                // Disabled while `show_system_notifications_toggle` is off.
+                show_notification_content_toggle := mod.widgets.RobrixSettingsToggle {
+                    active: true,
+                    text: "Show message content in notifications"
+                }
+                show_notification_content_description := mod.widgets.SettingsSectionDescription {
+                    body: "" // set dynamically, see `SHOW_NOTIFICATION_CONTENT_DESC`
+                }
+
+                // Shown when the system won't let Robrix show notifications.
+                notifications_status := View {
+                    visible: false
+                    width: Fill, height: Fit
+                    flow: Down,
+
+                    notifications_status_description := mod.widgets.SettingsSectionDescription {
+                        font_color: (COLOR_TEXT_WARNING_NOT_FOUND)
+                        body: "" // set dynamically, see `NOTIFICATIONS_STATUS_DESC_*`
+                    }
+                    open_system_notification_settings_button := RobrixIconButton {
+                        height: mod.widgets.SETTINGS_BUTTON_HEIGHT,
+                        padding: Inset{left: 12, right: 15}
+                        margin: Inset{left: 5, top: 5, bottom: 5}
+                        draw_icon.svg: (ICON_EXTERNAL_LINK)
+                        icon_walk: Walk{width: 16, height: 16}
+                        text: "Open system settings"
+                    }
+                }
+            }
+        }
+
         text_rendering_section := View {
             width: Fill, height: Fit
             flow: Down,
@@ -903,6 +970,9 @@ impl AppSettings {
                     app_state.app_prefs.ui_zoom = new_zoom;
                 }
                 ui_zoom_input.set_text(cx, &new_zoom.format_percent());
+            }
+            if let Some(NotificationsAction::PermissionChanged(permission)) = action.downcast_ref() {
+                Self::update_notifications_status(cx, &self.view, *permission);
             }
         }
 
@@ -1151,6 +1221,42 @@ impl AppSettings {
             );
         }
 
+        if is_shown
+            && let Some(show) = self.view.check_box(cx, ids!(show_system_notifications_toggle)).changed(actions)
+            && show != app_state.app_prefs.show_system_notifications
+        {
+            app_state.app_prefs.show_system_notifications = show;
+            Self::update_toggle_description(cx, &self.view, ids!(show_system_notifications_description), show, SHOW_SYSTEM_NOTIFICATIONS_DESC);
+            Self::set_toggle_enabled(cx, &self.view, ids!(show_notification_content_toggle), show, Animate::Yes);
+            app_state.app_prefs.on_show_system_notifications_changed(cx);
+            if show {
+                notifications::request_permission(cx);
+            }
+            enqueue_popup_notification(
+                "Updated system notifications.",
+                PopupKind::Success,
+                Some(3.0),
+            );
+        }
+
+        if is_shown
+            && let Some(show) = self.view.check_box(cx, ids!(show_notification_content_toggle)).changed(actions)
+            && show != app_state.app_prefs.show_notification_content
+        {
+            app_state.app_prefs.show_notification_content = show;
+            Self::update_toggle_description(cx, &self.view, ids!(show_notification_content_description), show, SHOW_NOTIFICATION_CONTENT_DESC);
+            app_state.app_prefs.on_show_notification_content_changed(cx);
+            enqueue_popup_notification(
+                "Updated message content in notifications.",
+                PopupKind::Success,
+                Some(3.0),
+            );
+        }
+
+        if is_shown && self.view.button(cx, ids!(open_system_notification_settings_button)).clicked(actions) {
+            notifications::open_system_settings();
+        }
+
         // Only process the custom thumbnail input when the user presses Enter
         // or moves key focus away from the input, not on every keypress.
         if custom_input.returned(actions).is_some() || custom_input.key_focus_lost(actions) {
@@ -1219,6 +1325,10 @@ impl AppSettings {
             .set_active(cx, prefs.show_typing_notices, Animate::No);
         self.view.check_box(cx, ids!(send_typing_notices_toggle))
             .set_active(cx, prefs.send_typing_notices, Animate::No);
+        self.view.check_box(cx, ids!(show_system_notifications_toggle))
+            .set_active(cx, prefs.show_system_notifications, Animate::No);
+        self.view.check_box(cx, ids!(show_notification_content_toggle))
+            .set_active(cx, prefs.show_notification_content, Animate::No);
         let is_simpler_text_rendering = is_simpler_text_rendering_enabled(cx);
         self.view.check_box(cx, ids!(simpler_text_rendering_toggle))
             .set_active(cx, is_simpler_text_rendering, Animate::No);
@@ -1267,6 +1377,11 @@ impl AppSettings {
         Self::update_toggle_description(cx, view, ids!(show_read_receipts_description), prefs.show_read_receipts, SHOW_READ_RECEIPTS_DESC);
         Self::update_toggle_description(cx, view, ids!(show_typing_notices_description), prefs.show_typing_notices, SHOW_TYPING_NOTICES_DESC);
         Self::update_toggle_description(cx, view, ids!(send_typing_notices_description), prefs.send_typing_notices, SEND_TYPING_NOTICES_DESC);
+        Self::update_toggle_description(cx, view, ids!(show_system_notifications_description), prefs.show_system_notifications, SHOW_SYSTEM_NOTIFICATIONS_DESC);
+        Self::update_toggle_description(cx, view, ids!(show_notification_content_description), prefs.show_notification_content, SHOW_NOTIFICATION_CONTENT_DESC);
+        Self::set_toggle_enabled(cx, view, ids!(show_notification_content_toggle), prefs.show_system_notifications, Animate::No);
+        let permission = notifications::get_permission_state(cx);
+        Self::update_notifications_status(cx, view, permission);
 
         view.text_input(cx, ids!(ui_zoom_input))
             .set_text(cx, &prefs.ui_zoom.format_percent());
@@ -1331,12 +1446,35 @@ impl AppSettings {
         view.html(cx, ids!(send_shortcut_description)).set_text(cx, text);
     }
 
+    /// Shows why the system won't let Robrix show notifications, if it won't.
+    fn update_notifications_status(cx: &mut Cx, view: &View, permission: PermissionState) {
+        let text = match permission {
+            PermissionState::Denied => NOTIFICATIONS_STATUS_DESC_DENIED,
+            PermissionState::Unavailable => NOTIFICATIONS_STATUS_DESC_UNAVAILABLE,
+            PermissionState::Unknown | PermissionState::Granted => {
+                view.view(cx, ids!(notifications_status)).set_visible(cx, false);
+                return;
+            }
+        };
+        view.html(cx, ids!(notifications_status_description)).set_text(cx, text);
+        view.button(cx, ids!(open_system_notification_settings_button))
+            .set_visible(cx, permission == PermissionState::Denied);
+        view.view(cx, ids!(notifications_status)).set_visible(cx, true);
+    }
+
     /// Makes the given text input editable or read-only, with the matching enabled or disabled look.
     fn set_input_enabled(cx: &mut Cx, view: &View, input: &[LiveId], enabled: bool, animate: Animate) {
         let input_ref = view.text_input(cx, input);
         input_ref.set_is_read_only(cx, !enabled);
         let Some(mut input) = input_ref.borrow_mut() else { return };
         input.animator_toggle(cx, !enabled, animate, ids!(disabled.on), ids!(disabled.off));
+    }
+
+    /// Makes the given toggle clickable or not, with the matching enabled or disabled look.
+    fn set_toggle_enabled(cx: &mut Cx, view: &View, toggle: &[LiveId], enabled: bool, animate: Animate) {
+        let toggle_ref = view.check_box(cx, toggle);
+        let Some(mut toggle) = toggle_ref.borrow_mut() else { return };
+        toggle.animator_toggle(cx, !enabled, animate, ids!(disabled.on), ids!(disabled.off));
     }
 }
 
