@@ -6773,8 +6773,22 @@ async fn get_latest_event_details(
 /// to update the latest event in the RoomsListEntry for the given room.
 async fn update_latest_event(room: &Room) {
     let latest_event = room.latest_event().await;
-    // Some latest events have no preview, like one from a blocked user, so we leave the current preview as is.
-    let Some(latest) = get_latest_event_details(&latest_event, None, &room.client()).await else { return };
+    let latest = get_latest_event_details(&latest_event, None, &room.client()).await;
+    if latest.is_none() {
+        // Some latest events have no preview, like one from a blocked user, so we leave the current preview as is.
+        if room.latest_event_timestamp().is_some() { return }
+        // There's no latest event at all if it was deleted, or if the SDK cleared this room's event cache,
+        // e.g., after the user blocked someone. If it was cleared, the current preview is still right.
+        let Ok((event_cache, _drop_handles)) = room.event_cache().await else { return };
+        if event_cache.events().await.map_or(true, |events| events.is_empty()) { return }
+        // The SDK only considers loaded events, so we load some older ones for it to pick a new latest event from.
+        let room_id = room.room_id().to_owned();
+        Handle::current().spawn(async move {
+            if let Err(e) = event_cache.pagination().run_backwards_once(50).await {
+                warning!("Failed to load older events for the preview of room {room_id}: {e:?}");
+            }
+        });
+    }
     // Wait for the previous poll's task to stop, or else it could still replace this newer preview.
     let old_subscriber = ALL_JOINED_ROOMS.lock().unwrap()
         .get_mut(room.room_id())
@@ -6843,7 +6857,7 @@ async fn latest_poll_subscriber_handler(
             shown_text = Some(latest.text.clone());
             enqueue_rooms_list_update(RoomsListUpdate::UpdateLatestEvent {
                 room_id: room.room_id().to_owned(),
-                latest,
+                latest: Some(latest),
             });
         }
         let Some(change) = poll_changes.next().await else { return };
