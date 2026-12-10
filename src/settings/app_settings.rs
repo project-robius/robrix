@@ -461,9 +461,15 @@ script_mod! {
             body: "<ul><li>Current setting: 'Enter' to send, 'Shift + Enter' for a new line</li></ul>"
         }
 
-        send_shortcut_soft_keyboard_warning := mod.widgets.SettingsSectionDescription {
-            font_color: (COLOR_TEXT_WARNING_NOT_FOUND)
-            body: "<ul><li>Note: this only applies to physical (hardware) keyboards.</li></ul>"
+        // An `Html` can't be hidden, so this wraps it.
+        send_shortcut_soft_keyboard_warning := View {
+            visible: false
+            width: Fill, height: Fit
+
+            mod.widgets.SettingsSectionDescription {
+                font_color: (COLOR_TEXT_WARNING_NOT_FOUND)
+                body: "<ul><li>Note: this only applies to physical (hardware) keyboards.</li></ul>"
+            }
         }
 
         SubsectionLabel {
