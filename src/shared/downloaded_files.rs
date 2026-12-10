@@ -1,13 +1,16 @@
-//! Remembers where the user's downloaded attachments were saved, so they can open them later.
+//! Remembers where the user's downloaded attachments were saved, so they can open or share them later.
 
-use std::{collections::BTreeMap, path::{Path, PathBuf}};
+use std::{collections::BTreeMap, io::ErrorKind, path::{Path, PathBuf}};
 use makepad_widgets::{Cx, error};
 use matrix_sdk::ruma::{MxcUri, OwnedMxcUri};
 use robius_file_picker::PickedFile;
 use serde::{Deserialize, Serialize};
 use crate::{
     shared::{
-        attachment_download::{DownloadableAttachment, media_source_mxc},
+        attachment_download::{
+            AttachmentFile, DownloadableAttachment, enqueue_share_failed_notification,
+            media_source_mxc, share_attachment_file,
+        },
         popup_list::{PopupKind, enqueue_popup_notification},
     },
     utils::open_uri,
@@ -57,6 +60,32 @@ impl DownloadedFiles {
             }
             Err(e) => {
                 enqueue_open_error(&info.filename, &e);
+                true
+            }
+        }
+    }
+
+    /// Presents the native share sheet for the file that the given attachment was downloaded to.
+    ///
+    /// Returns false if the attachment must be downloaded (again) to share it: if it wasn't
+    /// downloaded, or if that file was moved or deleted, in which case this forgets about it.
+    pub fn share(&mut self, info: &DownloadableAttachment) -> bool {
+        let mxc = media_source_mxc(&info.media_source);
+        let Some(file) = self.0.get(mxc) else { return false };
+        let filename = &info.filename;
+        let result = match file.location() {
+            Some(location) => share_attachment_file(filename, info.kind, location),
+            // A file that we can't find a path for is as good as gone.
+            None => Err(robius_share::Error::Io(ErrorKind::NotFound.into())),
+        };
+        match result {
+            Ok(()) => true,
+            Err(robius_share::Error::Io(e)) if e.kind() == ErrorKind::NotFound => {
+                self.0.remove(mxc);
+                false
+            }
+            Err(e) => {
+                enqueue_share_failed_notification(filename, &e);
                 true
             }
         }
@@ -115,15 +144,23 @@ impl DownloadedFile {
         path.to_str().map(|path| Self::Path(path.to_owned()))
     }
 
-    /// Returns the URI for opening this file.
-    fn uri(&self) -> Option<String> {
+    /// Returns where this file is, unless we can't find its path anymore.
+    fn location(&self) -> Option<AttachmentFile> {
         match self {
             Self::Path(path) => {
                 let path = Path::new(path);
                 let path = if path.is_relative() { std::env::home_dir()?.join(path) } else { path.to_owned() };
-                url::Url::from_file_path(path).ok().map(String::from)
+                Some(AttachmentFile::Path(path))
             }
-            Self::Uri(uri) => Some(uri.clone()),
+            Self::Uri(uri) => Some(AttachmentFile::Uri(uri.clone())),
+        }
+    }
+
+    /// Returns the URI for opening this file.
+    fn uri(&self) -> Option<String> {
+        match self.location()? {
+            AttachmentFile::Path(path) => url::Url::from_file_path(path).ok().map(String::from),
+            AttachmentFile::Uri(uri) => Some(uri),
         }
     }
 }

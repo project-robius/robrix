@@ -1,8 +1,8 @@
 //! Download a Matrix media attachment and save it to storage.
 
-use std::{sync::Arc, time::Duration};
+use std::{path::{Path, PathBuf}, sync::Arc, time::Duration};
 use makepad_widgets::SignalToUI;
-use matrix_sdk::ruma::{OwnedMxcUri, events::room::MediaSource};
+use matrix_sdk::ruma::{MxcUri, OwnedMxcUri, events::room::MediaSource};
 use robius_share::ShareSheet;
 use crate::{
     home::room_screen::TimelineUpdate,
@@ -178,12 +178,13 @@ fn download_media(
     });
 }
 
-/// Downloads the attachment and saves it into the user's Downloads directory.
+/// Downloads the attachment and saves it into the user's Downloads directory,
+/// unless an earlier share already downloaded it.
 pub fn start_attachment_download(
     info: DownloadableAttachment,
     update_sender: TimelineUpdateSenderOption,
 ) {
-    download_and_save(info, update_sender, false);
+    save_attachment(info, update_sender, false);
 }
 
 /// Like [`start_attachment_download()`], and then opens the file that the attachment was saved to.
@@ -191,7 +192,24 @@ pub fn start_attachment_download_and_open(
     info: DownloadableAttachment,
     update_sender: TimelineUpdateSenderOption,
 ) {
-    download_and_save(info, update_sender, true);
+    save_attachment(info, update_sender, true);
+}
+
+/// Saves the attachment into the user's Downloads directory, downloading it first
+/// unless an earlier share already did, and then opens the saved file if `open` is true.
+fn save_attachment(info: DownloadableAttachment, update_sender: TimelineUpdateSenderOption, open: bool) {
+    let Some(path) = existing_share_file(&info) else {
+        download_and_save(info, update_sender, open);
+        return;
+    };
+    // Don't read a large attachment file on the main UI thread.
+    std::thread::spawn(move || match std::fs::read(&path) {
+        Ok(bytes) => {
+            let mxc = media_source_mxc(&info.media_source).clone();
+            save_to_downloads(info.filename, bytes.into(), Some(mxc), update_sender, open);
+        }
+        Err(_) => download_and_save(info, update_sender, open),
+    });
 }
 
 /// Downloads the attachment and saves it into the user's Downloads directory,
@@ -208,47 +226,84 @@ pub fn save_loaded_attachment(info: &DownloadableAttachment, bytes: Arc<[u8]>) {
     save_to_downloads(info.filename.clone(), bytes, Some(mxc), None, false);
 }
 
-/// Downloads the attachment and opens the native share sheet for it (via a temp file,
-/// since sharing needs a real path).
+/// Opens the native share sheet for the attachment, downloading it first
+/// unless an earlier share already did.
 pub fn start_attachment_share(
     info: DownloadableAttachment,
     update_sender: TimelineUpdateSenderOption,
 ) {
-    let mime = info.kind.basic_mime_type();
+    if let Some(path) = existing_share_file(&info) {
+        // Sharing a file can mean copying it, so don't do that on the main UI thread.
+        std::thread::spawn(move || {
+            let shared = share_file(&info.filename, info.kind, path);
+            finish_share_indicator(&update_sender, media_source_mxc(&info.media_source), shared);
+        });
+        return;
+    }
+    let kind = info.kind;
     download_media(info, update_sender, move |filename, mxc, bytes, sender| {
-        // Success shows a "Shared" indicator; a share-step failure (already shown as
-        // a popup) just resets, since the download itself did succeed.
-        let outcome = if share_bytes(&filename, &mxc, &bytes, mime) {
-            DownloadOutcome::Succeeded
-        } else {
-            DownloadOutcome::Cancelled
-        };
-        finish_download_indicator(&sender, Some(&mxc), outcome);
+        let shared = share_bytes(&filename, &mxc, kind, &bytes);
+        finish_share_indicator(&sender, &mxc, shared);
     });
 }
 
 /// Opens the native share sheet for an attachment already in memory.
 pub fn share_loaded_attachment(info: &DownloadableAttachment, bytes: Arc<[u8]>) {
-    let mxc = media_source_mxc(&info.media_source).clone();
-    let mime = info.kind.basic_mime_type();
-    let filename = info.filename.clone();
+    let info = info.clone();
     // Don't write a large attachment file to disk on the main UI thread.
-    std::thread::spawn(move || share_bytes(&filename, &mxc, &bytes, mime));
+    std::thread::spawn(move || match existing_share_file(&info) {
+        Some(path) => share_file(&info.filename, info.kind, path),
+        None => share_bytes(&info.filename, media_source_mxc(&info.media_source), info.kind, &bytes),
+    });
 }
 
-/// Writes the given `bytes` to a temp file (based on `filename`) and presents the native share sheet for it.
-///
-/// This is required because sharing a file requires a real path.
+/// Ends the download indicator of a share, given whether its share sheet was shown.
+fn finish_share_indicator(update_sender: &TimelineUpdateSenderOption, mxc: &OwnedMxcUri, shared: bool) {
+    // A share-step failure (already shown as a popup) just resets the indicator,
+    // since the download itself did succeed.
+    let outcome = if shared { DownloadOutcome::Succeeded } else { DownloadOutcome::Cancelled };
+    finish_download_indicator(update_sender, Some(mxc), outcome);
+}
+
+/// Where an attachment's file is on this device.
+pub enum AttachmentFile {
+    Path(PathBuf),
+    /// A platform URI, e.g., a `content://` URI on Android.
+    Uri(String),
+}
+
+/// Presents the native share sheet for the file of an attachment with the given name and kind.
+pub fn share_attachment_file(
+    filename: &str,
+    kind: DownloadKind,
+    file: AttachmentFile,
+) -> robius_share::Result<()> {
+    let sheet = ShareSheet::new().set_title(format!("Share {filename}"));
+    let sheet = match (file, kind.basic_mime_type()) {
+        (AttachmentFile::Path(path), Some(mime)) => sheet.add_file_with_mime_type(path, mime),
+        (AttachmentFile::Path(path), None) => sheet.add_file(path),
+        (AttachmentFile::Uri(uri), Some(mime)) => sheet.add_file_uri_with_mime_type(uri, mime),
+        (AttachmentFile::Uri(uri), None) => sheet.add_file_uri(uri),
+    };
+    sheet.share()
+}
+
+/// Shows an error for an attachment that couldn't be shared.
+pub fn enqueue_share_failed_notification(filename: &str, error: &robius_share::Error) {
+    enqueue_popup_notification(
+        format!("Couldn't open the share sheet for \"{filename}\": {error}"),
+        PopupKind::Error,
+        None,
+    );
+}
+
+/// Writes the given attachment `bytes` to a temp file and presents the native share sheet for it,
+/// since sharing a file requires a real path.
 ///
 /// Returns true if the share sheet was shown. Enqueues a popup error upon any failure.
-fn share_bytes(filename: &str, mxc: &OwnedMxcUri, bytes: &[u8], mime: Option<&str>) -> bool {
-    let mut safe_name = sanitize_filename::sanitize(filename);
-    if safe_name.is_empty() {
-        safe_name = "shared_file".to_owned();
-    }
-    let dir = get_temp_dir_path().join(sanitize_filename::sanitize(mxc.as_str()));
-    let path = dir.join(safe_name);
-    if let Err(e) = std::fs::create_dir_all(&dir).and_then(|()| std::fs::write(&path, bytes)) {
+fn share_bytes(filename: &str, mxc: &MxcUri, kind: DownloadKind, bytes: &[u8]) -> bool {
+    let path = share_file_path(filename, mxc);
+    if let Err(e) = write_share_file(&path, bytes) {
         enqueue_popup_notification(
             format!("Failed to prepare \"{filename}\" for sharing: {e}"),
             PopupKind::Error,
@@ -256,20 +311,48 @@ fn share_bytes(filename: &str, mxc: &OwnedMxcUri, bytes: &[u8], mime: Option<&st
         );
         return false;
     }
-    let sheet = ShareSheet::new().set_title(format!("Share {filename}"));
-    let sheet = match mime {
-        Some(mime) => sheet.add_file_with_mime_type(&path, mime),
-        None => sheet.add_file(&path),
-    };
-    if let Err(e) = sheet.share() {
-        enqueue_popup_notification(
-            format!("Couldn't open the share sheet for \"{filename}\": {e}"),
-            PopupKind::Error,
-            None,
-        );
-        return false;
+    share_file(filename, kind, path)
+}
+
+/// Presents the native share sheet for the given temp file of an attachment.
+///
+/// Returns true if the share sheet was shown. Enqueues a popup error upon any failure.
+fn share_file(filename: &str, kind: DownloadKind, path: PathBuf) -> bool {
+    let result = share_attachment_file(filename, kind, AttachmentFile::Path(path));
+    if let Err(e) = &result {
+        enqueue_share_failed_notification(filename, e);
     }
-    true
+    result.is_ok()
+}
+
+/// Returns the temp file into which an attachment is written to share it.
+fn share_file_path(filename: &str, mxc: &MxcUri) -> PathBuf {
+    get_temp_dir_path()
+        .join(sanitize_filename::sanitize(mxc.as_str()))
+        .join(sanitize_file_name(filename))
+}
+
+/// Returns the temp file into which an earlier share wrote the given attachment, if it's still there.
+fn existing_share_file(info: &DownloadableAttachment) -> Option<PathBuf> {
+    let path = share_file_path(&info.filename, media_source_mxc(&info.media_source));
+    path.is_file().then_some(path)
+}
+
+/// Writes the given attachment `bytes` into the given share file.
+///
+/// The bytes go into a new file that then replaces the share file, so the share file
+/// is complete whenever it exists, even if two shares of the same attachment write it at once.
+fn write_share_file(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    // The thread ID keeps two threads from writing to the same new file.
+    let new_path = path.with_file_name(format!("{:?}.partial", std::thread::current().id()));
+    if let Some(dir) = path.parent() {
+        std::fs::create_dir_all(dir)?;
+    }
+    let result = std::fs::write(&new_path, bytes).and_then(|()| std::fs::rename(&new_path, path));
+    if result.is_err() {
+        let _ = std::fs::remove_file(&new_path);
+    }
+    result
 }
 
 enum DownloadOutcome {
