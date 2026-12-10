@@ -12,11 +12,11 @@ crate are in [THIRD-PARTY-NOTICES.html](THIRD-PARTY-NOTICES.html).
 
 | Crates | License | SPDX |
 |-------:|---------|------|
-| 546 | MIT License | `MIT` |
+| 550 | MIT License | `MIT` |
 | 23 | Apache License 2.0 | `Apache-2.0` |
 | 21 | Unicode License v3 | `Unicode-3.0` |
 | 11 | Mozilla Public License 2.0 | `MPL-2.0` |
-| 6 | BSD 3-Clause "New" or "Revised" License | `BSD-3-Clause` |
+| 7 | BSD 3-Clause "New" or "Revised" License | `BSD-3-Clause` |
 | 6 | ISC License | `ISC` |
 | 5 | zlib License | `Zlib` |
 | 2 | MIT No Attribution | `MIT-0` |
@@ -261,7 +261,7 @@ crate are in [THIRD-PARTY-NOTICES.html](THIRD-PARTY-NOTICES.html).
 | `lock_api` | 0.4.13 | MIT OR Apache-2.0 |
 | `log` | 0.4.28 | MIT OR Apache-2.0 |
 | `loom` | 0.7.2 | MIT |
-| `makepad-android-state` | 0.1.0 | MIT |
+| `makepad-android-state` | 0.1.1 | MIT |
 | `makepad-apple-sys` | 1.0.0 | MIT OR Apache-2.0 |
 | `makepad-byteorder-lite` | 0.1.0 | Unlicense OR MIT |
 | `makepad-code-editor` | 2.0.0 | MIT OR Apache-2.0 |
@@ -347,13 +347,16 @@ crate are in [THIRD-PARTY-NOTICES.html](THIRD-PARTY-NOTICES.html).
 | `objc2` | 0.6.4 | MIT |
 | `objc2-app-kit` | 0.3.2 | Zlib OR Apache-2.0 OR MIT |
 | `objc2-authentication-services` | 0.3.2 | Zlib OR Apache-2.0 OR MIT |
+| `objc2-background-tasks` | 0.3.2 | Zlib OR Apache-2.0 OR MIT |
 | `objc2-core-foundation` | 0.3.2 | Zlib OR Apache-2.0 OR MIT |
 | `objc2-core-location` | 0.3.2 | Zlib OR Apache-2.0 OR MIT |
 | `objc2-encode` | 4.1.0 | MIT |
+| `objc2-exception-helper` | 0.1.1 | Zlib OR Apache-2.0 OR MIT |
 | `objc2-foundation` | 0.3.2 | MIT |
 | `objc2-photos-ui` | 0.3.2 | Zlib OR Apache-2.0 OR MIT |
 | `objc2-ui-kit` | 0.3.2 | Zlib OR Apache-2.0 OR MIT |
 | `objc2-uniform-type-identifiers` | 0.3.2 | Zlib OR Apache-2.0 OR MIT |
+| `objc2-user-notifications` | 0.3.2 | Zlib OR Apache-2.0 OR MIT |
 | `ohos-sys` | 0.2.2 | Apache-2.0 |
 | `once_cell` | 1.21.3 | MIT OR Apache-2.0 |
 | `once_cell` | 1.21.3 | MIT OR Apache-2.0 |
@@ -414,11 +417,12 @@ crate are in [THIRD-PARTY-NOTICES.html](THIRD-PARTY-NOTICES.html).
 | `rfd` | 0.17.2 | MIT |
 | `rmp` | 0.8.14 | MIT |
 | `rmp-serde` | 1.3.1 | MIT |
-| `robius-android-env` | 0.2.0 | MIT |
+| `robius-android-env` | 0.2.1 | MIT |
 | `robius-common` | 0.3.1 | MIT |
-| `robius-directories` | 6.0.1 | MIT OR Apache-2.0 |
+| `robius-directories` | 6.0.2 | MIT OR Apache-2.0 |
 | `robius-file-picker` | 0.3.1 | MIT |
 | `robius-location` | 0.3.1 | MIT |
+| `robius-notifications` | 0.3.1 | MIT |
 | `robius-open` | 0.3.1 | MIT |
 | `robius-share` | 0.3.1 | MIT |
 | `robius-speech` | 0.3.1 | MIT |
@@ -469,6 +473,7 @@ crate are in [THIRD-PARTY-NOTICES.html](THIRD-PARTY-NOTICES.html).
 | `serde_spanned` | 1.1.1 | MIT OR Apache-2.0 |
 | `serde_urlencoded` | 0.7.1 | MIT OR Apache-2.0 |
 | `serdect` | 0.4.3 | Apache-2.0 OR MIT |
+| `sha1_smol` | 1.0.1 | BSD-3-Clause |
 | `sha2` | 0.10.9 | MIT OR Apache-2.0 |
 | `sha2` | 0.11.0 | MIT OR Apache-2.0 |
 | `sharded-slab` | 0.1.7 | MIT |
