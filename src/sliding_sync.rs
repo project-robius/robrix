@@ -22,7 +22,7 @@ use matrix_sdk::Error;
 #[cfg(not(target_os = "ios"))]
 use matrix_sdk::utils::local_server::{LocalServerBuilder, LocalServerResponse};
 use matrix_sdk_ui::{
-    RoomListService, Timeline, encryption_sync_service, room_list_service::{self, RoomListItem, RoomListLoadingState, filters}, sync_service::{self, SyncService}, timeline::{AttachmentSource, EventSendState, LatestEventValue, RedactError, RoomExt, TimelineEventItemId, TimelineFocus, TimelineItem, TimelineReadReceiptTracking, TimelineDetails}
+    RoomListService, Timeline, encryption_sync_service, room_list_service::{self, RoomListItem, RoomListLoadingState, filters}, sync_service::{self, SyncService}, timeline::{AttachmentSource, EventSendState, LatestEventValue, RedactError, RoomExt, TimelineEventItemId, TimelineFocus, TimelineItem, TimelineItemContent, TimelineReadReceiptTracking, TimelineDetails}
 };
 #[cfg(not(target_os = "ios"))]
 use robius_open::Uri;
@@ -37,8 +37,8 @@ use std::{borrow::Cow, cmp::{max, min}, future::Future, iter::Peekable, ops::{De
 use std::io;
 use hashbrown::{HashMap, HashSet};
 use crate::{
-    app::AppStateAction, app_data_dir, cache_dir, avatar_cache::AvatarUpdate, event_preview::{BeforeText, TextPreview, text_preview_of_raw_timeline_event, text_preview_of_timeline_item}, home::{
-        add_room::KnockResultAction, create_room_modal::{CreateRoomAction, NewRoomDetails, create_room}, invite_screen::{JoinRoomResultAction, LeaveRoomResultAction}, link_preview::LinkPreviewData, main_desktop_ui::MainDesktopUiAction, navigation_tab_bar::NavigationBarAction, poll::{ChosenPollVote, PollVoteStatus, poll_end_fallback_text}, poll_editor_modal::{PollEditError, PollEditorModalAction, PollVoters}, room_screen::{InviteResultAction, RoomLink, RoomLinkDestination, RoomLinkResolved, TimelineUpdate}, rooms_list::{self, InvitedRoomInfo, InviterInfo, JoinedRoomInfo, LatestEventPreview, RoomsListUpdate, enqueue_rooms_list_update}, rooms_list_header::{RoomListSyncStatus, RoomsListHeaderAction}, send_status_indicator::{stringify_send_error, stringify_timeline_send_error, upload_percent}, timeline_items::index_of_event, tombstone_footer::SuccessorRoomDetails
+    app::AppStateAction, app_data_dir, cache_dir, avatar_cache::AvatarUpdate, event_preview::{BeforeText, TextPreview, text_preview_of_poll_with_votes, text_preview_of_raw_timeline_event, text_preview_of_timeline_item}, home::{
+        add_room::KnockResultAction, create_room_modal::{CreateRoomAction, NewRoomDetails, create_room}, invite_screen::{JoinRoomResultAction, LeaveRoomResultAction}, link_preview::LinkPreviewData, main_desktop_ui::MainDesktopUiAction, navigation_tab_bar::NavigationBarAction, poll::{ChosenPollVote, PollData, PollVoteStatus, poll_end_fallback_text}, poll_editor_modal::{PollEditError, PollEditorModalAction, PollVoters}, room_screen::{InviteResultAction, RoomLink, RoomLinkDestination, RoomLinkResolved, TimelineUpdate}, rooms_list::{self, InvitedRoomInfo, InviterInfo, JoinedRoomInfo, LatestEventPreview, RoomsListUpdate, enqueue_rooms_list_update}, rooms_list_header::{RoomListSyncStatus, RoomsListHeaderAction}, send_status_indicator::{stringify_send_error, stringify_timeline_send_error, upload_percent}, timeline_items::index_of_event, tombstone_footer::SuccessorRoomDetails
     }, login::login_screen::LoginAction, logout::{logout_confirm_modal::LogoutAction, logout_state_machine::{LogoutConfig, is_logout_in_progress, logout_with_state_machine}}, media_cache::{MediaCacheEntry, MediaCacheEntryRef}, moderation::{self, MemberModeration, ReportTarget, UserMessage}, persistence::{self, ClientSessionPersisted, load_app_state}, profile::{
         user_profile::UserProfile,
         user_profile_cache::{UserProfileUpdate, enqueue_user_profile_update},
@@ -3929,6 +3929,8 @@ struct JoinedRoomDetails {
     room_info_subscriber: Option<RoomDataSubscriber<UnboundedSender<Option<RoomNotificationMode>>>>,
     /// The task that watches for this room's members' identity resets while this room is shown.
     identity_resets_subscriber: Option<JoinHandle<()>>,
+    /// The task that keeps this room's preview in the rooms list up to date while its latest message is a poll.
+    latest_poll_subscriber: Option<JoinHandle<()>>,
 }
 impl Drop for JoinedRoomDetails {
     fn drop(&mut self) {
@@ -3940,6 +3942,9 @@ impl Drop for JoinedRoomDetails {
         drop(self.threads_list_subscriber.take());
         drop(self.room_info_subscriber.take());
         if let Some(task) = self.identity_resets_subscriber.take() {
+            task.abort();
+        }
+        if let Some(task) = self.latest_poll_subscriber.take() {
             task.abort();
         }
     }
@@ -4441,6 +4446,8 @@ struct RoomListServiceRoomInfo {
     tags: Option<Tags>,
     user_power_levels: Option<UserPowerLevels>,
     latest_event_timestamp: Option<MilliSecondsSinceUnixEpoch>,
+    /// Whether the latest event is a message of ours that hasn't been sent yet.
+    latest_event_is_unsent: bool,
     num_unread_messages: u64,
     num_unread_mentions: u64,
     display_name: RoomDisplayName,
@@ -4513,6 +4520,7 @@ impl RoomListServiceRoomInfo {
             tags: tags.ok().flatten(),
             user_power_levels,
             latest_event_timestamp: room.latest_event_timestamp(),
+            latest_event_is_unsent: room.latest_event_is_unsent(),
             num_unread_messages: room.num_unread_messages(),
             num_unread_mentions: room.num_unread_mentions(),
             display_name: get_name_or_alias(display_name.ok(), canonical_alias.as_deref(), &alt_aliases),
@@ -5438,7 +5446,10 @@ async fn update_room(
         if matches!(new_room.state, RoomState::Joined) { 
             // we can't just assume the latest event timestamp is larger. If a redaction happens,
             // then the latest event timestamp might go backwards, so we just need to test if they're different.
-            if old_room.latest_event_timestamp != new_room.room.latest_event_timestamp() {
+            if old_room.latest_event_timestamp != new_room.room.latest_event_timestamp()
+                // A message of ours may keep its timestamp once it's sent, but it only gets its event ID then.
+                || old_room.latest_event_is_unsent != new_room.room.latest_event_is_unsent()
+            {
                 update_latest_event(&new_room.room).await;
             }
 
@@ -5722,16 +5733,15 @@ async fn add_new_room(
             threads_list_subscriber: None,
             room_info_subscriber: None,
             identity_resets_subscriber: None,
+            latest_poll_subscriber: None,
         },
     );
     // A visible RoomScreen might still have this room's previous channel endpoints,
     // which are now dead, so we inform it that there are new endpoints it needs to take & use.
     Cx::post_action(TimelineEndpointsRecreated { room_id: new_room.room_id.clone() });
 
-    let latest = get_latest_event_details(
-        &new_room.room.latest_event().await,
-        room_list_service.client(),
-    ).await;
+    let latest_event = new_room.room.latest_event().await;
+    let latest = get_latest_event_details(&latest_event, None, room_list_service.client()).await;
     let room_name_id = RoomNameId::from((new_room.display_name.clone(), new_room.room_id.clone()));
     // Start with a basic text avatar; the avatar image will be fetched asynchronously below.
     let room_avatar = avatar_from_room_name(room_name_id.name_for_avatar());
@@ -5753,6 +5763,8 @@ async fn add_new_room(
         is_private: new_room.is_private,
         user_power_levels: new_room.user_power_levels,
     }));
+    // Start this after the update above, so the rooms list knows about the room first.
+    start_latest_poll_subscriber(&new_room.room, latest_event);
 
     Cx::post_action(AppStateAction::RoomLoadedSuccessfully {
         room_name_id,
@@ -6692,8 +6704,12 @@ async fn text_preview_of_latest_thread_reply(
 ///
 /// If the sender profile of the event is not yet available, this function will
 /// generate a preview using the sender's user ID instead of their display name.
+///
+/// If the latest event is a poll, `timeline_poll` is that same poll from the room's timeline (if known),
+/// in which case the preview includes its votes. The `latest_event_value` doesn't have those.
 async fn get_latest_event_details(
     latest_event_value: &LatestEventValue,
+    timeline_poll: Option<&PollData>,
     client: &Client,
 ) -> Option<LatestEventPreview> {
     macro_rules! get_sender_username {
@@ -6710,6 +6726,13 @@ async fn get_latest_event_details(
             }
         }};
     }
+    let get_text = |content: &TimelineItemContent, sender: &UserId, sender_username: &str| {
+        let preview = match timeline_poll {
+            Some(poll) => text_preview_of_poll_with_votes(poll),
+            None => text_preview_of_timeline_item(content, sender, sender_username),
+        };
+        utils::collapse_html_line_breaks(preview.format_with(sender_username, true))
+    };
 
     match latest_event_value {
         LatestEventValue::None => None,
@@ -6721,12 +6744,8 @@ async fn get_latest_event_details(
                 return None;
             }
             let sender_username = get_sender_username!(profile, sender, *is_own);
-            let text = text_preview_of_timeline_item(
-                content,
-                sender,
-                &sender_username,
-            ).format_with(&sender_username, true);
-            Some(LatestEventPreview { timestamp: *timestamp, text: utils::collapse_html_line_breaks(text), sender: Some(sender.clone()) })
+            let text = get_text(content, sender, &sender_username);
+            Some(LatestEventPreview { timestamp: *timestamp, text, sender: Some(sender.clone()) })
         }
         LatestEventValue::Local { timestamp, sender, profile, content, state: _ } => {
             // TODO: use the `state` enum to augment the preview text with more details.
@@ -6734,12 +6753,8 @@ async fn get_latest_event_details(
             //                "<span color="red">Failed to send {msg}</span>"
             let is_own = current_user_id().is_some_and(|id| &id == sender);
             let sender_username = get_sender_username!(profile, sender, is_own);
-            let text = text_preview_of_timeline_item(
-                content,
-                sender,
-                &sender_username,
-            ).format_with(&sender_username, true);
-            Some(LatestEventPreview { timestamp: *timestamp, text: utils::collapse_html_line_breaks(text), sender: Some(sender.clone()) })
+            let text = get_text(content, sender, &sender_username);
+            Some(LatestEventPreview { timestamp: *timestamp, text, sender: Some(sender.clone()) })
         }
         LatestEventValue::RemoteInvite { timestamp, .. } => {
             Some(LatestEventPreview {
@@ -6756,14 +6771,76 @@ async fn get_latest_event_details(
 /// This function sends a `RoomsListUpdate::UpdateLatestEvent`
 /// to update the latest event in the RoomsListEntry for the given room.
 async fn update_latest_event(room: &Room) {
-    if let Some(latest) = get_latest_event_details(
-        &room.latest_event().await,
-        &room.client(),
-    ).await {
-        enqueue_rooms_list_update(RoomsListUpdate::UpdateLatestEvent {
-            room_id: room.room_id().to_owned(),
-            latest,
-        });
+    let latest_event = room.latest_event().await;
+    // Some latest events have no preview, like an edit to a poll, so we leave the current preview as is.
+    // If that shows the edited poll, its task is still running, which then updates the preview.
+    let Some(latest) = get_latest_event_details(&latest_event, None, &room.client()).await else { return };
+    // Wait for the previous poll's task to stop, or else it could still replace this newer preview.
+    let old_subscriber = ALL_JOINED_ROOMS.lock().unwrap()
+        .get_mut(room.room_id())
+        .and_then(|jrd| jrd.latest_poll_subscriber.take());
+    if let Some(task) = old_subscriber {
+        task.abort();
+        let _ = task.await;
+    }
+    enqueue_rooms_list_update(RoomsListUpdate::UpdateLatestEvent {
+        room_id: room.room_id().to_owned(),
+        latest,
+    });
+    start_latest_poll_subscriber(room, latest_event);
+}
+
+/// If the given latest event of the given room is a poll, this starts the task that keeps
+/// the room's preview up to date with that poll. See [`latest_poll_subscriber_handler()`].
+fn start_latest_poll_subscriber(room: &Room, latest_event: LatestEventValue) {
+    let (LatestEventValue::Remote { content, .. } | LatestEventValue::Local { content, .. }) = &latest_event else { return };
+    if !content.is_poll() {
+        return;
+    }
+    // Only the base room's version of the latest event includes its ID.
+    // There isn't one until the poll has been sent, upon which we update the latest event again.
+    let Some(poll_id) = room.deref().latest_event().event_id() else { return };
+    let mut all_joined_rooms = ALL_JOINED_ROOMS.lock().unwrap();
+    let Some(jrd) = all_joined_rooms.get_mut(room.room_id()) else { return };
+    jrd.latest_poll_subscriber = Some(Handle::current().spawn(
+        latest_poll_subscriber_handler(jrd.main_timeline.timeline.clone(), poll_id, latest_event)
+    ));
+}
+
+/// Updates a room's preview in the rooms list whenever the poll that it shows changes,
+/// e.g., when someone votes in it, or when it's edited or ended.
+///
+/// The SDK's latest event doesn't include a poll's votes, nor does it change when someone votes or ends the poll.
+/// Instead, we get all of that from the room's timeline, which the SDK keeps up to date even if the room was never opened.
+async fn latest_poll_subscriber_handler(
+    timeline: Arc<Timeline>,
+    poll_id: OwnedEventId,
+    latest_event: LatestEventValue,
+) {
+    let room = timeline.room();
+    // This only ever has one item (the poll), or none if the timeline doesn't have the poll right now.
+    // Unlike `subscribe()`, it covers the entire timeline, not just its newest items.
+    let (mut polls, poll_changes) = timeline.subscribe_filter_map(|item| {
+        let event = item.as_event().filter(|event| event.event_id() == Some(&*poll_id))?;
+        // The preview is the same for everyone, no matter what they're allowed to do with the poll.
+        Some(PollData::new(event.content().as_poll()?, None, true, false, false))
+    }).await;
+    pin_mut!(poll_changes);
+    let mut shown_text = None;
+    loop {
+        if let Some(poll) = polls.last()
+            && let Some(latest) = get_latest_event_details(&latest_event, Some(poll), &room.client()).await
+            // Other things change the poll's timeline item too, like read receipts.
+            && shown_text.as_ref() != Some(&latest.text)
+        {
+            shown_text = Some(latest.text.clone());
+            enqueue_rooms_list_update(RoomsListUpdate::UpdateLatestEvent {
+                room_id: room.room_id().to_owned(),
+                latest,
+            });
+        }
+        let Some(change) = poll_changes.next().await else { return };
+        change.apply(&mut polls);
     }
 }
 
