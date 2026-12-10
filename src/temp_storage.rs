@@ -11,11 +11,15 @@ const CLEANUP_DELAY: Duration = Duration::from_secs(60);
 /// Creates and returns the path to an app-local temp directory,
 /// a subdirectory within the platform-designated cache dir for this app.
 ///
+/// Each run of the app has its own temp directory, so any file in there is from this run,
+/// not a leftover from an earlier one that the cleanup task is about to delete.
+///
 /// This is cheap to repeatedly call, it only does the directory work once.
 pub fn get_temp_dir_path() -> &'static PathBuf {
     static TEMP_DIR_PATH: OnceLock<PathBuf> = OnceLock::new();
     TEMP_DIR_PATH.get_or_init(|| {
-        let path = cache_dir().join(TEMP_SUBDIR);
+        let now = SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).unwrap_or_default();
+        let path = cache_dir().join(TEMP_SUBDIR).join(now.as_millis().to_string());
         if let Err(e) = std::fs::create_dir_all(&path) {
             error!("Failed to create temp dir {}: {e}", path.display());
         }

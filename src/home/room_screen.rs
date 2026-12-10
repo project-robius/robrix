@@ -3205,7 +3205,14 @@ impl RoomScreen {
                     }
                 }
                 MessageAction::ShareAttachment(info) => {
-                    self.begin_media_transfer(cx, portal_list, info, TransferKind::Share, start_attachment_share);
+                    // Share the file that the attachment was downloaded to, if it's still there,
+                    // rather than downloading the attachment again.
+                    let shared_downloaded_file = scope.data.get_mut::<AppState>()
+                        .is_some_and(|app_state| app_state.downloaded_files.share(info));
+                    if !shared_downloaded_file {
+                        // This also redraws the message, in case its downloaded file was gone.
+                        self.begin_media_transfer(cx, portal_list, info, TransferKind::Share, start_attachment_share);
+                    }
                 }
                 MessageAction::CancelDownload(mxc) => {
                     submit_async_request(MatrixRequest::CancelDownload(mxc.clone()));

@@ -68,9 +68,10 @@
             </intent-filter>
         </activity>
 
-        <!-- Lets robius-share share files on Android 8 and 9, which have no MediaStore
-             Downloads collection to copy them into. It serves robius-share's copies in
-             the app's cache to apps that are granted access to them. The class comes with
+        <!-- Lets robius-share share files by serving its copies of them in the app's cache,
+             which it later deletes, to apps that are granted access to them. Without this,
+             robius-share would leave a copy of each shared file in the user's Downloads folder,
+             and couldn't share most files on Android 8 and 9. The class comes with
              cargo-makepad, so build with the cargo-makepad from the Makepad version that
              Robrix depends on: without the class, the app crashes at launch. -->
         <provider
