@@ -8097,7 +8097,7 @@ bitflags! {
         // const KeyVerificationKey = 1 << 17;
         // const KeyVerificationMac = 1 << 18;
         // const KeyVerificationDone = 1 << 19;
-        const Location = 1 << 20;
+        // const Location = 1 << 20;
         const Message = 1 << 21;
         // const PollStart = 1 << 22;
         const UnstablePollStart = 1 << 23;
@@ -8110,7 +8110,7 @@ bitflags! {
         // const RoomEncrypted = 1 << 30;
         const RoomMessage = 1 << 31;
         const RoomRedaction = 1 << 32;
-        const Sticker = 1 << 33;
+        // const Sticker = 1 << 33;
         // const CallNotify = 1 << 34;
         // const PolicyRuleRoom = 1 << 35;
         // const PolicyRuleServer = 1 << 36;
@@ -8150,12 +8150,10 @@ impl UserPowerLevels {
         retval.set(UserPowerLevels::Kick, user_power >= power_levels.kick);
         retval.set(UserPowerLevels::Redact, user_power >= power_levels.redact);
         retval.set(UserPowerLevels::NotifyRoom, user_power >= power_levels.notifications.room);
-        retval.set(UserPowerLevels::Location, user_power >= power_levels.for_message(MessageLikeEventType::Location));
         retval.set(UserPowerLevels::Message, user_power >= power_levels.for_message(MessageLikeEventType::Message));
         retval.set(UserPowerLevels::Reaction, user_power >= power_levels.for_message(MessageLikeEventType::Reaction));
         retval.set(UserPowerLevels::RoomMessage, user_power >= power_levels.for_message(MessageLikeEventType::RoomMessage));
         retval.set(UserPowerLevels::RoomRedaction, user_power >= power_levels.for_message(MessageLikeEventType::RoomRedaction));
-        retval.set(UserPowerLevels::Sticker, user_power >= power_levels.for_message(MessageLikeEventType::Sticker));
         retval.set(UserPowerLevels::UnstablePollStart, user_power >= power_levels.for_message(MessageLikeEventType::UnstablePollStart));
         retval.set(UserPowerLevels::UnstablePollResponse, user_power >= power_levels.for_message(MessageLikeEventType::UnstablePollResponse));
         retval.set(UserPowerLevels::UnstablePollEnd, user_power >= power_levels.for_message(MessageLikeEventType::UnstablePollEnd));
@@ -8193,10 +8191,6 @@ impl UserPowerLevels {
         self.contains(UserPowerLevels::Kick)
     }
 
-    pub fn can_redact(self) -> bool {
-        self.contains(UserPowerLevels::Redact)
-    }
-
     pub fn can_notify_room(self) -> bool {
         self.contains(UserPowerLevels::NotifyRoom)
     }
@@ -8209,10 +8203,6 @@ impl UserPowerLevels {
         self.can_redact_own() && self.contains(UserPowerLevels::Redact)
     }
 
-    pub fn can_send_location(self) -> bool {
-        self.contains(UserPowerLevels::Location)
-    }
-
     pub fn can_send_message(self) -> bool {
         self.contains(UserPowerLevels::RoomMessage)
         || self.contains(UserPowerLevels::Message)
@@ -8220,10 +8210,6 @@ impl UserPowerLevels {
 
     pub fn can_send_reaction(self) -> bool {
         self.contains(UserPowerLevels::Reaction)
-    }
-
-    pub fn can_send_sticker(self) -> bool {
-        self.contains(UserPowerLevels::Sticker)
     }
 
     /// Returns whether the user can start a poll.

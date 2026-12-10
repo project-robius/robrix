@@ -1613,7 +1613,6 @@ pub enum AppStateAction {
     NavigateToSpace {
         space_name_id: RoomNameId,
     },
-    None,
 }
 
 /// An action to show the generic top-level positive confirmation modal.

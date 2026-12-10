@@ -2,7 +2,6 @@
 //! or long-presses on a room in the room list.
 
 use makepad_widgets::*;
-use matrix_sdk::ruma::OwnedRoomId;
 use crate::{home::invite_modal::InviteModalAction, settings::app_preferences::preferred_receipt_type, shared::context_menu::{ContextMenuClosed, expected_menu_size, is_context_menu_cancelled, is_tap_outside}, sliding_sync::{MatrixRequest, submit_async_request}, utils::RoomNameId};
 
 /// The number of buttons and dividers in the DSL below, including any that `show()` hides.
@@ -82,16 +81,6 @@ pub struct RoomContextMenuDetails {
     /// messages, mentions, or the marked-unread state.
     pub has_unreads: bool,
     pub can_invite: bool,
-}
-
-/// Actions emitted from the RoomContextMenu widget, as they must be handled
-/// by other widgets with more information (e.g., the RoomsList).
-#[derive(Clone, Default, Debug)]
-pub enum RoomContextMenuAction {
-    Notifications(OwnedRoomId),
-    OpenRoomSettings(OwnedRoomId),
-    #[default]
-    None,
 }
 
 #[derive(Script, ScriptHook, Widget)]
