@@ -63,6 +63,7 @@ script_mod! {
         preview_link_color: (COLOR_LINK)
         selected_text_color: (COLOR_TEXT_ON_ACCENT)
         selected_code_bg_color: (COLOR_ROOM_PREVIEW_CODE_BG_SELECTED)
+        tombstone_color: (COLOR_FG_DANGER_RED)
 
         show_bg: true
         draw_bg +: {
@@ -291,6 +292,7 @@ pub struct RoomsListEntryContent {
     #[live] preview_link_color: Vec4f,
     #[live] selected_text_color: Vec4f,
     #[live] selected_code_bg_color: Vec4f,
+    #[live] tombstone_color: Vec4f,
     /// Whether hovering over us shows the room's name in a tooltip, if we don't show all of it.
     #[live] has_name_tooltip: bool,
 
@@ -562,17 +564,21 @@ impl RoomsListEntryContent {
         let room_name_color;
         let timestamp_color;
         let code_bg_color;
+        let tombstone_color;
 
         if is_selected {
             message_text_color = self.selected_text_color;
             room_name_color = self.selected_text_color;
             timestamp_color = self.selected_text_color;
             code_bg_color = self.selected_code_bg_color;
+            // Red doesn't stand out against the selected blue, so the icon takes the text color instead.
+            tombstone_color = self.selected_text_color;
         } else {
             message_text_color = self.preview_text_color;
             room_name_color = self.room_name_color;
             timestamp_color = self.timestamp_color;
             code_bg_color = self.preview_code_bg_color;
+            tombstone_color = self.tombstone_color;
         }
 
         // Toggle the background color via the animator (handles selected/deselected bg).
@@ -582,6 +588,8 @@ impl RoomsListEntryContent {
         let child_refs = self.child_refs(cx);
         child_refs.room_name.set_text_color(cx, room_name_color);
         child_refs.timestamp.set_text_color(cx, timestamp_color);
+        let mut tombstone_icon = child_refs.tombstone_icon.widget(cx, ids!(icon));
+        script_apply_eval!(cx, tombstone_icon, { draw_icon +: { color: #(tombstone_color) } });
 
         // Update text colors for the latest message preview (both HTML and plaintext variants).
         if let Some(mut html) = self.view.html(cx, ids!(latest_message.html_view.html)).borrow_mut() {

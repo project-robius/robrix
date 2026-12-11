@@ -120,7 +120,7 @@ script_mod! {
 
         width: Fill {max: 700}
         color: (COLOR_TRANSPARENT)
-        color_hover: (COLOR_LIST_ITEM_BG_HOVER)
+        color_hover: (COLOR_FLOATING_ITEM_BG_HOVER)
 
         title := ModalTitle { text: "Create a New Room" }
 

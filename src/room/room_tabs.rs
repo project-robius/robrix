@@ -292,6 +292,7 @@ impl RoomTabs {
                 } else {
                     script_apply_eval!(cx, tombstone_icon, { draw_icon +: {color: mod.widgets.COLOR_FG_DANGER_RED} });
                 }
+                controls.dm_verification_badge.as_user_verification_badge().set_on_accent(cx, is_focused);
             }
             let controls_rect = Rect {
                 pos: dvec2(rect.pos.x + rect.size.x - 33.0, rect.pos.y),
