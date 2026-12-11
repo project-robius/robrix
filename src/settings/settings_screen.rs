@@ -1,7 +1,7 @@
 
 use makepad_widgets::*;
 
-use crate::{app::AppState, home::navigation_tab_bar::{NavigationBarAction, get_own_profile}, profile::user_profile::UserProfile, settings::{PopulateMode, is_settings_screen_shown, account_settings::AccountSettingsWidgetExt, app_settings::AppSettingsWidgetExt, encryption_settings::EncryptionSettingsWidgetExt, privacy_settings::PrivacySettingsWidgetExt, room_directory_settings::RoomDirectorySettingsWidgetExt}, shared::page_header::PAGE_SIDE_PADDING, utils};
+use crate::{app::AppState, home::navigation_tab_bar::{NavigationBarAction, get_own_profile}, profile::user_profile::UserProfile, settings::{PopulateMode, is_settings_screen_shown, account_settings::AccountSettingsWidgetExt, app_settings::AppSettingsWidgetExt, encryption_settings::EncryptionSettingsWidgetExt, notification_settings::NotificationSettingsWidgetExt, privacy_settings::PrivacySettingsWidgetExt, room_directory_settings::RoomDirectorySettingsWidgetExt}, shared::page_header::PAGE_SIDE_PADDING, utils};
 
 script_mod! {
     use mod.prelude.widgets.*
@@ -35,6 +35,11 @@ script_mod! {
 
                 // The Robrix app settings section.
                 app_settings := AppSettings {}
+
+                LineH { width: 425, padding: 10, margin: Inset{top: 20, bottom: 5} }
+
+                // The notification settings section.
+                notification_settings := NotificationSettings {}
 
                 LineH { width: 425, padding: 10, margin: Inset{top: 20, bottom: 5} }
 
@@ -194,7 +199,7 @@ impl Widget for SettingsScreen {
         self.view.draw_walk(cx, scope, walk)?;
         if std::mem::take(&mut self.is_revealing_notification_settings) {
             let scroll_view = self.view.view(cx, ids!(scroll_view));
-            let section_rect = self.view.view(cx, ids!(app_settings.notifications_section)).area().rect(cx);
+            let section_rect = self.view.widget(cx, ids!(notification_settings)).area().rect(cx);
             // Drawn positions already have the current scroll subtracted, so we add it back.
             let section_y = section_rect.pos.y - scroll_view.area().rect(cx).pos.y + scroll_view.scroll_pos().y;
             scroll_view.smooth_scroll_to(cx, dvec2(0.0, section_y));
@@ -237,6 +242,7 @@ impl SettingsScreen {
                 self.view.account_settings(cx, ids!(account_settings)).populate(cx, profile);
                 self.view.encryption_settings(cx, ids!(encryption_settings)).populate(cx, app_state.recovery_state);
                 self.view.app_settings(cx, ids!(app_settings)).populate(cx, &app_state.app_prefs);
+                self.view.notification_settings(cx, ids!(notification_settings)).populate(cx, &app_state.app_prefs);
                 self.view.privacy_settings(cx, ids!(privacy_settings)).populate(cx);
                 self.view.room_directory_settings(cx, ids!(room_directory_settings)).populate(cx);
             }

@@ -16,6 +16,7 @@ use crate::{
     },
     shared::{
         avatar::{AvatarWidgetRefExt, TextAvatarBgColor},
+        icon_button::set_icon_button_enabled,
         list_rows::handle_row_actions,
         styles::set_view_bg_color,
     },
@@ -584,11 +585,7 @@ impl LeaveSpaceModal {
     /// Sets whether the given negative button can be clicked, and makes it look that way too.
     fn set_negative_button_enabled(&mut self, cx: &mut Cx, button: &[LiveId], is_enabled: bool) {
         let button = self.view.button(cx, button);
-        button.set_enabled(cx, is_enabled);
-        button.set_disabled(cx, !is_enabled);
-        if let Some(mut button) = button.borrow_mut() {
-            button.draw_icon.color = if is_enabled { self.leave_icon_color } else { self.leave_icon_color_disabled };
-        }
+        set_icon_button_enabled(cx, &button, is_enabled, self.leave_icon_color, self.leave_icon_color_disabled);
     }
 
     /// Shows the given message with just an okay button.

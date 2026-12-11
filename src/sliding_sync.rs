@@ -45,7 +45,7 @@ use crate::{
         user_profile::UserProfile,
         user_profile_cache::{UserProfileUpdate, enqueue_user_profile_update},
         user_verification_cache::{UserVerificationState, UserVerificationUpdate, enqueue_user_verification_update},
-    }, room::{FetchedRoomAvatar, FetchedRoomPreview, RoomPreviewAction, membership::{JoinMethod, RemovedBy, RoomMembership, RoomMembershipUpdate, enqueue_room_membership_update}, pinned_messages_list::PinnedMessagesAction, room_members_list::{LISTED_MEMBERSHIPS, RoomMembersChanged, RoomMembersFetchAction}}, room_info_sync::{room_info_subscriber_handler, set_room_notification_mode}, room_preview_cache::{RoomPreviewUpdate, enqueue_room_preview_update}, settings::account_settings::AccountManagementUrl, shared::{
+    }, room::{FetchedRoomAvatar, FetchedRoomPreview, RoomPreviewAction, membership::{JoinMethod, RemovedBy, RoomMembership, RoomMembershipUpdate, enqueue_room_membership_update}, pinned_messages_list::PinnedMessagesAction, room_members_list::{LISTED_MEMBERSHIPS, RoomMembersChanged, RoomMembersFetchAction}}, room_info_sync::{room_info_subscriber_handler, set_room_notification_mode}, room_preview_cache::{RoomPreviewUpdate, enqueue_room_preview_update}, settings::{account_settings::AccountManagementUrl, notification_settings::{AccountNotificationRulesChange, spawn_account_notification_rules_handler}}, shared::{
         attachment_download::{MediaDownloadResult, media_source_mxc}, avatar::AvatarState, file_upload_modal::{AttachmentUpload, FileUploadAttemptId, FileUploadMetadata}, jump_to_bottom_button::UnreadMessageCount, mention_popup::{MentionItem, RoomMentionCandidate}, mentionable_text_input::MentionMatches, popup_list::{PopupKind, enqueue_popup_notification}, recent_emojis::{handle_recent_emojis_subscriber, spawn_recent_emoji_writer}
     }, space_service_sync::space_service_loop, threads_list_sync::{get_bundled_thread_summary, threads_list_subscriber_handler}, utils::{self, AVATAR_THUMBNAIL_FORMAT, MatchQuality, RoomNameId, VecDiff, alias_localpart, avatar_from_room_name, get_name_or_alias}, verification::{add_verification_event_handlers_and_sync_client, handle_user_identities_subscriber}
 };
@@ -731,6 +731,12 @@ pub enum MatrixRequest {
         /// The new mode, or `None` to use the default mode.
         mode: Option<RoomNotificationMode>,
     },
+    /// Request to fetch the account's notification rules, which are posted to the notification settings.
+    GetAccountNotificationRules,
+    /// Request to make the given change to the account's notification rules, which are then posted to the notification settings.
+    ChangeAccountNotificationRules {
+        change: AccountNotificationRulesChange,
+    },
     /// Request to gather diagnostic info about the given room's sync/cache state.
     GetRoomDiagnostics {
         room_id: OwnedRoomId,
@@ -1210,6 +1216,7 @@ async fn matrix_worker_task(
     executor: ExecutorSender,
     identity_reset: IdentityResetSlot,
     e2ee_ready: watch::Receiver<bool>,
+    session_state: watch::Receiver<SessionState>,
 ) -> Result<()> {
     log!("Started matrix_worker_task.");
 
@@ -1226,6 +1233,7 @@ async fn matrix_worker_task(
     // which that poll's `send_poll_votes` task sends.
     let mut poll_vote_senders: HashMap<OwnedEventId, watch::Sender<(TimelineKind, ChosenPollVote)>> = HashMap::new();
     let recent_emoji_writer = spawn_recent_emoji_writer();
+    let account_notification_rules_requests = spawn_account_notification_rules_handler(session_state);
 
     while let Some(request) = request_receiver.recv().await {
         match request {
@@ -2117,6 +2125,14 @@ async fn matrix_worker_task(
                     continue;
                 };
                 Handle::current().spawn(set_room_notification_mode(room, mode));
+            }
+
+            MatrixRequest::GetAccountNotificationRules => {
+                let _ = account_notification_rules_requests.send(None);
+            }
+
+            MatrixRequest::ChangeAccountNotificationRules { change } => {
+                let _ = account_notification_rules_requests.send(Some(change));
             }
 
             MatrixRequest::SetAvatar { avatar_url } => {
@@ -4684,7 +4700,7 @@ async fn start_matrix_client_login_and_sync(rt: Handle, requests: UnboundedRecei
     // Spawn the async worker task that handles matrix requests.
     // We must do this now such that the matrix worker task can listen for incoming login requests
     // from the UI, and forward them to this task (via the login_sender --> login_receiver).
-    let mut matrix_worker_task_handle = rt.spawn(matrix_worker_task(requests, login_sender, ui_generation_sender, executor.clone(), identity_reset.clone(), e2ee_ready));
+    let mut matrix_worker_task_handle = rt.spawn(matrix_worker_task(requests, login_sender, ui_generation_sender, executor.clone(), identity_reset.clone(), e2ee_ready, session_sender.subscribe()));
 
     let most_recent_user_id = persistence::most_recent_user_id().await;
     log!("Most recent user ID: {most_recent_user_id:?}");
