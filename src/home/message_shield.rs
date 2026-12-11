@@ -19,7 +19,7 @@ script_mod! {
         align: Align{x: 0.5}
 
         tooltip_bg_color_warning: (COLOR_BG_DANGER_RED_SOLID)
-        tooltip_bg_color_notice: (COLOR_FG_DISABLED)
+        tooltip_bg_color_notice: (COLOR_TOOLTIP_BG)
 
         View {
             width: 12, height: 12

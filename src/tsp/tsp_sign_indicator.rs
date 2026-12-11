@@ -19,7 +19,7 @@ script_mod! {
         font_color_unknown: (COLOR_MESSAGE_NOTICE_TEXT)
         font_color_verified: (COLOR_FG_ACCEPT_GREEN)
         font_color_wrong_signature: (COLOR_FG_DANGER_RED)
-        tooltip_bg_color_unknown: (COLOR_FG_DISABLED)
+        tooltip_bg_color_unknown: (COLOR_TOOLTIP_BG)
         tooltip_bg_color_verified: (COLOR_BG_ACCEPT_GREEN_SOLID)
         tooltip_bg_color_wrong_signature: (COLOR_BG_DANGER_RED_SOLID)
 

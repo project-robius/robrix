@@ -133,7 +133,7 @@ script_mod! {
 
     mod.widgets.MESSAGE_TEXT_COLOR = #x333
     // notices (automated messages from bots) use a lighter color
-    mod.widgets.COLOR_MESSAGE_NOTICE_TEXT = #x888
+    mod.widgets.COLOR_MESSAGE_NOTICE_TEXT = #x666666
     mod.widgets.MESSAGE_TEXT_LINE_SPACING = 1.3
     // This font should only be used for plaintext labels. Don't use this for Html content,
     // as the Html widget sets different fonts for different text styles (e.g., bold, italic).
@@ -170,24 +170,24 @@ script_mod! {
     mod.widgets.COLOR_DIVIDER_DARK = #00000044
     mod.widgets.COLOR_DATE_DIVIDER_TEXT = #x737373
 
-    mod.widgets.COLOR_FG_ACCEPT_GREEN = #138808
+    mod.widgets.COLOR_FG_ACCEPT_GREEN = #x0E6B06
     mod.widgets.COLOR_BG_ACCEPT_GREEN_SOLID = #x138808
     mod.widgets.COLOR_BG_ACCEPT_GREEN = #F0FFF0
     mod.widgets.COLOR_BG_ACCEPT_GREEN_HOVER = #xD4EED4
     mod.widgets.COLOR_BG_ACCEPT_GREEN_DOWN = #xB8E0B8
-    mod.widgets.COLOR_FG_DANGER_RED = #DC0005
+    mod.widgets.COLOR_FG_DANGER_RED = #xB80004
     mod.widgets.COLOR_BG_DANGER_RED_SOLID = #xDC0005
     mod.widgets.COLOR_BG_DANGER_RED_SOLID_HOVER = #xB00004
     mod.widgets.COLOR_BG_DANGER_RED_SOLID_DOWN = #x930003
     mod.widgets.COLOR_BG_DANGER_RED = #FFF0F0
-    mod.widgets.COLOR_BG_DANGER_RED_HOVER = #xF0D4D4
-    mod.widgets.COLOR_BG_DANGER_RED_DOWN = #xE0B8B8
+    mod.widgets.COLOR_BG_DANGER_RED_HOVER = #xF6DFDF
+    mod.widgets.COLOR_BG_DANGER_RED_DOWN = #xEECBCB
     mod.widgets.COLOR_BG_NEUTRAL = #xE3E3E3
     mod.widgets.COLOR_BG_NEUTRAL_HOVER = #xD0D0D0
     mod.widgets.COLOR_BG_NEUTRAL_DOWN = #xC0C0C0
     mod.widgets.COLOR_FG_DISABLED = #B3B3B3
     mod.widgets.COLOR_BG_DISABLED = #E0E0E0
-    mod.widgets.COLOR_INFO_BLUE = #0f88fe
+    mod.widgets.COLOR_INFO_BLUE = #x0A7EEE
     mod.widgets.COLOR_FG_INFO_BLUE = #x0D67C0
     mod.widgets.COLOR_BG_INFO_BLUE = #xE8F4FD
     mod.widgets.COLOR_WARNING_YELLOW = #fcdb03
@@ -206,7 +206,7 @@ script_mod! {
 
     mod.widgets.COLOR_PRIMARY_DARKER = #fefefe
     mod.widgets.COLOR_SECONDARY = #E3E3E3
-    mod.widgets.COLOR_SECONDARY_DARKER = #C8C8C8
+    mod.widgets.COLOR_SECONDARY_DARKER = #x8F8F8F
 
     // Modals, menus, popups, and other surfaces that float above the panes.
     mod.widgets.COLOR_BG_FLOATING = #xFFFFFF
@@ -216,17 +216,17 @@ script_mod! {
     // What a list item, e.g., a room, message, or menu item, darkens to on hover or press.
     mod.widgets.COLOR_LIST_ITEM_BG_HOVER = #xEFF3F8
 
-    mod.widgets.COLOR_ACTIVE_PRIMARY = #0f88fe
+    mod.widgets.COLOR_ACTIVE_PRIMARY = #x0A7EEE
 
-    mod.widgets.COLOR_ACTIVE_PRIMARY_DARKER = #106fcc
+    mod.widgets.COLOR_ACTIVE_PRIMARY_DARKER = #x0858AD
 
-    mod.widgets.COLOR_ACTIVE_PRIMARY_HOVER = #x106fcc
-    mod.widgets.COLOR_ACTIVE_PRIMARY_DOWN = #x0C5DAA
+    mod.widgets.COLOR_ACTIVE_PRIMARY_HOVER = #x0A6BC8
+    mod.widgets.COLOR_ACTIVE_PRIMARY_DOWN = #x085CAC
 
     // Translucent tints of COLOR_ACTIVE_PRIMARY, so they work atop any background.
-    mod.widgets.COLOR_BG_ACCENT_TINT = #x0F88FE21
-    mod.widgets.COLOR_BG_ACCENT_TINT_HOVER = #x0F88FE38
-    mod.widgets.COLOR_BG_ACCENT_TINT_DOWN = #x0F88FE4D
+    mod.widgets.COLOR_BG_ACCENT_TINT = #x0A7EEE21
+    mod.widgets.COLOR_BG_ACCENT_TINT_HOVER = #x0A7EEE38
+    mod.widgets.COLOR_BG_ACCENT_TINT_DOWN = #x0A7EEE4D
 
     mod.widgets.COLOR_BG_PREVIEW = #F0F5FF
     // Looks like COLOR_BG_PREVIEW atop white, but it also darkens a hovered or highlighted message behind it.
@@ -255,19 +255,19 @@ script_mod! {
     mod.widgets.COLOR_THREAD_SUMMARY_BG = #FFF4E5
     mod.widgets.COLOR_THREAD_SUMMARY_BG_HOVER = #FFEACC
     mod.widgets.COLOR_THREAD_SUMMARY_BORDER = #E8C99A
-    mod.widgets.COLOR_THREAD_SUMMARY_REPLY_COUNT = #A35A00
+    mod.widgets.COLOR_THREAD_SUMMARY_REPLY_COUNT = #x8F4F00
 
     mod.widgets.COLOR_AVATAR_BG = #52b2ac
-    mod.widgets.COLOR_UNKNOWN_ROOM_AVATAR = #xFF6E00
+    mod.widgets.COLOR_UNKNOWN_ROOM_AVATAR = #xC25400
 
     mod.widgets.COLOR_AVATAR_BG_IDLE = #d8d8d8
 
 
-    mod.widgets.COLOR_UNREAD_BADGE_MENTIONS = #xFF1133;
+    mod.widgets.COLOR_UNREAD_BADGE_MENTIONS = #xE71336
 
 
     mod.widgets.COLOR_UNREAD_BADGE_MARKED = #x00807C
-    mod.widgets.COLOR_UNREAD_BADGE_MESSAGES = #AAAAAA
+    mod.widgets.COLOR_UNREAD_BADGE_MESSAGES = #x6E6E6E
 
 
     mod.widgets.COLOR_TEXT_IDLE = #d8d8d8
@@ -280,18 +280,18 @@ script_mod! {
 
     mod.widgets.COLOR_WARNING = #fcdb03
 
-    mod.widgets.COLOR_LINK_HOVER = #21B070
+    mod.widgets.COLOR_LINK_HOVER = #x0F744A
     mod.widgets.COLOR_LINK = #x0000EE
-    mod.widgets.COLOR_LINK_PRESSED = #xEE0000
+    mod.widgets.COLOR_LINK_PRESSED = #xCC0000
 
     mod.widgets.COLOR_LINK_PILL_BG = #x000000
     mod.widgets.COLOR_LINK_PILL_BG_MENTION = #xD91B38
-    mod.widgets.COLOR_SPOILER_REASON_TEXT = #x999999
+    mod.widgets.COLOR_SPOILER_REASON_TEXT = #x6E6E6E
 
     // A message that mentions the current user (or @room).
     mod.widgets.COLOR_MENTION_HIGHLIGHT_BG = #xFFFFD1
     mod.widgets.COLOR_MENTION_HIGHLIGHT_BG_HOVER = #xFFF9C2
-    mod.widgets.COLOR_MENTION_HIGHLIGHT_BAR = #xFFD54F
+    mod.widgets.COLOR_MENTION_HIGHLIGHT_BAR = #xE5A800
 
     mod.widgets.COLOR_REACTION_BG = #xF7F9FA
     mod.widgets.COLOR_REACTION_BORDER = #xB6BABF
@@ -329,18 +329,20 @@ script_mod! {
     // Text tiers, from darkest to lightest: TITLE and BODY, MUTED, SUBTLE, FAINT, HINT.
     mod.widgets.COLOR_TEXT_TITLE = #x000000
     mod.widgets.COLOR_TEXT_BODY = #x000000
-    mod.widgets.COLOR_TEXT_MUTED = #x666666
-    mod.widgets.COLOR_TEXT_SUBTLE = #x737373
-    mod.widgets.COLOR_TEXT_FAINT = #x888888
-    mod.widgets.COLOR_TEXT_HINT = #x8C8C8C
+    mod.widgets.COLOR_TEXT_MUTED = #x595959
+    mod.widgets.COLOR_TEXT_SUBTLE = #x5E5E5E
+    mod.widgets.COLOR_TEXT_FAINT = #x636363
+    mod.widgets.COLOR_TEXT_HINT = #x6B6B6B
     mod.widgets.COLOR_TEXT_ON_ACCENT = #xFFFFFF
     mod.widgets.COLOR_TEXT_ON_ACCENT_MUTED = #xFFFFFFD9
     mod.widgets.COLOR_TEXT_ON_WARNING = #x000000
     mod.widgets.COLOR_TEXT_PURPLE = #x572DCC
 
+    mod.widgets.COLOR_TEXT_INPUT_BORDER = #xC8C8C8
+    mod.widgets.COLOR_TEXT_INPUT_BORDER_HOVER = #x0F88FE
     mod.widgets.COLOR_TEXT_INPUT_PLACEHOLDER = #xBBBBBB
     mod.widgets.COLOR_TEXT_INPUT_PLACEHOLDER_HOVER = #x999999
-    mod.widgets.COLOR_TEXT_INPUT_PLACEHOLDER_FOCUS = #x999999
+    mod.widgets.COLOR_TEXT_INPUT_PLACEHOLDER_FOCUS = #x767676
     mod.widgets.COLOR_PASSWORD_EYE_BUTTON_BG = #xEEEEEE
     mod.widgets.COLOR_MODAL_INPUT_TEXT = #x000000
 
@@ -356,10 +358,10 @@ script_mod! {
     mod.widgets.COLOR_FLAT_ICON_BUTTON_BG_DOWN = #x00000025
     mod.widgets.COLOR_NAV_HISTORY_BUTTON_BG_HOVER = #x00000014
     mod.widgets.COLOR_NAV_HISTORY_BUTTON_BG_DOWN = #x00000026
-    mod.widgets.COLOR_PREVIEW_TOGGLE_BUTTON_BORDER = #xCCCCCC
-    mod.widgets.COLOR_REPLY_PREVIEW_BAR = #x999999
+    mod.widgets.COLOR_PREVIEW_TOGGLE_BUTTON_BORDER = #x949494
+    mod.widgets.COLOR_REPLY_PREVIEW_BAR = #x858585
 
-    mod.widgets.SEND_STATUS_ICON_COLOR = #8C8C8C
+    mod.widgets.SEND_STATUS_ICON_COLOR = #x6B6B6B
     mod.widgets.COLOR_VERIFICATION_BADGE_UNKNOWN = #x888888
 
     mod.widgets.COLOR_LIST_ITEM_BG_FOCUS = #xB6D3F2
@@ -367,7 +369,7 @@ script_mod! {
     mod.widgets.COLOR_CONTEXT_MENU_ITEM_BG_DOWN = #xDCDCDC
     mod.widgets.COLOR_CONTEXT_MENU_BORDER = #x888888
     mod.widgets.COLOR_ROOM_INPUT_MENU_ITEM_BG_DOWN = #xD0D8E8
-    mod.widgets.COLOR_MENTION_POPUP_BORDER = #xE3E3E3
+    mod.widgets.COLOR_MENTION_POPUP_BORDER = #xC8C8C8
 
     mod.widgets.COLOR_HEADER_FG = #F;
     mod.widgets.COLOR_HEADER_BG = (mod.widgets.COLOR_ROBRIX_PURPLE); // the purple color from the Robrix logo
@@ -384,7 +386,7 @@ script_mod! {
 
     mod.widgets.COLOR_TIMELINE_ITEM_BG_HIGHLIGHT = #xC5D6FA
     mod.widgets.COLOR_TIMELINE_LOADING_BG = #xDAF5E5F0
-    mod.widgets.COLOR_READ_MARKER = #xeb2733
+    mod.widgets.COLOR_READ_MARKER = #xD41E29
     mod.widgets.COLOR_MESSAGE_CODE_BG = #x00000012
     mod.widgets.COLOR_MESSAGE_QUOTE_BG = #x00000012
     mod.widgets.COLOR_TYPING_NOTICE_BG = #xE8F4FF
@@ -401,23 +403,24 @@ script_mod! {
     mod.widgets.COLOR_POLL_LABEL = #x0D67C0
     mod.widgets.COLOR_POLL_OPTION_BG = #xFFFFFF
     mod.widgets.COLOR_POLL_OPTION_BG_HOVER = #xF0F5FB
-    mod.widgets.COLOR_POLL_OPTION_BORDER = #xD5DCE4
+    mod.widgets.COLOR_POLL_OPTION_BORDER = #xA3ADB9
     mod.widgets.COLOR_POLL_OPTION_BORDER_HOVER = #xAFBFD1
     mod.widgets.COLOR_POLL_OPTION_BG_SELECTED = #xEAF4FF
-    mod.widgets.COLOR_POLL_OPTION_BORDER_SELECTED = #x0F88FE
+    mod.widgets.COLOR_POLL_OPTION_BORDER_SELECTED = #x0A7EEE
     mod.widgets.COLOR_POLL_OPTION_BG_WINNER = #xEDF8F0
     mod.widgets.COLOR_POLL_OPTION_BORDER_WINNER = #x2DA44E
     // The radio button or checkbox beside each option.
-    mod.widgets.COLOR_POLL_INDICATOR_BORDER = #x9AA7B6
-    mod.widgets.COLOR_POLL_INDICATOR_CHECKED = #x0F88FE
+    mod.widgets.COLOR_POLL_INDICATOR_BORDER = #x7D8A99
+    mod.widgets.COLOR_POLL_INDICATOR_CHECKED = #x0A7EEE
     mod.widgets.COLOR_POLL_INDICATOR_CHECK_MARK = #xFFFFFF
     mod.widgets.COLOR_POLL_BAR_TRACK = #xE4E9EF
-    mod.widgets.COLOR_POLL_BAR_FILL = #x9DBBDD
-    mod.widgets.COLOR_POLL_BAR_FILL_SELECTED = #x0F88FE
-    mod.widgets.COLOR_POLL_BAR_FILL_WINNER = #x2DA44E
-    mod.widgets.COLOR_POLL_TROPHY = #xB8860B
+    mod.widgets.COLOR_POLL_BAR_FILL = #x5F88B8
+    mod.widgets.COLOR_POLL_BAR_FILL_SELECTED = #x0A7EEE
+    mod.widgets.COLOR_POLL_BAR_FILL_WINNER = #x24843F
+    mod.widgets.COLOR_POLL_TROPHY = #x946C00
 
     mod.widgets.COLOR_INPUT_BAR_HEADER_TEXT = #x222222
+    mod.widgets.COLOR_INPUT_BAR_ADD_BUTTON_ICON = #x106FCC
     mod.widgets.COLOR_INPUT_BAR_ADD_BUTTON_BG_HOVER = #xE0E8F0
     mod.widgets.COLOR_INPUT_BAR_ADD_BUTTON_BG_DOWN = #xD0D8E8
     mod.widgets.COLOR_SPEECH_BUTTON_LEVEL_BARS = #xFFFFFF
@@ -440,9 +443,8 @@ script_mod! {
     mod.widgets.COLOR_DOCK_TAB_FG = #x000000
     mod.widgets.COLOR_DOCK_TAB_BG = #xE1EEFA
     mod.widgets.COLOR_DOCK_TAB_BG_HOVER = #xC8DDEF
-    mod.widgets.COLOR_DOCK_TAB_BG_ACTIVE = #x0660FE
-    mod.widgets.COLOR_DOCK_TAB_BG_ACTIVE_BOTTOM = #x398CFE
     mod.widgets.COLOR_DOCK_TAB_BG_ACTIVE_UNFOCUSED = #xB8CEF6
+    mod.widgets.COLOR_DOCK_TAB_BG_ACTIVE_UNFOCUSED_HOVER = #x9FBDEB
     mod.widgets.COLOR_DOCK_TAB_FG_ACTIVE_UNFOCUSED = #x0B3592
     mod.widgets.COLOR_DOCK_TAB_EDGE_ACTIVE_UNFOCUSED = #x0660FE
     mod.widgets.COLOR_DOCK_TAB_BAR_BG = #xF4F4F4F4
@@ -458,7 +460,7 @@ script_mod! {
     mod.widgets.COLOR_IMAGE_VIEWER_META_SHADOW = #x00000047
 
     mod.widgets.COLOR_WELCOME_BG_TOP = #xF3EFFD
-    mod.widgets.COLOR_WELCOME_ROOM_PANEL_BG_RIGHT = #x1F7BF2
+    mod.widgets.COLOR_WELCOME_ROOM_PANEL_BG_RIGHT = #x0E64CD
     mod.widgets.COLOR_WELCOME_ROOM_PANEL_SHADOW = #x572DCC40
     mod.widgets.COLOR_WELCOME_ROOM_PANEL_ICON_BG = #xFFFFFF2E
     mod.widgets.COLOR_WELCOME_ROOM_PANEL_BUTTON_BG = #xFFFFFF
@@ -476,7 +478,7 @@ script_mod! {
     mod.widgets.COLOR_WELCOME_TIP_ICON_NAVIGATION = #x039E99
     mod.widgets.COLOR_WELCOME_TIP_HINT_BG_NAVIGATION = #xEAF9F8
     mod.widgets.COLOR_WELCOME_TIP_HINT_TEXT_NAVIGATION = #x02706C
-    mod.widgets.COLOR_WELCOME_FOOTER_TEXT = #x6B7287
+    mod.widgets.COLOR_WELCOME_FOOTER_TEXT = #x5A6176
 
     // A lighter version of the main Robrix purple color
     mod.widgets.COLOR_LOGIN_BG_TOP = #EEEAFA
@@ -489,10 +491,10 @@ script_mod! {
 
     mod.widgets.COLOR_INVITE_SCREEN_TOPIC_TEXT = #x444444
 
-    mod.widgets.COLOR_MODAL_TIP_TEXT = #xAAAAAA
+    mod.widgets.COLOR_MODAL_TIP_TEXT = #x6E6E6E
     mod.widgets.COLOR_MODAL_PANEL_BG = #xE3E3E3
     mod.widgets.COLOR_CODE_BLOCK_BORDER = #xE3E3E3
-    mod.widgets.COLOR_TSP_FIELD_CAPTION_TEXT = #x777777
+    mod.widgets.COLOR_TSP_FIELD_CAPTION_TEXT = #x5E5E5E
     mod.widgets.COLOR_NO_PREVIEW_ICON_DISC = #xD6E6FF
     mod.widgets.COLOR_NO_PREVIEW_ICON_PAGE = #xFFFFFF
     mod.widgets.COLOR_NO_PREVIEW_ICON_ACCENT = #x7AA8E8
@@ -505,7 +507,7 @@ script_mod! {
     mod.widgets.COLOR_CODE_DELIMITER = #x24292E
     mod.widgets.COLOR_CODE_DELIMITER_HIGHLIGHT = #x005CC5
     mod.widgets.COLOR_CODE_ERROR_DECORATION = #xCB2431
-    mod.widgets.COLOR_CODE_WARNING_DECORATION = #xB08800
+    mod.widgets.COLOR_CODE_WARNING_DECORATION = #x8A6A00
     mod.widgets.COLOR_CODE_BRANCH_KEYWORD = #xD73A49
     mod.widgets.COLOR_CODE_CONSTANT = #x005CC5
     mod.widgets.COLOR_CODE_IDENTIFIER = #x24292E
@@ -517,7 +519,7 @@ script_mod! {
     mod.widgets.COLOR_CODE_FUNCTION = #x6F42C1
     mod.widgets.COLOR_CODE_MACRO_IDENTIFIER = #x6F42C1
     mod.widgets.COLOR_CODE_ATTRIBUTE = #x6F42C1
-    mod.widgets.COLOR_CODE_TYPENAME = #xE36209
+    mod.widgets.COLOR_CODE_TYPENAME = #xB54A00
     mod.widgets.COLOR_CODE_COMMENT = #x6A737D
 
     // The close button on an error, info, or success popup's colored background.
@@ -544,8 +546,8 @@ script_mod! {
     // A darker Robrix purple, for hovering over an enabled toggle.
     mod.widgets.COLOR_TOGGLE_BG_ACTIVE_HOVER = #x4624A3
     mod.widgets.COLOR_TOGGLE_BG_DISABLED = #x00000008
-    mod.widgets.COLOR_TOGGLE_BORDER = #x0000001F
-    mod.widgets.COLOR_TOGGLE_BORDER_HOVER = #x0000003F
+    mod.widgets.COLOR_TOGGLE_BORDER = #x00000070
+    mod.widgets.COLOR_TOGGLE_BORDER_HOVER = #x00000099
     mod.widgets.COLOR_TOGGLE_BORDER_DISABLED = #xB2B2B2
     mod.widgets.COLOR_TOGGLE_MARK = #x000000BF
     mod.widgets.COLOR_TOGGLE_MARK_ACTIVE = #x00000099

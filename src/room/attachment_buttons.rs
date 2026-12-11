@@ -29,7 +29,7 @@ script_mod! {
         spacing: 0,
         icon_walk: Walk{width: 21, height: 21}
         draw_icon +: {
-            color: (COLOR_ACTIVE_PRIMARY_DARKER)
+            color: (COLOR_INPUT_BAR_ADD_BUTTON_ICON)
         },
         draw_bg +: {
             color: (COLOR_BG_PREVIEW)
