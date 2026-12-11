@@ -17,7 +17,7 @@ use matrix_sdk_ui::{RoomListService, room_list_service::State as RoomListState};
 use robius_notifications::{Error as NotificationsError, NotificationSettings, PermissionOptions, SettingsScope};
 use ruma::{
     MilliSecondsSinceUnixEpoch, OwnedEventId, OwnedRoomId, OwnedUserId, RoomId,
-    events::room::encrypted::{EncryptedEventScheme, OriginalSyncRoomEncryptedEvent, Relation as EncryptedRelation},
+    events::{fully_read::FullyReadEvent, room::encrypted::{EncryptedEventScheme, OriginalSyncRoomEncryptedEvent, Relation as EncryptedRelation}},
 };
 use rustc_hash::{FxHashMap, FxHashSet};
 use tokio::{
@@ -238,10 +238,21 @@ async fn run_notifications_task(
         std::future::ready(())
     });
     let _undecrypted_handler_guard = client.event_handler_drop_guard(undecrypted_handler);
+    // Notable room updates don't cover the fully read marker, so we watch it ourselves.
+    let (fully_read_sender, mut fully_read_rooms) = unbounded_channel();
+    let fully_read_handler = client.add_event_handler(move |_: FullyReadEvent, room: Room| {
+        let _ = fully_read_sender.send(room.room_id().to_owned());
+        std::future::ready(())
+    });
+    let _fully_read_handler_guard = client.event_handler_drop_guard(fully_read_handler);
 
     let mut notable_updates = client.room_info_notable_update_receiver();
-    let mut generic_updates = client.event_cache().subscribe_to_room_generic_updates();
-    let mut decryption_reports = pin!(client.event_cache().subscribe_to_decryption_reports());
+    let Some(event_cache) = client.event_cache() else {
+        error!("BUG: started the notifications task for a client without an event cache.");
+        return;
+    };
+    let mut generic_updates = event_cache.subscribe_to_room_generic_updates();
+    let mut decryption_reports = pin!(event_cache.subscribe_to_decryption_reports());
     let mut ignored_users = client.subscribe_to_ignore_user_list_changes();
     let mut room_list_state = room_list_service.state();
 
@@ -319,6 +330,7 @@ async fn run_notifications_task(
         tokio::select! {
             Some(request) = request_receiver.recv() => state.handle_request(request).await,
             Some(candidate) = candidates.recv() => state.judge_candidate(candidate).await,
+            Some(room_id) = fully_read_rooms.recv() => state.on_fully_read_marker_moved(&room_id).await,
             update = notable_updates.recv() => {
                 if matches!(update, Err(RecvError::Closed)) { break }
                 state.handle_notable_update(update).await;

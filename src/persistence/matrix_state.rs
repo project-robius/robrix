@@ -83,12 +83,14 @@ pub enum SlidingSyncVersion {
     #[default]
     Native,
     None,
+    Stable,
 }
 impl From<SlidingSyncVersion> for sliding_sync::Version {
     fn from(version: SlidingSyncVersion) -> Self {
         match version {
             SlidingSyncVersion::None => sliding_sync::Version::None,
-            SlidingSyncVersion::Native => sliding_sync::Version::Native,
+            SlidingSyncVersion::Native => sliding_sync::Version::Unstable,
+            SlidingSyncVersion::Stable => sliding_sync::Version::Stable,
         }
     }
 }
@@ -96,7 +98,8 @@ impl From<sliding_sync::Version> for SlidingSyncVersion {
     fn from(version: sliding_sync::Version) -> Self {
         match version {
             sliding_sync::Version::None => SlidingSyncVersion::None,
-            sliding_sync::Version::Native => SlidingSyncVersion::Native,
+            sliding_sync::Version::Unstable => SlidingSyncVersion::Native,
+            sliding_sync::Version::Stable => SlidingSyncVersion::Stable,
         }
     }
 }

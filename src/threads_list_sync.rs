@@ -36,10 +36,12 @@ pub async fn threads_list_subscriber_handler(
     load_more_notifier: Arc<Notify>,
 ) {
     let room_id = room.room_id().to_owned();
+    let client = room.client();
+    let Some(event_cache) = client.event_cache() else { return };
     // Subscribe the room's event cache to get updates on new/edited threads
     // and thread replies.
     let (_event_cache_drop_handles, mut room_event_updates) = match async {
-        let (room_event_cache, drop_handles) = room.event_cache().await?;
+        let (room_event_cache, drop_handles) = event_cache.room(&room_id).await?;
         let (_, subscriber) = room_event_cache.subscribe().await?;
         matrix_sdk::event_cache::Result::Ok((drop_handles, subscriber))
     }.await {

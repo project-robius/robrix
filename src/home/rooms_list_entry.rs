@@ -477,7 +477,7 @@ impl RoomsListEntryContent {
         self.set_room_name(cx, &room_info.room_name_id.display());
         let child_refs = self.child_refs(cx);
         if let Some(latest) = room_info.latest.as_ref() {
-            child_refs.timestamp.set_text(cx, relative_format(latest.timestamp).as_deref().unwrap_or(""));
+            child_refs.timestamp.set_text(cx, latest.timestamp.and_then(relative_format).as_deref().unwrap_or(""));
             child_refs.latest_message.show_html(cx, &latest.text);
         } else {
             child_refs.timestamp.set_text(cx, "");

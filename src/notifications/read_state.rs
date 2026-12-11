@@ -4,6 +4,7 @@ use matrix_sdk::{Client, Room, serde_helpers::extract_thread_root};
 use ruma::{EventId, OwnedEventId, OwnedRoomId, RoomId, events::receipt::{ReceiptThread, ReceiptType}};
 use rustc_hash::{FxHashMap, FxHashSet};
 use tokio::{sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel}, task::JoinHandle};
+use crate::sliding_sync::{get_fully_read_event_id, get_room_event_cache, get_thread_event_cache};
 
 /// What to conclude when neither the event nor one of the user's receipts turns up.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -39,7 +40,7 @@ pub(crate) async fn get_read_events<'a>(
             Some(root) => load_own_receipts(room, ReceiptThread::Thread(root.clone())).await,
             None => {
                 let mut receipts = load_own_receipts(room, ReceiptThread::Main).await;
-                receipts.extend(room.fully_read_event_id());
+                receipts.extend(get_fully_read_event_id(room).await);
                 receipts
             }
         };
@@ -59,7 +60,7 @@ pub(crate) async fn get_read_events<'a>(
     // receipts or posts in its timeline is unread, and one we reach after them is read.
     let mut is_all_read = false;
     let mut read_timelines = FxHashSet::default();
-    if let Ok((event_cache, _drop_handles)) = room.event_cache().await {
+    if let Some((event_cache, _drop_handles)) = get_room_event_cache(&room.client(), room.room_id()).await {
         let own_user_id = room.own_user_id();
         let _ = event_cache.rfind_map_event_in_memory_by(|event| {
             let event_id = event.event_id()?;
@@ -87,9 +88,9 @@ pub(crate) async fn get_read_events<'a>(
         let is_read = is_all_read || read_timelines.contains(&thread_root_event_id) || match (check, thread_root_event_id) {
             (ReadCheck::Candidate, _) => false,
             (ReadCheck::ShownMessage, None) => room.num_unread_messages() == 0,
-            (ReadCheck::ShownMessage, Some(root)) => match room.client().event_cache().thread(room.room_id(), &root).await {
-                Ok((thread, _drop_handles)) => thread.read_receipts().await.is_ok_and(|receipts| receipts.num_unread == 0),
-                Err(_) => false,
+            (ReadCheck::ShownMessage, Some(root)) => match get_thread_event_cache(&room.client(), room.room_id(), &root).await {
+                Some((thread, _drop_handles)) => thread.read_receipts().await.is_ok_and(|receipts| receipts.num_unread == 0),
+                None => false,
             },
         };
         if is_read {
@@ -141,7 +142,7 @@ impl ThreadWatchers {
             let task = tokio::spawn({
                 let root = root.clone();
                 async move {
-                    let Ok((thread, _drop_handles)) = client.event_cache().thread(&room_id, &root).await else { return };
+                    let Some((thread, _drop_handles)) = get_thread_event_cache(&client, &room_id, &root).await else { return };
                     let Ok(mut thread_info) = thread.subscribe_to_thread_info().await else { return };
                     // A receipt may have come in before we subscribed, so we report once right away.
                     let mut read_receipts = thread_info.next_now().await.read_receipts;

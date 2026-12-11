@@ -21,7 +21,7 @@ use ruma::{
     serde::Raw,
 };
 use rustc_hash::{FxHashMap, FxHashSet};
-use crate::sliding_sync::{TimelineKind, is_listed_joined_room, is_outdated_room};
+use crate::sliding_sync::{TimelineKind, get_room_event_cache, is_listed_joined_room, is_outdated_room};
 use super::{
     NotificationKey, NotificationPrefs, OwnReceipt, PendingAction, ReadTargets, VisibleScreens,
     read_state::{ReadCheck, get_read_events},
@@ -196,9 +196,15 @@ impl NotificationsTaskState {
             self.remove_room_notification(room_id);
             self.update_badge_for_room(room_id);
         }
-        if reasons.intersects(RoomInfoNotableUpdateReasons::READ_RECEIPT | RoomInfoNotableUpdateReasons::FULLY_READ) {
+        if reasons.contains(RoomInfoNotableUpdateReasons::READ_RECEIPT) {
             self.remove_read_messages(&room).await;
         }
+    }
+
+    /// Handles the user's fully read marker moving, e.g. on another device.
+    pub(crate) async fn on_fully_read_marker_moved(&mut self, room_id: &RoomId) {
+        let Some(room) = self.client.get_room(room_id) else { return };
+        self.remove_read_messages(&room).await;
     }
 
     /// Checks every room again, after an update stream lagged and may have dropped updates.
@@ -219,7 +225,7 @@ impl NotificationsTaskState {
         match report {
             RedecryptorReport::ResolvedUtds { room_id, events } => {
                 let Some(room) = self.client.get_room(&room_id) else { return };
-                let Ok((event_cache, _drop_handles)) = room.event_cache().await else { return };
+                let Some((event_cache, _drop_handles)) = get_room_event_cache(&self.client, &room_id).await else { return };
                 for event_id in events {
                     let Some(undecrypted) = remove_undecrypted_event(&mut self.undecrypted, &room_id, &event_id) else { continue };
                     let Ok(Some((event, edits))) = event_cache.find_event_with_relations(&event_id, Some(vec![RelationType::Replacement])).await else { continue };
@@ -261,8 +267,9 @@ impl NotificationsTaskState {
                 }
             }
             RedecryptorReport::Lagging | RedecryptorReport::BackupAvailable => {
+                let Some(event_cache) = self.client.event_cache() else { return };
                 for (room_id, events) in &self.undecrypted {
-                    self.client.event_cache().request_decryption(DecryptionRetryRequest {
+                    event_cache.request_decryption(DecryptionRetryRequest {
                         room_id: room_id.clone(),
                         utd_session_ids: events.values().map(|undecrypted| undecrypted.session_id.clone()).collect(),
                         refresh_info_session_ids: BTreeSet::new(),
@@ -453,7 +460,7 @@ impl NotificationsTaskState {
         let Some(saved_messages) = self.posted_messages.get(room_id).cloned() else { return false };
         let saved_events = saved_messages.iter().map(|saved| (&*saved.event_id, saved.thread_root_event_id.as_deref()));
         let read_events = get_read_events(room, saved_events, ReadCheck::ShownMessage).await;
-        let Ok((event_cache, _drop_handles)) = room.event_cache().await else { return false };
+        let Some((event_cache, _drop_handles)) = get_room_event_cache(&self.client, room_id).await else { return false };
         let mut messages = Vec::new();
         let mut undecrypted_events = FxHashMap::default();
         // A message saved without its read targets gets the ones its notification carried,
@@ -538,13 +545,13 @@ impl NotificationsTaskState {
         };
         let room = candidate.room().clone();
         // The event cache's copy is the freshest one, since it's decrypted or redacted in place.
-        let cached_event = match room.event_cache().await {
-            Ok((event_cache, _drop_handles)) => match event_cache.find_event_with_relations(&event_id, Some(vec![RelationType::Replacement])).await {
+        let cached_event = match get_room_event_cache(&self.client, room.room_id()).await {
+            Some((event_cache, _drop_handles)) => match event_cache.find_event_with_relations(&event_id, Some(vec![RelationType::Replacement])).await {
                 Ok(Some(event_and_edits)) => Some(event_and_edits),
                 _ => return Some(candidate),
             },
             // Without an event cache there's nothing to wait for, so we judge the event as it came.
-            Err(_) => None,
+            None => None,
         };
         match candidate {
             Candidate::Notified { event: RawAnySyncOrStrippedTimelineEvent::Sync(event), actions, .. } => {
@@ -747,7 +754,7 @@ impl NotificationsTaskState {
     /// A shown message that isn't in memory is older than any that is, so it doesn't count.
     async fn count_newer_messages(&self, room_id: &RoomId, event_id: &EventId) -> (usize, bool) {
         let Some(state) = self.rooms.get(room_id).filter(|state| !state.messages.is_empty()) else { return (0, false) };
-        let Ok((event_cache, _drop_handles)) = self.client.event_cache().room(room_id).await else { return (0, false) };
+        let Some((event_cache, _drop_handles)) = get_room_event_cache(&self.client, room_id).await else { return (0, false) };
         let shown_event_ids: FxHashSet<&EventId> = state.messages.iter().map(|shown| &*shown.event_id).collect();
         let mut num_newer_messages = 0;
         let found = event_cache.rfind_map_event_in_memory_by(|event| {
@@ -838,7 +845,7 @@ impl NotificationsTaskState {
     /// Removes the room's shown messages that were redacted, and updates the text of edited ones.
     async fn apply_redactions_and_edits(&mut self, room: &Room) {
         let room_id = room.room_id();
-        let Ok((event_cache, _drop_handles)) = room.event_cache().await else { return };
+        let Some((event_cache, _drop_handles)) = get_room_event_cache(&self.client, room_id).await else { return };
         let Some(room_state) = self.rooms.get(room_id) else { return };
         let mut redacted_event_ids = FxHashSet::default();
         // The key is an edited message's event ID, and the value is its new body.

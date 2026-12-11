@@ -565,9 +565,9 @@ impl WidgetMatchEvent for EncryptionSettings {
                     IdentityResetStage::None => enqueue_popup_notification(error.clone(), PopupKind::Error, None),
                 },
                 Some(RecoveryAction::IdentityResetAbandoned) => {
-                    self.finish_identity_reset(cx, true);
+                    self.finish_identity_reset(cx, false);
                     enqueue_popup_notification(
-                        "The encryption identity reset was cancelled. Try it again to finish the process.",
+                        "The encryption identity reset was cancelled.",
                         PopupKind::Warning,
                         Some(8.0),
                     );

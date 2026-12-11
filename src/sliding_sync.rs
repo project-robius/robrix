@@ -9,7 +9,7 @@ use imbl::Vector;
 use makepad_widgets::{error, image_cache::image_size_by_data, log, warning, Cx, SignalToUI, WidgetUid};
 use matrix_sdk_base::{crypto::{DecryptionSettings, TrustRequirement}, latest_event::LatestEventValue as BaseLatestEventValue};
 use matrix_sdk::{
-    authentication::oauth::{error::{OAuthDiscoveryError, OAuthError}, registration::{ApplicationType, ClientMetadata, Localized, OAuthGrantType}, OAuthAuthorizationData}, config::RequestConfig, encryption::{identities::Device, recovery::{IdentityResetHandle, RecoveryError, RecoveryState}, secret_storage::SecretStorageError, CrossSigningResetAuthType, EncryptionSettings}, event_handler::EventHandlerDropGuard, media::MediaRequestParameters, room::{edit::EditedContent, reply::Reply, Receipts, RoomMemberRole}, serde_helpers::{extract_relation, extract_thread_root}, ruma::{
+    authentication::oauth::{error::{OAuthDiscoveryError, OAuthError}, registration::{ApplicationType, ClientMetadata, Localized, OAuthGrantType}, OAuthAuthorizationData}, config::RequestConfig, encryption::{identities::Device, recovery::{IdentityResetHandle, RecoveryError, RecoveryState}, secret_storage::SecretStorageError, CrossSigningResetAuthType, EncryptionSettings}, event_cache::{EventCacheDropHandles, RoomEventCache, ThreadEventCache}, event_handler::EventHandlerDropGuard, media::MediaRequestParameters, room::{edit::EditedContent, reply::Reply, Receipts, RoomMemberRole}, serde_helpers::{extract_relation, extract_thread_root}, ruma::{
         api::{client::{alias::get_alias, authenticated_media::get_media_preview, discovery::get_authorization_server_metadata::v1::{AccountManagementAction, AccountManagementActionData, Prompt}, profile::{AvatarUrl, DisplayName}, receipt::create_receipt::v3::ReceiptType, session::get_login_types::v3::LoginType, uiaa::{self, AuthData, AuthType, MatrixUserIdentifier, UserIdentifier}}, error::{ErrorKind, RetryAfter}}, events::{
             receipt::{ReceiptThread, ReceiptType as ReceiptEventType},
             relation::RelationType,
@@ -28,7 +28,7 @@ use matrix_sdk_ui::{
 use robius_notifications::Completion;
 #[cfg(not(target_os = "ios"))]
 use robius_open::Uri;
-use ruma::{OwnedRoomAliasId, OwnedRoomOrAliasId, RoomId, events::tag::Tags, room::JoinRuleSummary};
+use ruma::{EventId, OwnedRoomAliasId, OwnedRoomOrAliasId, RoomId, events::{fully_read::FullyReadEventContent, tag::Tags}, room::JoinRuleSummary};
 use rustc_hash::FxBuildHasher;
 use tokio::{
     runtime::Handle,
@@ -202,7 +202,7 @@ async fn build_client(
     let mut builder = base_client_builder(&db_path, &passphrase)
         .server_name_or_homeserver_url(homeserver_url)
         // The sliding sync proxy has now been deprecated in favor of native sliding sync.
-        .sliding_sync_version_builder(VersionBuilder::DiscoverNative);
+        .sliding_sync_version_builder(VersionBuilder::DiscoverUnstable);
 
     if let Some(proxy) = cli.proxy.as_ref() {
         builder = builder.proxy(proxy.clone());
@@ -2304,17 +2304,17 @@ async fn matrix_worker_task(
                     let approval = match handle.auth_type() {
                         CrossSigningResetAuthType::OAuth(info) => {
                             let mut auth = uiaa::OAuth::new();
-                            auth.session = info.session.clone();
+                            auth.session = Some(info.session.clone());
                             Some((IdentityResetAuth::BrowserApproval(info.approval_url.clone()), Some(AuthData::OAuth(auth))))
                         }
                         CrossSigningResetAuthType::Uiaa(info) => {
-                            let has_single_stage = |stage: AuthType| info.flows.iter()
+                            let has_single_stage = |stage: AuthType| info.auth_info().flows.iter()
                                 .any(|flow| flow.stages.len() == 1 && flow.stages[0] == stage);
                             if has_single_stage(AuthType::Password) {
                                 Some((IdentityResetAuth::Password, None))
                             }
                             // Legacy SSO accounts approve on the fallback web page, which we then acknowledge.
-                            else if let Some(session) = info.session.clone().filter(|_| has_single_stage(AuthType::Sso)) {
+                            else if let Some(session) = has_single_stage(AuthType::Sso).then(|| info.session().to_owned()) {
                                 // `pop_if_empty` keeps the path prefix of a homeserver served under one.
                                 let mut url = client.homeserver();
                                 let is_url_built = url.path_segments_mut()
@@ -2333,7 +2333,7 @@ async fn matrix_worker_task(
                         handle.cancel().await;
                         return Cx::post_action(RecoveryAction::IdentityResetFailed {
                             error: String::from("Your homeserver requires an authentication method that Robrix doesn't support for resetting your encryption identity."),
-                            is_incomplete: true,
+                            is_incomplete: false,
                         });
                     };
                     slot.lock().unwrap().replace(IdentityReset {
@@ -2352,7 +2352,7 @@ async fn matrix_worker_task(
                 let Some((handle, abandon, browser_auth)) = reset else {
                     Cx::post_action(RecoveryAction::IdentityResetFailed {
                         error: String::from("No encryption identity reset is in progress."),
-                        is_incomplete: true,
+                        is_incomplete: false,
                     });
                     continue;
                 };
@@ -2367,20 +2367,20 @@ async fn matrix_worker_task(
                                 password,
                             );
                             auth.session = match handle.auth_type() {
-                                CrossSigningResetAuthType::Uiaa(info) => info.session.clone(),
+                                CrossSigningResetAuthType::Uiaa(info) => Some(info.session().to_owned()),
                                 CrossSigningResetAuthType::OAuth(_) => None,
                             };
                             AuthData::Password(auth)
                         }
                         (None, None) => return Cx::post_action(RecoveryAction::IdentityResetFailed {
                             error: String::from("Please enter your password."),
-                            is_incomplete: true,
+                            is_incomplete: false,
                         }),
                     };
                     let outcome = tokio::select! {
                         biased;
                         _ = abandon.notified() => None,
-                        result = handle.reset(Some(auth)) => Some(result),
+                        result = handle.reset(auth) => Some(result),
                     };
                     match outcome {
                         None => handle.cancel().await,
@@ -2529,7 +2529,7 @@ async fn matrix_worker_task(
                             let _ = writeln!(text, "latest event timestamp: {:?}, recency stamp: {:?}",
                                 room.latest_event_timestamp(), room.recency_stamp(),
                             );
-                            let _ = writeln!(text, "fully read event: {:?}", room.fully_read_event_id());
+                            let _ = writeln!(text, "fully read event: {:?}", get_fully_read_event_id(&room).await);
                             let _ = writeln!(text, "pinned events: {:?}", room.pinned_event_ids());
                             let _ = writeln!(text, "last prev_batch token: {:?}", room.last_prev_batch());
                             let _ = writeln!(text, "avatar url: {:?}", room.avatar_url());
@@ -2563,7 +2563,11 @@ async fn matrix_worker_task(
                     }
 
                     let _ = writeln!(text, "\n## Event cache");
-                    match client.event_cache().room(&room_id).await {
+                    let room_cache = match client.event_cache() {
+                        Some(event_cache) => event_cache.room(&room_id).await.map_err(|e| e.to_string()),
+                        None => Err(String::from("the event cache is disabled")),
+                    };
+                    match room_cache {
                         Ok((room_cache, _drop_handles)) => {
                             match room_cache.events().await {
                                 Ok(events) => { let _ = writeln!(text, "loaded events: {}", events.len()); }
@@ -2582,7 +2586,8 @@ async fn matrix_worker_task(
             MatrixRequest::ClearEventCache => {
                 let Some(client) = get_client() else { continue };
                 let _clear_cache_task = Handle::current().spawn(async move {
-                    match client.event_cache().clear_all_rooms().await {
+                    let Some(event_cache) = client.event_cache() else { return };
+                    match event_cache.clear_all_rooms().await {
                         Ok(()) => enqueue_popup_notification(
                             "Cleared all rooms' cached events.\n\n\
                             Timelines will now be re-fetched from your homeserver.",
@@ -4862,8 +4867,10 @@ async fn start_matrix_client_login_and_sync(rt: Handle, requests: UnboundedRecei
         // Event caches written by builds from before the thread fixes hold stale thread data,
         // so we clear them once, before any room uses them.
         let event_cache_cleared_file = persistence::persistent_state_dir(&logged_in_user_id).join("event_cache_cleared_for_thread_fixes");
-        if !tokio::fs::try_exists(&event_cache_cleared_file).await.unwrap_or(false) {
-            match client.event_cache().clear_all_rooms().await {
+        if !tokio::fs::try_exists(&event_cache_cleared_file).await.unwrap_or(false)
+            && let Some(event_cache) = client.event_cache()
+        {
+            match event_cache.clear_all_rooms().await {
                 Ok(()) => if let Err(e) = tokio::fs::write(&event_cache_cleared_file, []).await {
                     warning!("Failed to remember that the event cache was cleared: {e}");
                 },
@@ -6760,6 +6767,22 @@ pub async fn wait_for_create_event(room: &Room) {
     }
 }
 
+/// Returns the event cache of the given room, if the client has an event cache.
+pub async fn get_room_event_cache(client: &Client, room_id: &RoomId) -> Option<(RoomEventCache, Arc<EventCacheDropHandles>)> {
+    client.event_cache()?.room(room_id).await.ok()
+}
+
+/// Returns the event cache of the given thread, if the client has an event cache.
+pub async fn get_thread_event_cache(client: &Client, room_id: &RoomId, thread_root_event_id: &EventId) -> Option<(ThreadEventCache, Arc<EventCacheDropHandles>)> {
+    client.event_cache()?.thread(room_id, thread_root_event_id).await.ok()
+}
+
+/// Returns the event that the user's fully read marker in the given room points to.
+pub async fn get_fully_read_event_id(room: &Room) -> Option<OwnedEventId> {
+    let event = room.account_data_static::<FullyReadEventContent>().await.ok()??;
+    Some(event.deserialize().ok()?.content.event_id)
+}
+
 /// Resolves a room link to determine whether we should show it as a room, space, or event.
 async fn resolve_room_link(
     client: &Client,
@@ -6959,7 +6982,7 @@ async fn get_latest_event_details(
             }
             let sender_username = get_sender_username!(profile, sender, *is_own);
             let text = get_text(content, sender, &sender_username);
-            Some(LatestEventPreview { timestamp: *timestamp, text, sender: Some(sender.clone()) })
+            Some(LatestEventPreview { timestamp: Some(*timestamp), text, sender: Some(sender.clone()) })
         }
         LatestEventValue::Local { timestamp, sender, profile, content, state: _ } => {
             // TODO: use the `state` enum to augment the preview text with more details.
@@ -6968,11 +6991,11 @@ async fn get_latest_event_details(
             let is_own = current_user_id().is_some_and(|id| &id == sender);
             let sender_username = get_sender_username!(profile, sender, is_own);
             let text = get_text(content, sender, &sender_username);
-            Some(LatestEventPreview { timestamp: *timestamp, text, sender: Some(sender.clone()) })
+            Some(LatestEventPreview { timestamp: Some(*timestamp), text, sender: Some(sender.clone()) })
         }
-        LatestEventValue::RemoteInvite { timestamp, .. } => {
+        LatestEventValue::RemoteInvite { .. } => {
             Some(LatestEventPreview {
-                timestamp: *timestamp,
+                timestamp: None,
                 text: String::from("You were invited to this room."),
                 sender: None,
             })
@@ -6992,7 +7015,7 @@ async fn update_latest_event(room: &Room) {
         if room.latest_event_timestamp().is_some() { return }
         // There's no latest event at all if it was deleted, or if the SDK cleared this room's event cache,
         // e.g., after the user blocked someone. If it was cleared, the current preview is still right.
-        let Ok((event_cache, _drop_handles)) = room.event_cache().await else { return };
+        let Some((event_cache, _drop_handles)) = get_room_event_cache(&room.client(), room.room_id()).await else { return };
         if event_cache.events().await.map_or(true, |events| events.is_empty()) { return }
         // The SDK only considers loaded events, so we load some older ones for it to pick a new latest event from.
         let room_id = room.room_id().to_owned();
