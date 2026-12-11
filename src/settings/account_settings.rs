@@ -495,7 +495,7 @@ impl WidgetMatchEvent for AccountSettings {
                     enqueue_popup_notification(
                         err_msg.clone(),
                         PopupKind::Error,
-                        Some(4.0),
+                        Some(5.0),
                     );
                     continue;
                 }
