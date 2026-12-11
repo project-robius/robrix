@@ -1,4 +1,4 @@
-use makepad_widgets::{Scope, ScriptVm};
+use makepad_widgets::*;
 
 use crate::{app::AppState, home::navigation_tab_bar::SelectedTab};
 
@@ -6,6 +6,7 @@ pub mod settings_screen;
 pub mod account_settings;
 pub mod encryption_settings;
 pub mod app_settings;
+pub mod notification_settings;
 pub mod privacy_settings;
 pub mod room_directory_settings;
 pub mod about_settings;
@@ -16,6 +17,7 @@ pub mod system_theme;
 pub fn script_mod(vm: &mut ScriptVm) {
     account_settings::script_mod(vm);
     app_settings::script_mod(vm);
+    notification_settings::script_mod(vm);
     encryption_settings::script_mod(vm);
     privacy_settings::script_mod(vm);
     room_directory_settings::script_mod(vm);
@@ -45,4 +47,16 @@ pub(crate) fn is_settings_screen_shown(scope: &mut Scope) -> bool {
     scope.data
         .get::<AppState>()
         .is_some_and(|a| matches!(a.selected_tab, SelectedTab::Settings))
+}
+
+fn update_toggle_description(cx: &mut Cx, view: &View, description: &[LiveId], is_on: bool, (on_text, off_text): (&str, &str)) {
+    view.html(cx, description).set_text(cx, if is_on { on_text } else { off_text });
+}
+
+/// Makes the given text input editable or read-only, with the matching enabled or disabled look.
+fn set_input_enabled(cx: &mut Cx, view: &View, input: &[LiveId], enabled: bool, animate: Animate) {
+    let input_ref = view.text_input(cx, input);
+    input_ref.set_is_read_only(cx, !enabled);
+    let Some(mut input) = input_ref.borrow_mut() else { return };
+    input.animator_toggle(cx, !enabled, animate, ids!(disabled.on), ids!(disabled.off));
 }

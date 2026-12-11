@@ -126,3 +126,12 @@ script_mod! {
         }
     }
 }
+
+/// Sets whether the given icon button can be clicked, and makes it look that way too.
+pub fn set_icon_button_enabled(cx: &mut Cx, button: &ButtonRef, is_enabled: bool, icon_color: Vec4f, icon_color_disabled: Vec4f) {
+    button.set_enabled(cx, is_enabled);
+    button.set_disabled(cx, !is_enabled);
+    if let Some(mut button) = button.borrow_mut() {
+        button.draw_icon.color = if is_enabled { icon_color } else { icon_color_disabled };
+    }
+}
