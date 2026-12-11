@@ -211,7 +211,8 @@ pub enum RoomsListUpdate {
     /// Update the preview of the latest event for the given room.
     UpdateLatestEvent {
         room_id: OwnedRoomId,
-        latest: LatestEventPreview,
+        /// The new preview, or `None` to remove the current one, e.g., because its message was deleted.
+        latest: Option<LatestEventPreview>,
     },
     /// Update the number of unread messages and mentions for the given room.
     UpdateNumUnreadMessages {
@@ -402,7 +403,7 @@ pub struct LatestEventPreview {
     /// The Html-formatted preview text, which includes the sender's display name.
     pub text: String,
     pub sender: Option<OwnedUserId>,
-    pub timestamp: MilliSecondsSinceUnixEpoch,
+    pub timestamp: Option<MilliSecondsSinceUnixEpoch>,
 }
 impl LatestEventPreview {
     /// Returns whether this preview was sent by any of the given users.
@@ -902,7 +903,7 @@ impl RoomsList {
                 }
                 RoomsListUpdate::UpdateLatestEvent { room_id, latest } => {
                     if let Some(room) = self.all_joined_rooms.get_mut(&room_id) {
-                        room.latest = Some(latest);
+                        room.latest = latest;
                     } else {
                         error!("Error: couldn't find room {room_id} to update latest event");
                     }

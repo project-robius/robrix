@@ -28,6 +28,7 @@ script_mod! {
     mod.widgets.ToggleFlat.draw_bg.mark_color = (COLOR_TOGGLE_MARK)
     mod.widgets.ToggleFlat.draw_bg.mark_color_hover = (COLOR_TOGGLE_MARK)
     mod.widgets.ToggleFlat.draw_bg.mark_color_active = (COLOR_TOGGLE_MARK_ACTIVE)
+    mod.widgets.ToggleFlat.draw_bg.mark_color_disabled = (COLOR_TOGGLE_BORDER_DISABLED)
 
     mod.widgets.RadioButtonFlat.draw_bg.color = (COLOR_TOGGLE_BG)
     mod.widgets.RadioButtonFlat.draw_bg.color_hover = (COLOR_TOGGLE_BG)
@@ -57,12 +58,12 @@ script_mod! {
     mod.widgets.CheckBoxFlat.draw_bg.color_focus = (COLOR_BG_ACCENT_TINT)
     mod.widgets.CheckBoxFlat.draw_bg.color_active = (COLOR_BG_ACCENT_TINT)
     mod.widgets.CheckBoxFlat.draw_bg.color_disabled = (COLOR_BG_NEUTRAL)
-    mod.widgets.CheckBoxFlat.draw_bg.border_color = (COLOR_TRANSPARENT)
-    mod.widgets.CheckBoxFlat.draw_bg.border_color_hover = (COLOR_TRANSPARENT)
-    mod.widgets.CheckBoxFlat.draw_bg.border_color_down = (COLOR_TRANSPARENT)
-    mod.widgets.CheckBoxFlat.draw_bg.border_color_focus = (COLOR_TRANSPARENT)
-    mod.widgets.CheckBoxFlat.draw_bg.border_color_active = (COLOR_TRANSPARENT)
-    mod.widgets.CheckBoxFlat.draw_bg.border_color_disabled = (COLOR_TRANSPARENT)
+    mod.widgets.CheckBoxFlat.draw_bg.border_color = (COLOR_TOGGLE_BORDER)
+    mod.widgets.CheckBoxFlat.draw_bg.border_color_hover = (COLOR_TOGGLE_BORDER_HOVER)
+    mod.widgets.CheckBoxFlat.draw_bg.border_color_down = (COLOR_TOGGLE_BORDER_HOVER)
+    mod.widgets.CheckBoxFlat.draw_bg.border_color_focus = (COLOR_TOGGLE_BORDER_HOVER)
+    mod.widgets.CheckBoxFlat.draw_bg.border_color_active = (COLOR_TOGGLE_BORDER)
+    mod.widgets.CheckBoxFlat.draw_bg.border_color_disabled = (COLOR_TOGGLE_BORDER_DISABLED)
     mod.widgets.CheckBoxFlat.draw_bg.mark_color_active = (COLOR_ACTIVE_PRIMARY_DARKER)
 
     // The scroll bar used by all lists (like portallists).

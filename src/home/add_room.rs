@@ -796,6 +796,7 @@ impl Widget for AddRoomScreen {
                         cx.action(AppStateAction::NavigateToRoom {
                             room_to_close: None,
                             destination_room: frp.clone().into(),
+                            thread_root_event_id: None,
                         });
                     }
                     (

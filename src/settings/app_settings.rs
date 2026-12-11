@@ -5,7 +5,7 @@ use makepad_widgets::*;
 use crate::{
     app::AppState,
     home::quick_reaction::QuickReaction,
-    settings::{is_settings_screen_shown, app_preferences::{AppPreferences, AppPreferencesAction, AppPreferencesGlobal, Appearance, AppearanceGlobal, AutoShowMedia, LinkPreviewStyle, MarkAsReadBehavior, ReadReceiptsPrivacy, ThumbnailMaxHeight, UiZoom, ViewModeOverride, set_appearance}, media_preview_config::{MediaPreviewConfigAction, set_auto_show_media, set_hide_invite_avatars}, text_rendering::{is_simpler_text_rendering_enabled, set_simpler_text_rendering}},
+    settings::{is_settings_screen_shown, set_input_enabled, set_toggle_enabled, update_toggle_description, app_preferences::{AppPreferences, AppPreferencesAction, AppPreferencesGlobal, Appearance, AppearanceGlobal, AutoShowMedia, LinkPreviewStyle, MarkAsReadBehavior, ReadReceiptsPrivacy, ThumbnailMaxHeight, UiZoom, ViewModeOverride, set_appearance}, media_preview_config::{MediaPreviewConfigAction, set_auto_show_media, set_hide_invite_avatars}, text_rendering::{is_simpler_text_rendering_enabled, set_simpler_text_rendering}},
     shared::popup_list::{enqueue_popup_notification, PopupKind},
 };
 
@@ -116,6 +116,57 @@ script_mod! {
         font_color: (COLOR_TEXT_MUTED),
         text_style_normal: MESSAGE_TEXT_STYLE { font_size: 11 },
         list_item_walk: Walk{width: Fill, height: Fit, margin: Inset{bottom: 3}}
+    }
+
+    // The parts of a settings list that the user adds to and removes from.
+    mod.widgets.SettingsEmptyListLabel = View {
+        width: Fill, height: Fit
+        label := Label {
+            width: Fill, height: Fit
+            padding: 0
+            margin: Inset{top: 10, bottom: 0, left: 13, right: 10},
+            flow: Flow.Right{wrap: true},
+            draw_text +: {
+                color: (COLOR_TEXT_WARNING_NOT_FOUND),
+                text_style: MESSAGE_TEXT_STYLE { font_size: 11 },
+            }
+        }
+    }
+
+    mod.widgets.SettingsListBox = RoundedView {
+        width: Fill, height: Fit
+        margin: 5,
+
+        show_bg: true,
+        draw_bg +: {
+            color: (COLOR_SETTINGS_LIST_BG)
+            border_radius: 4.0
+        }
+    }
+
+    mod.widgets.SettingsAddRow = View {
+        width: Fill, height: Fit
+        margin: Inset{left: 5, top: 5, bottom: 5}
+        flow: Right
+        align: Align{y: 0.5}
+        spacing: 8
+
+        input := RobrixTextInput {
+            width: Fill { max: 300 }, height: Fit
+            flow: Flow.Right { wrap: false }
+            padding: Inset{left: 10, right: 10, top: 10, bottom: 10}
+            autocapitalize: None,
+            autocorrect: Disabled,
+            keep_focus_on_submit: true,
+        }
+
+        add_button := RobrixPositiveIconButton {
+            height: mod.widgets.SETTINGS_BUTTON_HEIGHT,
+            padding: Inset{left: 12, right: 15}
+            draw_icon.svg: (ICON_ADD)
+            icon_walk: Walk{width: 16, height: 16}
+            text: "Add"
+        }
     }
 
     // A DropDown2 styled to match other Robrix settings controls.
@@ -244,6 +295,9 @@ script_mod! {
 
     // A radio button styled to match other Robrix settings controls.
     mod.widgets.RobrixSettingsRadioButton = RadioButton {
+        // A label that's too long for our parent wraps onto more lines beside the radio button.
+        width: Fit{max: FitBound.Rel{base: Base.Parent, factor: 1.0}}
+        flow: Flow.Right{wrap: true}
         height: Fit,
         align: Align{y: 0.5},
         padding: Inset{top: 6, bottom: 6, left: 10, right: 4}
@@ -478,9 +532,15 @@ script_mod! {
             body: "<ul><li>Current setting: 'Enter' to send, 'Shift + Enter' for a new line</li></ul>"
         }
 
-        send_shortcut_soft_keyboard_warning := mod.widgets.SettingsSectionDescription {
-            font_color: (COLOR_TEXT_WARNING_NOT_FOUND)
-            body: "<ul><li>Note: this only applies to physical (hardware) keyboards.</li></ul>"
+        // An `Html` can't be hidden, so this wraps it.
+        send_shortcut_soft_keyboard_warning := View {
+            visible: false
+            width: Fill, height: Fit
+
+            mod.widgets.SettingsSectionDescription {
+                font_color: (COLOR_TEXT_WARNING_NOT_FOUND)
+                body: "<ul><li>Note: this only applies to physical (hardware) keyboards.</li></ul>"
+            }
         }
 
         SubsectionLabel {
@@ -1019,8 +1079,8 @@ impl AppSettings {
             && enabled != app_state.app_prefs.double_tap_to_react
         {
             app_state.app_prefs.double_tap_to_react = enabled;
-            Self::update_toggle_description(cx, &self.view, ids!(double_tap_to_react_description), enabled, DOUBLE_TAP_TO_REACT_DESC);
-            Self::set_input_enabled(cx, &self.view, ids!(quick_reaction_input), enabled, Animate::Yes);
+            update_toggle_description(cx, &self.view, ids!(double_tap_to_react_description), enabled, DOUBLE_TAP_TO_REACT_DESC);
+            set_input_enabled(cx, &self.view, ids!(quick_reaction_input), enabled, Animate::Yes);
             app_state.app_prefs.on_double_tap_to_react_changed(cx);
             enqueue_popup_notification(
                 "Updated double-tap to react.",
@@ -1063,7 +1123,7 @@ impl AppSettings {
             && enabled != app_state.app_prefs.mouse_drag_scrolling
         {
             app_state.app_prefs.mouse_drag_scrolling = enabled;
-            Self::update_toggle_description(cx, &self.view, ids!(mouse_drag_scrolling_description), enabled, MOUSE_DRAG_SCROLLING_DESC);
+            update_toggle_description(cx, &self.view, ids!(mouse_drag_scrolling_description), enabled, MOUSE_DRAG_SCROLLING_DESC);
             app_state.app_prefs.on_mouse_drag_scrolling_changed(cx);
             enqueue_popup_notification(
                 "Updated mouse drag scrolling.",
@@ -1141,7 +1201,7 @@ impl AppSettings {
         }
         if is_avatar_visibility_changed {
             prefs.on_hide_avatars_changed(cx);
-            Self::set_toggle_enabled(cx, &self.view, ids!(hide_invite_avatars_toggle), !prefs.hides_all_avatars(), Animate::Yes);
+            set_toggle_enabled(cx, &self.view, ids!(hide_invite_avatars_toggle), !prefs.hides_all_avatars(), Animate::Yes);
             Self::update_hide_invite_avatars_description(cx, &self.view, prefs);
             enqueue_popup_notification(
                 "Updated avatar visibility.",
@@ -1194,7 +1254,7 @@ impl AppSettings {
                 _ => ThumbnailMaxHeight::default(),
             };
             let custom_now = matches!(new_thumb, ThumbnailMaxHeight::Custom(_));
-            Self::set_input_enabled(cx, &self.view, ids!(thumb_custom_input), custom_now, Animate::Yes);
+            set_input_enabled(cx, &self.view, ids!(thumb_custom_input), custom_now, Animate::Yes);
             if new_thumb != app_state.app_prefs.thumbnail_max_height {
                 app_state.app_prefs.thumbnail_max_height = new_thumb;
                 app_state.app_prefs.on_thumbnail_max_height_changed(cx);
@@ -1255,7 +1315,7 @@ impl AppSettings {
         if is_shown && let Some(show) = self.view.check_box(cx, ids!(show_read_receipts_toggle)).changed(actions) {
             if show != app_state.app_prefs.show_read_receipts {
                 app_state.app_prefs.show_read_receipts = show;
-                Self::update_toggle_description(cx, &self.view, ids!(show_read_receipts_description), show, SHOW_READ_RECEIPTS_DESC);
+                update_toggle_description(cx, &self.view, ids!(show_read_receipts_description), show, SHOW_READ_RECEIPTS_DESC);
                 app_state.app_prefs.on_show_read_receipts_changed(cx);
                 enqueue_popup_notification(
                     "Updated read receipt visibility.",
@@ -1270,7 +1330,7 @@ impl AppSettings {
             && show != app_state.app_prefs.show_typing_notices
         {
             app_state.app_prefs.show_typing_notices = show;
-            Self::update_toggle_description(cx, &self.view, ids!(show_typing_notices_description), show, SHOW_TYPING_NOTICES_DESC);
+            update_toggle_description(cx, &self.view, ids!(show_typing_notices_description), show, SHOW_TYPING_NOTICES_DESC);
             app_state.app_prefs.on_show_typing_notices_changed(cx);
             enqueue_popup_notification(
                 "Updated typing notification visibility.",
@@ -1284,7 +1344,7 @@ impl AppSettings {
             && send != app_state.app_prefs.send_typing_notices
         {
             app_state.app_prefs.send_typing_notices = send;
-            Self::update_toggle_description(cx, &self.view, ids!(send_typing_notices_description), send, SEND_TYPING_NOTICES_DESC);
+            update_toggle_description(cx, &self.view, ids!(send_typing_notices_description), send, SEND_TYPING_NOTICES_DESC);
             app_state.app_prefs.on_send_typing_notices_changed(cx);
             enqueue_popup_notification(
                 "Updated typing notification send setting.",
@@ -1412,15 +1472,15 @@ impl AppSettings {
         view.drop_down2(cx, ids!(link_preview_style_dropdown))
             .set_selected_item(cx, prefs.link_preview_style.to_index());
         Self::update_link_preview_style_description(cx, view, prefs.link_preview_style);
-        Self::update_toggle_description(cx, view, ids!(double_tap_to_react_description), prefs.double_tap_to_react, DOUBLE_TAP_TO_REACT_DESC);
-        Self::set_input_enabled(cx, view, ids!(quick_reaction_input), prefs.double_tap_to_react, Animate::No);
-        Self::update_toggle_description(cx, view, ids!(mouse_drag_scrolling_description), prefs.mouse_drag_scrolling, MOUSE_DRAG_SCROLLING_DESC);
+        update_toggle_description(cx, view, ids!(double_tap_to_react_description), prefs.double_tap_to_react, DOUBLE_TAP_TO_REACT_DESC);
+        set_input_enabled(cx, view, ids!(quick_reaction_input), prefs.double_tap_to_react, Animate::No);
+        update_toggle_description(cx, view, ids!(mouse_drag_scrolling_description), prefs.mouse_drag_scrolling, MOUSE_DRAG_SCROLLING_DESC);
         Self::update_auto_show_media_description(cx, view, prefs.auto_show_media);
-        Self::set_toggle_enabled(cx, view, ids!(hide_invite_avatars_toggle), !prefs.hides_all_avatars(), Animate::No);
+        set_toggle_enabled(cx, view, ids!(hide_invite_avatars_toggle), !prefs.hides_all_avatars(), Animate::No);
         Self::update_hide_invite_avatars_description(cx, view, prefs);
-        Self::update_toggle_description(cx, view, ids!(show_read_receipts_description), prefs.show_read_receipts, SHOW_READ_RECEIPTS_DESC);
-        Self::update_toggle_description(cx, view, ids!(show_typing_notices_description), prefs.show_typing_notices, SHOW_TYPING_NOTICES_DESC);
-        Self::update_toggle_description(cx, view, ids!(send_typing_notices_description), prefs.send_typing_notices, SEND_TYPING_NOTICES_DESC);
+        update_toggle_description(cx, view, ids!(show_read_receipts_description), prefs.show_read_receipts, SHOW_READ_RECEIPTS_DESC);
+        update_toggle_description(cx, view, ids!(show_typing_notices_description), prefs.show_typing_notices, SHOW_TYPING_NOTICES_DESC);
+        update_toggle_description(cx, view, ids!(send_typing_notices_description), prefs.send_typing_notices, SEND_TYPING_NOTICES_DESC);
 
         view.text_input(cx, ids!(ui_zoom_input))
             .set_text(cx, &prefs.ui_zoom.format_percent());
@@ -1443,11 +1503,7 @@ impl AppSettings {
             .set_visible(cx, !cfg!(any(target_os = "linux", target_os = "windows")));
 
         let custom_active = matches!(prefs.thumbnail_max_height, ThumbnailMaxHeight::Custom(_));
-        Self::set_input_enabled(cx, view, ids!(thumb_custom_input), custom_active, Animate::No);
-    }
-
-    fn update_toggle_description(cx: &mut Cx, view: &View, description: &[LiveId], is_on: bool, (on_text, off_text): (&str, &str)) {
-        view.html(cx, description).set_text(cx, if is_on { on_text } else { off_text });
+        set_input_enabled(cx, view, ids!(thumb_custom_input), custom_active, Animate::No);
     }
 
     fn select_auto_show_media_radio(cx: &mut Cx, view: &View, auto_show_media: AutoShowMedia, animate: Animate) {
@@ -1509,21 +1565,6 @@ impl AppSettings {
             SEND_SHORTCUT_DESC_CMD
         };
         view.html(cx, ids!(send_shortcut_description)).set_text(cx, text);
-    }
-
-    /// Makes the given text input editable or read-only, with the matching enabled or disabled look.
-    fn set_input_enabled(cx: &mut Cx, view: &View, input: &[LiveId], enabled: bool, animate: Animate) {
-        let input_ref = view.text_input(cx, input);
-        input_ref.set_is_read_only(cx, !enabled);
-        let Some(mut input) = input_ref.borrow_mut() else { return };
-        input.animator_toggle(cx, !enabled, animate, ids!(disabled.on), ids!(disabled.off));
-    }
-
-    /// Makes the given toggle clickable or not, with the matching enabled or disabled look.
-    fn set_toggle_enabled(cx: &mut Cx, view: &View, toggle: &[LiveId], enabled: bool, animate: Animate) {
-        let toggle_ref = view.check_box(cx, toggle);
-        let Some(mut toggle) = toggle_ref.borrow_mut() else { return };
-        toggle.animator_toggle(cx, !enabled, animate, ids!(disabled.on), ids!(disabled.off));
     }
 }
 

@@ -120,7 +120,7 @@ script_mod! {
 
         width: Fill {max: 700}
         color: (COLOR_TRANSPARENT)
-        color_hover: (COLOR_LIST_ITEM_BG_HOVER)
+        color_hover: (COLOR_FLOATING_ITEM_BG_HOVER)
 
         title := ModalTitle { text: "Create a New Room" }
 
@@ -1067,6 +1067,7 @@ pub async fn create_room(client: Client, details: NewRoomDetails) {
     Cx::post_action(AppStateAction::NavigateToRoom {
         room_to_close: None,
         destination_room: BasicRoomDetails::RoomId(RoomNameId::from_room(&room).await),
+        thread_root_event_id: None,
     });
 
     let mut failed_invitees = Vec::new();

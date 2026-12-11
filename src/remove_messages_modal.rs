@@ -13,6 +13,7 @@ use crate::{
     moderation::{RemoveMessagesUpdate, UserMessage},
     moderation_modal::get_entered_reason,
     shared::{
+        icon_button::set_icon_button_enabled,
         list_rows::{LIST_ROW_HEIGHT, handle_row_actions},
         popup_list::{PopupKind, enqueue_popup_notification},
         progress_bar::ProgressBarWidgetExt,
@@ -36,7 +37,7 @@ script_mod! {
         ..mod.widgets.LargeModal
 
         color: (COLOR_TRANSPARENT)
-        color_hover: (COLOR_LIST_ITEM_BG_HOVER)
+        color_hover: (COLOR_FLOATING_ITEM_BG_HOVER)
         remove_icon_color: (COLOR_FG_DANGER_RED)
         remove_icon_color_disabled: (COLOR_FG_DISABLED)
 
@@ -413,11 +414,7 @@ impl RemoveMessagesModal {
     /// Sets whether the given negative button can be clicked, and makes it look that way too.
     fn set_negative_button_enabled(&mut self, cx: &mut Cx, button: &[LiveId], is_enabled: bool) {
         let button = self.view.button(cx, button);
-        button.set_enabled(cx, is_enabled);
-        button.set_disabled(cx, !is_enabled);
-        if let Some(mut button) = button.borrow_mut() {
-            button.draw_icon.color = if is_enabled { self.remove_icon_color } else { self.remove_icon_color_disabled };
-        }
+        set_icon_button_enabled(cx, &button, is_enabled, self.remove_icon_color, self.remove_icon_color_disabled);
     }
 
     /// Hides the keyboard of the reason input, which won't get its focus-lost event once it's hidden.

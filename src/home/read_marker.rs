@@ -33,7 +33,7 @@ script_mod! {
             padding: Inset{left: 7.0, right: 7.0}
             draw_text +: {
                 text_style: TEXT_SUB {},
-                color: (COLOR_DIVIDER_DARK)
+                color: (COLOR_DATE_DIVIDER_TEXT)
             }
             text: "<date>"
         }

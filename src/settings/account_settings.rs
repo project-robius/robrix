@@ -485,7 +485,7 @@ impl WidgetMatchEvent for AccountSettings {
                     enqueue_popup_notification(
                         err_msg.clone(),
                         PopupKind::Error,
-                        Some(4.0),
+                        Some(5.0),
                     );
                     continue;
                 }
@@ -910,6 +910,8 @@ impl AccountSettings {
                 enabled: true,
                 draw_bg +: {
                     color: mod.widgets.COLOR_BG_DANGER_RED,
+                    color_hover: mod.widgets.COLOR_BG_DANGER_RED_HOVER,
+                    color_down: mod.widgets.COLOR_BG_DANGER_RED_DOWN,
                     border_color: mod.widgets.COLOR_FG_DANGER_RED,
                 }
                 draw_icon +: {
@@ -917,6 +919,8 @@ impl AccountSettings {
                 }
                 draw_text +: {
                     color: mod.widgets.COLOR_FG_DANGER_RED,
+                    color_hover: mod.widgets.COLOR_FG_DANGER_RED,
+                    color_down: mod.widgets.COLOR_FG_DANGER_RED,
                 }
             }),
         }

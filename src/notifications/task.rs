@@ -1,0 +1,801 @@
+//! The `NotificationsTask`, which owns every notification a session shows.
+//!
+//! One runs per session from its first UI on, and each later UI in the same process takes it over.
+
+use std::{fmt::Display, mem, pin::pin, sync::Arc};
+use futures_util::StreamExt;
+use makepad_widgets::{Cx, error, log, warning};
+use matrix_sdk::{
+    Client, Room, RoomState,
+    deserialized_responses::RawAnySyncOrStrippedTimelineEvent,
+    event_cache::{RedecryptorReport, RoomEventCacheGenericUpdate},
+    serde_helpers::extract_timestamp,
+    sync::Notification as SyncNotification,
+};
+use matrix_sdk_base::{RoomInfoNotableUpdate, RoomInfoNotableUpdateReasons};
+use matrix_sdk_ui::{RoomListService, room_list_service::State as RoomListState};
+use robius_notifications::{Error as NotificationsError, NotificationSettings, PermissionOptions, SettingsScope};
+use ruma::{
+    MilliSecondsSinceUnixEpoch, OwnedEventId, OwnedRoomId, OwnedUserId, RoomId,
+    events::{fully_read::FullyReadEvent, room::encrypted::{EncryptedEventScheme, OriginalSyncRoomEncryptedEvent, Relation as EncryptedRelation}},
+};
+use rustc_hash::{FxHashMap, FxHashSet};
+use tokio::{
+    sync::{broadcast::{self, error::{RecvError, TryRecvError}}, mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel}, oneshot},
+    task::JoinHandle,
+    time::{Instant, sleep_until},
+};
+use crate::{
+    app::AppStateAction,
+    persistence::{self, SavedMessage, SavedNotificationsState, delete_notifications_state, load_notifications_state},
+    room::BasicRoomDetails,
+    sliding_sync::{TimelineKind, is_listed_joined_room},
+    utils::RoomNameId,
+};
+use super::{
+    ExecutorRequest, ExecutorSender, NotificationKey, NotificationPrefs, NotificationsAction, NotificationsRequest,
+    NotificationsRequestSender, NotificationsTask, PermissionState, ReadTargets, SessionEnd, VisibleScreens,
+    avatars::{AvatarCache, delete_avatar_files, get_avatars_dir},
+    handled::HandledEvents,
+    pipeline::{Candidate, Invites, UndecryptedEvent},
+    read_state::ThreadWatchers,
+    render::ShownMessage,
+    status::show_reply_update,
+};
+
+/// Spawns this session's notifications task, returning once it's ready for the first sync.
+pub(crate) async fn spawn_notifications_task(
+    client: &Client,
+    room_list_service: Arc<RoomListService>,
+    executor: &ExecutorSender,
+    is_account_switch: bool,
+) -> NotificationsTask {
+    let (request_sender, request_receiver) = unbounded_channel();
+    let requests = NotificationsRequestSender(request_sender);
+    let (ready_sender, ready) = oneshot::channel();
+    let join_handle = tokio::spawn(run_notifications_task(
+        client.clone(),
+        room_list_service,
+        executor.clone(),
+        is_account_switch,
+        requests.clone(),
+        request_receiver,
+        ready_sender,
+    ));
+    // The task subscribes to everything first, so it can't miss anything in the first sync.
+    let _ = ready.await;
+    NotificationsTask { join_handle, requests }
+}
+
+pub(crate) struct NotificationsTaskState {
+    pub client: Client,
+    pub own_user_id: OwnedUserId,
+    pub executor: ExecutorSender,
+    /// Where crate callbacks send their answers back into the loop.
+    pub crate_answers: UnboundedSender<CrateAnswer>,
+    pub prefs: Option<NotificationPrefs>,
+    /// Whether a UI is attached and has told us what it shows.
+    pub is_ui_attached: bool,
+    pub is_app_active: bool,
+    pub visible: VisibleScreens,
+    pub rooms: FxHashMap<OwnedRoomId, RoomNotification>,
+    /// What each room's notification showed when it was last posted, so a later run can tell once it's read.
+    pub posted_events: FxHashMap<OwnedRoomId, ReadTargets>,
+    /// The messages each room's notification showed when it was last posted, so a later run can show them again.
+    pub posted_messages: FxHashMap<OwnedRoomId, Vec<SavedMessage>>,
+    pub has_unsaved_posted_events: bool,
+    pub waiting: FxHashMap<OwnedRoomId, Vec<Candidate>>,
+    /// The events we couldn't decrypt yet, in case they notify once their room keys arrive.
+    /// The key is a room ID, and the value is that room's undecrypted events, by event ID.
+    pub undecrypted: FxHashMap<OwnedRoomId, FxHashMap<OwnedEventId, UndecryptedEvent>>,
+    pub invites: Invites,
+    pub handled: HandledEvents,
+    pub badge: BadgeCount,
+    pub avatars: AvatarCache,
+    pub thread_watchers: ThreadWatchers,
+    pub status_notices: FxHashMap<OwnedRoomId, Vec<NotificationKey>>,
+    /// The rooms we've had an update for, since a room's first update can be the user joining it.
+    pub updated_rooms: FxHashSet<OwnedRoomId>,
+    pub permission: PermissionState,
+    pub is_available: bool,
+    pub has_seen_first_sync: bool,
+    /// The ids of the notifications an earlier run left showing, until the initial sync is done and we take them over.
+    pub surviving_ids: Option<Vec<String>>,
+    /// The background write of the saved state, while it runs.
+    pub state_write: Option<JoinHandle<()>>,
+    /// This task's own request sender, which each new UI gets.
+    requests: NotificationsRequestSender,
+    /// Whether we told a new UI about this task and wait for it to say what it shows.
+    is_waiting_for_ui: bool,
+    /// Whether the waiting candidates can be judged now, after a UI attached, the first sync came in,
+    /// or we took over what an earlier run left showing.
+    should_judge_waiting_candidates: bool,
+    /// Whether the room list service started running, a sync or more after the first sync (`has_seen_first_sync`).
+    is_initial_sync_done: bool,
+    has_requested_permission: bool,
+    has_permission_answer: bool,
+    has_session_ended: bool,
+}
+
+/// An answer from a crate callback, sent back into the task's loop.
+pub(crate) enum CrateAnswer {
+    Shown { key: NotificationKey, render: RenderKind, result: robius_notifications::Result<()> },
+    ActiveIds(robius_notifications::Result<Vec<String>>),
+    Permission(robius_notifications::Result<bool>),
+    Settings(robius_notifications::Result<NotificationSettings>),
+}
+
+pub(crate) struct RoomNotification {
+    /// Oldest first, in the timeline's order.
+    pub messages: Vec<ShownMessage>,
+    pub kind: RoomNotificationKind,
+    pub needs_render: bool,
+    /// Whether its next render shows it again even if it's gone, like after an action took it down.
+    pub needs_repost: bool,
+    /// When its next render stops waiting for the avatars it needs that aren't saved yet.
+    pub avatar_deadline: Option<Instant>,
+    /// Whether a message its notification showed went away since, so its next render doesn't wait for avatars.
+    pub has_removed_posted_messages: bool,
+}
+
+impl RoomNotification {
+    pub(crate) fn new(kind: RoomNotificationKind) -> Self {
+        Self {
+            messages: Vec::new(),
+            kind,
+            needs_render: false,
+            needs_repost: false,
+            avatar_deadline: None,
+            has_removed_posted_messages: false,
+        }
+    }
+}
+
+/// Where a room's shown notification came from.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum RoomNotificationKind {
+    /// Built from messages this task judged, or that an earlier run showed.
+    Live,
+    /// Left over from an earlier run, with no known messages.
+    Legacy,
+    /// The user replied from it; it waits for the next message.
+    Replied,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum RenderKind {
+    Alert,
+    /// Only updates a notification that's still showing, without alerting.
+    Quiet,
+    /// Updates a notification that's still showing without alerting, or else shows it again silently.
+    Repost,
+}
+
+/// What the app badge counts: rooms with unread notifications or a notification up, plus pending invites.
+#[derive(Default)]
+pub(crate) struct BadgeCount {
+    /// The joined rooms it counts.
+    pub rooms: FxHashSet<OwnedRoomId>,
+    /// The count we last gave the OS.
+    shown_count: Option<u32>,
+    pub has_unsaved_changes: bool,
+}
+
+impl BadgeCount {
+    pub(crate) fn new(rooms: FxHashSet<OwnedRoomId>) -> Self {
+        Self { rooms, shown_count: None, has_unsaved_changes: false }
+    }
+
+    /// Returns the count the OS shows with this many pending invites, which is 0 while notifications are off.
+    pub(crate) fn get_count(&self, num_invites: usize, is_enabled: bool) -> u32 {
+        if is_enabled { (self.rooms.len() + num_invites) as u32 } else { 0 }
+    }
+}
+
+/// Sets up this session's notifications, tells `spawn_notifications_task` it's ready,
+/// and then handles every input until the session ends.
+async fn run_notifications_task(
+    client: Client,
+    room_list_service: Arc<RoomListService>,
+    executor: ExecutorSender,
+    is_account_switch: bool,
+    requests: NotificationsRequestSender,
+    mut request_receiver: UnboundedReceiver<NotificationsRequest>,
+    ready: oneshot::Sender<()>,
+) {
+    let Some(own_user_id) = client.user_id().map(ToOwned::to_owned) else {
+        error!("BUG: started the notifications task for a client that isn't logged in.");
+        return;
+    };
+    // Sync hasn't started yet, so only a fresh login has no rooms.
+    let is_fresh_login = client.rooms().is_empty();
+
+    // Both handlers send into this task's own channel, so an older client's handlers can't reach a newer session.
+    let (candidate_sender, mut candidates) = unbounded_channel();
+    client.register_notification_handler({
+        let candidate_sender = candidate_sender.clone();
+        move |notification: SyncNotification, room: Room, _client: Client| {
+            let _ = candidate_sender.send(Candidate::Notified { room, event: notification.event, actions: notification.actions });
+            std::future::ready(())
+        }
+    }).await;
+    let undecrypted_handler = client.add_event_handler(move |event: OriginalSyncRoomEncryptedEvent, room: Room| {
+        // Edits and reactions never notify on their own.
+        if let EncryptedEventScheme::MegolmV1AesSha2(content) = &event.content.scheme
+            && !matches!(event.content.relates_to, Some(EncryptedRelation::Replacement(_) | EncryptedRelation::Annotation(_)))
+        {
+            let thread_root_event_id = match &event.content.relates_to {
+                Some(EncryptedRelation::Thread(thread)) => Some(thread.event_id.clone()),
+                _ => None,
+            };
+            let _ = candidate_sender.send(Candidate::Undecrypted {
+                room,
+                event_id: event.event_id.clone(),
+                session_id: content.session_id.clone(),
+                thread_root_event_id,
+            });
+        }
+        std::future::ready(())
+    });
+    let _undecrypted_handler_guard = client.event_handler_drop_guard(undecrypted_handler);
+    // Notable room updates don't cover the fully read marker, so we watch it ourselves.
+    let (fully_read_sender, mut fully_read_rooms) = unbounded_channel();
+    let fully_read_handler = client.add_event_handler(move |_: FullyReadEvent, room: Room| {
+        let _ = fully_read_sender.send(room.room_id().to_owned());
+        std::future::ready(())
+    });
+    let _fully_read_handler_guard = client.event_handler_drop_guard(fully_read_handler);
+
+    let mut notable_updates = client.room_info_notable_update_receiver();
+    let Some(event_cache) = client.event_cache() else {
+        error!("BUG: started the notifications task for a client without an event cache.");
+        return;
+    };
+    let mut generic_updates = event_cache.subscribe_to_room_generic_updates();
+    let mut decryption_reports = pin!(event_cache.subscribe_to_decryption_reports());
+    let mut ignored_users = client.subscribe_to_ignore_user_list_changes();
+    let mut room_list_state = room_list_service.state();
+
+    let (saved_events, badge, invites, posted_events, posted_messages) = match load_notifications_state(&own_user_id).await {
+        Some(SavedNotificationsState { handled_events, badge_rooms, invites, posted_events, posted_messages }) => (
+            Some(handled_events),
+            BadgeCount::new(badge_rooms),
+            Invites::new(invites),
+            posted_events,
+            posted_messages,
+        ),
+        None => (None, BadgeCount::default(), Invites::default(), FxHashMap::default(), FxHashMap::default()),
+    };
+    let (crate_answer_sender, mut crate_answers) = unbounded_channel();
+    let mut state = NotificationsTaskState {
+        client: client.clone(),
+        own_user_id,
+        executor,
+        crate_answers: crate_answer_sender,
+        prefs: None,
+        is_ui_attached: false,
+        is_app_active: false,
+        visible: VisibleScreens::default(),
+        rooms: FxHashMap::default(),
+        posted_events,
+        posted_messages,
+        has_unsaved_posted_events: false,
+        waiting: FxHashMap::default(),
+        undecrypted: FxHashMap::default(),
+        invites,
+        handled: HandledEvents::new(&client, saved_events, is_fresh_login),
+        badge,
+        avatars: AvatarCache::default(),
+        thread_watchers: ThreadWatchers::default(),
+        status_notices: FxHashMap::default(),
+        updated_rooms: FxHashSet::default(),
+        permission: PermissionState::Unknown,
+        is_available: true,
+        has_seen_first_sync: false,
+        surviving_ids: None,
+        state_write: None,
+        requests,
+        is_waiting_for_ui: true,
+        should_judge_waiting_candidates: false,
+        is_initial_sync_done: false,
+        has_requested_permission: false,
+        has_permission_answer: false,
+        has_session_ended: false,
+    };
+    // Invites we already knew about never alert. After a fresh login, that's the ones pending at the first sync.
+    if !is_fresh_login {
+        state.invites.add_known_invites(&client);
+    }
+    if is_account_switch {
+        state.handle_crate_result(robius_notifications::remove_all_conversations());
+        delete_avatar_files().await;
+    }
+    persistence::remove_leftover_temp_files(&get_avatars_dir()).await;
+    let crate_answers_sender = state.crate_answers.clone();
+    let result = robius_notifications::get_active_notification_ids(move |result| {
+        let _ = crate_answers_sender.send(CrateAnswer::ActiveIds(result));
+    });
+    // No answer comes then, so there's nothing an earlier run left for us to take over.
+    if result.is_err() {
+        state.surviving_ids = Some(Vec::new());
+    }
+    state.handle_crate_result(result);
+    let _ = state.executor.send(ExecutorRequest::SetNotificationsTask(Some(state.requests.clone())));
+    state.post_task_started();
+    let _ = ready.send(());
+
+    loop {
+        let avatar_deadline = state.rooms.values().filter_map(|room| room.avatar_deadline).min();
+        let state_write = &mut state.state_write;
+        tokio::select! {
+            Some(request) = request_receiver.recv() => state.handle_request(request).await,
+            Some(candidate) = candidates.recv() => state.judge_candidate(candidate).await,
+            Some(room_id) = fully_read_rooms.recv() => state.on_fully_read_marker_moved(&room_id).await,
+            update = notable_updates.recv() => {
+                if matches!(update, Err(RecvError::Closed)) { break }
+                state.handle_notable_update(update).await;
+            }
+            update = generic_updates.recv() => {
+                if matches!(update, Err(RecvError::Closed)) { break }
+                state.handle_generic_update(update).await;
+            }
+            Some(report) = decryption_reports.next() => {
+                // Missing reports is like the SDK missing room keys, so it's handled the same way.
+                state.on_decryption_report(report.unwrap_or(RedecryptorReport::Lagging)).await;
+            }
+            Some(ignored_user_ids) = ignored_users.next() => state.on_ignored_users_changed(&ignored_user_ids),
+            Some(list_state) = room_list_state.next(), if !state.is_initial_sync_done => {
+                if matches!(list_state, RoomListState::SettingUp | RoomListState::Running) {
+                    // Each sync sends its candidates before its new state, so they're all here already.
+                    while let Ok(candidate) = candidates.try_recv() {
+                        state.judge_candidate(candidate).await;
+                    }
+                    if !state.has_seen_first_sync {
+                        state.on_first_sync();
+                    }
+                }
+                // Taking over what an earlier run left showing waits for this, so startup stays light.
+                if matches!(list_state, RoomListState::Running) {
+                    state.is_initial_sync_done = true;
+                    state.reconcile_surviving_notifications().await;
+                }
+            }
+            Some(answer) = crate_answers.recv() => state.handle_crate_answer(answer).await,
+            Some(room_id) = state.thread_watchers.next_change() => {
+                if let Some(room) = state.client.get_room(&room_id) {
+                    state.remove_read_messages(&room).await;
+                }
+            }
+            // Saves the avatar, then re-renders the notifications that can show it now.
+            Some(fetched_avatar) = state.avatars.next_fetched_avatar() => {
+                for room_id in state.avatars.save_fetched_avatar(fetched_avatar).await {
+                    if state.rooms.get(&room_id).is_some_and(|room| !room.messages.is_empty()) {
+                        state.mark_room_for_render(&room_id);
+                    }
+                }
+            }
+            // A room that waited long enough for its avatars shows without the ones that aren't saved yet.
+            _ = async { if let Some(deadline) = avatar_deadline { sleep_until(deadline).await } }, if avatar_deadline.is_some() => {}
+            _ = async { if let Some(write) = state_write { let _ = write.await; } }, if state_write.is_some() => {
+                state.state_write = None;
+            }
+        }
+        if state.has_session_ended { return }
+
+        // Whatever else already arrived goes into this pass too, so a burst renders each room just once.
+        while let Ok(request) = request_receiver.try_recv() {
+            state.handle_request(request).await;
+            if state.has_session_ended { return }
+        }
+        while let Ok(candidate) = candidates.try_recv() {
+            state.judge_candidate(candidate).await;
+        }
+        while let Some(update) = try_recv_ready(&mut generic_updates) {
+            state.handle_generic_update(update).await;
+        }
+        while let Some(update) = try_recv_ready(&mut notable_updates) {
+            state.handle_notable_update(update).await;
+        }
+
+        if mem::take(&mut state.should_judge_waiting_candidates) {
+            state.judge_waiting_candidates().await;
+        }
+        state.render_pending_notifications(true).await;
+        state.apply_badge();
+        // A UI tells us when to save, but without one the OS can stop us at any time.
+        if !state.is_ui_attached {
+            state.save_state_if_changed();
+        }
+    }
+    error!("BUG: the notifications task of {} stopped getting its client's updates.", state.own_user_id);
+}
+
+impl NotificationsTaskState {
+    async fn handle_request(&mut self, request: NotificationsRequest) {
+        match request {
+            NotificationsRequest::SetPrefs(prefs) => {
+                let _ = self.executor.send(ExecutorRequest::SetPrefs(prefs.clone()));
+                self.on_prefs_changed(prefs);
+                self.request_permission_if_needed();
+            }
+            NotificationsRequest::UiReady { is_app_active, visible } => {
+                // A UI that's already gone can still have this on its way to us.
+                if !self.is_ui_attached && !self.is_waiting_for_ui { return }
+                if mem::take(&mut self.is_waiting_for_ui) {
+                    self.is_ui_attached = true;
+                    self.should_judge_waiting_candidates = true;
+                }
+                self.on_visible_screens_changed(visible);
+                self.handle_app_active_changed(is_app_active).await;
+            }
+            NotificationsRequest::SetAppActive { is_app_active } => {
+                if self.is_ui_attached {
+                    self.handle_app_active_changed(is_app_active).await;
+                }
+            }
+            NotificationsRequest::SetVisibleScreens(visible) => {
+                if self.is_ui_attached {
+                    self.on_visible_screens_changed(visible);
+                }
+            }
+            NotificationsRequest::RequestPermission => self.request_permission(),
+            NotificationsRequest::CheckPermission => {
+                // Until the user answers our request, the system reports the permission as denied.
+                if !self.has_permission_answer || !self.is_available { return }
+                let crate_answers = self.crate_answers.clone();
+                let result = robius_notifications::get_notification_settings(SettingsScope::App, move |result| {
+                    let _ = crate_answers.send(CrateAnswer::Settings(result));
+                });
+                self.handle_crate_result(result);
+            }
+            NotificationsRequest::OpenRoom { room_id, thread_root_event_id, is_notification_tap } => {
+                let Some(room) = self.client.get_room(&room_id) else { return };
+                let is_joined_room = room.state() == RoomState::Joined && !room.is_space();
+                if !is_joined_room && room.state() != RoomState::Invited { return }
+                let destination_room = BasicRoomDetails::Name(RoomNameId::from_room(&room).await);
+                // We post the tap before navigating, so the UI can forget it if that navigation gets dropped.
+                if is_joined_room && is_notification_tap {
+                    let timeline_kind = match thread_root_event_id.clone() {
+                        Some(thread_root_event_id) => TimelineKind::Thread { room_id, thread_root_event_id },
+                        None => TimelineKind::MainRoom { room_id },
+                    };
+                    Cx::post_action(NotificationsAction::OpenedFromTap(timeline_kind));
+                }
+                Cx::post_action(AppStateAction::NavigateToRoom { room_to_close: None, destination_room, thread_root_event_id });
+            }
+            NotificationsRequest::UiAttached => {
+                self.is_waiting_for_ui = !self.is_ui_attached;
+                self.post_task_started();
+            }
+            NotificationsRequest::UiDetached { ack } => {
+                // We can't post once the UI is gone, so whatever's still pending shows now.
+                self.render_pending_notifications(false).await;
+                self.is_ui_attached = false;
+                self.is_waiting_for_ui = false;
+                self.is_app_active = false;
+                self.visible = VisibleScreens::default();
+                self.finish_saving_state().await;
+                let _ = ack.send(());
+            }
+            NotificationsRequest::SaveState => {
+                self.render_pending_notifications(false).await;
+                self.finish_saving_state().await;
+            }
+            NotificationsRequest::ActionSubmitted { action, ack } => {
+                let is_handled_here = self.on_action_submitted(&action).await;
+                let _ = ack.send(is_handled_here);
+            }
+            NotificationsRequest::StatusNoticeShown { key } => {
+                if key.user_id() == self.own_user_id {
+                    self.on_status_notice_shown(key);
+                }
+            }
+            NotificationsRequest::UpdateAfterReply { key, update, ack } => {
+                let NotificationKey::ReplyStatus { room_id, .. } = &key else { return };
+                let (is_sent, has_notice) = (update.is_sent, update.notice.is_some());
+                let is_reply_shown = self.rooms.get(room_id).is_some_and(|room| room.kind == RoomNotificationKind::Replied);
+                let result = show_reply_update(&key, *update, is_reply_shown);
+                self.handle_crate_result(result);
+                // Opening the room takes down the status notices that are still showing.
+                if is_sent {
+                    if let Some(notices) = self.status_notices.get_mut(room_id) {
+                        notices.retain(|notice| *notice != key);
+                    }
+                } else if has_notice && key.user_id() == self.own_user_id {
+                    self.on_status_notice_shown(key.clone());
+                }
+                let _ = ack.send(());
+            }
+            NotificationsRequest::Dismissed { key } => self.on_dismissed(key),
+            NotificationsRequest::OwnReceiptSent { user_id, receipt } => {
+                if user_id == self.own_user_id {
+                    self.on_own_receipt_sent(receipt).await;
+                }
+            }
+            NotificationsRequest::EndSession { end, ack } => {
+                self.end_session(end).await;
+                let _ = ack.send(());
+            }
+        }
+    }
+
+    /// Records whether the user is using Robrix, which counts as opening what's on screen once they come back.
+    ///
+    /// It also asks for the permission once they're using Robrix, and saves our state once they're not.
+    async fn handle_app_active_changed(&mut self, is_app_active: bool) {
+        let was_app_active = mem::replace(&mut self.is_app_active, is_app_active);
+        if !is_app_active {
+            self.finish_saving_state().await;
+            return;
+        }
+        if !was_app_active {
+            self.clear_viewed_screens(&VisibleScreens::default());
+        }
+        self.request_permission_if_needed();
+    }
+
+    /// Removes everything this session showed. A logout also drops its conversations and what it saved.
+    async fn end_session(&mut self, end: SessionEnd) {
+        // Crate calls take effect in order, so these also remove whatever we posted before them.
+        self.handle_crate_result(robius_notifications::cancel_all());
+        self.handle_crate_result(robius_notifications::set_app_badge(0));
+        match end {
+            SessionEnd::Logout => {
+                self.handle_crate_result(robius_notifications::remove_all_conversations());
+                // A write that's still running would bring the file back after we delete it.
+                if let Some(write) = self.state_write.take() {
+                    let _ = write.await;
+                }
+                delete_notifications_state(&self.own_user_id).await;
+                delete_avatar_files().await;
+            }
+            // The same account can sign in again, so it keeps the events it handled.
+            SessionEnd::TokenExpired => self.finish_saving_state().await,
+        }
+        let _ = self.executor.send(ExecutorRequest::SetNotificationsTask(None));
+        self.has_session_ended = true;
+    }
+
+    async fn handle_notable_update(&mut self, update: Result<RoomInfoNotableUpdate, RecvError>) {
+        match update {
+            Ok(RoomInfoNotableUpdate { room_id, reasons }) => {
+                self.on_room_info_updated(&room_id, reasons).await;
+                if reasons.intersects(RoomInfoNotableUpdateReasons::READ_RECEIPT | RoomInfoNotableUpdateReasons::MEMBERSHIP) {
+                    self.update_badge_for_room(&room_id);
+                }
+            }
+            // We missed some updates, so any room could have changed.
+            Err(_) => {
+                self.recheck_all_rooms().await;
+                self.recount_badge();
+            }
+        }
+    }
+
+    async fn handle_generic_update(&mut self, update: Result<RoomEventCacheGenericUpdate, RecvError>) {
+        match update {
+            Ok(update) => self.on_room_event_cache_updated(&update.room_id).await,
+            // We missed some updates, so any room could have changed.
+            Err(_) => self.recheck_all_rooms().await,
+        }
+    }
+
+    /// Runs once the first room list sync is in, when room states, counts and history are known.
+    fn on_first_sync(&mut self) {
+        self.has_seen_first_sync = true;
+        if self.handled.is_waiting_for_first_sync() {
+            let now = MilliSecondsSinceUnixEpoch::now();
+            let first_sync_timestamps = self.waiting.values().flatten().filter_map(|candidate| match candidate {
+                Candidate::Notified { event: RawAnySyncOrStrippedTimelineEvent::Sync(event), .. } => extract_timestamp(event, now),
+                _ => None,
+            });
+            self.handled.set_first_sync_boundary(&self.client, first_sync_timestamps);
+            self.invites.add_known_invites(&self.client);
+            self.should_judge_waiting_candidates = true;
+        }
+        self.recount_badge();
+        self.request_permission_if_needed();
+    }
+
+    /// Takes over the notifications an earlier run left showing, once we have both their ids and the initial sync.
+    async fn reconcile_surviving_notifications(&mut self) {
+        if !self.is_initial_sync_done { return }
+        let Some(ids) = self.surviving_ids.take() else { return };
+        // Until the prefs arrive we keep them, since turning notifications off removes them anyway.
+        let is_enabled = self.prefs.as_ref().is_none_or(|prefs| prefs.is_enabled);
+        let mut has_other_account = false;
+        for id in ids {
+            let Some(key) = NotificationKey::from_notification_id(&id) else { continue };
+            if key.user_id() != self.own_user_id {
+                has_other_account = true;
+                self.cancel_notification(&key);
+                continue;
+            }
+            match key {
+                NotificationKey::Room { ref room_id, .. } => {
+                    if self.rooms.contains_key(room_id) { continue }
+                    let Some(room) = self.client.get_room(room_id).filter(|room| is_enabled && is_listed_joined_room(room)) else {
+                        self.cancel_notification(&key);
+                        continue;
+                    };
+                    // Its saved messages show again if we can load them, or else it stays as it was until it's read.
+                    if !self.restore_room_notification(&room).await {
+                        if !self.is_legacy_notification_unread(&room).await {
+                            self.cancel_notification(&key);
+                            continue;
+                        }
+                        self.rooms.insert(room_id.clone(), RoomNotification::new(RoomNotificationKind::Legacy));
+                        self.update_thread_watchers(room_id);
+                    }
+                    self.update_badge_for_room(room_id);
+                }
+                // A quiet render brings back the pending invites, or removes the notification if none are unseen.
+                NotificationKey::Invites { .. } if is_enabled => self.invites.needs_render = true,
+                NotificationKey::Invites { .. } => self.cancel_notification(&key),
+                // Opening its room clears it from now on.
+                NotificationKey::ReplyStatus { .. } => self.on_status_notice_shown(key),
+            }
+        }
+        // Whatever else an earlier run posted isn't showing anymore.
+        let num_posted_rooms = self.posted_events.len();
+        let num_rooms_with_posted_messages = self.posted_messages.len();
+        self.posted_events.retain(|room_id, _| self.rooms.contains_key(room_id));
+        self.posted_messages.retain(|room_id, _| self.rooms.contains_key(room_id));
+        self.has_unsaved_posted_events |= self.posted_events.len() != num_posted_rooms
+            || self.posted_messages.len() != num_rooms_with_posted_messages;
+        // New messages in the rooms we just took over waited for this, so they join what those showed.
+        self.should_judge_waiting_candidates = true;
+        // Another account's conversations are still known to the OS, which only removes them all at once.
+        if has_other_account {
+            self.handle_crate_result(robius_notifications::remove_all_conversations());
+        }
+    }
+
+    pub(crate) fn cancel_notification(&mut self, key: &NotificationKey) {
+        self.handle_crate_result(robius_notifications::cancel(&key.to_notification_id()));
+    }
+
+    pub(crate) fn update_badge_for_room(&mut self, room_id: &RoomId) {
+        let is_counted = self.client.get_room(room_id).is_some_and(|room| self.is_counted_in_badge(&room));
+        let is_changed = if is_counted {
+            !self.badge.rooms.contains(room_id) && self.badge.rooms.insert(room_id.to_owned())
+        } else {
+            self.badge.rooms.remove(room_id)
+        };
+        self.badge.has_unsaved_changes |= is_changed;
+    }
+
+    fn recount_badge(&mut self) {
+        let rooms: FxHashSet<OwnedRoomId> = self.client.joined_rooms().into_iter()
+            .filter(|room| self.is_counted_in_badge(room))
+            .map(|room| room.room_id().to_owned())
+            .collect();
+        self.badge.has_unsaved_changes |= rooms != self.badge.rooms;
+        self.badge.rooms = rooms;
+    }
+
+    /// A joined room counts while it has unread notifications or a notification up,
+    /// unless the rooms list hides it.
+    fn is_counted_in_badge(&self, room: &Room) -> bool {
+        let has_unread_messages = self.rooms.get(room.room_id()).is_some_and(|notification| match notification.kind {
+            RoomNotificationKind::Live => !notification.messages.is_empty(),
+            RoomNotificationKind::Legacy => true,
+            RoomNotificationKind::Replied => false,
+        });
+        is_listed_joined_room(room) && (room.num_unread_notifications() > 0 || has_unread_messages)
+    }
+
+    /// Gives the OS the badge count if it changed, which is 0 while notifications are off.
+    ///
+    /// It waits for the initial sync, since an earlier run's notifications only count once we take them over.
+    fn apply_badge(&mut self) {
+        if !self.is_initial_sync_done || !self.is_available { return }
+        let Some(prefs) = &self.prefs else { return };
+        let count = self.badge.get_count(self.invites.pending.len(), prefs.is_enabled);
+        if self.badge.shown_count == Some(count) { return }
+        self.badge.shown_count = Some(count);
+        self.handle_crate_result(robius_notifications::set_app_badge(count));
+    }
+
+    /// Asks the user to allow notifications, where the OS asks; the answer comes back into the loop.
+    fn request_permission(&mut self) {
+        self.has_requested_permission = true;
+        let crate_answers = self.crate_answers.clone();
+        let result = robius_notifications::request_permission(
+            PermissionOptions::new().set_provides_app_settings(true),
+            move |result| {
+                let _ = crate_answers.send(CrateAnswer::Permission(result));
+            },
+        );
+        self.handle_crate_result(result);
+    }
+
+    /// Asks once the first sync is in, if notifications are on and the user is using Robrix.
+    fn request_permission_if_needed(&mut self) {
+        if !self.has_requested_permission
+            && self.has_seen_first_sync
+            && self.is_ui_attached
+            && self.is_app_active
+            && self.is_available
+            && self.prefs.as_ref().is_some_and(|prefs| prefs.is_enabled)
+        {
+            self.request_permission();
+        }
+    }
+
+    async fn handle_crate_answer(&mut self, answer: CrateAnswer) {
+        if matches!(answer, CrateAnswer::Permission(_)) {
+            self.has_permission_answer = true;
+        }
+        match answer {
+            CrateAnswer::Shown { render: RenderKind::Alert | RenderKind::Repost, result: Ok(()), .. } => {
+                self.set_permission(PermissionState::Granted);
+            }
+            // A quiet post only replaces what's still showing, so it may have shown nothing at all.
+            CrateAnswer::Shown { result: Ok(()), .. } => {}
+            CrateAnswer::Shown { key, result: Err(error), .. } => {
+                self.on_crate_error(error, format_args!("Showing notification {}", key.to_notification_id()));
+            }
+            CrateAnswer::ActiveIds(result) => {
+                self.surviving_ids = Some(result.unwrap_or_else(|error| {
+                    warning!("Couldn't get the notifications an earlier run left showing: {error}");
+                    Vec::new()
+                }));
+                self.reconcile_surviving_notifications().await;
+            }
+            CrateAnswer::Permission(Ok(is_allowed)) => {
+                self.set_permission(if is_allowed { PermissionState::Granted } else { PermissionState::Denied });
+            }
+            CrateAnswer::Settings(Ok(settings)) => {
+                self.set_permission(if settings.enabled { PermissionState::Granted } else { PermissionState::Denied });
+            }
+            CrateAnswer::Permission(Err(error)) | CrateAnswer::Settings(Err(error)) => {
+                self.on_crate_error(error, "Checking the notifications permission");
+            }
+        }
+    }
+
+    pub(crate) fn handle_crate_result(&mut self, result: robius_notifications::Result<()>) {
+        if let Err(error) = result {
+            self.on_crate_error(error, "A system notifications call");
+        }
+    }
+
+    /// Updates the permission after a failed crate call, and stops posting if notifications can't work here.
+    fn on_crate_error(&mut self, error: NotificationsError, failed_call: impl Display) {
+        match error {
+            NotificationsError::PermissionDenied => self.set_permission(PermissionState::Denied),
+            NotificationsError::NoService => self.set_permission(PermissionState::Unavailable),
+            error if error.is_unavailable() => {
+                self.is_available = false;
+                self.set_permission(PermissionState::Unavailable);
+            }
+            other => error!("{failed_call} failed: {other}"),
+        }
+    }
+
+    /// Tells the UI about a new permission state, logging it once per change.
+    fn set_permission(&mut self, permission: PermissionState) {
+        if self.permission == permission { return }
+        log!("System notifications permission is now {permission:?}, was {:?}.", self.permission);
+        self.permission = permission;
+        Cx::post_action(NotificationsAction::PermissionChanged(permission));
+    }
+
+    fn post_task_started(&self) {
+        Cx::post_action(NotificationsAction::TaskStarted { user_id: self.own_user_id.clone(), requests: self.requests.clone() });
+        // A new UI starts out not knowing the permission.
+        if self.permission != PermissionState::Unknown {
+            Cx::post_action(NotificationsAction::PermissionChanged(self.permission));
+        }
+    }
+}
+
+/// Takes the next update that already arrived on `receiver`, without waiting for one.
+fn try_recv_ready<T: Clone>(receiver: &mut broadcast::Receiver<T>) -> Option<Result<T, RecvError>> {
+    match receiver.try_recv() {
+        Ok(update) => Some(Ok(update)),
+        Err(TryRecvError::Lagged(num_missed)) => Some(Err(RecvError::Lagged(num_missed))),
+        Err(TryRecvError::Empty | TryRecvError::Closed) => None,
+    }
+}

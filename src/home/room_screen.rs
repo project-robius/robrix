@@ -28,7 +28,7 @@ use ruma::{OwnedUserId, api::client::receipt::create_receipt::v3::ReceiptType, e
 
 use matrix_sdk_ui::sync_service::State;
 use crate::{
-    app::{AppState, AppStateAction, PositiveConfirmationModalAction, SelectedRoom}, event_preview::{plaintext_body_of_timeline_item, text_preview_of_thread_reply, text_preview_of_timeline_item}, home::{edited_indicator::EditedIndicatorWidgetRefExt, invite_modal::InviteModalAction, link_preview::{LinkPreviewCache, LinkPreviewRef, LinkPreviewWidgetRefExt}, loading_pane::LoadingPaneWidgetExt, message_shield::MessageShieldWidgetRefExt, navigation_tab_bar::NavigationBarAction, room_image_viewer::{fetch_full_image_for_viewer, get_image_file_details, open_mxc_media}, rooms_list::{RoomsListAction, RoomsListRef, RoomsListUpdate, enqueue_rooms_list_update}, rooms_list_header::RoomsListHeaderAction, tombstone_footer::SuccessorRoomDetails}, media_cache::{get_image_cache_key, MediaCache, MediaCacheEntry}, moderation::ReportTarget, moderation_modal::{ModerationModalAction, ModerationRequest}, profile::{
+    app::{AppState, AppStateAction, PositiveConfirmationModalAction, SelectedRoom}, event_preview::{plaintext_body_of_timeline_item, text_preview_of_thread_reply, text_preview_of_timeline_item}, home::{edited_indicator::EditedIndicatorWidgetRefExt, invite_modal::InviteModalAction, link_preview::{LinkPreviewCache, LinkPreviewRef, LinkPreviewWidgetRefExt}, loading_pane::LoadingPaneWidgetExt, message_shield::MessageShieldWidgetRefExt, navigation_tab_bar::NavigationBarAction, room_image_viewer::{fetch_full_image_for_viewer, get_image_file_details, open_mxc_media}, rooms_list::{RoomsListAction, RoomsListRef, RoomsListUpdate, enqueue_rooms_list_update}, rooms_list_header::RoomsListHeaderAction, tombstone_footer::SuccessorRoomDetails}, media_cache::{get_image_cache_key, MediaCache, MediaCacheEntry}, moderation::ReportTarget, moderation_modal::{ModerationModalAction, ModerationRequest}, notifications::TappedTimelineShown, profile::{
         user_profile::{RoomMembershipInfo, ShowUserProfileAction, UserProfile, UserProfileAndRoomId, UserProfilePaneAction, UserProfilePaneInfo, UserProfileSlidingPaneRef, UserProfileSlidingPaneWidgetExt},
         user_profile_cache,
         user_verification_cache::{UserVerificationStatesUpdated, get_or_fetch_user_verification_state},
@@ -940,6 +940,9 @@ pub struct RoomScreen {
     #[rust] is_revealed_by_swipe: bool,
     /// A flag to set key focus for the text input after it has been drawn.
     #[rust] focus_input_bar_on_show: bool,
+    /// Whether to start the read receipt timer as if from user input once the timeline is drawn with items,
+    /// since a notification tap opened it.
+    #[rust] start_read_receipt_timer_on_draw: bool,
     /// The timeline's `user_scroll_travel()` as of the last event, to tell which way the user scrolls.
     #[rust] last_scroll_travel: f64,
     #[rust] cached_refs: Option<RoomScreenWidgetRefs>,
@@ -1272,6 +1275,14 @@ impl Widget for RoomScreen {
                     && self.timeline_kind.as_ref() == Some(timeline_kind)
                 {
                     self.focus_input_bar_after_draw(cx);
+                    continue;
+                }
+
+                if let Some(TappedTimelineShown { timeline_kind }) = action.downcast_ref()
+                    && self.timeline_kind.as_ref() == Some(timeline_kind)
+                {
+                    self.start_read_receipt_timer_on_draw = true;
+                    self.redraw(cx);
                     continue;
                 }
 
@@ -1838,6 +1849,10 @@ impl Widget for RoomScreen {
             // Once scrolling stops, the read receipt timer determines which events are
             // actually visible and sends read receipts for them.
             self.read_receipt_state.handle_scroll(cx, &portal_list);
+            if self.start_read_receipt_timer_on_draw && self.tl_state.as_ref().is_some_and(|tl| !tl.items.is_empty()) {
+                self.start_read_receipt_timer_on_draw = false;
+                self.read_receipt_state.start_timer(cx, &portal_list);
+            }
             jump_to_bottom_button.update_visibility_after_draw(cx, &portal_list);
         }
 
@@ -3909,6 +3924,7 @@ impl RoomScreen {
             // Nothing that was in progress can be finished in a room we aren't in.
             self.read_receipt_state.clear();
             self.focus_input_bar_on_show = false;
+            self.start_read_receipt_timer_on_draw = false;
             self.room_input_popup_menu(cx, ids!(room_input_popup_menu)).close(cx);
             self.view.typing_notice(cx, ids!(typing_notice)).show_or_hide(cx, &[], Animate::No);
         }
@@ -3972,6 +3988,7 @@ impl RoomScreen {
         if self.timeline_kind.as_ref() != Some(&timeline_kind) {
             self.deferred_jump = None;
             self.focus_input_bar_on_show = false;
+            self.start_read_receipt_timer_on_draw = false;
             self.rejoin_input_bar_state = None;
         }
 
@@ -4034,6 +4051,7 @@ impl RoomScreen {
         self.rejoin_input_bar_state = None;
         self.deferred_jump = None;
         self.focus_input_bar_on_show = false;
+        self.start_read_receipt_timer_on_draw = false;
         self.pinned_events.clear();
         self.is_loaded = false;
         self.all_rooms_loaded = false;
@@ -4264,10 +4282,11 @@ impl RoomScreenRef {
         inner.focus_input_bar_after_draw(cx);
     }
 
-    /// Cancels a request to focus this RoomScreen's input bar that hasn't happened yet.
-    pub fn cancel_pending_input_bar_focus(&self) {
+    /// Cancels the requests to focus this RoomScreen's input bar or start its read receipt timer that haven't happened yet.
+    pub fn cancel_pending_focus_and_read_receipt_timer_start(&self) {
         let Some(mut inner) = self.borrow_mut() else { return };
         inner.focus_input_bar_on_show = false;
+        inner.start_read_receipt_timer_on_draw = false;
     }
 }
 

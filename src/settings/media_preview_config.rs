@@ -162,9 +162,12 @@ pub fn handle_media_preview_config_subscriber(
             // The first sync response includes the config too, but the SDK only saves it after handling all of that
             // response's rooms. We request it separately so that those rooms don't have to wait.
             let first_sync_response = async {
-                // Every state update besides these comes right after a sync response.
-                while let Some(room_list_service::State::Error { .. } | room_list_service::State::Terminated { .. })
-                    = room_list_service_state.next().await { }
+                use room_list_service::State;
+                // Any state besides these means that we got a sync response.
+                let mut state = Some(room_list_service_state.get());
+                while let Some(State::Init | State::Error { .. } | State::Terminated { .. }) = state {
+                    state = room_list_service_state.next().await;
+                }
             };
             tokio::select! {
                 Ok(config) = account.fetch_media_preview_config_event_content() => {

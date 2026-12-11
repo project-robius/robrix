@@ -42,6 +42,7 @@ script_mod! {
     mod.widgets.ICON_LOGOUT           = crate_resource("self://resources/icons/logout.svg")
     mod.widgets.ICON_MEMBERS          = crate_resource("self://resources/icons/members.svg")
     mod.widgets.ICON_MUTE             = crate_resource("self://resources/icons/microphone_off.svg")
+    mod.widgets.ICON_NOTIFICATIONS    = crate_resource("self://resources/icons/notifications.svg")
     mod.widgets.ICON_LINK             = crate_resource("self://resources/icons/link.svg")
     mod.widgets.ICON_PIN              = crate_resource("self://resources/icons/pin.svg")
     mod.widgets.ICON_POLL             = crate_resource("self://resources/icons/poll.svg")
@@ -167,6 +168,7 @@ script_mod! {
     mod.widgets.COLOR_DIVIDER = #00000018
 
     mod.widgets.COLOR_DIVIDER_DARK = #00000044
+    mod.widgets.COLOR_DATE_DIVIDER_TEXT = #x737373
 
     mod.widgets.COLOR_FG_ACCEPT_GREEN = #138808
     mod.widgets.COLOR_BG_ACCEPT_GREEN_SOLID = #x138808
@@ -264,7 +266,7 @@ script_mod! {
     mod.widgets.COLOR_UNREAD_BADGE_MENTIONS = #xFF1133;
 
 
-    mod.widgets.COLOR_UNREAD_BADGE_MARKED = (mod.widgets.COLOR_ROBRIX_CYAN);
+    mod.widgets.COLOR_UNREAD_BADGE_MARKED = #x00807C
     mod.widgets.COLOR_UNREAD_BADGE_MESSAGES = #AAAAAA
 
 
@@ -280,6 +282,7 @@ script_mod! {
 
     mod.widgets.COLOR_LINK_HOVER = #21B070
     mod.widgets.COLOR_LINK = #x0000EE
+    mod.widgets.COLOR_LINK_PRESSED = #xEE0000
 
     mod.widgets.COLOR_LINK_PILL_BG = #x000000
     mod.widgets.COLOR_LINK_PILL_BG_MENTION = #xD91B38

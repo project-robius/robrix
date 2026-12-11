@@ -462,6 +462,9 @@ pub fn text_preview_of_encrypted_message(
             UtdCause::HistoricalMessageAndDeviceIsUnverified => Some(
                 "historical messages are not available; you must verify this device."
             ),
+            UtdCause::Malformed => Some(
+                "this message is malformed."
+            ),
         }
         _ => None,
     };

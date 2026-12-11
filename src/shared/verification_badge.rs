@@ -43,13 +43,13 @@ script_mod! {
         width: Fill, height: Fill
         clip_x: false, clip_y: false
         flow: Overlay
-        mod.widgets.VerificationIcon {
+        shield_bg := mod.widgets.VerificationIcon {
             draw_icon +: {
                 svg: (mod.widgets.VERIFICATION_YES_BG),
                 color: (COLOR_TEXT_ON_ACCENT),
             }
         }
-        mod.widgets.VerificationIcon {
+        shield := mod.widgets.VerificationIcon {
             draw_icon +: {
                 svg: (mod.widgets.VERIFICATION_YES),
                 color: (COLOR_BG_ACCEPT_GREEN_SOLID),
@@ -63,13 +63,13 @@ script_mod! {
         width: Fill, height: Fill
         clip_x: false, clip_y: false
         flow: Overlay
-        mod.widgets.VerificationIcon {
+        shield_bg := mod.widgets.VerificationIcon {
             draw_icon +: {
                 svg: (mod.widgets.VERIFICATION_NO_BG),
                 color: (COLOR_TEXT_ON_ACCENT),
             }
         }
-        mod.widgets.VerificationIcon {
+        shield := mod.widgets.VerificationIcon {
             draw_icon +: {
                 svg: (mod.widgets.VERIFICATION_NO),
                 color: (COLOR_BG_DANGER_RED_SOLID),
@@ -103,6 +103,9 @@ script_mod! {
         width: 15, height: 15
         flow: Overlay
         clip_x: false, clip_y: false
+        verified_color: (COLOR_BG_ACCEPT_GREEN_SOLID)
+        identity_reset_color: (COLOR_BG_DANGER_RED_SOLID)
+        on_accent_color: (COLOR_TEXT_ON_ACCENT)
         verified_icon := LazyView { template: mod.widgets.IconYes { visible: true } }
         identity_reset_icon := LazyView { template: mod.widgets.IconNo { visible: true } }
     }
@@ -133,6 +136,11 @@ script_mod! {
 #[derive(Script, ScriptHook, Widget)]
 pub struct UserVerificationBadge {
     #[deref] view: View,
+    #[live] verified_color: Vec4f,
+    #[live] identity_reset_color: Vec4f,
+    #[live] on_accent_color: Vec4f,
+
+    #[rust] is_on_accent: bool,
 }
 
 impl Widget for UserVerificationBadge {
@@ -145,6 +153,33 @@ impl Widget for UserVerificationBadge {
     }
 }
 
+impl UserVerificationBadge {
+    /// Colors each built icon as a colored shield with a white glyph,
+    /// or on an accent background, as a white shield with a colored glyph.
+    fn apply_shield_colors(&mut self, cx: &mut Cx) {
+        for (icon, color) in [
+            (ids!(verified_icon), self.verified_color),
+            (ids!(identity_reset_icon), self.identity_reset_color),
+        ] {
+            let content = self.view.lazy_view(cx, icon).content();
+            if content.is_empty() { continue }
+            // On an accent, the colored layer is inset a bit so its edge can't peek out around the white shield.
+            let (shield_bg_color, shield_color, shield_bg_inset) = if self.is_on_accent {
+                (color, self.on_accent_color, 1.0)
+            } else {
+                (self.on_accent_color, color, 0.0)
+            };
+            let mut shield_bg = content.widget(cx, ids!(shield_bg));
+            script_apply_eval!(cx, shield_bg, {
+                draw_icon +: { color: #(shield_bg_color) }
+                icon_walk +: { margin: #(shield_bg_inset) }
+            });
+            let mut shield = content.widget(cx, ids!(shield));
+            script_apply_eval!(cx, shield, { draw_icon +: { color: #(shield_color) } });
+        }
+    }
+}
+
 impl UserVerificationBadgeRef {
     /// Shows the icon for the given user's verification state, or hides this badge if there's nothing to show.
     pub fn show_state(&self, cx: &mut Cx, state: Option<UserVerificationState>) {
@@ -154,6 +189,19 @@ impl UserVerificationBadgeRef {
         inner.view.lazy_view(cx, ids!(verified_icon)).set_visible(cx, is_verified);
         inner.view.lazy_view(cx, ids!(identity_reset_icon)).set_visible(cx, is_identity_reset);
         inner.view.set_visible(cx, is_verified || is_identity_reset);
+        // An icon we just built starts out with its template's colors.
+        if inner.is_on_accent {
+            inner.apply_shield_colors(cx);
+        }
+    }
+
+    /// Sets whether this badge sits on an accent color, like a focused tab, where a green or red shield wouldn't stand out.
+    pub fn set_on_accent(&self, cx: &mut Cx, is_on_accent: bool) {
+        let Some(mut inner) = self.borrow_mut() else { return };
+        if inner.is_on_accent != is_on_accent {
+            inner.is_on_accent = is_on_accent;
+            inner.apply_shield_colors(cx);
+        }
     }
 }
 

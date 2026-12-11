@@ -14,8 +14,8 @@ version = "1.0.0-beta.7"
 metadata.makepad-auto-version = "zqpv-Yj-K7WNVK2I8h5Okhho46Q="
 
 [dependencies]
-makepad-widgets = { git = "https://github.com/kevinaboos/makepad", branch = "scroll_end_padding_robrix", features = ["serde"] }
-makepad-code-editor = { git = "https://github.com/kevinaboos/makepad", branch = "scroll_end_padding_robrix" }
+makepad-widgets = { git = "https://github.com/kevinaboos/makepad", branch = "notifications_robrix", features = ["serde"] }
+makepad-code-editor = { git = "https://github.com/kevinaboos/makepad", branch = "notifications_robrix" }
 
 
 robius-directories = { git = "https://github.com/project-robius/robius" }
@@ -26,6 +26,7 @@ robius-share       = { git = "https://github.com/project-robius/robius" }
 robius-speech      = { git = "https://github.com/project-robius/robius" }
 ## a git dep until the new robius-theme crate is published.
 robius-theme       = { git = "https://github.com/project-robius/robius", branch = "system_theme" }
+robius-notifications = { git = "https://github.com/project-robius/robius", features = ["log"] }
 robius-use-makepad = "0.1.1" ## auto-configures all `robius-*` crates to work with Makepad.
 
 
@@ -37,7 +38,7 @@ chrono = "0.4"
 clap = { version = "4.0.16", features = ["derive"] }
 crossbeam-channel = "0.5.10"
 crossbeam-queue = "0.3.8"
-emojis = { version = "0.9.0", features = ["serde"] } # same as matrix-sdk-ui
+emojis = { version = "0.9.1", features = ["serde"] } # same as matrix-sdk-ui
 eyeball = { version = "0.8.8", features = ["tracing"] } # same as matrix-sdk-ui
 eyeball-im = { version = "0.9.1", features = [ "tracing" ] } # same as matrix-sdk-ui
 futures = "0.3"
@@ -46,7 +47,6 @@ futures-util = "0.3"
 hashbrown = { version = "0.16", features = ["raw-entry"] }
 htmlize = { version = "1.1", features = ["unescape"] }
 indexmap = "2.6.0"
-libc = "0.2"
 mime = "0.3"
 mime_guess = "2.0"
 linkify = "0.10.0"
@@ -72,7 +72,7 @@ matrix-sdk-ui = { git = "https://github.com/matrix-org/matrix-rust-sdk", default
 ## * Note: we need a feature like "compat-unset-display-name" to unset display names, but that doesn't exist yet.
 ##
 ## Note: we actually patch this below to use our `tsp` branch instead.
-ruma = { git = "https://github.com/ruma/ruma", rev = "f5e5e1c885f598036fd4326c566e9d1928027d5d", features = [
+ruma = { version = "0.18.0", features = [
     "compat-optional",
     "compat-unset-avatar",
     "unstable-compat-lax-syncv5-deser",
@@ -90,6 +90,7 @@ tokio = { version = "1.44.0", features = ["macros", "rt-multi-thread"] }
 tracing-subscriber = { version = "0.3.17", features = ["env-filter"] }
 unicode-segmentation = "1.11.0"
 url = "2.5.0"
+uuid = { version = "1", features = ["v4", "v5", "serde"] }
 
 
 ## Dependencies for TSP support.
@@ -151,12 +152,12 @@ log_space_service_diffs = []
 ## This is required to avoid a version conflict on the libsqlite3-sys crate,
 ## which is a native crate that can only exist once in the dependency graph.
 ## The `matrix-sdk` crate's dependencies require a specific version of `libsqlite3-sys`
-## (via rustsqlite which requires libsqlite3-sys 0.38),
+## (via rustsqlite which requires libsqlite3-sys 0.40),
 ## whereas the `tsp_sdk` crate depends on `sqlx`, which requires a different version
 ## of `libsqlite3-sys` (via `aries-askar`, which depends on `askar-storage`,
 ## which requires libsqlite3-sys 0.30.0).
 ## So this patch is a custom version of sqlx 0.8.6 that updates the libsqlite3-sys
-## dependency to version 0.38, which is compatible with the version required by
+## dependency to version 0.40, which is compatible with the version required by
 ## the matrix-sdk crate.
 ## See <https://github.com/launchbadge/sqlx/pull/3928/files#diff-4f4849707ed063bc5de6d9f6d105f0e7baf62d1085b3c8aee4a547468b89248fR57>
 sqlx = { git = "https://github.com/project-robius/sqlx.git", branch = "update_libsqlite3-sys_version" }
@@ -165,6 +166,11 @@ sqlx = { git = "https://github.com/project-robius/sqlx.git", branch = "update_li
 ## This is required for the askar repos to work with the above-patched `sqlx` crate.
 ## See <https://github.com/openwallet-foundation/askar/pull/386>
 askar-storage = { git = "https://github.com/openwallet-foundation/askar.git" }
+
+## makepad-android-state 0.1.1 and robius-android-env 0.2.1 aren't on crates.io yet.
+## Patching both here gives makepad and every robius crate the same single copy of each.
+makepad-android-state = { git = "https://github.com/kevinaboos/makepad", branch = "notifications_robrix" }
+robius-android-env = { git = "https://github.com/project-robius/robius-android-env" }
 
 
 ## This is a temporary patch to add the TSP signature field to the `RoomMessageEventContent` type.
@@ -178,18 +184,17 @@ askar-storage = { git = "https://github.com/openwallet-foundation/askar.git" }
 ## and then we won't need to patch ruma-events anymore.
 ## But that is a significant amount of work, so for now we just patch ruma-events.
 ##
-## Note: matrix-sdk currently uses a git dependency for ruma,
-## so we patch the git source, not crates-io.
-[patch."https://github.com/ruma/ruma"]
+## Note: matrix-sdk uses ruma from crates.io, so this patch is in the `[patch.crates-io]` section above.
 ruma = { git = "https://github.com/project-robius/ruma.git", branch = "tsp" }
 
 ## Our PR <https://github.com/matrix-org/matrix-rust-sdk/pull/7198> plus more thread fixes, pagination completion fixes,
-## and support for replying to state events.
+## support for replying to state events, latest event fixes for edited polls, unencrypted edits, and deleted messages,
+## MSC4306 thread subscriptions in push actions, and sending under a known transaction id.
 ## Remove this once they're all merged upstream.
 [patch."https://github.com/matrix-org/matrix-rust-sdk"]
-matrix-sdk = { git = "https://github.com/project-robius/matrix-rust-sdk", branch = "robrix_pagination_completion" }
-matrix-sdk-base = { git = "https://github.com/project-robius/matrix-rust-sdk", branch = "robrix_pagination_completion" }
-matrix-sdk-ui = { git = "https://github.com/project-robius/matrix-rust-sdk", branch = "robrix_pagination_completion" }
+matrix-sdk = { git = "https://github.com/project-robius/matrix-rust-sdk", branch = "robrix_2026_12_10" }
+matrix-sdk-base = { git = "https://github.com/project-robius/matrix-rust-sdk", branch = "robrix_2026_12_10" }
+matrix-sdk-ui = { git = "https://github.com/project-robius/matrix-rust-sdk", branch = "robrix_2026_12_10" }
 
 [build-dependencies]
 toml = "1"
@@ -367,6 +372,17 @@ appdata_paths = [
     "$APPDATA/$PUBLISHER/$PRODUCTNAME",
     "$LOCALAPPDATA/$PRODUCTNAME",
 ]
+## cargo-packager has no uninstall hook, but uninstaller sections run in order, so this one runs before
+## its `Section Uninstall` deletes robrix.exe. An upgrade runs the old uninstaller with /P, so we skip it then.
+preinstall_section = '''
+Section "un.UnregisterNotifications"
+  ClearErrors
+  ${GetOptions} $CMDLINE "/P" $R0
+  ${If} ${Errors}
+    ExecWait '"$INSTDIR\${MAINBINARYNAME}.exe" --unregister-notifications'
+  ${EndIf}
+SectionEnd
+'''
 
 [lints.rust]
 keyword_idents_2024 = "forbid"

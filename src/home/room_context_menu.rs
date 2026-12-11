@@ -2,11 +2,10 @@
 //! or long-presses on a room in the room list.
 
 use makepad_widgets::*;
-use matrix_sdk::ruma::OwnedRoomId;
-use crate::{home::invite_modal::InviteModalAction, settings::app_preferences::preferred_receipt_type, shared::context_menu::{ContextMenuClosed, expected_menu_size, is_context_menu_cancelled, is_tap_outside}, sliding_sync::{MatrixRequest, submit_async_request}, utils::RoomNameId};
+use crate::{app::AppStateAction, home::invite_modal::InviteModalAction, room::{BasicRoomDetails, room_pane::{self, RoomPaneKind}}, settings::app_preferences::preferred_receipt_type, shared::context_menu::{ContextMenuClosed, expected_menu_size, is_context_menu_cancelled, is_tap_outside}, sliding_sync::{MatrixRequest, TimelineKind, submit_async_request}, utils::RoomNameId};
 
 /// The number of buttons and dividers in the DSL below, including any that `show()` hides.
-const NUM_BUTTONS: usize = 7;
+const NUM_BUTTONS: usize = 8;
 const NUM_DIVIDERS: usize = 3;
 
 script_mod! {
@@ -44,11 +43,10 @@ script_mod! {
             //     text: "Settings"
             // }
 
-            // notifications_button := mod.widgets.ContextMenuButton {
-            //     // TODO: use a proper bell icon
-            //     draw_icon +: { svg: (ICON_INFO) }
-            //     text: "Notifications"
-            // }
+            notifications_button := mod.widgets.ContextMenuButton {
+                draw_icon +: { svg: (ICON_NOTIFICATIONS) }
+                text: "Notifications"
+            }
 
             invite_button := mod.widgets.ContextMenuButton {
                 draw_icon +: { svg: (ICON_ADD_USER) }
@@ -82,16 +80,6 @@ pub struct RoomContextMenuDetails {
     /// messages, mentions, or the marked-unread state.
     pub has_unreads: bool,
     pub can_invite: bool,
-}
-
-/// Actions emitted from the RoomContextMenu widget, as they must be handled
-/// by other widgets with more information (e.g., the RoomsList).
-#[derive(Clone, Default, Debug)]
-pub enum RoomContextMenuAction {
-    Notifications(OwnedRoomId),
-    OpenRoomSettings(OwnedRoomId),
-    #[default]
-    None,
 }
 
 #[derive(Script, ScriptHook, Widget)]
@@ -187,15 +175,21 @@ impl WidgetMatchEvent for RoomContextMenu {
         //     );
         //     close_menu = true;
         // }
-        // else if self.button(cx, ids!(notifications_button)).clicked(actions) {
-        //     // TODO: handle/implement this
-        //     enqueue_popup_notification(
-        //         "The room notifications page is not yet implemented.",
-        //         PopupKind::Warning,
-        //         Some(5.0),
-        //     );
-        //     close_menu = true;
-        // }
+        else if self.button(cx, ids!(notifications_button)).clicked(actions) {
+            // A room's notification mode is set in its room info pane.
+            cx.action(AppStateAction::NavigateToRoom {
+                room_to_close: None,
+                destination_room: BasicRoomDetails::Name(details.room_name_id.clone()),
+                thread_root_event_id: None,
+            });
+            room_pane::dock_when_shown(
+                cx,
+                TimelineKind::MainRoom { room_id: details.room_name_id.room_id().clone() },
+                RoomPaneKind::RoomInfo,
+                None,
+            );
+            close_menu = true;
+        }
         else if self.button(cx, ids!(invite_button)).clicked(actions) {
             cx.action(InviteModalAction::Open(details.room_name_id.clone()));
             close_menu = true;
@@ -208,7 +202,6 @@ impl WidgetMatchEvent for RoomContextMenu {
         }
         else if self.button(cx, ids!(leave_button)).clicked(actions) {
             use crate::join_leave_room_modal::{JoinLeaveRoomModalAction, JoinLeaveModalKind};
-            use crate::room::BasicRoomDetails;
             let room_details = BasicRoomDetails::Name(details.room_name_id.clone());
             cx.action(JoinLeaveRoomModalAction::Open {
                 kind: JoinLeaveModalKind::LeaveRoom(room_details),
@@ -235,7 +228,7 @@ impl RoomContextMenu {
         self.visible = true;
         self.cancel_scope = Some(self.begin_cancel_scope(cx));
         cx.set_key_focus(self.view.area());
-        expected_menu_size(NUM_BUTTONS - num_hidden, NUM_DIVIDERS - num_hidden)
+        expected_menu_size(NUM_BUTTONS - num_hidden, NUM_DIVIDERS)
     }
 
     fn update_buttons(&mut self, cx: &mut Cx, details: &RoomContextMenuDetails) {
@@ -260,9 +253,7 @@ impl RoomContextMenu {
             priority_button.set_text(cx, "Set Low Priority");
         }
         
-        // Without the invite button, its divider would sit right under another one.
         self.button(cx, ids!(invite_button)).set_visible(cx, details.can_invite);
-        self.view(cx, ids!(divider2)).set_visible(cx, details.can_invite);
 
         // Reset hover states
         mark_unread_button.reset_hover(cx);
@@ -270,7 +261,7 @@ impl RoomContextMenu {
         priority_button.reset_hover(cx);
         self.button(cx, ids!(copy_link_button)).reset_hover(cx);
         // self.button(cx, ids!(room_settings_button)).reset_hover(cx);
-        // self.button(cx, ids!(notifications_button)).reset_hover(cx);
+        self.button(cx, ids!(notifications_button)).reset_hover(cx);
         self.button(cx, ids!(invite_button)).reset_hover(cx);
         self.button(cx, ids!(diagnostics_button)).reset_hover(cx);
         self.button(cx, ids!(leave_button)).reset_hover(cx);

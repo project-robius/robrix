@@ -544,6 +544,13 @@ fn page_for_tab(tab: &SelectedTab) -> LiveId {
     }
 }
 
+/// A room that we'll navigate to once it has been loaded.
+struct WaitingNavigation {
+    destination_room: BasicRoomDetails,
+    room_to_close: Option<OwnedRoomId>,
+    thread_root_event_id: Option<OwnedEventId>,
+}
+
 
 #[derive(Script, Widget)]
 pub struct HomeScreen {
@@ -583,7 +590,10 @@ pub struct HomeScreen {
     /// The details of a room we're waiting on to be loaded so that we can navigate to it.
     /// This can be either a room we're waiting to join, or one we're waiting to be invited to.
     /// Also includes an optional room ID to be closed once the awaited room has been loaded.
-    #[rust] waiting_to_navigate_to_room: Option<(BasicRoomDetails, Option<OwnedRoomId>)>,
+    #[rust] waiting_to_navigate_to_room: Option<WaitingNavigation>,
+
+    /// A navigation request that came before the rooms list existed, which we post again once it does.
+    #[rust] parked_navigation: Option<AppStateAction>,
 }
 
 impl ScriptHook for HomeScreen {
@@ -635,19 +645,9 @@ impl Widget for HomeScreen {
                         ) {
                             continue;
                         }
-                        // On mobile, the AddRoom page is at the root view (beneath any screens pushed onto the stack),
-                        // so we have to pop all of them off to show it.
                         // TODO: we should probably change this to allow the AddRoom page to be pushed onto the stack
                         //       in addition to also being accessible from the root.
-                        if !effective_is_desktop(cx)
-                            && stack_navigation.current_view().is_some()
-                            && !stack_navigation.is_transitioning()
-                        {
-                            // As with the desktop dock, the current screen in mobile view mode stays selected
-                            // such that once AddRoom is done, we can go back to that current screen.
-                            self.tab_to_restore_on_mobile = Some(app_state.selected_tab.clone());
-                            self.pop_to_rooms_list(cx);
-                        }
+                        self.reveal_root_page_on_mobile(cx, app_state);
                         self.switch_to_tab(cx, app_state, SelectedTab::AddRoom);
                         if let Some(address) = search_for
                             && let Some(page) = self.view.page_flip(cx, ids!(home_screen_page_flip))
@@ -668,6 +668,7 @@ impl Widget for HomeScreen {
                     Some(NavigationBarAction::OpenSettings) => {
                         if !matches!(app_state.selected_tab, SelectedTab::Settings) {
                             cancel_all_dictation();
+                            self.reveal_root_page_on_mobile(cx, app_state);
                             self.previous_selection = std::mem::replace(&mut app_state.selected_tab, SelectedTab::Settings);
                             cx.action(NavigationBarAction::TabSelected(app_state.selected_tab.clone()));
                             if let Some(settings_page) = self.update_active_page_from_selection(cx, app_state) {
@@ -834,7 +835,7 @@ impl Widget for HomeScreen {
                         {
                             cancel_all_dictation();
                             let old_screens = Self::screens_with_resources(app_state);
-                            app_state.selected_room = Some(next_screen);
+                            app_state.set_selected_room(cx, Some(next_screen));
                             app_state.nav_history.record_going_forward_from(current_screen, 1, can_show(cx));
                             Self::drop_resources_left_behind(cx, app_state, old_screens);
                             if let Some(view_id) = stack_navigation.destination_view() {
@@ -978,7 +979,7 @@ impl Widget for HomeScreen {
                             Some(next_screen) => self.push_selected_screen_view(cx, app_state, next_screen, Animate::Yes),
                             // In mobile view mode, the rooms list *is* the root/home view.
                             None if !stack_navigation.is_transitioning() => {
-                                app_state.selected_room = None;
+                                app_state.set_selected_room(cx, None);
                                 self.pop_to_rooms_list(cx);
                                 true
                             }
@@ -1013,12 +1014,32 @@ impl Widget for HomeScreen {
                     self.interactive_push_place = None;
                     // The next login starts from the rooms list, not from the last account's open room.
                     self.view.stack_navigation(cx, ids!(view_stack)).pop_to_root(cx);
+                    self.waiting_to_navigate_to_room = None;
+                    self.parked_navigation = None;
+                }
+
+                // The rooms list is built on the home page's first draw, so wait for that.
+                if let Some(navigation @ (AppStateAction::NavigateToRoom { .. } | AppStateAction::NavigateToSpace { .. })) = action.downcast_ref()
+                    && !cx.has_global::<RoomsListRef>()
+                {
+                    self.parked_navigation = Some(navigation.clone());
+                    continue;
                 }
 
                 match action.downcast_ref() {
-                    Some(AppStateAction::NavigateToRoom { room_to_close, destination_room }) => {
-                        let room_state = cx.get_global::<RoomsListRef>().get_room_state(destination_room.room_id());
-                        self.navigate_to_room(cx, app_state, room_to_close.as_ref(), destination_room, room_state);
+                    Some(AppStateAction::NavigateToRoom { room_to_close, destination_room, thread_root_event_id }) => {
+                        let rooms_list = cx.get_global::<RoomsListRef>();
+                        let room_state = rooms_list.get_room_state(destination_room.room_id());
+                        // We use the rooms list's name for this room, since the given name may be outdated.
+                        let current_room = rooms_list.get_room_name(destination_room.room_id()).map(BasicRoomDetails::Name);
+                        self.navigate_to_room(
+                            cx,
+                            app_state,
+                            room_to_close.as_ref(),
+                            current_room.as_ref().unwrap_or(destination_room),
+                            room_state,
+                            thread_root_event_id.as_ref(),
+                        );
                     }
                     Some(AppStateAction::NavigateToSpace { space_name_id }) => {
                         self.navigate_to_space(cx, app_state, BasicRoomDetails::Name(space_name_id.clone()), None);
@@ -1027,13 +1048,20 @@ impl Widget for HomeScreen {
                     // we can now navigate to it and optionally close a previous room.
                     Some(AppStateAction::RoomLoadedSuccessfully { room_name_id, is_invite }) if
                         self.waiting_to_navigate_to_room.as_ref()
-                            .is_some_and(|(dr, _)| dr.room_id() == room_name_id.room_id()) =>
+                            .is_some_and(|waiting| waiting.destination_room.room_id() == room_name_id.room_id()) =>
                     {
                         log!("Loaded awaited room {room_name_id:?}, navigating to it now...");
-                        if let Some((dest_room, room_to_close)) = self.waiting_to_navigate_to_room.take() {
+                        if let Some(waiting) = self.waiting_to_navigate_to_room.take() {
                             // The rooms list might not have added this room yet, so we don't ask it for the room's state.
                             let room_state = if *is_invite { RoomState::Invited } else { RoomState::Joined };
-                            self.navigate_to_room(cx, app_state, room_to_close.as_ref(), &dest_room, Some(room_state));
+                            self.navigate_to_room(
+                                cx,
+                                app_state,
+                                waiting.room_to_close.as_ref(),
+                                &BasicRoomDetails::Name(room_name_id.clone()),
+                                Some(room_state),
+                                waiting.thread_root_event_id.as_ref(),
+                            );
                         }
                     }
                     _ => {}
@@ -1041,8 +1069,8 @@ impl Widget for HomeScreen {
 
                 // The room we're waiting to navigate to still isn't loaded, so we offer to join it.
                 if let Some(OutdatedRoomNotLoaded { room_id }) = action.downcast_ref()
-                    && let Some((destination_room, _)) = self.waiting_to_navigate_to_room.as_ref()
-                        .filter(|(dr, _)| dr.room_id() == room_id)
+                    && let Some(WaitingNavigation { destination_room, .. }) = self.waiting_to_navigate_to_room.as_ref()
+                        .filter(|waiting| waiting.destination_room.room_id() == room_id)
                 {
                     log!("Destination room {:?} not loaded, showing join modal...", destination_room.room_name_id());
                     cx.action(JoinLeaveRoomModalAction::Open {
@@ -1058,15 +1086,15 @@ impl Widget for HomeScreen {
                 // Unlike a room, a space never gets loaded into the rooms list,
                 // so we navigate to a space as soon as we've joined it.
                 if let Some(JoinRoomResultAction::Joined { room_id, is_space: true }) = action.downcast_ref()
-                    && let Some((space, room_to_close)) = self.waiting_to_navigate_to_room
-                        .take_if(|(dr, _)| dr.room_id() == room_id)
+                    && let Some(WaitingNavigation { destination_room: space, room_to_close, .. }) = self.waiting_to_navigate_to_room
+                        .take_if(|waiting| waiting.destination_room.room_id() == room_id)
                 {
                     self.navigate_to_space(cx, app_state, space, room_to_close);
                 }
                 // We now know where to show the joined space that we're navigating to.
                 if let Some(SpaceRoomListAction::JoinedSpaceAncestor { space_name_id, dock_space, .. }) = action.downcast_ref()
-                    && let Some((_, room_to_close)) = self.waiting_to_navigate_to_room
-                        .take_if(|(dr, _)| dr.room_id() == space_name_id.room_id())
+                    && let Some(WaitingNavigation { room_to_close, .. }) = self.waiting_to_navigate_to_room
+                        .take_if(|waiting| waiting.destination_room.room_id() == space_name_id.room_id())
                 {
                     self.show_joined_space(cx, app_state, space_name_id, dock_space.as_ref(), room_to_close.as_ref());
                 }
@@ -1094,7 +1122,7 @@ impl Widget for HomeScreen {
                 } else if self.view.stack_navigation(cx, ids!(view_stack)).destination_view().is_none() {
                     // Another rooms list is shown now instead of the selected screen.
                     let old_screens = Self::screens_with_resources(app_state);
-                    let old_screen = app_state.selected_room.take();
+                    let old_screen = app_state.set_selected_room(cx, None);
                     app_state.nav_history.record_navigation_from(old_screen);
                     Self::drop_resources_left_behind(cx, app_state, old_screens);
                 }
@@ -1148,6 +1176,10 @@ impl Widget for HomeScreen {
         // the PageFlip widget will have been reset to its default,
         // so we must re-set it to the correct page based on `app_state.selected_tab`.
         self.update_active_page_from_selection(cx, app_state);
+        // That built the home page and its rooms list, so a navigation we parked can go ahead now.
+        if let Some(navigation) = self.parked_navigation.take_if(|_| cx.has_global::<RoomsListRef>()) {
+            cx.action(navigation);
+        }
 
         self.view.draw_walk(cx, scope, walk)
     }
@@ -1225,7 +1257,7 @@ impl HomeScreen {
                 };
                 if self.tab_to_restore_on_mobile.is_none() {
                     let old_screens = Self::screens_with_resources(app_state);
-                    let old_screen = app_state.selected_room.take();
+                    let old_screen = app_state.set_selected_room(cx, None);
                     app_state.nav_history.record_navigation_from(old_screen);
                     Self::drop_resources_left_behind(cx, app_state, old_screens);
                     // This overrides any focus that a dock loaded in this batch has yet to apply.
@@ -1245,11 +1277,13 @@ impl HomeScreen {
         if stack_navigation.current_view().is_some() || stack_navigation.is_transitioning() {
             return;
         }
+        let Some(screen) = app_state.selected_room.clone() else { return };
         // Skip any screens for rooms that the user has left.
         let can_show = can_show(cx);
-        app_state.selected_room.take_if(|screen| !can_show(Some(screen)));
-        if let Some(screen) = app_state.selected_room.clone() {
+        if can_show(Some(&screen)) {
             self.push_selected_screen_view(cx, app_state, screen, Animate::No);
+        } else {
+            app_state.set_selected_room(cx, None);
         }
     }
 
@@ -1423,7 +1457,7 @@ impl HomeScreen {
         let Some(view_id) = self.populate_mobile_stack_view(cx, &stack_navigation, &sr, false) else {
             return false;
         };
-        app_state.selected_room = Some(sr);
+        app_state.set_selected_room(cx, Some(sr));
         // The pushed screen covers whatever the user was dictating into.
         cancel_all_dictation();
         match animate {
@@ -1443,6 +1477,21 @@ impl HomeScreen {
         cx.action(NavigationBarAction::TabSelected(app_state.selected_tab.clone()));
         self.update_active_page_from_selection(cx, app_state);
         self.view.redraw(cx);
+    }
+
+    /// On mobile, the AddRoom and Settings pages are at the root view (beneath any screens pushed onto the stack),
+    /// so we have to pop all of them off to show either page.
+    fn reveal_root_page_on_mobile(&mut self, cx: &mut Cx, app_state: &AppState) {
+        let stack_navigation = self.view.stack_navigation(cx, ids!(view_stack));
+        if !effective_is_desktop(cx)
+            && stack_navigation.current_view().is_some()
+            && !stack_navigation.is_transitioning()
+        {
+            // As with the desktop dock, the current screen in mobile view mode stays selected
+            // such that once that page is closed, we can go back to that current screen.
+            self.tab_to_restore_on_mobile = Some(app_state.selected_tab.clone());
+            self.pop_to_rooms_list(cx);
+        }
     }
 
     /// Closes the AddRoom screen by showing the Home or Space tab that it covered.
@@ -1521,6 +1570,7 @@ impl HomeScreen {
         // We can't navigate during a transition, so just don't do anything,
         // and let the user just try again.
         if stack_navigation.is_transitioning() {
+            crate::notifications::clear_tapped_timeline(cx);
             return false;
         }
 
@@ -1574,11 +1624,18 @@ impl HomeScreen {
         room_to_close: Option<&OwnedRoomId>,
         destination_room: &BasicRoomDetails,
         room_state: Option<RoomState>,
+        thread_root_event_id: Option<&OwnedEventId>,
     ) {
         let destination_room_id = destination_room.room_id();
         let new_selected_room = match room_state {
-            Some(RoomState::Joined) => SelectedRoom::JoinedRoom {
-                room_name_id: destination_room.room_name_id().clone(),
+            Some(RoomState::Joined) => match thread_root_event_id {
+                Some(thread_root_event_id) => SelectedRoom::Thread {
+                    room_name_id: destination_room.room_name_id().clone(),
+                    thread_root_event_id: thread_root_event_id.clone(),
+                },
+                None => SelectedRoom::JoinedRoom {
+                    room_name_id: destination_room.room_name_id().clone(),
+                },
             },
             Some(RoomState::Invited) => SelectedRoom::InvitedRoom {
                 room_name_id: destination_room.room_name_id().clone(),
@@ -1592,10 +1649,11 @@ impl HomeScreen {
             // room to be loaded in case it's one of those. If it isn't, and we haven't joined it, we offer to join it.
             _ => {
                 log!("Destination room {:?} not loaded, checking if it's an outdated room...", destination_room.room_name_id());
-                self.waiting_to_navigate_to_room = Some((
-                    destination_room.clone(),
-                    room_to_close.cloned(),
-                ));
+                self.waiting_to_navigate_to_room = Some(WaitingNavigation {
+                    destination_room: destination_room.clone(),
+                    room_to_close: room_to_close.cloned(),
+                    thread_root_event_id: thread_root_event_id.cloned(),
+                });
                 submit_async_request(MatrixRequest::LoadOutdatedRoom { room_id: destination_room_id.clone() });
                 return;
             }
@@ -1641,7 +1699,11 @@ impl HomeScreen {
             }).is_ok()
         );
         if was_sent {
-            self.waiting_to_navigate_to_room = Some((space, room_to_close));
+            self.waiting_to_navigate_to_room = Some(WaitingNavigation {
+                destination_room: space,
+                room_to_close,
+                thread_root_event_id: None,
+            });
         } else {
             error!("Couldn't determine where joined space {space_name_id} should be shown; opening it here.");
             self.show_joined_space(cx, app_state, &space_name_id, None, room_to_close.as_ref());
@@ -1852,9 +1914,8 @@ impl HomeScreen {
     ) {
         cancel_all_dictation();
         let old_screens = Self::screens_with_resources(app_state);
-        let current_screen = app_state.selected_room.take();
+        let current_screen = app_state.set_selected_room(cx, previous_place);
         app_state.nav_history.record_going_back_from(current_screen, steps, can_show(cx));
-        app_state.selected_room = previous_place;
         // Going forward will re-create the popped screen, so we free its resources now
         // if it's not in use anywhere else (like in a saved dock state that we may soon restore).
         Self::drop_resources_left_behind(cx, app_state, old_screens);

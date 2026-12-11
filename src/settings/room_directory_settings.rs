@@ -35,31 +35,11 @@ script_mod! {
             body: "<ul><li>We search your homeserver's room directory and each checked one below.</li><li>Searches are anonymous and go through your homeserver.</li></ul>"
         }
 
-        no_room_directories_label := View {
-            width: Fill, height: Fit
-            Label {
-                width: Fill, height: Fit
-                padding: 0
-                margin: Inset{top: 10, bottom: 0, left: 13, right: 10},
-                flow: Flow.Right{wrap: true},
-                draw_text +: {
-                    color: (COLOR_TEXT_WARNING_NOT_FOUND),
-                    text_style: MESSAGE_TEXT_STYLE { font_size: 11 },
-                }
-                text: "You're only searching your homeserver's room directory."
-            }
+        no_room_directories_label := mod.widgets.SettingsEmptyListLabel {
+            label +: { text: "You're only searching your homeserver's room directory." }
         }
 
-        RoundedView {
-            width: Fill, height: Fit
-            margin: 5,
-
-            show_bg: true,
-            draw_bg +: {
-                color: (COLOR_SETTINGS_LIST_BG)
-                border_radius: 4.0
-            }
-
+        mod.widgets.SettingsListBox {
             room_directories_list := FlatList {
                 width: Fill, height: Fit
                 flow: Down,
@@ -122,30 +102,8 @@ script_mod! {
             }
         }
 
-        View {
-            width: Fill, height: Fit
-            margin: Inset{left: 5, top: 5, bottom: 5}
-            flow: Right
-            align: Align{y: 0.5}
-            spacing: 8
-
-            add_room_directory_input := RobrixTextInput {
-                width: Fill { max: 300 }, height: Fit
-                flow: Flow.Right { wrap: false }
-                padding: Inset{left: 10, right: 10, top: 10, bottom: 10}
-                empty_text: "Add a server, like example.org"
-                autocapitalize: None,
-                autocorrect: Disabled,
-                keep_focus_on_submit: true,
-            }
-
-            add_room_directory_button := RobrixPositiveIconButton {
-                height: mod.widgets.SETTINGS_BUTTON_HEIGHT,
-                padding: Inset{left: 12, right: 15}
-                draw_icon.svg: (ICON_ADD)
-                icon_walk: Walk{width: 16, height: 16}
-                text: "Add"
-            }
+        add_room_directory_row := mod.widgets.SettingsAddRow {
+            input +: { empty_text: "Add a server, like example.org" }
         }
     }
 }
@@ -226,9 +184,9 @@ impl Widget for RoomDirectorySettings {
             }
         }
 
-        let input = self.view.text_input(cx, ids!(add_room_directory_input));
+        let input = self.view.text_input(cx, ids!(add_room_directory_row.input));
         if is_shown
-            && (self.view.button(cx, ids!(add_room_directory_button)).clicked(actions) || input.returned(actions).is_some())
+            && (self.view.button(cx, ids!(add_room_directory_row.add_button)).clicked(actions) || input.returned(actions).is_some())
         {
             let text = input.text().trim().to_ascii_lowercase();
             // We also accept a link to the server, like `https://example.org/`.
