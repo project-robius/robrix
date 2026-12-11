@@ -37,7 +37,7 @@ script_mod! {
         ..mod.widgets.LargeModal
 
         color: (COLOR_TRANSPARENT)
-        color_hover: (COLOR_LIST_ITEM_BG_HOVER)
+        color_hover: (COLOR_FLOATING_ITEM_BG_HOVER)
         leave_icon_color: (COLOR_FG_DANGER_RED)
         leave_icon_color_disabled: (COLOR_FG_DISABLED)
 

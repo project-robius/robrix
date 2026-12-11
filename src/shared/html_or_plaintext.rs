@@ -79,6 +79,7 @@ script_mod! {
         html_link := HtmlLink {
             color: (COLOR_LINK)
             hover_color: (COLOR_LINK_HOVER)
+            pressed_color: (COLOR_LINK_PRESSED)
             grab_key_focus: false,
             padding: Inset{left: 1.0, right: 1.5},
         }

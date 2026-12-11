@@ -70,10 +70,13 @@ script_mod! {
     mod.widgets.EmojiGridRow = #(EmojiGridRow::register_widget(vm)) {
         width: Fill, height: #(CELL_SIZE)
         draw_cell: mod.draw.DrawColor {
+            ring_color: instance(#0000)
             pixel: fn() {
                 let sdf = Sdf2d.viewport(self.pos * self.rect_size)
                 sdf.box(1.0, 1.0, self.rect_size.x - 2.0, self.rect_size.y - 2.0, 6.0)
-                return sdf.fill(self.color)
+                sdf.fill_keep(self.color)
+                sdf.stroke(self.ring_color, 1.5)
+                return sdf.result
             }
         }
         draw_emoji +: {
@@ -82,6 +85,7 @@ script_mod! {
         }
         color_hover: (COLOR_FLOATING_ITEM_BG_HOVER)
         color_focus: (COLOR_LIST_ITEM_BG_FOCUS)
+        color_focus_ring: (COLOR_ACTIVE_PRIMARY_DARKER)
         color_own_reaction: (COLOR_BG_ACCENT_TINT)
         color_own_reaction_hover: (COLOR_BG_ACCENT_TINT_HOVER)
     }
@@ -135,6 +139,7 @@ script_mod! {
         color_text_reaction: (COLOR_TRANSPARENT)
         color_text_reaction_hover: (COLOR_FLOATING_ITEM_BG_HOVER)
         color_text_reaction_focus: (COLOR_LIST_ITEM_BG_FOCUS)
+        color_text_reaction_focus_ring: (COLOR_ACTIVE_PRIMARY_DARKER)
         color_text_reaction_own: (COLOR_BG_ACCENT_TINT)
         color_text_reaction_own_hover: (COLOR_BG_ACCENT_TINT_HOVER)
 
@@ -232,7 +237,7 @@ script_mod! {
                 show_bg: true
                 cursor: MouseCursor.Hand
                 grab_key_focus: false
-                draw_bg +: { color: (COLOR_TRANSPARENT), border_radius: 6.0 }
+                draw_bg +: { color: (COLOR_TRANSPARENT), border_radius: 6.0, border_size: 1.5 }
                 Icon {
                     draw_icon +: {
                         svg: (ICON_ADD_REACTION)
@@ -407,6 +412,7 @@ pub struct EmojiPicker {
     #[live] color_text_reaction: Vec4f,
     #[live] color_text_reaction_hover: Vec4f,
     #[live] color_text_reaction_focus: Vec4f,
+    #[live] color_text_reaction_focus_ring: Vec4f,
     #[live] color_text_reaction_own: Vec4f,
     #[live] color_text_reaction_own_hover: Vec4f,
 
@@ -576,6 +582,10 @@ impl Widget for EmojiPicker {
                             (false, false, false) => self.color_text_reaction,
                         };
                         set_view_bg_color(cx, &item.as_view(), color);
+                        let ring = if self.focused_cell.is_none() { self.color_text_reaction_focus_ring } else { vec4(0.0, 0.0, 0.0, 0.0) };
+                        if let Some(mut view) = item.as_view().borrow_mut() {
+                            view.draw_bg.set_dyn_instance(cx, id!(border_color), &[ring.x, ring.y, ring.z, ring.w]);
+                        }
                         item
                     }
                     GridRow::NoResults => list.item(cx, index, id!(no_results)),
@@ -1168,6 +1178,7 @@ pub struct EmojiGridRow {
     #[live] draw_emoji: DrawText,
     #[live] color_hover: Vec4f,
     #[live] color_focus: Vec4f,
+    #[live] color_focus_ring: Vec4f,
     #[live] color_own_reaction: Vec4f,
     #[live] color_own_reaction_hover: Vec4f,
 
@@ -1217,14 +1228,17 @@ impl Widget for EmojiGridRow {
 
         for (column, cell) in self.cells.iter().enumerate() {
             let is_highlighted = self.highlighted_column == Some(column);
+            let is_focused = self.focused_column == Some(column);
             let color = match (cell.is_own_reaction, is_highlighted) {
                 (true, true) => self.color_own_reaction_hover,
                 (true, false) => self.color_own_reaction,
                 (false, true) => self.color_hover,
-                (false, false) if self.focused_column == Some(column) => self.color_focus,
+                (false, false) if is_focused => self.color_focus,
                 (false, false) => continue,
             };
+            let ring = if is_focused { self.color_focus_ring } else { vec4(0.0, 0.0, 0.0, 0.0) };
             self.draw_cell.color = color;
+            self.draw_cell.set_dyn_instance(cx, id!(ring_color), &[ring.x, ring.y, ring.z, ring.w]);
             self.draw_cell.draw_abs(cx, Rect { pos: cell_pos(column), size: cell_size });
         }
 
