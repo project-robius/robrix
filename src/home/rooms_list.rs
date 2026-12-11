@@ -398,7 +398,7 @@ pub struct LatestEventPreview {
     /// The Html-formatted preview text, which includes the sender's display name.
     pub text: String,
     pub sender: Option<OwnedUserId>,
-    pub timestamp: MilliSecondsSinceUnixEpoch,
+    pub timestamp: Option<MilliSecondsSinceUnixEpoch>,
 }
 impl LatestEventPreview {
     /// Returns whether this preview was sent by any of the given users.
