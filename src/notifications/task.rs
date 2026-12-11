@@ -113,6 +113,7 @@ pub(crate) struct NotificationsTaskState {
     /// Whether the room list service started running, a sync or more after the first sync (`has_seen_first_sync`).
     is_initial_sync_done: bool,
     has_requested_permission: bool,
+    has_permission_answer: bool,
     has_session_ended: bool,
 }
 
@@ -287,6 +288,7 @@ async fn run_notifications_task(
         should_judge_waiting_candidates: false,
         is_initial_sync_done: false,
         has_requested_permission: false,
+        has_permission_answer: false,
         has_session_ended: false,
     };
     // Invites we already knew about never alert. After a fresh login, that's the ones pending at the first sync.
@@ -425,6 +427,15 @@ impl NotificationsTaskState {
                 }
             }
             NotificationsRequest::RequestPermission => self.request_permission(),
+            NotificationsRequest::CheckPermission => {
+                // Until the user answers our request, the system reports the permission as denied.
+                if !self.has_permission_answer || !self.is_available { return }
+                let crate_answers = self.crate_answers.clone();
+                let result = robius_notifications::get_notification_settings(SettingsScope::App, move |result| {
+                    let _ = crate_answers.send(CrateAnswer::Settings(result));
+                });
+                self.handle_crate_result(result);
+            }
             NotificationsRequest::OpenRoom { room_id, thread_root_event_id, is_notification_tap } => {
                 let Some(room) = self.client.get_room(&room_id) else { return };
                 let is_joined_room = room.state() == RoomState::Joined && !room.is_space();
@@ -508,17 +519,7 @@ impl NotificationsTaskState {
         if !was_app_active {
             self.clear_viewed_screens(&VisibleScreens::default());
         }
-        // The user can change the permission in the system settings, and a missing notification service
-        // can start, so we check it again without asking.
-        if !self.has_requested_permission {
-            self.request_permission_if_needed();
-        } else if self.permission != PermissionState::Granted && self.is_available {
-            let crate_answers = self.crate_answers.clone();
-            let result = robius_notifications::get_notification_settings(SettingsScope::App, move |result| {
-                let _ = crate_answers.send(CrateAnswer::Settings(result));
-            });
-            self.handle_crate_result(result);
-        }
+        self.request_permission_if_needed();
     }
 
     /// Removes everything this session showed. A logout also drops its conversations and what it saved.
@@ -711,6 +712,9 @@ impl NotificationsTaskState {
     }
 
     async fn handle_crate_answer(&mut self, answer: CrateAnswer) {
+        if matches!(answer, CrateAnswer::Permission(_)) {
+            self.has_permission_answer = true;
+        }
         match answer {
             CrateAnswer::Shown { render: RenderKind::Alert | RenderKind::Repost, result: Ok(()), .. } => {
                 self.set_permission(PermissionState::Granted);

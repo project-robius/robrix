@@ -28,7 +28,7 @@ pub use self::{
     interaction::init_process,
     ui::{
         init, handle_action, on_visible_screens_changed, clear_tapped_timeline, on_app_active_changed, save_state, on_shutdown,
-        get_permission_state, request_permission, open_system_settings,
+        get_permission_state, request_permission, check_permission, open_system_settings,
     },
 };
 pub(crate) use self::{executor::spawn_executor, task::spawn_notifications_task};
@@ -217,6 +217,7 @@ pub(crate) enum NotificationsRequest {
     SetAppActive { is_app_active: bool },
     SetVisibleScreens(VisibleScreens),
     RequestPermission,
+    CheckPermission,
     /// Opens a joined room or an invite, ignoring any other room so we never offer to join it.
     OpenRoom { room_id: OwnedRoomId, thread_root_event_id: Option<OwnedEventId>, is_notification_tap: bool },
     UiAttached,

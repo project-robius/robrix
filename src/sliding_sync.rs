@@ -2196,7 +2196,7 @@ async fn matrix_worker_task(
                         }
                         Err(e) => {
                             let err_msg = format!("Failed to {} display name: {e}", if is_removing { "remove" } else { "set" });
-                            enqueue_popup_notification(err_msg.clone(), PopupKind::Error, None);
+                            enqueue_popup_notification(err_msg.clone(), PopupKind::Error, Some(5.0));
                             Cx::post_action(AccountDataAction::DisplayNameChangeFailed(err_msg));
                         }
                     }

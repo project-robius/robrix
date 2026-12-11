@@ -209,6 +209,11 @@ pub fn request_permission(cx: &mut Cx) {
     cx.global::<NotificationsUiState>().send_request(NotificationsRequest::RequestPermission);
 }
 
+/// Checks the permission again without asking, since the user can change it in the system settings.
+pub fn check_permission(cx: &mut Cx) {
+    cx.global::<NotificationsUiState>().send_request(NotificationsRequest::CheckPermission);
+}
+
 /// Opens the system's notification settings for Robrix, or tells the user we couldn't.
 pub fn open_system_settings() {
     if let Err(e) = robius_notifications::open_notification_settings(SettingsScope::App) {
