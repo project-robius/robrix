@@ -113,6 +113,7 @@ pub(crate) struct NotificationsTaskState {
     /// Whether the room list service started running, a sync or more after the first sync (`has_seen_first_sync`).
     is_initial_sync_done: bool,
     has_requested_permission: bool,
+    has_permission_answer: bool,
     has_session_ended: bool,
 }
 
@@ -287,6 +288,7 @@ async fn run_notifications_task(
         should_judge_waiting_candidates: false,
         is_initial_sync_done: false,
         has_requested_permission: false,
+        has_permission_answer: false,
         has_session_ended: false,
     };
     // Invites we already knew about never alert. After a fresh login, that's the ones pending at the first sync.
@@ -426,8 +428,8 @@ impl NotificationsTaskState {
             }
             NotificationsRequest::RequestPermission => self.request_permission(),
             NotificationsRequest::CheckPermission => {
-                // Until we've asked, the system reports a permission it never asked about as denied.
-                if !self.has_requested_permission || !self.is_available { return }
+                // Until the user answers our request, the system reports the permission as denied.
+                if !self.has_permission_answer || !self.is_available { return }
                 let crate_answers = self.crate_answers.clone();
                 let result = robius_notifications::get_notification_settings(SettingsScope::App, move |result| {
                     let _ = crate_answers.send(CrateAnswer::Settings(result));
@@ -710,6 +712,9 @@ impl NotificationsTaskState {
     }
 
     async fn handle_crate_answer(&mut self, answer: CrateAnswer) {
+        if matches!(answer, CrateAnswer::Permission(_)) {
+            self.has_permission_answer = true;
+        }
         match answer {
             CrateAnswer::Shown { render: RenderKind::Alert | RenderKind::Repost, result: Ok(()), .. } => {
                 self.set_permission(PermissionState::Granted);
