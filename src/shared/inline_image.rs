@@ -2,7 +2,7 @@
 //!
 //! It draws each `<img>` in a message's HTML, and the image of each custom emoji reaction.
 
-use std::cell::RefCell;
+use std::{borrow::Cow, cell::RefCell};
 
 use makepad_widgets::{makepad_draw::turtle::Baseline, *};
 use matrix_sdk::{media::MediaFormat, ruma::{MxcUri, OwnedMxcUri, events::room::MediaSource}};
@@ -17,12 +17,19 @@ script_mod! {
         width: 18, height: 18
         align: Align{x: 0.5, y: 0.5}
 
-        image := Image {
+        // Not just called `image`, since looking up a message's own `image` would find this one in its caption first.
+        inline_img := Image {
             // Hidden until its image arrives.
             visible: false
             width: Fill, height: Fill
             fit: ImageFit.Smallest
             downscale_to_drawn_size: true
+        }
+
+        hidden_image_link: HtmlLink {
+            color: (COLOR_LINK)
+            hover_color: (COLOR_LINK_HOVER)
+            grab_key_focus: false
         }
     }
 }
@@ -56,10 +63,15 @@ pub struct InlineImage {
     #[rust] fetch_state: FetchState,
     #[rust] alt_text: String,
     #[rust] tooltip: String,
-    #[rust] is_custom_emoji: bool,
+    /// The `:shortcode:` name of a custom emoji, or `None` for any other image.
+    #[rust] shortcode: Option<String>,
     /// The size that the `<img>` tag asks for, in pixels.
     #[rust] html_width: Option<f64>,
     #[rust] html_height: Option<f64>,
+    /// Whether [`hide_inline_images()`] marked this image as hidden.
+    #[rust] is_hidden: bool,
+    /// Stands in for a hidden image, and opens it in the image viewer.
+    #[live] hidden_image_link: HtmlLink,
 }
 
 impl ScriptHook for InlineImage {
@@ -78,16 +90,17 @@ impl ScriptHook for InlineImage {
                 id!(title) => self.tooltip = attr.into(),
                 id!(width) => self.html_width = parse_size(attr),
                 id!(height) => self.html_height = parse_size(attr),
+                id!(hidden) => self.is_hidden = true,
                 _ => ()
             }
         }
         // The SDK's sanitizer drops `data-mx-emoticon`, so we know a custom emoji by its `:shortcode:` name.
-        self.is_custom_emoji = [&self.alt_text, &self.tooltip].into_iter().any(|name|
+        self.shortcode = [&self.alt_text, &self.tooltip].into_iter().find(|name|
             name.len() > 2
                 && name.starts_with(':')
                 && name.ends_with(':')
                 && !name.contains(char::is_whitespace)
-        );
+        ).cloned();
         if self.tooltip.is_empty() {
             self.tooltip = self.alt_text.clone();
         }
@@ -125,20 +138,34 @@ impl Widget for InlineImage {
             }
         }
 
+        self.hidden_image_link.handle_event(cx, event, scope);
         self.view.handle_event(cx, event, scope);
     }
 
     fn draw_walk(&mut self, cx: &mut Cx2d, scope: &mut Scope, walk: Walk) -> DrawStep {
-        if self.mxc_uri.is_none() {
+        let Some(mxc_uri) = self.mxc_uri.as_ref() else {
             if let Some(tf) = scope.data.get_mut::<TextFlow>()
                 && !self.alt_text.is_empty()
             {
                 tf.draw_text(cx, &self.alt_text);
             }
             return DrawStep::done();
-        }
-        if self.fetch_state != FetchState::Fetched {
-            self.load_image(cx);
+        };
+
+        if self.is_hidden && let Some(tf) = scope.data.get_mut::<TextFlow>() {
+            let name = match &self.shortcode {
+                Some(shortcode) => Cow::from(shortcode),
+                None if self.alt_text.is_empty() => Cow::from("[Image]"),
+                None => Cow::from(format!("[Image: {}]", self.alt_text)),
+            };
+            // Clicking a short preview opens the message that it's of, so we don't put a link in it.
+            if tf.max_lines > 0 {
+                tf.draw_text(cx, &name);
+                return DrawStep::done();
+            }
+            self.hidden_image_link.url = mxc_uri.to_string();
+            self.hidden_image_link.set_text(cx, &name);
+            return self.hidden_image_link.draw_walk(cx, scope, walk);
         }
 
         // In HTML, we size ourselves to fit the text around us.
@@ -152,7 +179,7 @@ impl Widget for InlineImage {
 
                 // A custom emoji is as tall as a line of text. So is any image in a short preview,
                 // and any image of unknown size, since its height can't change once it arrives.
-                let is_line_sized = self.is_custom_emoji
+                let is_line_sized = self.shortcode.is_some()
                     || tf.max_lines > 0
                     || (self.html_width.is_none() && self.html_height.is_none());
                 if is_line_sized {
@@ -180,6 +207,9 @@ impl Widget for InlineImage {
             }
             None => walk,
         };
+        if self.fetch_state != FetchState::Fetched {
+            self.load_image(cx);
+        }
         self.view.draw_walk(cx, scope, walk)
     }
 }
@@ -193,7 +223,7 @@ impl InlineImage {
         );
         self.fetch_state = match entry {
             MediaCacheEntry::Loaded(data) => {
-                let image = self.view.image(cx, ids!(image));
+                let image = self.view.image(cx, ids!(inline_img));
                 let cache_key = get_image_cache_key(mxc_uri, &MediaFormat::File);
                 match utils::load_image_with_cache_key(&image, cx, &cache_key, data) {
                     Ok(()) => image.set_visible(cx, true),
@@ -214,6 +244,26 @@ impl InlineImageRef {
         inner.mxc_uri = Some(mxc_uri);
         inner.fetch_state = FetchState::NotFetched;
     }
+}
+
+/// Hides every image in the given message's HTML, such that we only show its name instead of fetching it.
+///
+/// That name is a link to the image, except in a short preview.
+pub fn hide_inline_images(html: &str) -> String {
+    let mut pieces = html.split_inclusive('<');
+    let mut new_html = pieces.next().unwrap_or_default().to_owned();
+    for piece in pieces {
+        if let Some((tag_name, rest)) = piece.split_at_checked("img".len())
+            && tag_name.eq_ignore_ascii_case("img")
+            && rest.starts_with(|c: char| c.is_ascii_whitespace() || matches!(c, '/' | '>'))
+        {
+            new_html.push_str("img hidden");
+            new_html.push_str(rest);
+        } else {
+            new_html.push_str(piece);
+        }
+    }
+    new_html
 }
 
 /// Clears every inline image we've fetched, e.g., upon logout.

@@ -12,7 +12,7 @@ use crate::{
         nav_history::{GoBackAction, GoForwardAction, can_navigate_history, can_show, current_place},
         navigation_tab_bar::SelectedTab,
     },
-    room::FetchedRoomAvatar,
+    room::RoomAvatar,
     shared::{avatar::AvatarWidgetRefExt, context_menu::{BUTTON_HEIGHT, ContextMenuClosed, MENU_PADDING, is_context_menu_cancelled, is_tap_outside, menu_position_margin}},
     utils,
 };
@@ -128,9 +128,9 @@ pub enum HeldPointer {
 #[derive(PartialEq)]
 enum RowState {
     Unpopulated,
-    /// Currently showing this avatar of its screen, if it's known.
-    Populated(Option<FetchedRoomAvatar>),
-    /// Its screen's avatar changed since it was first shown (an avatar image loaded).
+    /// Currently showing this avatar of its screen, if it's a room or space.
+    Populated(Option<RoomAvatar>),
+    /// Its screen's avatar changed since it was first shown, e.g., once we knew that it has one.
     AvatarChanged,
 }
 
@@ -175,12 +175,13 @@ impl Widget for NavHistoryMenu {
                     button.reset_hover(cx);
                 }
                 if is_unpopulated || *row_state == RowState::AvatarChanged {
-                    let mut avatar = None;
-                    if let Some(screen) = place {
-                        avatar = screen.get_or_fetch_avatar(cx);
-                        row.avatar(cx, ids!(avatar)).show_room_avatar(cx, avatar.as_ref(), screen.room_name());
-                    }
-                    *row_state = RowState::Populated(avatar);
+                    *row_state = RowState::Populated(place.as_ref().map(|screen| {
+                        let room_avatar = screen.get_or_fetch_avatar(cx);
+                        let avatar_ref = row.avatar(cx, ids!(avatar));
+                        avatar_ref.set_is_invite(matches!(screen, SelectedRoom::InvitedRoom { .. }));
+                        avatar_ref.show_room(cx, &room_avatar, None);
+                        room_avatar
+                    }));
                 }
                 row.draw_all(cx, scope);
             }
@@ -259,12 +260,12 @@ impl Widget for NavHistoryMenu {
                 }
             }
         }
-        // Background updates can change a row's avatar, e.g., when a space's preview or an image loads.
+        // Background updates can change a row's avatar, e.g., when a space's preview loads.
         if let Event::Signal | Event::Actions(_) = event {
             let mut has_changed_avatars = false;
             for (place, row_state) in &mut self.places {
-                if let (Some(screen), RowState::Populated(avatar)) = (place.as_ref(), &*row_state)
-                    && screen.get_or_fetch_avatar(cx) != *avatar
+                if let (Some(screen), RowState::Populated(Some(room_avatar))) = (place.as_ref(), &*row_state)
+                    && screen.get_or_fetch_avatar(cx) != *room_avatar
                 {
                     *row_state = RowState::AvatarChanged;
                     has_changed_avatars = true;

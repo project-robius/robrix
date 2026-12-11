@@ -35,7 +35,7 @@ use crate::{
     },
     room::{reply_preview::{CollapsiblePreviewRef, CollapsiblePreviewWidgetRefExt}, room_input_bar::{RoomInputBarState, RoomInputBarWidgetRefExt}, typing_notice::TypingNoticeWidgetExt},
     shared::{
-        attachment_download::{enqueue_already_downloading_notification, download_display_state, DownloadDisplayState, DownloadKind, DownloadStatus, DownloadableAttachment, PendingDownload, PendingDownloadState, TimelineUpdateSenderOption, TransferKind, media_source_mxc, start_attachment_download, start_attachment_download_and_open, start_attachment_share}, avatar::{AvatarState, AvatarWidgetRefExt}, confirmation_modal::ConfirmationModalContent, downloaded_files::DownloadedFiles, emoji_picker_popup::get_emoji_picker_popup, file_upload_modal::FileUploadAttemptId, hover_highlight::handle_hover_hit, html_or_plaintext::{HtmlOrPlaintextRef, HtmlOrPlaintextWidgetRefExt, RobrixHtmlLinkAction}, image_viewer::{ImageViewerAction, ImageViewerMetaData, LoadState}, jump_to_bottom_button::{JumpToBottomButtonRef, JumpToBottomButtonWidgetExt, UnreadMessageCount, SCROLL_TO_BOTTOM_SPEED}, lazy_view::{LazyViewRef, LazyViewWidgetExt, LazyViewWidgetRefExt}, popup_list::{PopupKind, enqueue_popup_notification}, restore_status_view::RestoreStatusViewWidgetExt, room_input_popup_menu::{RoomInputPopupMenuAction, RoomInputPopupMenuRef, RoomInputPopupMenuWidgetExt}, styles::set_view_bg_color, text_or_image::{TextOrImageAction, TextOrImageRef, TextOrImageWidgetRefExt}, timestamp::TimestampWidgetRefExt, verification_badge::UserVerificationBadgeWidgetRefExt
+        attachment_download::{enqueue_already_downloading_notification, download_display_state, DownloadDisplayState, DownloadKind, DownloadStatus, DownloadableAttachment, PendingDownload, PendingDownloadState, TimelineUpdateSenderOption, TransferKind, media_source_mxc, start_attachment_download, start_attachment_download_and_open, start_attachment_share}, avatar::{AvatarState, AvatarWidgetRefExt}, confirmation_modal::ConfirmationModalContent, downloaded_files::DownloadedFiles, emoji_picker_popup::get_emoji_picker_popup, file_upload_modal::FileUploadAttemptId, hover_highlight::handle_hover_hit, html_or_plaintext::{HtmlOrPlaintextRef, HtmlOrPlaintextWidgetRefExt, RobrixHtmlLinkAction}, image_viewer::{ImageViewerAction, ImageViewerMetaData, LoadState}, inline_image::hide_inline_images, jump_to_bottom_button::{JumpToBottomButtonRef, JumpToBottomButtonWidgetExt, UnreadMessageCount, SCROLL_TO_BOTTOM_SPEED}, lazy_view::{LazyViewRef, LazyViewWidgetExt, LazyViewWidgetRefExt}, popup_list::{PopupKind, enqueue_popup_notification}, restore_status_view::RestoreStatusViewWidgetExt, room_input_popup_menu::{RoomInputPopupMenuAction, RoomInputPopupMenuRef, RoomInputPopupMenuWidgetExt}, styles::set_view_bg_color, text_or_image::{TextOrImageAction, TextOrImageRef, TextOrImageWidgetRefExt}, timestamp::TimestampWidgetRefExt, verification_badge::UserVerificationBadgeWidgetRefExt
     },
     sliding_sync::{BackwardsPaginateUntilEventRequest, MatrixRequest, PaginationDirection, TimelineEndpoints, TimelineKind, TimelineRequestSender, UserPowerLevels, current_user_id, submit_async_request, take_timeline_endpoints, TimelineEndpointsRecreated}, utils::{self, ANIMATED_MEDIA_THUMBNAIL_FORMAT, MEDIA_THUMBNAIL_FORMAT, RoomNameId, unix_time_millis_to_datetime}
 };
@@ -63,6 +63,7 @@ use crate::home::message_footer::{MessageFooterRef, link_footer_to_text};
 use crate::home::send_status_indicator::{SendStatusIndicatorAction, SendStatusIndicatorRef, SendStatusIndicatorWidgetExt};
 use crate::room::room_input_bar::RoomInputBarWidgetExt;
 use crate::settings::app_preferences::{AppPreferencesAction, AppPreferencesGlobal, MarkAsReadBehavior, preferred_receipt_type};
+use crate::settings::media_preview_config::RoomMediaRules;
 
 use rangemap::RangeSet;
 
@@ -530,6 +531,7 @@ script_mod! {
                                 height: (mod.widgets.IMG_MSG_FIT)
                             }
                         }
+                        hidden_view +: { template +: { baseline: Baseline.At(13.57) } }
                     }
                 }
             }
@@ -560,6 +562,7 @@ script_mod! {
                                 height: (mod.widgets.IMG_MSG_FIT)
                             }
                         }
+                        hidden_view +: { template +: { baseline: Baseline.At(13.57) } }
                     }
                 }
             }
@@ -1164,7 +1167,8 @@ impl Widget for RoomScreen {
 
                 // Handle an image within the message being clicked.
                 let content_message = wr.text_or_image(cx, ids!(content.message.image));
-                if let TextOrImageAction::Clicked(mxc_uri) = actions.find_widget_action(content_message.widget_uid()).cast() {
+                let image_action = actions.find_widget_action(content_message.widget_uid()).cast();
+                if let TextOrImageAction::Clicked(mxc_uri) = image_action {
                     let texture = content_message.get_texture(cx);
                     self.handle_image_click(
                         cx,
@@ -1172,6 +1176,19 @@ impl Widget for RoomScreen {
                         texture,
                         index,
                     );
+                    continue;
+                }
+
+                // Handle a click on a hidden image, in the message itself or in one of its link previews.
+                let link_preview = wr.link_preview(cx, ids!(content.link_preview_view));
+                if matches!(image_action, TextOrImageAction::ClickedHiddenImage) || link_preview.hidden_image_clicked(actions) {
+                    if let Some(tl) = self.tl_state.as_mut()
+                        && let Some(event) = tl.items.get(index).and_then(|item| item.as_event())
+                    {
+                        tl.shown_media.insert(event.identifier());
+                        tl.content_drawn_since_last_update.remove(index .. index + 1);
+                        self.redraw(cx);
+                    }
                     continue;
                 }
 
@@ -1184,7 +1201,7 @@ impl Widget for RoomScreen {
                 }
 
                 // Handle a click on the "Show more links" or "Show fewer links" button under a message's link previews.
-                if let Some(is_expanded) = wr.link_preview(cx, ids!(content.link_preview_view)).toggled(actions) {
+                if let Some(is_expanded) = link_preview.toggled(actions) {
                     if let Some(tl) = self.tl_state.as_mut()
                         && let Some(event) = tl.items.get(index).and_then(|item| item.as_event())
                     {
@@ -1735,6 +1752,8 @@ impl Widget for RoomScreen {
                                 scope.data.get::<AppState>().map(|app_state| &app_state.downloaded_files),
                                 &tl_state.expanded_reply_previews,
                                 &tl_state.expanded_link_previews,
+                                tl_state.media_rules,
+                                &tl_state.shown_media,
                                 &tl_state.poll_votes,
                                 is_newest_sent,
                                 is_blocked_by_failed_send,
@@ -2340,6 +2359,12 @@ impl RoomScreen {
                     tl.is_encrypted = true;
                     self.view.room_input_bar(cx, ids!(room_input_bar))
                         .update_encryption_state(cx, true);
+                }
+                TimelineUpdate::MediaRules(media_rules) => {
+                    tl.media_rules = media_rules;
+                    self.view.room_input_bar(cx, ids!(room_input_bar)).set_media_rules(media_rules);
+                    // Re-populate every message, which shows or hides its images.
+                    tl.content_drawn_since_last_update.clear();
                 }
                 TimelineUpdate::ReadReceiptSendFailed { receipt_type, event_id } => {
                     let last_sent = if matches!(receipt_type, ReceiptType::FullyRead) {
@@ -3468,6 +3493,7 @@ impl RoomScreen {
                     // the power levels will be updated from the homeserver once the room is opened.
                     user_power: UserPowerLevels::assumed_until_fetched(),
                     is_encrypted,
+                    media_rules: RoomMediaRules::default(),
                     // Room members start as None and get populated when fetched from the server
                     room_members: None,
                     backwards_pagination: BackwardsPaginationState::default(),
@@ -3497,6 +3523,7 @@ impl RoomScreen {
                     pending_downloads: SmallVec::new(),
                     expanded_reply_previews: HashSet::new(),
                     expanded_link_previews: HashSet::new(),
+                    shown_media: HashSet::new(),
                     poll_votes: HashMap::new(),
                     state_event_groups: StateEventGroups::default(),
                     pending_knocks: PendingKnocks::default(),
@@ -3809,6 +3836,7 @@ impl RoomScreen {
 
         // 2. Restore the state of the room input bar.
         let room_input_bar = self.child_by_path(ids!(room_input_bar)).as_room_input_bar();
+        room_input_bar.set_media_rules(tl_state.media_rules);
         let saved_room_input_bar_state = std::mem::take(room_input_bar_state);
         room_input_bar.restore_state(
             cx,
@@ -4418,6 +4446,8 @@ pub enum TimelineUpdate {
     /// A notice that this room has been changed to use encryption.
     /// It's only possible to go from unencrypted --> encrypted, not the other way.
     RoomEncrypted,
+    /// The rules for showing images in this room, sent before its first items and again after they change.
+    MediaRules(RoomMediaRules),
     /// A read receipt failed to send, so the UI should allow retrying it.
     ReadReceiptSendFailed {
         receipt_type: ReceiptType,
@@ -4718,6 +4748,9 @@ struct TimelineUiState {
     /// Whether this room is encrypted. Once enabled it can never be disabled.
     is_encrypted: bool,
 
+    /// The rules for showing images in this room.
+    media_rules: RoomMediaRules,
+
     /// The list of room members for this room.
     room_members: Option<Arc<Vec<RoomMember>>>,
 
@@ -4824,6 +4857,9 @@ struct TimelineUiState {
 
     /// Messages whose link previews the user has expanded to show all of them, not just the first few.
     expanded_link_previews: HashSet<TimelineEventItemId>,
+
+    /// Messages whose images were hidden (see `AppPreferences::auto_show_media`) until the user clicked them.
+    shown_media: HashSet<TimelineEventItemId>,
 
     /// The votes that the user chose last in this room's polls, keyed by each poll's start event,
     /// which those polls show until they've been sent and this timeline shows them too.
@@ -5113,6 +5149,8 @@ fn populate_message_view(
     downloaded_files: Option<&DownloadedFiles>,
     expanded_reply_previews: &HashSet<TimelineEventItemId>,
     expanded_link_previews: &HashSet<TimelineEventItemId>,
+    media_rules: RoomMediaRules,
+    shown_media: &HashSet<TimelineEventItemId>,
     poll_votes: &HashMap<OwnedEventId, ChosenPollVote>,
     is_newest_sent: bool,
     is_blocked_by_failed_send: bool,
@@ -5135,6 +5173,8 @@ fn populate_message_view(
     let mut set_username_and_get_avatar_retval = None;
     let mut has_room_mention = false;
     let mut download_info: Option<DownloadableAttachment> = None;
+    let should_show_media = media_rules.should_show_media_from(cx, event_tl_item.sender())
+        || shown_media.contains(&event_tl_item.identifier());
 
     let (item, used_cached_item) = match &msg_like_content.kind {
         MsgLikeKind::Message(msg) => {
@@ -5174,6 +5214,7 @@ fn populate_message_view(
                             Some(&mut link_preview_ref),
                             Some(media_cache),
                             Some(link_preview_cache),
+                            should_show_media,
                         );
                         (item, false)
                     }
@@ -5211,6 +5252,7 @@ fn populate_message_view(
                             Some(&mut link_preview_ref),
                             Some(media_cache),
                             Some(link_preview_cache),
+                            should_show_media,
                         );
                         (item, false)
                     }
@@ -5263,6 +5305,7 @@ fn populate_message_view(
                             Some(&mut link_preview_ref),
                             Some(media_cache),
                             Some(link_preview_cache),
+                            should_show_media,
                         );
                         set_username_and_get_avatar_retval = Some((username, profile_drawn));
                         new_drawn_status.content_drawn = link_previews_drawn;
@@ -5299,9 +5342,10 @@ fn populate_message_view(
                             image.filename(),
                             image.info.as_ref().and_then(|i| i.size).map(u64::from),
                             DownloadKind::Image,
+                            should_show_media,
                         );
                         new_drawn_status.content_drawn = is_image_fully_drawn;
-                        populate_media_caption(cx, &item, image.formatted_caption(), image.caption());
+                        populate_media_caption(cx, &item, image.formatted_caption(), image.caption(), should_show_media);
                         fallback
                     };
                     download_info = fallback;
@@ -5354,6 +5398,7 @@ fn populate_message_view(
                             cx,
                             &html_or_plaintext_ref,
                             file_content,
+                            should_show_media,
                         );
                         (item, false)
                     }
@@ -5382,6 +5427,7 @@ fn populate_message_view(
                             cx,
                             &html_or_plaintext_ref,
                             audio,
+                            should_show_media,
                         );
                         (item, false)
                     }
@@ -5410,6 +5456,7 @@ fn populate_message_view(
                             cx,
                             &html_or_plaintext_ref,
                             video,
+                            should_show_media,
                         );
                         (item, false)
                     }
@@ -5449,6 +5496,7 @@ fn populate_message_view(
                             Some(&mut link_preview_ref),
                             Some(media_cache),
                             Some(link_preview_cache),
+                            should_show_media,
                         );
                         (item, false)
                     }
@@ -5505,9 +5553,10 @@ fn populate_message_view(
                     filename,
                     size,
                     DownloadKind::Image,
+                    should_show_media,
                 );
                 new_drawn_status.content_drawn = is_image_fully_drawn;
-                populate_media_caption(cx, &item, None, None);
+                populate_media_caption(cx, &item, None, None, should_show_media);
                 fallback
             };
             (item, was_cached)
@@ -5601,6 +5650,7 @@ fn populate_message_view(
         // Redacted messages must never show reactions, even if the SDK still reports some.
         let reactions = (!matches!(msg_like_content.kind, MsgLikeKind::Redacted))
             .then(|| event_tl_item.reactions());
+        let should_show_others_media = media_rules.should_show_others_media(cx);
         item.reaction_list(cx, ids!(content.reaction_list)).set_list(
             cx,
             reactions,
@@ -5608,6 +5658,7 @@ fn populate_message_view(
             timeline_event_id,
             item_id,
             user_power_levels.can_send_reaction(),
+            should_show_others_media,
         );
         populate_read_receipts(&item, cx, timeline_kind, event_tl_item);
         let is_reply_fully_drawn = draw_replied_to_message(
@@ -5616,6 +5667,7 @@ fn populate_message_view(
             timeline_kind,
             msg_like_content.in_reply_to.as_ref(),
             event_tl_item.event_id(),
+            media_rules,
         );
         let is_thread_summary_fully_drawn = populate_thread_root_summary(
             cx,
@@ -5626,6 +5678,7 @@ fn populate_message_view(
             event_tl_item,
             fetched_thread_summaries,
             pending_thread_summary_fetches,
+            media_rules,
         );
 
         // The content is only considered to be fully drawn if the logic above marked it as such
@@ -5749,6 +5802,8 @@ fn populate_message_view(
 /// Draws the Html or plaintext body of the given Text or Notice message into the `message_content_widget`.
 /// Also populates link previews if a link_preview_ref is provided.
 ///
+/// Any images in its Html and its link previews are hidden unless `should_show_media` is true.
+///
 /// Returns whether the text items were fully drawn.
 fn populate_text_message_content(
     cx: &mut Cx,
@@ -5759,6 +5814,7 @@ fn populate_text_message_content(
     link_preview_ref: Option<&mut LinkPreviewRef>,
     media_cache: Option<&mut MediaCache>,
     link_preview_cache: Option<&mut LinkPreviewCache>,
+    should_show_media: bool,
 ) -> bool {
     /// If this is a room mention, replace `@room` text in `html` with a pill
     /// link to the room so it renders as a red room pill with the room's avatar.
@@ -5787,7 +5843,7 @@ fn populate_text_message_content(
             Some(&mut links),
         );
         let html = apply_room_mention(linkified_html, room_mention_room_id);
-        message_content_widget.show_html(cx, html);
+        message_content_widget.show_message_html(cx, &html, should_show_media);
     }
     // The message was non-HTML plaintext.
     else {
@@ -5809,6 +5865,7 @@ fn populate_text_message_content(
         link_preview_ref.populate_below_message(
             cx,
             &links,
+            should_show_media,
             media_cache,
             link_preview_cache,
             &populate_image_message_content,
@@ -5822,18 +5879,20 @@ fn populate_text_message_content(
 /// Populates the caption (and makes its view visible) for the given message `item`.
 ///
 /// Prefers the formatted caption (HTML), with an optional plaintext caption as fallback.
+/// Any images in the formatted caption are hidden unless `should_show_media` is true.
 fn populate_media_caption(
     cx: &mut Cx,
     item: &WidgetRef,
     formatted_caption: Option<&FormattedBody>,
     backup_caption: Option<&str>,
+    should_show_media: bool,
 ) {
     let caption_view = item.view(cx, ids!(content.message.caption_view));
     let caption_ref = item.html_or_plaintext(cx, ids!(content.message.caption_view.caption));
     let should_show = if let Some(fb) = formatted_caption
         .filter(|fb| fb.format == MessageFormat::Html && !fb.body.trim().is_empty())
     {
-        caption_ref.show_html(cx, &fb.body);
+        caption_ref.show_message_html(cx, &fb.body, should_show_media);
         true
     } else if let Some(text) = backup_caption.filter(|c| !c.trim().is_empty()) {
         caption_ref.show_plaintext(cx, text);
@@ -5846,6 +5905,8 @@ fn populate_media_caption(
 
 /// Like `populate_image_message_content`, but also returns metadata
 /// about how to download the image if we were unable to show a preview of it.
+///
+/// If `should_show_media` is false, this hides the image instead, without fetching it.
 fn populate_image_message_content_with_fallback(
     cx: &mut Cx,
     text_or_image_ref: &TextOrImageRef,
@@ -5856,7 +5917,21 @@ fn populate_image_message_content_with_fallback(
     filename: &str,
     size: Option<u64>,
     kind: DownloadKind,
+    should_show_media: bool,
 ) -> (bool, Option<DownloadableAttachment>) {
+    // An image that we can't show anyway isn't hidden, since all it shows is text that says so.
+    if !should_show_media
+        && let Some(info) = image_info_source
+        && info.mimetype.as_deref().is_none_or(utils::is_supported_image_mimetype)
+    {
+        let aspect_ratio = info.width.zip(info.height)
+            .map(|(width, height)| f64::from(width) / f64::from(height))
+            .filter(|aspect_ratio| aspect_ratio.is_normal())
+            .unwrap_or(16.0 / 9.0);
+        text_or_image_ref.show_hidden_image(cx, aspect_ratio);
+        return (true, None);
+    }
+
     let fully_drawn = populate_image_message_content(
         cx,
         text_or_image_ref,
@@ -6038,6 +6113,8 @@ fn populate_image_message_content(
                     text_or_image_ref.show_text(cx, &err_str);
                 }
             }
+            // Without a blurhash, an image that was hidden until now has a spinner in its place.
+            text_or_image_ref.show_hidden_image_loading(cx);
             false
         }
         (MediaCacheEntry::Failed(_status_code), _media_format) => {
@@ -6060,6 +6137,7 @@ fn populate_file_message_content(
     cx: &mut Cx,
     message_content_widget: &HtmlOrPlaintextRef,
     file_content: &FileMessageEventContent,
+    should_show_media: bool,
 ) -> bool {
     let filename = htmlize::escape_text(file_content.filename());
     let size = file_content
@@ -6074,9 +6152,10 @@ fn populate_file_message_content(
         .or_else(|| file_content.caption().map(|c| format!("{}<br>", utils::escape_text_and_line_breaks(c))))
         .unwrap_or_default();
 
-    message_content_widget.show_html(
+    message_content_widget.show_message_html(
         cx,
-        format!("<b>File: </b>{caption}{filename}{size}"),
+        &format!("<b>File: </b>{caption}{filename}{size}"),
+        should_show_media,
     );
     true
 }
@@ -6088,6 +6167,7 @@ fn populate_audio_message_content(
     cx: &mut Cx,
     message_content_widget: &HtmlOrPlaintextRef,
     audio: &AudioMessageEventContent,
+    should_show_media: bool,
 ) -> bool {
     let filename = htmlize::escape_text(audio.filename());
     let (duration, mime, size) = audio
@@ -6114,9 +6194,10 @@ fn populate_audio_message_content(
 
     // TODO: add an audio to play the audio file
 
-    message_content_widget.show_html(
+    message_content_widget.show_message_html(
         cx,
-        format!("<b>Audio: </b>{caption}File: <i>{filename}</i>{size}{mime}{duration}<br> → <i>Video playback not yet supported.</i>"),
+        &format!("<b>Audio: </b>{caption}File: <i>{filename}</i>{size}{mime}{duration}<br> → <i>Video playback not yet supported.</i>"),
+        should_show_media,
     );
     true
 }
@@ -6129,6 +6210,7 @@ fn populate_video_message_content(
     cx: &mut Cx,
     message_content_widget: &HtmlOrPlaintextRef,
     video: &VideoMessageEventContent,
+    should_show_media: bool,
 ) -> bool {
     let filename = htmlize::escape_text(video.filename());
     let (duration, mime, size, dimensions) = video
@@ -6158,9 +6240,10 @@ fn populate_video_message_content(
 
     // TODO: populate a video widget here, once makepad supports that
 
-    message_content_widget.show_html(
+    message_content_widget.show_message_html(
         cx,
-        format!("<b>Video: </b>{caption}File: <i>{filename}</i>{size}{mime}{duration}{dimensions}<br> → <i>Video playback not yet supported.</i>"),
+        &format!("<b>Video: </b>{caption}File: <i>{filename}</i>{size}{mime}{duration}{dimensions}<br> → <i>Video playback not yet supported.</i>"),
+        should_show_media,
     );
     true
 }
@@ -6280,6 +6363,7 @@ fn populate_redacted_message_content(
 ///   If `None`, this function will mark it as non-visible and consider it fully drawn.
 /// * `message_event_id`: the [`EventId`] of the message that is the reply itself (the response).
 ///   This is needed to fetch the details of the replied-to message (if not yet available).
+/// * `media_rules`: the rules for showing images in this room.
 ///
 /// Returns whether the in-reply-to information was available and fully drawn,
 /// i.e., whether it can be considered cached and not needing to be redrawn later.
@@ -6289,6 +6373,7 @@ fn draw_replied_to_message(
     timeline_kind: &TimelineKind,
     in_reply_to: Option<&InReplyToDetails>,
     message_event_id: Option<&EventId>,
+    media_rules: RoomMediaRules,
 ) -> bool {
     let fully_drawn: bool;
     // We show the reply preview before populating it, since it only gets built once it's shown.
@@ -6316,12 +6401,14 @@ fn draw_replied_to_message(
                     .label(cx, ids!(preview_content.reply_preview_username))
                     .set_text(cx, in_reply_to_username.as_str());
                 let msg_body = replied_to_message_view.html_or_plaintext(cx, ids!(reply_preview_body));
+                let should_show_media = media_rules.should_show_media_from(cx, &replied_to_event.sender);
                 populate_preview_of_timeline_item(
                     cx,
                     &msg_body,
                     &replied_to_event.content,
                     &replied_to_event.sender,
                     &in_reply_to_username,
+                    should_show_media,
                 );
             }
             TimelineDetails::Error(_e) => {
@@ -6385,6 +6472,7 @@ fn populate_thread_root_summary(
     event_tl_item: &EventTimelineItem,
     fetched_thread_summaries: &HashMap<OwnedEventId, FetchedThreadSummary>,
     pending_thread_summary_fetches: &mut HashSet<OwnedEventId>,
+    media_rules: RoomMediaRules,
 ) -> bool {
     let thread_summary_view = item.lazy_view(cx, ids!(thread_root_summary));
     thread_summary_view.set_visible(cx, false); // hide by default
@@ -6448,9 +6536,12 @@ fn populate_thread_root_summary(
     // The SDK's latest reply is more current than the fetched one once its count has changed.
     let sdk_latest_is_newer = fetched_summary.is_none_or(|fetched| fetched.sdk_num_replies_at_fetch != sdk_num_replies);
     let fetched_preview = fetched_summary.and_then(|fetched| fetched.latest_reply_preview_text.as_deref());
+    // We don't know who sent a fetched reply, so we treat it as someone else's.
+    let mut should_show_media = media_rules.should_show_others_media(cx);
     let latest_preview: Cow<str> = match (&thread_summary.latest_event, fetched_preview) {
         (TimelineDetails::Ready(embedded_event), _) if sdk_latest_is_newer || fetched_preview.is_none() => {
             fully_drawn = true;
+            should_show_media = media_rules.should_show_media_from(cx, &embedded_event.sender);
             let sender_name = match &embedded_event.sender_profile {
                 TimelineDetails::Ready(profile) => profile.display_name.as_deref().unwrap_or(embedded_event.sender.as_str()),
                 _ => embedded_event.sender.as_str(),
@@ -6478,6 +6569,7 @@ fn populate_thread_root_summary(
             preview.into()
         }
     };
+    let latest_preview = if should_show_media { latest_preview } else { hide_inline_images(&latest_preview).into() };
 
     let replies_count_text = match replies_count {
         1 => Cow::Borrowed("1 reply"),
@@ -6492,18 +6584,21 @@ fn populate_thread_root_summary(
 
 /// Generates a rich HTML text preview of the given `timeline_item_content`
 /// and populates the given `widget_out` with that content.
+///
+/// Any inline images in it are hidden unless `should_show_media` is true.
 pub fn populate_preview_of_timeline_item(
     cx: &mut Cx,
     widget_out: &HtmlOrPlaintextRef,
     timeline_item_content: &TimelineItemContent,
     sender_user_id: &UserId,
     sender_username: &str,
+    should_show_media: bool,
 ) {
     if let Some(m) = timeline_item_content.as_message() {
         match m.msgtype() {
             MessageType::Text(TextMessageEventContent { body, formatted, .. })
             | MessageType::Notice(NoticeMessageEventContent { body, formatted, .. }) => {
-                let _ = populate_text_message_content(cx, widget_out, body, formatted.as_ref(), None, None, None, None);
+                let _ = populate_text_message_content(cx, widget_out, body, formatted.as_ref(), None, None, None, None, should_show_media);
                 return;
             }
             _ => { } // fall through to the general case for all timeline items below.
@@ -6514,7 +6609,7 @@ pub fn populate_preview_of_timeline_item(
         sender_user_id,
         sender_username,
     ).format_with(sender_username, true);
-    widget_out.show_html(cx, html);
+    widget_out.show_message_html(cx, &html, should_show_media);
 }
 
 

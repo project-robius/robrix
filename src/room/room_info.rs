@@ -2,7 +2,7 @@
 //! It subscribes to its room's info itself, so it can be docked within a RoomScreen or popped out.
 
 use makepad_widgets::*;
-use matrix_sdk::{notification_settings::RoomNotificationMode, ruma::{OwnedMxcUri, OwnedRoomAliasId, OwnedRoomId}};
+use matrix_sdk::{notification_settings::RoomNotificationMode, ruma::{OwnedRoomAliasId, OwnedRoomId}};
 
 use crate::{
     app::AppStateAction,
@@ -16,7 +16,7 @@ use crate::{
     sliding_sync::{MatrixRequest, RoomDataKind, TimelineEndpointsRecreated, UserPowerLevels, UserPowerLevelsUpdated, submit_async_request},
     utils::RoomNameId,
 };
-use super::{BasicRoomDetails, FetchedRoomAvatar, PredecessorRoomDetails, message_list::RoomDataSubscription, room_pane::RoomPaneKind};
+use super::{BasicRoomDetails, PredecessorRoomDetails, RoomAvatar, message_list::RoomDataSubscription, room_pane::RoomPaneKind};
 
 script_mod! {
     use mod.prelude.widgets.*
@@ -98,7 +98,7 @@ script_mod! {
                     width: 56, height: 56
                     flow: Overlay
                     align: Align{x: 1.0, y: 0.0}
-                    room_avatar := Avatar {
+                    room_avatar := mod.widgets.ClickToShowAvatar {
                         width: Fill, height: Fill
                         text_view +: {
                             text +: {
@@ -257,7 +257,6 @@ pub struct RoomInfoDetails {
     pub topic: Option<String>,
     /// The room's canonical alias, or else its first alternative alias.
     pub alias: Option<OwnedRoomAliasId>,
-    pub avatar_url: Option<OwnedMxcUri>,
     pub is_encrypted: Option<bool>,
     pub num_joined_members: u64,
     /// The older room that this room replaced, if this room is the newer version of an upgraded room.
@@ -476,13 +475,6 @@ impl RoomInfoView {
         room_topic.set_text(cx, topic);
         room_topic.set_visible(cx, !topic.is_empty());
         self.view.button(cx, ids!(older_room_button)).set_visible(cx, details.predecessor_room.is_some());
-        if let Some(room_name_id) = self.room_name_id.as_ref()
-            && details.avatar_url.is_some()
-            && self.details.as_ref().is_none_or(|old| old.avatar_url != details.avatar_url)
-            && !matches!(get_rooms_list_avatar(cx, room_name_id), Some(FetchedRoomAvatar::Image(_)))
-        {
-            submit_async_request(MatrixRequest::FetchRoomAvatar { room_name_id: room_name_id.clone() });
-        }
         self.details = Some(details);
         self.show_room_name(cx);
         self.redraw(cx);
@@ -524,8 +516,8 @@ impl RoomInfoView {
 
     fn show_avatar(&mut self, cx: &mut Cx) {
         let Some(room_name_id) = self.room_name_id.as_ref() else { return };
-        let rooms_list_avatar = get_rooms_list_avatar(cx, room_name_id);
-        self.view.avatar(cx, ids!(room_avatar)).show_room_avatar(cx, rooms_list_avatar.as_ref(), room_name_id);
+        let room_avatar = get_rooms_list_avatar(cx, room_name_id);
+        self.view.avatar(cx, ids!(room_avatar)).show_room(cx, &room_avatar, None);
     }
 
     /// Clears this view and unsubscribes from its room's info,
@@ -587,8 +579,10 @@ impl RoomInfoViewRef {
     }
 }
 
-pub(crate) fn get_rooms_list_avatar(cx: &mut Cx, room_name_id: &RoomNameId) -> Option<FetchedRoomAvatar> {
+/// Returns the given room's avatar from the rooms list, or just the first letter of its name if it's not in there.
+pub(crate) fn get_rooms_list_avatar(cx: &mut Cx, room_name_id: &RoomNameId) -> RoomAvatar {
     cx.has_global::<RoomsListRef>()
         .then(|| cx.get_global::<RoomsListRef>().get_room_avatar(room_name_id.room_id()))
         .flatten()
+        .unwrap_or_else(|| RoomAvatar::new(room_name_id, None, &[]))
 }

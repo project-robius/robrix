@@ -34,7 +34,6 @@
 use makepad_widgets::*;
 use serde::{Deserialize, Serialize};
 use crate::{
-    avatar_cache::{self, AvatarCacheEntry},
     login::login_screen::LoginAction,
     logout::logout_confirm_modal::LogoutAction,
     profile::{
@@ -49,7 +48,7 @@ use crate::{
         verification_badge::VerificationBadgeWidgetExt
     },
     sliding_sync::{current_user_id, AccountDataAction},
-    utils::{self, RoomNameId},
+    utils::RoomNameId,
 };
 
 script_mod! {
@@ -275,22 +274,12 @@ impl ScriptHook for ProfileIcon {
 
 impl Widget for ProfileIcon {
     fn handle_event(&mut self, cx: &mut Cx, event: &Event, scope: &mut Scope) {
-        // A Signal means that our own profile or an avatar image might've been fetched.
-        if let Event::Signal = event {
-            if self.own_profile.is_none() {
-                self.own_profile = get_own_profile(cx);
-                if self.own_profile.is_some() {
-                    self.inner.redraw(cx);
-                }
-            }
-
-            if let Some(p) = self.own_profile.as_mut()
-                && p.avatar_state.uri().is_some()
-                && p.avatar_state.update_from_cache(cx).is_some()
-            {
-                user_profile_cache::enqueue_user_profile_update(
-                    UserProfileUpdate::UserProfileOnly(p.clone())
-                );
+        // A Signal means that our own profile might've been fetched.
+        if let Event::Signal = event
+            && self.own_profile.is_none()
+        {
+            self.own_profile = get_own_profile(cx);
+            if self.own_profile.is_some() {
                 self.inner.redraw(cx);
             }
         }
@@ -313,21 +302,10 @@ impl Widget for ProfileIcon {
 
                 // Handle account data changes (e.g., avatar updated/removed)
                 match action.downcast_ref() {
-                    Some(AccountDataAction::AvatarChanged(None)) => {
+                    Some(AccountDataAction::AvatarChanged(new_uri)) => {
                         // Update both this widget's local profile info and the user profile cache.
                         if let Some(p) = self.own_profile.as_mut() {
-                            p.avatar_state = AvatarState::Known(None);
-                            user_profile_cache::enqueue_user_profile_update(
-                                UserProfileUpdate::UserProfileOnly(p.clone())
-                            );
-                            self.inner.redraw(cx);
-                        }
-                        continue;
-                    }
-                    Some(AccountDataAction::AvatarChanged(Some(new_uri))) => {
-                        if let Some(p) = self.own_profile.as_mut() {
-                            p.avatar_state = AvatarState::Known(Some(new_uri.clone()));
-                            p.avatar_state.update_from_cache(cx);
+                            p.avatar_state = AvatarState::Known(new_uri.clone());
                             user_profile_cache::enqueue_user_profile_update(
                                 UserProfileUpdate::UserProfileOnly(p.clone())
                             );
@@ -421,22 +399,14 @@ impl Widget for ProfileIcon {
             return self.inner.draw_walk(cx, scope, walk);
         };
 
-        let mut drew_avatar = false;
-        if let Some(avatar_image) = own_profile.avatar_state.image() {
-            drew_avatar = our_own_avatar.show_image(
-                cx,
-                None, // don't make this avatar clickable; we handle clicks on this ProfileIcon widget directly.
-                |cx, img| utils::load_avatar_image(&img, cx, avatar_image),
-            ).is_ok();
-        }
-        if !drew_avatar {
-            our_own_avatar.show_text(
-                cx,
-                Some(TextAvatarBgColor::Accent),
-                None, // don't make this avatar clickable; we handle clicks on this ProfileIcon widget directly.
-                own_profile.displayable_name(),
-            );
-        }
+        // This avatar isn't clickable, since we handle clicks on this ProfileIcon widget directly.
+        our_own_avatar.show_user(
+            cx,
+            &own_profile.user_id,
+            own_profile.avatar_state.uri(),
+            own_profile.displayable_name(),
+            Some(TextAvatarBgColor::Accent),
+        );
 
         self.inner.draw_walk(cx, scope, walk)
     }
@@ -705,34 +675,7 @@ pub enum NavigationBarAction {
 }
 
 
-/// Returns the current user's profile and avatar, if available.
+/// Returns the current user's profile, if available, and otherwise fetches it.
 pub fn get_own_profile(cx: &mut Cx) -> Option<UserProfile> {
-    let mut own_profile = None;
-    if let Some(own_user_id) = current_user_id() {
-        let avatar_uri_to_fetch = user_profile_cache::with_user_profile(
-            cx,
-            own_user_id,
-            None,
-            true,
-            |new_profile, _rooms| {
-                let avatar_uri_to_fetch = new_profile.avatar_state.uri().cloned();
-                own_profile = Some(new_profile.clone());
-                avatar_uri_to_fetch
-            },
-        );
-        // If we have an avatar URI to fetch, try to fetch it.
-        if let Some(Some(avatar_uri)) = avatar_uri_to_fetch {
-            if let AvatarCacheEntry::Loaded(data) = avatar_cache::get_or_fetch_avatar(cx, &avatar_uri) {
-                if let Some(p) = own_profile.as_mut() {
-                    p.avatar_state = AvatarState::Loaded((avatar_uri.clone(), data).into());
-                    // Update the user profile cache with the new avatar data.
-                    user_profile_cache::enqueue_user_profile_update(
-                        UserProfileUpdate::UserProfileOnly(p.clone())
-                    );
-                }
-            }
-        }
-    }
-
-    own_profile
+    user_profile_cache::with_user_profile(cx, current_user_id()?, None, true, |profile, _rooms| profile.clone())
 }

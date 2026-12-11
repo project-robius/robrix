@@ -19,8 +19,7 @@ use std::{
 };
 
 use crate::{
-    room::{FetchedRoomAvatar, FetchedRoomPreview},
-    shared::avatar::AvatarState,
+    room::FetchedRoomPreview,
     sliding_sync::{submit_async_request, MatrixRequest, RoomPreviewResponseMode},
 };
 
@@ -44,20 +43,14 @@ enum CacheEntryState {
     /// A fetch has been issued and we're waiting for it to complete.
     Requested,
     /// The room preview has been successfully loaded.
-    Loaded {
-        preview: Rc<FetchedRoomPreview>,
-        room_avatar: AvatarState,
-    },
+    Loaded(Rc<FetchedRoomPreview>),
 }
 
 /// A room preview entry as returned to the caller of [`get_or_fetch_room_preview`].
 #[derive(Clone, Debug)]
 pub enum CachedRoomPreview {
     /// The preview is loaded and ready to display.
-    Loaded {
-        preview: Rc<FetchedRoomPreview>,
-        room_avatar: AvatarState,
-    },
+    Loaded(Rc<FetchedRoomPreview>),
     /// A fetch is in flight; show a fallback while waiting.
     Requested,
 }
@@ -92,28 +85,12 @@ pub fn process_room_preview_updates(_cx: &mut Cx) {
             cache.insert(
                 room_or_alias_id,
                 CacheEntry {
-                    state: CacheEntryState::Loaded {
-                        room_avatar: fetched_room_avatar_to_avatar_state(&fetched.room_avatar),
-                        preview: Rc::new(fetched),
-                    },
+                    state: CacheEntryState::Loaded(Rc::new(fetched)),
                     loaded_at: Instant::now(),
                 },
             );
         }
     });
-}
-
-/// Maps a [`FetchedRoomAvatar`] (which has already attempted to fetch any
-/// avatar bytes on the worker side) into an [`AvatarState`] for the cache.
-///
-/// `Image(bytes)` becomes `Loaded(bytes)`. `Text(_)` becomes `Known(None)`:
-/// at this layer we don't distinguish "no avatar set" from "avatar fetch
-/// failed", since the consuming widget renders the same text fallback either way.
-fn fetched_room_avatar_to_avatar_state(avatar: &FetchedRoomAvatar) -> AvatarState {
-    match avatar {
-        FetchedRoomAvatar::Image(bytes) => AvatarState::Loaded(bytes.clone()),
-        FetchedRoomAvatar::Text(_) => AvatarState::Known(None),
-    }
 }
 
 /// Returns the cached preview for the given room ID or alias if it exists,
@@ -138,17 +115,14 @@ pub fn get_or_fetch_room_preview(
         match cache.raw_entry_mut().from_key(room_or_alias_id) {
             RawEntryMut::Occupied(mut occupied) => {
                 // Fast path: a fresh `Loaded` entry is returned as-is.
-                if let CacheEntryState::Loaded { preview, room_avatar } = &occupied.get().state {
+                if let CacheEntryState::Loaded(preview) = &occupied.get().state {
                     if occupied.get().loaded_at.elapsed() < CACHE_ENTRY_LIFETIME {
-                        return CachedRoomPreview::Loaded {
-                            preview: Rc::clone(preview),
-                            room_avatar: room_avatar.clone(),
-                        };
+                        return CachedRoomPreview::Loaded(Rc::clone(preview));
                     }
                 }
                 // Otherwise it's a stale `Loaded` (refetch and overwrite) or an
                 // already-in-flight `Requested` (do nothing; prior fetch will land).
-                if matches!(occupied.get().state, CacheEntryState::Loaded { .. }) {
+                if matches!(occupied.get().state, CacheEntryState::Loaded(_)) {
                     submit_async_request(MatrixRequest::GetRoomPreview {
                         room_or_alias_id: room_or_alias_id.to_owned(),
                         via: via.to_vec(),

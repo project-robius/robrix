@@ -769,12 +769,7 @@ impl CreateRoomModal {
     /// Shows the picked avatar image in the given avatar, or else the first letter of the room's name.
     fn show_avatar(&self, cx: &mut Cx, avatar: &AvatarRef, name: &str) {
         match &self.avatar_texture {
-            Some(texture) => {
-                let _ = avatar.show_image(cx, None, |cx, img| {
-                    img.set_texture(cx, Some(texture.clone()));
-                    Ok::<_, ()>(())
-                });
-            }
+            Some(texture) => avatar.show_picked_image(cx, texture.clone()),
             None => {
                 avatar.show_text(cx, None, None, name);
                 // The hidden image would otherwise keep the whole decoded picture in memory.
@@ -969,9 +964,8 @@ fn draw_user_row(
         let name = user_profile.displayable_name();
         row.label(cx, ids!(info.title)).set_text(cx, name);
         row.label(cx, ids!(info.subtitle)).set_text(cx, user_profile.user_id.as_str());
-        if row.avatar(cx, ids!(avatar)).show_user(cx, user_profile.avatar_state.uri(), name) {
-            populated_rows.insert(key);
-        }
+        row.avatar(cx, ids!(avatar)).show_user(cx, &user_profile.user_id, user_profile.avatar_state.uri(), name, None);
+        populated_rows.insert(key);
     }
     if let Some(bg_color) = bg_color {
         set_view_bg_color(cx, &row.as_view(), bg_color);

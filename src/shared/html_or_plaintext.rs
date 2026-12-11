@@ -4,9 +4,9 @@
 use makepad_widgets::*;
 use matrix_sdk::{ruma::{matrix_uri::MatrixId, RoomOrAliasId}, OwnedServerName};
 
-use crate::{avatar_cache::{self, AvatarCacheEntry}, profile::user_profile_cache, room_preview_cache::{self, CachedRoomPreview}, sliding_sync::current_user_id, utils};
+use crate::{profile::user_profile_cache, room_preview_cache::{self, CachedRoomPreview}, sliding_sync::current_user_id, utils};
 
-use super::{avatar::{AvatarImage, AvatarState, AvatarWidgetExt}, styles::set_view_bg_color};
+use super::{avatar::{AvatarState, AvatarWidgetExt}, inline_image::hide_inline_images, styles::set_view_bg_color};
 
 script_mod! {
     use mod.prelude.widgets.*
@@ -404,7 +404,7 @@ struct MatrixLinkPill {
     #[rust] matrix_id: Option<MatrixId>,
     #[rust] via: Vec<OwnedServerName>,
     #[rust] url: String,
-    /// Whether this pill is still waiting for its name or avatar to arrive.
+    /// Whether this pill is still waiting for its user's profile or its room's preview to arrive.
     #[rust] is_waiting_for_data: bool,
     /// The DSL's sizes, which are the pill's shape for the base message font size.
     #[rust] base: Option<PillBase>,
@@ -429,7 +429,12 @@ impl ScriptHook for MatrixLinkPill {
 }
 
 impl Widget for MatrixLinkPill {
-    fn handle_event(&mut self, cx: &mut Cx, event: &Event, _scope: &mut Scope) {
+    fn handle_event(&mut self, cx: &mut Cx, event: &Event, scope: &mut Scope) {
+        // Our avatar only gets actions, which tell it when its image has loaded.
+        if let Event::Actions(_) = event {
+            self.avatar(cx, ids!(avatar)).handle_event(cx, event, scope);
+        }
+
         if matches!(event, Event::Signal)
             && self.is_waiting_for_data
             && !matches!(self.matrix_id, None | Some(MatrixId::User(_)))
@@ -537,12 +542,11 @@ impl MatrixLinkPill {
                 true,
                 |profile, _| { (profile.displayable_name().to_owned(), profile.avatar_state.clone()) }
             );
-            let profile_found = profile_pair.is_some();
             let (name, avatar_state) = profile_pair
                 .unwrap_or_else(|| (user_id.to_string(), AvatarState::Unknown));
             self.set_text(cx, &name);
-            let avatar_final = self.populate_avatar(cx, &avatar_state, &name);
-            self.is_waiting_for_data = !(profile_found && avatar_final);
+            self.avatar(cx, ids!(avatar)).show_user(cx, user_id, avatar_state.uri(), &name, None);
+            self.is_waiting_for_data = matches!(avatar_state, AvatarState::Unknown);
             return;
         }
 
@@ -554,7 +558,7 @@ impl MatrixLinkPill {
             _ => None,
         };
         if let Some(room_or_alias_id) = room_or_alias_id {
-            if let CachedRoomPreview::Loaded { preview, room_avatar } =
+            if let CachedRoomPreview::Loaded(preview) =
                 room_preview_cache::get_or_fetch_room_preview(cx, room_or_alias_id, via)
             {
                 let resolved_name = preview.room_name_id.to_string();
@@ -565,13 +569,12 @@ impl MatrixLinkPill {
                 } else {
                     self.label(cx, ids!(title)).set_text(cx, display_name);
                 }
-                let avatar_name = if is_room_mention {
-                    display_name
-                } else {
-                    preview.room_name_id.first_letter().unwrap_or("?")
-                };
-                let avatar_final = self.populate_avatar(cx, &room_avatar, avatar_name);
-                self.is_waiting_for_data = !avatar_final;
+                let mut room_avatar = preview.room_avatar.clone();
+                if is_room_mention {
+                    room_avatar.first_letter = "R".to_owned();
+                }
+                self.avatar(cx, ids!(avatar)).show_room(cx, &room_avatar, None);
+                self.is_waiting_for_data = false;
                 return;
             }
         }
@@ -591,47 +594,8 @@ impl MatrixLinkPill {
         } else {
             self.set_text(cx, fallback_name);
         }
-        self.populate_avatar(cx, &AvatarState::Unknown, fallback_name);
+        self.avatar(cx, ids!(avatar)).show_text(cx, None, None, fallback_name);
         self.is_waiting_for_data = true;
-    }
-
-    /// Renders the pill avatar from the given [`AvatarState`], falling back to
-    /// a text avatar built from `display_name` when no image is available.
-    ///
-    /// Handles all paths the pill needs:
-    /// * `Loaded(bytes)` — paint bytes directly (room link cache).
-    /// * `Known(Some(uri))` — fetch bytes via [`avatar_cache`] (user link).
-    /// * `Known(None)` / `Unknown` / `Failed` — text fallback.
-    ///
-    /// Returns whether the avatar is "finished":
-    /// * `true` if the image was fully drawn or there is no image to draw.
-    /// * `false` if there is an image to draw but it hasn't arrived yet.
-    fn populate_avatar(&self, cx: &mut Cx, avatar: &AvatarState, display_name: &str) -> bool {
-        let avatar_ref = self.avatar(cx, ids!(avatar));
-        let (image, can_improve): (Option<AvatarImage>, bool) = match avatar {
-            AvatarState::Loaded(image) => (Some(image.clone()), false),
-            AvatarState::Known(Some(uri)) => match avatar_cache::get_or_fetch_avatar(cx, uri) {
-                AvatarCacheEntry::Loaded(data) => {
-                    (Some((uri.clone(), data).into()), false)
-                }
-                AvatarCacheEntry::Failed => (None, false),
-                _ => (None, true),
-            },
-            AvatarState::Known(None) | AvatarState::Failed => (None, false),
-            AvatarState::Unknown => (None, true),
-        };
-        if let Some(image) = image {
-            let res = avatar_ref.show_image(
-                cx,
-                None, // Don't make this avatar clickable
-                |cx, img_ref| utils::load_avatar_image(&img_ref, cx, &image),
-            );
-            if res.is_ok() {
-                return true;
-            }
-        }
-        avatar_ref.show_text(cx, None, None, display_name);
-        !can_improve
     }
 }
 
@@ -964,6 +928,15 @@ impl HtmlOrPlaintextRef {
     pub fn show_html<T: AsRef<str>>(&self, cx: &mut Cx, html_body: T) {
         if let Some(mut inner) = self.borrow_mut() {
             inner.show_html(cx, html_body);
+        }
+    }
+
+    /// Shows the HTML of a message or of its preview, with any images in it hidden unless `should_show_media` is true.
+    pub fn show_message_html(&self, cx: &mut Cx, html: &str, should_show_media: bool) {
+        if should_show_media {
+            self.show_html(cx, html);
+        } else {
+            self.show_html(cx, hide_inline_images(html));
         }
     }
 

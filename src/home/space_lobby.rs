@@ -17,7 +17,6 @@ use matrix_sdk_ui::spaces::SpaceRoom;
 use ruma::room::JoinRuleSummary;
 use rustc_hash::{FxHashMap, FxHashSet};
 use tokio::sync::mpsc::UnboundedSender;
-use crate::shared::avatar::{AvatarImage, AvatarState};
 use crate::shared::expand_arrow::ExpandArrow;
 use crate::shared::hover_highlight::handle_hover_hit_with_test;
 /// The horizontal indent width (in pixels) per tree level.
@@ -25,7 +24,6 @@ const TREE_INDENT_WIDTH: f64 = 44.0;
 
 use crate::{
     app::AppStateAction,
-    avatar_cache::{self, AvatarCacheEntry},
     home::{
         invite_modal::InviteModalAction,
         leave_space_modal::LeaveSpaceModalAction,
@@ -35,7 +33,7 @@ use crate::{
     join_leave_room_modal::{JoinLeaveModalKind, JoinLeaveRoomModalAction},
     profile::user_profile::UserProfileSlidingPaneWidgetExt,
     room::{
-        BasicRoomDetails,
+        BasicRoomDetails, RoomAvatar,
         pane_dock::{RoomPaneDockAction, RoomPaneDockWidgetExt, RoomPaneDockWidgetRefExt, SavedRoomPane},
         room_members_list::{RoomMembersChanged, RoomMembersListAction, show_member_profile},
         room_pane::RoomPaneKind,
@@ -470,7 +468,7 @@ script_mod! {
                     spacing: 12,
                     align: Align{ y: 0.5 }
 
-                    parent_avatar := Avatar {
+                    parent_avatar := mod.widgets.ClickToShowAvatar {
                         width: 36,
                         height: 36,
                     }
@@ -965,7 +963,6 @@ pub struct SpaceLobbyScreen {
 
     /// The space that is currently being displayed.
     #[rust] space_name_id: Option<RoomNameId>,
-    #[rust] space_avatar_state: AvatarState,
     #[rust] space_details: Option<SpaceRoom>,
 
     /// The sender channel to submit space requests to the background service.
@@ -1181,19 +1178,11 @@ impl Widget for SpaceLobbyScreen {
     }
 
     fn draw_walk(&mut self, cx: &mut Cx2d, scope: &mut Scope, walk: Walk) -> DrawStep {
-        // Draw parent avatar from the SpaceRoom's avatar URL, or show initials.
-        let parent_avatar_ref = self.view.avatar(cx, ids!(parent_avatar));
-        if self.space_avatar_state.update_from_cache(cx).is_none_or(|image| {
-            parent_avatar_ref.show_image(
-                cx,
-                None,
-                |cx, img| utils::load_avatar_image(&img, cx, image),
-            ).is_err()
-        }) {
-            let first_char = self.space_name_id.as_ref().and_then(RoomNameId::first_letter);
-            parent_avatar_ref.show_text(cx, None, None, first_char.unwrap_or("S"));
+        if let Some(space_name_id) = self.space_name_id.as_ref() {
+            let avatar_url = self.space_details.as_ref().and_then(|details| details.avatar_url.clone());
+            self.view.avatar(cx, ids!(parent_avatar)).show_room(cx, &RoomAvatar::new(space_name_id, avatar_url, &[]), None);
         }
-        
+
         while let Some(widget_to_draw) = self.view.draw_walk(cx, scope, walk).step() {
             let portal_list_ref = widget_to_draw.as_portal_list();
             let Some(mut list) = portal_list_ref.borrow_mut() else { continue };
@@ -1232,7 +1221,7 @@ impl Widget for SpaceLobbyScreen {
                     item
                 }
                 // Draw a regular entry
-                else if let Some(entry) = self.tree_entries.get_mut(item_id) {
+                else if let Some(entry) = self.tree_entries.get(item_id) {
                     match entry {
                         TreeEntry::Item { info, level, is_last, parent_mask } => {
                             let show_join_button = !matches!(info.state, Some(RoomState::Joined));
@@ -1290,42 +1279,9 @@ impl Widget for SpaceLobbyScreen {
                             // Below, draw things that are common to child rooms and subspaces.
                             item.child_by_path(ids!(main_entry.content.name_label)).as_label().set_text(cx, &info.room_name_id.display());
 
-                            // Display avatar from stored data, or fetch from cache, or show initials
                             let avatar_ref = item.child_by_path(ids!(main_entry.avatar)).as_avatar();
-                            let first_char = info.room_name_id.first_letter();
-                            let mut drew_avatar = false;
-
-                            match &info.avatar {
-                                AvatarState::Loaded(image) => {
-                                    drew_avatar = avatar_ref.show_image(
-                                        cx,
-                                        None,
-                                        |cx, img| utils::load_avatar_image(&img, cx, image),
-                                    ).is_ok();
-                                }
-                                AvatarState::Known(Some(uri)) => {
-                                    match avatar_cache::get_or_fetch_avatar(cx, uri) {
-                                        AvatarCacheEntry::Loaded(data) => {
-                                            let image = AvatarImage::from((uri.clone(), data));
-                                            drew_avatar = avatar_ref.show_image(
-                                                cx,
-                                                None,
-                                                |cx, img| utils::load_avatar_image(&img, cx, &image),
-                                            ).is_ok();
-                                            info.avatar = AvatarState::Loaded(image);
-                                        }
-                                        AvatarCacheEntry::Failed => {
-                                            info.avatar = AvatarState::Failed;
-                                        }
-                                        AvatarCacheEntry::Requested => { }
-                                    }
-                                }
-                                _ => { }
-                            };
-                            // Fallback to text initials.
-                            if !drew_avatar {
-                                avatar_ref.show_text(cx, None, None, first_char.unwrap_or("#"));
-                            }
+                            avatar_ref.set_is_invite(info.state == Some(RoomState::Invited));
+                            avatar_ref.show_room(cx, &info.avatar, None);
 
                             set_tree_row_position(
                                 &item,
@@ -1570,8 +1526,6 @@ impl SpaceLobbyScreen {
 
     /// Shows the given details of our space in the header, e.g., its avatar, member count, and topic.
     fn show_space_details(&mut self, cx: &mut Cx, sr: &SpaceRoom) {
-        self.space_avatar_state = AvatarState::Known(sr.avatar_url.clone());
-        self.space_avatar_state.update_from_cache(cx); // prefetch the avatar image
         self.view.label(cx, ids!(header.parent_space_row.parent_space_title.parent_space_info.space_info_label)).set_text(cx, &format!(
             "{}  ·  {} {}",
             match sr.join_rule {
@@ -1659,9 +1613,8 @@ impl SpaceLobbyScreen {
             Some(space_details) => self.show_space_details(cx, space_details),
             None => {
                 self.view.label(cx, ids!(header.parent_space_row.parent_space_title.parent_space_info.space_info_label)).set_text(cx, "");
-                // Also clear the avatar, so we don't show the previous space's avatar.
-                self.space_avatar_state = AvatarState::Unknown;
                 self.set_space_topic(cx, None);
+                // This also clears the avatar, so we don't show the previous space's avatar.
                 self.space_details = None;
             }
         }
@@ -1687,19 +1640,12 @@ impl SpaceLobbyScreen {
         // A loading list is too short to stay there, so we scroll there again once it's loaded.
         self.pending_scroll = self.is_loading.then_some(saved_state.first_id_and_scroll);
 
-        // TODO: move avatar setting to `draw_walk()`
-        // Set parent avatar
-        let avatar_ref = self.view.avatar(cx, ids!(header.parent_space_row.parent_space_title.parent_avatar));
-        let first_char = space_name_id.first_letter();
-        avatar_ref.show_text(cx, None, None, first_char.unwrap_or("#"));
-
         self.redraw(cx);
     }
 
     pub fn hide_displayed_space(&mut self, cx: &mut Cx) {
         self.save_current_state();
         self.space_name_id = None;
-        self.space_avatar_state = AvatarState::Unknown;
         self.space_details = None;
         self.space_request_sender = None;
         self.tree_entries.clear();

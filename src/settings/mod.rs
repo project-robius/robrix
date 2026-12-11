@@ -10,6 +10,7 @@ pub mod privacy_settings;
 pub mod room_directory_settings;
 pub mod about_settings;
 pub mod app_preferences;
+pub mod media_preview_config;
 pub mod text_rendering;
 pub mod system_theme;
 

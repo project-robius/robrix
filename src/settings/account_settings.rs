@@ -369,15 +369,6 @@ impl ScriptHook for AccountSettings {
 
 impl Widget for AccountSettings {
     fn handle_event(&mut self, cx: &mut Cx, event: &Event, scope: &mut Scope) {
-        if let Event::Signal = event {
-            let avatar_arrived = self.own_profile.as_mut().is_some_and(|p|
-                // the avatar URI is only set while we're still waiting on the image to arrive.
-                p.avatar_state.uri().is_some() && p.avatar_state.update_from_cache(cx).is_some()
-            );
-            if avatar_arrived {
-                self.populate_avatar_views(cx);
-            }
-        }
         self.widget_match_event(cx, event, scope);
         self.view.handle_event(cx, event, scope);
         // Handle hovers/long-presses over the copy button, which can only happen on these events.
@@ -472,7 +463,6 @@ impl WidgetMatchEvent for AccountSettings {
                     // Update our cached profile with the new avatar URL
                     if let Some(profile) = self.own_profile.as_mut() {
                         profile.avatar_state = AvatarState::Known(new_avatar_url.clone());
-                        profile.avatar_state.update_from_cache(cx);
                         self.populate_avatar_views(cx);
                         enqueue_popup_notification(
                             format!("Successfully {} avatar.", if new_avatar_url.is_some() { "updated" } else { "deleted" }),
@@ -702,23 +692,13 @@ impl AccountSettings {
             return;
         };
 
-        let our_own_avatar = self.view.avatar(cx, ids!(our_own_avatar));
-        let mut drew_avatar = false;
-        if let Some(avatar_image) = own_profile.avatar_state.image() {
-            drew_avatar = our_own_avatar.show_image(
-                cx,
-                None, // don't make this avatar clickable; we handle clicks on this ProfileIcon widget directly.
-                |cx, img| utils::load_avatar_image(&img, cx, avatar_image),
-            ).is_ok();
-        }
-        if !drew_avatar {
-            our_own_avatar.show_text(
-                cx,
-                Some(TextAvatarBgColor::Accent),
-                None, // don't make this avatar clickable; we handle clicks on this ProfileIcon widget directly.
-                own_profile.displayable_name(),
-            );
-        }
+        self.view.avatar(cx, ids!(our_own_avatar)).show_user(
+            cx,
+            &own_profile.user_id,
+            own_profile.avatar_state.uri(),
+            own_profile.displayable_name(),
+            Some(TextAvatarBgColor::Accent),
+        );
 
         let is_avatar_change_pending = self.view.widget(cx, ids!(upload_avatar_spinner)).visible()
             || self.view.widget(cx, ids!(delete_avatar_spinner)).visible();
