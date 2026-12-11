@@ -71,7 +71,7 @@ script_mod! {
         draw_bg +: {
             color: (COLOR_PRIMARY)
             border_radius: 4.0
-            border_color: (COLOR_SECONDARY_DARKER)
+            border_color: (COLOR_TEXT_INPUT_BORDER)
             border_size: 1.0
         }
 

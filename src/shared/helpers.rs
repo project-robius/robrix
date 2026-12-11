@@ -89,11 +89,11 @@ script_mod! {
             color_empty: (mod.widgets.COLOR_PRIMARY)
             color_disabled: (mod.widgets.COLOR_BG_DISABLED)
 
-            border_color: (mod.widgets.COLOR_SECONDARY_DARKER)
-            border_color_hover: (mod.widgets.COLOR_ACTIVE_PRIMARY)
+            border_color: (mod.widgets.COLOR_TEXT_INPUT_BORDER)
+            border_color_hover: (mod.widgets.COLOR_TEXT_INPUT_BORDER_HOVER)
             border_color_focus: (mod.widgets.COLOR_ACTIVE_PRIMARY_DARKER)
             border_color_down: (mod.widgets.COLOR_ACTIVE_PRIMARY_DARKER)
-            border_color_empty: (mod.widgets.COLOR_SECONDARY_DARKER)
+            border_color_empty: (mod.widgets.COLOR_TEXT_INPUT_BORDER)
             border_color_disabled: (mod.widgets.COLOR_FG_DISABLED)
 
             color_2: vec4(-1.0, -1.0, -1.0, -1.0) // don't use color_2*

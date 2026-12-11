@@ -182,12 +182,12 @@ script_mod! {
             color: COLOR_DOCK_TAB_BG
             // A slightly darker shade of the tab color for hover visibility
             color_hover: COLOR_DOCK_TAB_BG_HOVER
-            // Active (selected) tabs are a deeper blue, with a vertical gradient
-            // to a slightly lighter blue.
-            color_active: COLOR_DOCK_TAB_BG_ACTIVE
-            color_2_active: COLOR_DOCK_TAB_BG_ACTIVE_BOTTOM
+            // Active (selected) tabs look just like a selected room in the rooms list.
+            color_active: COLOR_ACTIVE_PRIMARY
+            color_active_hover: uniform(COLOR_ACTIVE_PRIMARY_HOVER)
             // Unfocused active tabs have a more muted color than the focused one.
             color_active_unfocused: uniform(COLOR_DOCK_TAB_BG_ACTIVE_UNFOCUSED)
+            color_active_unfocused_hover: uniform(COLOR_DOCK_TAB_BG_ACTIVE_UNFOCUSED_HOVER)
             color_edge_active_unfocused: uniform(COLOR_DOCK_TAB_EDGE_ACTIVE_UNFOCUSED)
             // Remove the border and rounded corners from the default Tab style
             border_radius: 3.0
@@ -202,9 +202,9 @@ script_mod! {
                     self.border_radius,
                     0.5
                 )
-                let dither = Math.random_2d(self.pos.xy) * 0.04 * self.color_dither
-                let color_focused = mix(self.color_active, self.color_2_active, self.pos.y + dither)
-                let color_active = mix(self.color_active_unfocused, color_focused, self.current)
+                let color_focused = mix(self.color_active, self.color_active_hover, self.hover)
+                let color_unfocused = mix(self.color_active_unfocused, self.color_active_unfocused_hover, self.hover)
+                let color_active = mix(color_unfocused, color_focused, self.current)
                 let fill = self.color
                     .mix(self.color_hover, self.hover)
                     .mix(color_active, self.active)
