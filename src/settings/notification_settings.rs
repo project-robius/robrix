@@ -358,6 +358,9 @@ impl Widget for NotificationSettings {
         if let Event::Actions(actions) = event {
             self.handle_actions(cx, actions, scope);
         }
+        if let Event::AppActiveChanged(true) = event && is_settings_screen_shown(scope) {
+            notifications::check_permission(cx);
+        }
         self.view.handle_event(cx, event, scope);
     }
 
@@ -531,6 +534,7 @@ impl NotificationSettings {
 
     /// Populates the widget from the given prefs and fetches the account's notification rules.
     fn populate(&mut self, cx: &mut Cx, prefs: &AppPreferences) {
+        notifications::check_permission(cx);
         Self::populate_safe(cx, &self.view, prefs);
         self.view.check_box(cx, ids!(show_system_notifications_toggle))
             .set_active(cx, prefs.show_system_notifications, Animate::No);

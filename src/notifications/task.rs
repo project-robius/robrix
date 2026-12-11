@@ -425,6 +425,15 @@ impl NotificationsTaskState {
                 }
             }
             NotificationsRequest::RequestPermission => self.request_permission(),
+            NotificationsRequest::CheckPermission => {
+                // Until we've asked, the system reports a permission it never asked about as denied.
+                if !self.has_requested_permission || !self.is_available { return }
+                let crate_answers = self.crate_answers.clone();
+                let result = robius_notifications::get_notification_settings(SettingsScope::App, move |result| {
+                    let _ = crate_answers.send(CrateAnswer::Settings(result));
+                });
+                self.handle_crate_result(result);
+            }
             NotificationsRequest::OpenRoom { room_id, thread_root_event_id, is_notification_tap } => {
                 let Some(room) = self.client.get_room(&room_id) else { return };
                 let is_joined_room = room.state() == RoomState::Joined && !room.is_space();
@@ -508,17 +517,7 @@ impl NotificationsTaskState {
         if !was_app_active {
             self.clear_viewed_screens(&VisibleScreens::default());
         }
-        // The user can change the permission in the system settings, and a missing notification service
-        // can start, so we check it again without asking.
-        if !self.has_requested_permission {
-            self.request_permission_if_needed();
-        } else if self.permission != PermissionState::Granted && self.is_available {
-            let crate_answers = self.crate_answers.clone();
-            let result = robius_notifications::get_notification_settings(SettingsScope::App, move |result| {
-                let _ = crate_answers.send(CrateAnswer::Settings(result));
-            });
-            self.handle_crate_result(result);
-        }
+        self.request_permission_if_needed();
     }
 
     /// Removes everything this session showed. A logout also drops its conversations and what it saved.
