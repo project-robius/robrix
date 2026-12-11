@@ -311,14 +311,14 @@ impl NotificationsTaskState {
             }
             self.invites.mark_all_invites_as_seen();
             self.invites.needs_render = true;
-        } else if old_prefs.is_some_and(|old_prefs| old_prefs.is_content_shown != prefs.is_content_shown) {
-            // A replied or leftover notification has no messages to re-render, so hiding content takes it down.
-            let room_ids: Vec<OwnedRoomId> = self.rooms.iter()
-                .filter(|(_, room)| !room.messages.is_empty() || !prefs.is_content_shown)
-                .map(|(room_id, _)| room_id.clone())
-                .collect();
-            for room_id in room_ids {
-                self.mark_room_for_render(&room_id);
+        } else if let Some(old_prefs) = old_prefs {
+            let is_hiding_content = old_prefs.is_content_shown && !prefs.is_content_shown;
+            let has_look_changed = old_prefs.is_content_shown != prefs.is_content_shown
+                || old_prefs.are_user_avatars_hidden != prefs.are_user_avatars_hidden
+                || old_prefs.are_room_avatars_hidden != prefs.are_room_avatars_hidden;
+            for room in self.rooms.values_mut() {
+                // A replied or leftover notification has no messages to re-render, so hiding content takes it down.
+                room.needs_render |= is_hiding_content || (has_look_changed && !room.messages.is_empty());
             }
         }
     }

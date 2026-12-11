@@ -1025,7 +1025,7 @@ pub struct StackedUser {
 struct StackedAvatar {
     user: StackedUser,
     avatar: AvatarRef,
-    /// Whether its image is fully drawn yet.
+    /// Whether it's fully drawn, i.e., its user's profile isn't still being fetched.
     is_drawn: bool,
 }
 
@@ -1068,7 +1068,7 @@ impl Widget for AvatarStack {
             self.area = Area::Empty;
             return DrawStep::done();
         }
-        // Avatars show a text placeholder while being fetched; keep drawing them until their image arrives.
+        // Keep retrying the avatars whose users' profiles are still being fetched.
         self.update_undrawn_avatars(cx);
         cx.begin_turtle(walk, self.layout);
         draw_stacked_avatars(cx, scope, self.avatars.iter().map(|StackedAvatar { avatar, .. }| avatar));

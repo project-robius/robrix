@@ -158,8 +158,8 @@ pub struct ReactionList {
     #[rust] is_reacting_allowed: bool,
 
     /// A cheap hash of the last reaction list populuated in this widget.
-    /// Consists of: `(reaction count, total senders, num sent by me)`.
-    #[rust] last_reaction_counts: Option<(usize, usize, usize)>,
+    /// Consists of: `(reaction count, total senders, num sent by me, whether others' custom emoji are shown)`.
+    #[rust] last_reaction_counts: Option<(usize, usize, usize, bool)>,
 }
 
 impl ScriptHook for ReactionList {
@@ -307,6 +307,9 @@ impl ReactionListRef {
     /// Required by Matrix API
     ///
     /// If `is_reacting_allowed` is false, clicking a reaction won't toggle it.
+    ///
+    /// If `should_show_others_media` is false, the custom emoji that only others reacted with
+    /// just show their `:shortcode:`, and we don't fetch their images.
     pub fn set_list(
         &mut self,
         cx: &mut Cx,
@@ -315,6 +318,7 @@ impl ReactionListRef {
         timeline_event_item_id: &TimelineEventItemId,
         _id: usize,
         is_reacting_allowed: bool,
+        should_show_others_media: bool,
     ) {
         let Some(mut inner) = self.borrow_mut() else { return };
         inner.is_reacting_allowed = is_reacting_allowed;
@@ -333,7 +337,7 @@ impl ReactionListRef {
             total_senders += reaction_senders.len();
             num_sent_by_me += reaction_senders.contains_key(&curr_user_id) as usize;
         }
-        let new_counts = (event_tl_item_reactions.len(), total_senders, num_sent_by_me);
+        let new_counts = (event_tl_item_reactions.len(), total_senders, num_sent_by_me, should_show_others_media);
         if inner.last_reaction_counts == Some(new_counts)
             && inner.timeline_event_id.as_ref() == Some(timeline_event_item_id)
         {
@@ -371,10 +375,14 @@ impl ReactionListRef {
             let mut button = widget_ref_from_live_ptr(cx, inner.item).as_view();
             let reaction_label = button.label(cx, ids!(reaction));
             if is_custom_emoji(reaction_text) {
-                let custom_emoji = button.inline_image(cx, ids!(custom_emoji));
-                custom_emoji.set_mxc_uri(reaction_text.as_str().into());
-                reaction_label.set_visible(cx, false);
-                inner.custom_emoji_images.push(custom_emoji);
+                if includes_user || should_show_others_media {
+                    let custom_emoji = button.inline_image(cx, ids!(custom_emoji));
+                    custom_emoji.set_mxc_uri(reaction_text.as_str().into());
+                    reaction_label.set_visible(cx, false);
+                    inner.custom_emoji_images.push(custom_emoji);
+                } else {
+                    reaction_label.set_text(cx, &reaction_data.format_with_shortcodes());
+                }
             } else {
                 reaction_label.set_text(cx, &reaction_data.reaction);
                 let is_emoji_only = reaction_text.graphemes(true).all(|g| emojis::get(g).is_some());

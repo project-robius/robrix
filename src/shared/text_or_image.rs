@@ -2,18 +2,48 @@
 //!
 //! This is useful to display a loading message while waiting for an image to be fetched,
 //! or to display an error message if the image fails to load, etc.
+//!
+//! It can also show a placeholder for an image that's hidden until the user clicks it.
 
 use makepad_widgets::{image_cache::ImageCacheImpl, *};
 use matrix_sdk::ruma::events::room::MediaSource;
-use crate::shared::attachment_download::media_source_mxc;
+use crate::{settings::app_preferences::AppPreferencesGlobal, shared::{attachment_download::media_source_mxc, lazy_view::LazyViewWidgetExt, styles::set_view_bg_color}};
 script_mod! {
     use mod.prelude.widgets.*
     use mod.widgets.*
+
+    // Shown in the space of a hidden image, which shows up once the user clicks this.
+    mod.widgets.ShowImageLabel = View {
+        width: Fit, height: Fit
+        flow: Right
+        align: Align{y: 0.5}
+        spacing: 6
+
+        icon := Icon {
+            width: Fit, height: Fit
+            draw_icon +: {
+                svg: (ICON_EYE_OPEN)
+                color: (COLOR_TEXT_MUTED)
+            }
+            icon_walk: Walk{width: 16, height: 16}
+        }
+        label := Label {
+            width: Fit, height: Fit
+            padding: 0
+            draw_text +: {
+                text_style: theme.font_regular { font_size: 10.5 }
+                color: (COLOR_TEXT_MUTED)
+            }
+            text: "Show image"
+        }
+    }
 
     mod.widgets.TextOrImage = #(TextOrImage::register_widget(vm)) {
 
         width: Fill, height: Fit,
         flow: Overlay,
+        hidden_bg_color: (COLOR_BG_PREVIEW_TRANSLUCENT)
+        hidden_bg_color_hover: (COLOR_BG_PREVIEW_HOVER)
 
         text_view := SolidView {
             visible: true,
@@ -40,6 +70,28 @@ script_mod! {
                 downscale_to_drawn_size: true,
             }
         }
+        // Takes up the space of a hidden image, see `show_hidden_image()`.
+        hidden_view := LazyView {
+            template: RoundedView {
+                width: Fill, height: Fit,
+                // This leaves enough room for the label, whatever the image's shape is.
+                min_width: 130, min_height: 40
+                flow: Overlay,
+                align: Align{x: 0.5, y: 0.5}
+                show_bg: true,
+                draw_bg +: {
+                    color: (COLOR_BG_PREVIEW_TRANSLUCENT)
+                    border_radius: 4.0
+                }
+
+                show_image_label := mod.widgets.ShowImageLabel {}
+                loading_spinner := LoadingSpinner {
+                    visible: false,
+                    width: 24, height: 24
+                    draw_bg +: { color: (COLOR_ACTIVE_PRIMARY) }
+                }
+            }
+        }
     }
 }
 
@@ -55,6 +107,9 @@ pub struct TextOrImage {
     #[rust] status: TextOrImageStatus,
     // #[rust(TextOrImageStatus::Text)] status: TextOrImageStatus,
     #[rust] size_in_pixels: (usize, usize),
+    /// The background color of a hidden image's placeholder.
+    #[live] hidden_bg_color: Vec4f,
+    #[live] hidden_bg_color_hover: Vec4f,
 }
 
 impl Widget for TextOrImage {
@@ -82,6 +137,31 @@ impl Widget for TextOrImage {
                 _ => {}
             }
         }
+        // The placeholder of a hidden image can be clicked too, to show that image.
+        else if let TextOrImageStatus::Hidden = &self.status {
+            let hidden_view = self.view.lazy_view(cx, ids!(hidden_view)).content().as_view();
+            if let Event::ClearHover = event {
+                set_view_bg_color(cx, &hidden_view, self.hidden_bg_color);
+            }
+            match event.hits(cx, hidden_view.area()) {
+                Hit::FingerHoverIn(_) | Hit::FingerDown(_) => {
+                    cx.set_cursor(MouseCursor::Hand);
+                    set_view_bg_color(cx, &hidden_view, self.hidden_bg_color_hover);
+                }
+                Hit::FingerHoverOut(_) => {
+                    cx.set_cursor(MouseCursor::Default);
+                    set_view_bg_color(cx, &hidden_view, self.hidden_bg_color);
+                }
+                Hit::FingerUp(fe) => {
+                    set_view_bg_color(cx, &hidden_view, self.hidden_bg_color);
+                    if fe.is_over && fe.is_primary_hit() && fe.was_tap() {
+                        cx.widget_action(self.widget_uid(), TextOrImageAction::ClickedHiddenImage);
+                        cx.set_cursor(MouseCursor::Default);
+                    }
+                }
+                _ => {}
+            }
+        }
         self.view.handle_event(cx, event, scope);
     }
 
@@ -98,6 +178,7 @@ impl TextOrImage {
     ///   a message like "Loading..." or an error message.
     pub fn show_text<T: AsRef<str>>(&mut self, cx: &mut Cx, text: T) {
         self.view(cx, ids!(image_view)).set_visible(cx, false);
+        self.lazy_view(cx, ids!(hidden_view)).set_visible(cx, false);
         self.view(cx, ids!(text_view)).set_visible(cx, true);
         self.view.label(cx, ids!(text_view.label)).set_text(cx, text.as_ref());
         self.status = TextOrImageStatus::Text;
@@ -122,6 +203,7 @@ impl TextOrImage {
                 self.size_in_pixels = size_in_pixels;
                 self.view(cx, ids!(image_view)).set_visible(cx, true);
                 self.view(cx, ids!(text_view)).set_visible(cx, false);
+                self.lazy_view(cx, ids!(hidden_view)).set_visible(cx, false);
                 Ok(())
             }
             Err(e) => {
@@ -129,6 +211,40 @@ impl TextOrImage {
                 Err(e)
             }
         }
+    }
+
+    /// Shows a placeholder for an image that's hidden until the user clicks it.
+    ///
+    /// The `aspect_ratio` of the image (its width divided by its height) lets the placeholder
+    /// take up the same space as the image, so nothing moves once the image is shown.
+    pub fn show_hidden_image(&mut self, cx: &mut Cx, aspect_ratio: f64) {
+        self.view(cx, ids!(text_view)).set_visible(cx, false);
+        self.view(cx, ids!(image_view)).set_visible(cx, false);
+        let hidden_view = self.lazy_view(cx, ids!(hidden_view));
+        hidden_view.set_visible(cx, true);
+        let hidden_view = hidden_view.content().as_view();
+        set_view_bg_color(cx, &hidden_view, self.hidden_bg_color);
+        let max_height = cx.global::<AppPreferencesGlobal>().0.thumbnail_max_height.to_pixels() as f64;
+        if let Some(mut hidden_view) = hidden_view.borrow_mut() {
+            hidden_view.walk.aspect = Some(aspect_ratio);
+            hidden_view.walk.max_width = Some(FitBound::Abs(max_height * aspect_ratio));
+            hidden_view.walk.max_height = Some(FitBound::Abs(max_height));
+        }
+        hidden_view.view(cx, ids!(show_image_label)).set_visible(cx, true);
+        hidden_view.view(cx, ids!(loading_spinner)).set_visible(cx, false);
+        self.status = TextOrImageStatus::Hidden;
+    }
+
+    /// Shows a spinner in the placeholder of a hidden image, once the user has asked to see that image.
+    ///
+    /// Does nothing if this isn't showing the placeholder of a hidden image.
+    pub fn show_hidden_image_loading(&mut self, cx: &mut Cx) {
+        if !matches!(self.status, TextOrImageStatus::Hidden) {
+            return;
+        }
+        self.view(cx, ids!(hidden_view.show_image_label)).set_visible(cx, false);
+        self.view(cx, ids!(hidden_view.loading_spinner)).set_visible(cx, true);
+        self.status = TextOrImageStatus::Loading;
     }
 
     /// Returns whether this `TextOrImage` is currently displaying an image or text.
@@ -143,6 +259,7 @@ impl TextOrImage {
     pub fn clear(&mut self, cx: &mut Cx) {
         self.view(cx, ids!(text_view)).set_visible(cx, false);
         self.view(cx, ids!(image_view)).set_visible(cx, false);
+        self.lazy_view(cx, ids!(hidden_view)).set_visible(cx, false);
         self.status = TextOrImageStatus::Text;
     }
 }
@@ -163,6 +280,20 @@ impl TextOrImageRef {
             inner.show_image(cx, source_url, image_set_function)
         } else {
             Ok(())
+        }
+    }
+
+    /// See [TextOrImage::show_hidden_image()].
+    pub fn show_hidden_image(&self, cx: &mut Cx, aspect_ratio: f64) {
+        if let Some(mut inner) = self.borrow_mut() {
+            inner.show_hidden_image(cx, aspect_ratio);
+        }
+    }
+
+    /// See [TextOrImage::show_hidden_image_loading()].
+    pub fn show_hidden_image_loading(&self, cx: &mut Cx) {
+        if let Some(mut inner) = self.borrow_mut() {
+            inner.show_hidden_image_loading(cx);
         }
     }
 
@@ -213,6 +344,10 @@ pub enum TextOrImageStatus {
     Text,
     /// Image source URL stored in this variant to be used 
     Image(Option<MediaSource>),
+    /// A placeholder for an image that's hidden until the user clicks it.
+    Hidden,
+    /// The same placeholder, but with a spinner, for a hidden image that the user has clicked.
+    Loading,
 }
 impl TextOrImageStatus {
     pub fn is_text(&self) -> bool {
@@ -229,6 +364,8 @@ impl TextOrImageStatus {
 pub enum TextOrImageAction {
     /// The user has clicked the `TextOrImage`, with source URL stored in this variant.
     Clicked(Option<MediaSource>),
+    /// The user has clicked the placeholder of a hidden image, so that image should be shown.
+    ClickedHiddenImage,
     #[default]
     None
 }

@@ -16,7 +16,7 @@ use crate::{
     home::room_screen::TimelineUpdate,
     media_cache::{MediaCache, MediaCacheEntry},
     settings::app_preferences::{AppPreferencesGlobal, LinkPreviewStyle},
-    shared::{lazy_view::LazyViewWidgetExt, styles::set_view_bg_color, text_or_image::{TextOrImageRef, TextOrImageWidgetRefExt}},
+    shared::{lazy_view::{LazyViewWidgetExt, LazyViewWidgetRefExt}, styles::set_view_bg_color, text_or_image::{TextOrImageRef, TextOrImageWidgetRefExt}},
     sliding_sync::{submit_async_request, MatrixRequest, UrlPreviewError},
 };
 
@@ -96,7 +96,7 @@ script_mod! {
         }
     }
 
-    // A link preview's image, which has a spinner or the no-image message while it's missing.
+    // A link preview's image, which has a spinner or a message in its place while it's missing or hidden.
     mod.widgets.LinkPreviewImage = mod.widgets.LinkPreviewImageArea {
         flow: Overlay
         image := TextOrImage {
@@ -116,6 +116,7 @@ script_mod! {
                 draw_bg +: { color: (COLOR_ACTIVE_PRIMARY) }
             }
             no_image_message := mod.widgets.LinkPreviewNoImageMessage { visible: false }
+            show_image_label := LazyView { template: mod.widgets.ShowImageLabel {} }
         }
     }
 
@@ -351,6 +352,8 @@ script_mod! {
 enum LinkPreviewAction {
     /// The user clicked the button that shows or hides the previews past the first few.
     Toggled { is_expanded: bool },
+    /// The user clicked a preview's hidden image, so this message's images should be shown.
+    ClickedHiddenImage,
     #[default]
     None,
 }
@@ -496,14 +499,21 @@ impl Widget for LinkPreview {
                     // return to normal bg color
                     set_view_bg_color(cx, &card.view, self.card_bg_color);
                     if fe.is_over && fe.is_primary_hit() && fe.was_tap() {
-                        // Always use the original link upon click (not the `og:url`).
-                        cx.widget_action(
-                            self.widget_uid(),
-                            HtmlLinkAction::Clicked {
-                                url: card.link.to_string(),
-                                key_modifiers: fe.modifiers,
-                            },
-                        );
+                        // Clicking a hidden image shows it, and clicking the rest of the card opens the link.
+                        let is_on_hidden_image = card.view.lazy_view(cx, ids!(image_view.placeholder.show_image_label)).visible()
+                            && card.view.view(cx, ids!(image_view)).area().clipped_rect(cx).contains(fe.abs);
+                        if is_on_hidden_image {
+                            cx.widget_action(self.widget_uid(), LinkPreviewAction::ClickedHiddenImage);
+                        } else {
+                            // Always use the original link upon click (not the `og:url`).
+                            cx.widget_action(
+                                self.widget_uid(),
+                                HtmlLinkAction::Clicked {
+                                    url: card.link.to_string(),
+                                    key_modifiers: fe.modifiers,
+                                },
+                            );
+                        }
                     }
                 }
                 _ => {}
@@ -561,8 +571,14 @@ impl LinkPreviewRef {
     pub fn toggled(&self, actions: &Actions) -> Option<bool> {
         actions.filter_widget_actions(self.widget_uid()).find_map(|action| match action.cast() {
             LinkPreviewAction::Toggled { is_expanded } => Some(is_expanded),
-            LinkPreviewAction::None => None,
+            _ => None,
         })
+    }
+
+    /// Returns whether the user just clicked a hidden image in one of these link previews.
+    pub fn hidden_image_clicked(&self, actions: &Actions) -> bool {
+        actions.filter_widget_actions(self.widget_uid())
+            .any(|action| matches!(action.cast(), LinkPreviewAction::ClickedHiddenImage))
     }
 
     /// Sets whether all of these link previews are shown, or just the first few.
@@ -590,11 +606,14 @@ impl LinkPreviewRef {
 
     /// Populates the link previews below a message.
     ///
+    /// Unless `should_show_images` is true, their images are hidden and don't get fetched.
+    ///
     /// Returns `true` if every preview was fully drawn.
     pub fn populate_below_message<F>(
         &mut self,
         cx: &mut Cx,
         links: &[url::Url],
+        should_show_images: bool,
         media_cache: &mut MediaCache,
         link_preview_cache: &mut LinkPreviewCache,
         populate_image_fn: &F,
@@ -665,7 +684,7 @@ impl LinkPreviewRef {
         for card in inner.cards.iter() {
             let entry = (card.link.scheme() != "mxc")
                 .then(|| link_preview_cache.get_or_fetch_link_preview(card.link.as_str()));
-            all_drawn &= populate_card(cx, card, entry, media_cache, populate_image_fn);
+            all_drawn &= populate_card(cx, card, entry, should_show_images, media_cache, populate_image_fn);
         }
         all_drawn
     }
@@ -703,6 +722,7 @@ fn populate_card<F>(
     cx: &mut Cx,
     card: &LinkPreviewCard,
     entry: Option<LinkPreviewCacheEntry>,
+    should_show_images: bool,
     media_cache: &mut MediaCache,
     populate_image_fn: &F,
 ) -> bool
@@ -712,6 +732,16 @@ where
     let title_label = card.view.label(cx, ids!(title_label));
     let description_label = card.view.widget(cx, ids!(description_label));
     let text_or_image = card.view.text_or_image(cx, ids!(image_view.image));
+    // Only an image that we could show is hidden.
+    let is_image_hidden = !should_show_images && match &entry {
+        Some(LinkPreviewCacheEntry::LoadedLinkPreview(data)) => data.image.is_some()
+            && data.image_type.as_deref().is_none_or(utils::is_supported_image_mimetype),
+        Some(LinkPreviewCacheEntry::Requested | LinkPreviewCacheEntry::Failed) => false,
+        None => true,
+    };
+    if is_image_hidden {
+        text_or_image.clear(cx);
+    }
 
     let (fully_drawn, has_text_besides_link) = match entry {
         Some(LinkPreviewCacheEntry::LoadedLinkPreview(data)) => {
@@ -728,14 +758,14 @@ where
             description_label.set_visible(cx, shows_description);
 
             let fully_drawn = match &data.image {
-                Some(image) => {
+                Some(image) if !is_image_hidden => {
                     let mut image_info = ImageInfo::default();
                     image_info.mimetype = data.image_type.clone();
                     image_info.size = data.image_size;
                     let source = MediaSource::Plain(OwnedMxcUri::from(image.clone()));
                     populate_image_fn(cx, &text_or_image, Some(&image_info), source, "", media_cache)
                 }
-                None => true,
+                _ => true,
             };
             (fully_drawn, title.is_some() || shows_description)
         }
@@ -752,7 +782,7 @@ where
         None => {
             title_label.set_text(cx, card.link.as_str());
             let source = MediaSource::Plain(card.link.as_str().into());
-            let fully_drawn = match media_cache.try_get_media_or_fetch(&source, utils::MEDIA_THUMBNAIL_FORMAT.into()).0 {
+            let fully_drawn = is_image_hidden || match media_cache.try_get_media_or_fetch(&source, utils::MEDIA_THUMBNAIL_FORMAT.into()).0 {
                 MediaCacheEntry::Loaded(_) => populate_image_fn(cx, &text_or_image, Some(&ImageInfo::default()), source, "", media_cache),
                 MediaCacheEntry::Requested => false,
                 MediaCacheEntry::Failed(_) => true,
@@ -765,10 +795,11 @@ where
     let placeholder = card.view.view(cx, ids!(image_view.placeholder));
     placeholder.set_visible(cx, !is_showing_image);
     placeholder.view(cx, ids!(loading_spinner)).set_visible(cx, !fully_drawn);
-    placeholder.view(cx, ids!(no_image_message)).set_visible(cx, fully_drawn);
+    placeholder.view(cx, ids!(no_image_message)).set_visible(cx, fully_drawn && !is_image_hidden);
+    placeholder.lazy_view(cx, ids!(show_image_label)).set_visible(cx, is_image_hidden);
     // Once we know there won't be an image, a card with text swaps to its no-image view, and text
     // beside that gets the whole width. A card with just a link says so in its image's space.
-    let shows_no_image_view = has_text_besides_link && fully_drawn && !is_showing_image;
+    let shows_no_image_view = has_text_besides_link && fully_drawn && !is_showing_image && !is_image_hidden;
     card.view.view(cx, ids!(image_view)).set_visible(cx, !shows_no_image_view);
     card.view.view(cx, ids!(no_image_view)).set_visible(cx, shows_no_image_view);
     let full_size = Size::Rel { base: Base::Parent, factor: 1.0 };

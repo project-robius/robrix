@@ -4,7 +4,7 @@
 use makepad_widgets::*;
 use makepad_widgets::makepad_platform::event::ScrollPhase;
 use rustc_hash::FxHashMap;
-use crate::{app::SelectedRoom, room::FetchedRoomAvatar, shared::avatar::AvatarWidgetRefExt};
+use crate::{app::SelectedRoom, room::RoomAvatar, shared::avatar::AvatarWidgetRefExt};
 
 script_mod! {
     use mod.prelude.widgets.*
@@ -80,7 +80,7 @@ pub struct RoomTabHoverCard {
     /// The card was hidden for another tooltip, so it reopens right away instead of waiting.
     #[rust] reopen_without_delay: bool,
     /// The latest drawn tab ID, name, and avatar; avoids re-populating unchanged cards.
-    #[rust] drawn_content: Option<(LiveId, String, Option<FetchedRoomAvatar>)>,
+    #[rust] drawn_content: Option<(LiveId, String, RoomAvatar)>,
     /// The latest rect/bounds of the tab that this hover card is positioned next to.
     #[rust] anchor_rect: Option<Rect>,
 }
@@ -212,8 +212,8 @@ impl RoomTabHoverCard {
         let Some(tab_id) = self.tab_id else { return };
         let Some(room) = rooms.get(&tab_id) else { return };
         let name = room.display_name();
-        let avatar_data = room.get_or_fetch_avatar(cx);
-        let content_changed = self.drawn_content.as_ref() != Some(&(tab_id, name.clone(), avatar_data.clone()));
+        let room_avatar = room.get_or_fetch_avatar(cx);
+        let content_changed = self.drawn_content.as_ref() != Some(&(tab_id, name.clone(), room_avatar.clone()));
         let tab_rect = dock.tab_widget(tab_id).area().clipped_rect(cx);
 
         // A redraw can temporarily invalidate a tab's area.
@@ -235,10 +235,12 @@ impl RoomTabHoverCard {
         }
 
         let tooltip = self.view.tooltip(cx, ids!(tooltip));
+        let avatar_ref = tooltip.avatar(cx, ids!(avatar));
+        avatar_ref.set_is_invite(matches!(room, SelectedRoom::InvitedRoom { .. }));
         if content_changed {
             tooltip.view(cx, ids!(name_scroll)).set_scroll_pos(cx, Vec2d::default());
-            tooltip.avatar(cx, ids!(avatar)).show_room_avatar(cx, avatar_data.as_ref(), room.room_name());
-            self.drawn_content = Some((tab_id, name.clone(), avatar_data));
+            avatar_ref.show_room(cx, &room_avatar, None);
+            self.drawn_content = Some((tab_id, name.clone(), room_avatar));
         }
 
         // set up all the layout parameters, width and height (w/ padding/margin spacing).

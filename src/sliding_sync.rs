@@ -11,13 +11,14 @@ use matrix_sdk_base::{crypto::{DecryptionSettings, TrustRequirement}, latest_eve
 use matrix_sdk::{
     authentication::oauth::{error::{OAuthDiscoveryError, OAuthError}, registration::{ApplicationType, ClientMetadata, Localized, OAuthGrantType}, OAuthAuthorizationData}, config::RequestConfig, encryption::{identities::Device, recovery::{IdentityResetHandle, RecoveryError, RecoveryState}, secret_storage::SecretStorageError, CrossSigningResetAuthType, EncryptionSettings}, event_cache::{EventCacheDropHandles, RoomEventCache, ThreadEventCache}, event_handler::EventHandlerDropGuard, media::MediaRequestParameters, room::{edit::EditedContent, reply::Reply, Receipts, RoomMemberRole}, serde_helpers::{extract_relation, extract_thread_root}, ruma::{
         api::{client::{alias::get_alias, authenticated_media::get_media_preview, discovery::get_authorization_server_metadata::v1::{AccountManagementAction, AccountManagementActionData, Prompt}, profile::{AvatarUrl, DisplayName}, receipt::create_receipt::v3::ReceiptType, session::get_login_types::v3::LoginType, uiaa::{self, AuthData, AuthType, MatrixUserIdentifier, UserIdentifier}}, error::{ErrorKind, RetryAfter}}, events::{
+            media_preview_config::MediaPreviewConfigEventContent,
             receipt::{ReceiptThread, ReceiptType as ReceiptEventType},
             relation::RelationType,
             room::{
                 encrypted::Relation as EncryptedRelation, member::MembershipState, message::{MessageType, Relation, RoomMessageEventContent, TextMessageEventContent}, pinned_events::RoomPinnedEventsEventContent, power_levels::{RoomPowerLevels, SyncRoomPowerLevelsEvent}, redaction::SyncRoomRedactionEvent, tombstone::RoomTombstoneEventContent, MediaSource
             }, poll::{unstable_end::UnstablePollEndEventContent, unstable_response::UnstablePollResponseEventContent, unstable_start::{NewUnstablePollStartEventContent, UnstablePollStartContentBlock, UnstablePollStartEventContent}}, AnyMessageLikeEventContent, AnySyncMessageLikeEvent, AnySyncTimelineEvent, MessageLikeEventType, StateEventType
         }, MilliSecondsSinceUnixEpoch, OwnedEventId, OwnedMxcUri, OwnedRoomId, OwnedTransactionId, OwnedUserId, RoomOrAliasId, TransactionId, UserId, serde::Raw
-    }, notification_settings::RoomNotificationMode, send_queue::{LocalEcho, LocalEchoContent, RoomSendQueueUpdate, SendQueueUpdate}, sliding_sync::VersionBuilder, store::SerializableEventContent, Client, ClientBuildError, OwnedServerName, Room, RoomDisplayName, RoomMemberships, RoomState, SessionChange, SuccessorRoom
+    }, notification_settings::RoomNotificationMode, send_queue::{LocalEcho, LocalEchoContent, RoomSendQueueUpdate, SendQueueUpdate}, sliding_sync::VersionBuilder, store::SerializableEventContent, Client, ClientBuildError, HttpError, OwnedServerName, Room, RoomDisplayName, RoomMemberships, RoomState, SessionChange, SuccessorRoom
 };
 use matrix_sdk::Error;
 #[cfg(not(target_os = "ios"))]
@@ -32,7 +33,7 @@ use ruma::{EventId, OwnedRoomAliasId, OwnedRoomOrAliasId, RoomId, events::{fully
 use rustc_hash::FxBuildHasher;
 use tokio::{
     runtime::Handle,
-    sync::{broadcast, mpsc::{Sender, UnboundedReceiver, UnboundedSender}, oneshot, watch, Notify, Semaphore}, task::JoinHandle, time::{Instant, error::Elapsed},
+    sync::{broadcast, mpsc::{Sender, UnboundedReceiver, UnboundedSender}, oneshot, watch, Notify}, task::JoinHandle, time::{Instant, error::Elapsed},
 };
 use url::Url;
 use std::{borrow::Cow, cmp::{max, min}, future::Future, iter::Peekable, ops::{Deref, DerefMut, Not}, path::{Path, PathBuf}, sync::{Arc, LazyLock, Mutex, atomic::{AtomicBool, AtomicU64, Ordering}}, time::{Duration, SystemTime}};
@@ -45,9 +46,9 @@ use crate::{
         user_profile::UserProfile,
         user_profile_cache::{UserProfileUpdate, enqueue_user_profile_update},
         user_verification_cache::{UserVerificationState, UserVerificationUpdate, enqueue_user_verification_update},
-    }, room::{FetchedRoomAvatar, FetchedRoomPreview, RoomPreviewAction, membership::{JoinMethod, RemovedBy, RoomMembership, RoomMembershipUpdate, enqueue_room_membership_update}, pinned_messages_list::PinnedMessagesAction, room_members_list::{LISTED_MEMBERSHIPS, RoomMembersChanged, RoomMembersFetchAction}}, room_info_sync::{room_info_subscriber_handler, set_room_notification_mode}, room_preview_cache::{RoomPreviewUpdate, enqueue_room_preview_update}, settings::{account_settings::AccountManagementUrl, notification_settings::{AccountNotificationRulesChange, spawn_account_notification_rules_handler}}, shared::{
+    }, room::{FetchedRoomPreview, RoomAvatar, RoomPreviewAction, membership::{JoinMethod, RemovedBy, RoomMembership, RoomMembershipUpdate, enqueue_room_membership_update}, pinned_messages_list::PinnedMessagesAction, room_members_list::{LISTED_MEMBERSHIPS, RoomMembersChanged, RoomMembersFetchAction}}, room_info_sync::{room_info_subscriber_handler, set_room_notification_mode}, room_preview_cache::{RoomPreviewUpdate, enqueue_room_preview_update}, settings::{account_settings::AccountManagementUrl, media_preview_config::{RoomMediaRules, get_room_media_rules, handle_media_preview_config_subscriber, observe_room_media_rules, spawn_media_preview_config_writer}, notification_settings::{AccountNotificationRulesChange, spawn_account_notification_rules_handler}}, shared::{
         attachment_download::{MediaDownloadResult, media_source_mxc}, avatar::AvatarState, file_upload_modal::{AttachmentUpload, FileUploadAttemptId, FileUploadMetadata}, jump_to_bottom_button::UnreadMessageCount, mention_popup::{MentionItem, RoomMentionCandidate}, mentionable_text_input::MentionMatches, popup_list::{PopupKind, enqueue_popup_notification}, recent_emojis::{handle_recent_emojis_subscriber, spawn_recent_emoji_writer}
-    }, space_service_sync::space_service_loop, threads_list_sync::{get_bundled_thread_summary, threads_list_subscriber_handler}, utils::{self, AVATAR_THUMBNAIL_FORMAT, MatchQuality, RoomNameId, VecDiff, alias_localpart, avatar_from_room_name, get_name_or_alias}, verification::{add_verification_event_handlers_and_sync_client, handle_user_identities_subscriber}
+    }, space_service_sync::space_service_loop, threads_list_sync::{get_bundled_thread_summary, threads_list_subscriber_handler}, utils::{self, AVATAR_THUMBNAIL_FORMAT, MatchQuality, RoomNameId, VecDiff, alias_localpart, get_name_or_alias}, verification::{add_verification_event_handlers_and_sync_client, handle_user_identities_subscriber}
 };
 
 #[derive(Parser, Default)]
@@ -816,11 +817,6 @@ pub enum MatrixRequest {
         mxc_uri: OwnedMxcUri,
         on_fetched: fn(AvatarUpdate),
     },
-    /// Request to fetch or compute a room's avatar.
-    /// Returns the result via [`RoomsListUpdate::UpdateRoomAvatar`].
-    FetchRoomAvatar {
-        room_name_id: RoomNameId,
-    },
     /// Request to fetch media from the server.
     /// Upon completion of the async media request, the `on_fetched` function
     /// will be invoked with four arguments: the `destination`, the `media_request`,
@@ -1009,6 +1005,14 @@ pub enum MatrixRequest {
     /// action once the homeserver syncs it back to us, or a `RecentEmojisAction::PickNotSaved` if adding it failed.
     AddRecentEmoji {
         emoji: String,
+    },
+    /// Request to save the given changes to the account's `m.media_preview_config`,
+    /// which must include all earlier changes that haven't been saved yet.
+    ///
+    /// The result arrives via a `Saved` or `NotSaved`
+    /// [`MediaPreviewConfigAction`](crate::settings::media_preview_config::MediaPreviewConfigAction).
+    SaveMediaPreviewConfig {
+        changes: MediaPreviewConfigEventContent,
     },
     /// Redacts (deletes) the given event in the given room.
     #[doc(alias("delete"))]
@@ -1233,6 +1237,7 @@ async fn matrix_worker_task(
     // which that poll's `send_poll_votes` task sends.
     let mut poll_vote_senders: HashMap<OwnedEventId, watch::Sender<(TimelineKind, ChosenPollVote)>> = HashMap::new();
     let recent_emoji_writer = spawn_recent_emoji_writer();
+    let media_preview_config_writer = spawn_media_preview_config_writer();
     let account_notification_rules_requests = spawn_account_notification_rules_handler(session_state);
 
     while let Some(request) = request_receiver.recv().await {
@@ -1738,7 +1743,7 @@ async fn matrix_worker_task(
             MatrixRequest::GetRoomPreview { room_or_alias_id, via, response_mode } => {
                 let Some(client) = get_client() else { continue };
                 let _fetch_task = Handle::current().spawn(async move {
-                    let res = fetch_room_preview_with_avatar(&client, &room_or_alias_id, via).await;
+                    let res = fetch_room_preview(&client, &room_or_alias_id, via).await;
                     match response_mode {
                         RoomPreviewResponseMode::Action => {
                             Cx::post_action(RoomPreviewAction::Fetched { room_or_alias_id, result: res });
@@ -2908,15 +2913,6 @@ async fn matrix_worker_task(
                 });
             }
 
-            MatrixRequest::FetchRoomAvatar { room_name_id } => {
-                let Some(client) = get_client() else { continue };
-                let Some(room) = client.get_room(room_name_id.room_id()) else {
-                    log!("Skipping avatar fetch for unknown room {}", room_name_id.room_id());
-                    continue;
-                };
-                spawn_fetch_room_avatar_inner(room, room_name_id);
-            }
-
             MatrixRequest::FetchMedia { media_request, on_fetched, destination, update_sender } => {
                 let Some(client) = get_client() else { continue };
                 
@@ -3492,6 +3488,11 @@ async fn matrix_worker_task(
             MatrixRequest::AddRecentEmoji { emoji } => {
                 let Some(user_id) = current_user_id() else { continue };
                 let _ = recent_emoji_writer.send((user_id, emoji));
+            },
+
+            MatrixRequest::SaveMediaPreviewConfig { changes } => {
+                let Some(user_id) = current_user_id() else { continue };
+                let _ = media_preview_config_writer.send((user_id, changes));
             },
 
             MatrixRequest::RedactMessage { timeline_kind, timeline_event_id, reason } => {
@@ -4378,6 +4379,37 @@ pub fn get_sync_service() -> Option<Arc<SyncService>> {
     SYNC_SERVICE.lock().ok()?.as_ref().cloned()
 }
 
+/// If the given request failed because we're offline, this waits until it's worth trying again and returns `true`.
+///
+/// The user may have logged out by then, so callers should check that before they try again.
+pub async fn wait_to_retry_if_offline(request_error: &matrix_sdk::Error) -> bool {
+    /// How long we wait if syncing still seems to work.
+    const RETRY_DELAY: Duration = Duration::from_secs(5);
+
+    let matrix_sdk::Error::Http(http_error) = request_error else { return false };
+    let mut http_error = &**http_error;
+    // The SDK wraps an error that it already got before and returns again.
+    while let HttpError::Cached(cached) = http_error {
+        http_error = cached;
+    }
+    if !matches!(http_error, HttpError::Reqwest(_)) {
+        return false;
+    }
+
+    // We don't hold on to the sync service, since its state updates only end once it's dropped upon logout.
+    match get_sync_service().map(|sync_service| sync_service.state()) {
+        Some(mut state) if !matches!(state.get(), sync_service::State::Running) => {
+            while let Some(new_state) = state.next().await {
+                if matches!(new_state, sync_service::State::Running) {
+                    break;
+                }
+            }
+        }
+        _ => tokio::time::sleep(RETRY_DELAY).await,
+    }
+    true
+}
+
 pub fn sync_service_desired_running() -> bool {
     SYNC_SERVICE_DESIRED_RUNNING.load(Ordering::Acquire)
 }
@@ -4538,7 +4570,7 @@ struct RoomListServiceRoomInfo {
     num_unread_messages: u64,
     num_unread_mentions: u64,
     display_name: RoomDisplayName,
-    room_avatar: Option<OwnedMxcUri>,
+    room_avatar: RoomAvatar,
     canonical_alias: Option<OwnedRoomAliasId>,
     alt_aliases: Vec<OwnedRoomAliasId>,
     /// Only ever set for invited rooms.
@@ -4548,6 +4580,8 @@ struct RoomListServiceRoomInfo {
     /// Only ever set for invited rooms.
     join_rule: Option<JoinRuleSummary>,
     is_private: bool,
+    /// Only ever set for joined rooms.
+    media_rules: RoomMediaRules,
     num_joined_members: u64,
     num_invited_members: u64,
     /// Whether all of this room's members are fully available in the local store.
@@ -4561,8 +4595,8 @@ impl RoomListServiceRoomInfo {
         fetch_power_levels: bool,
     ) -> Self {
         // Parallelize fetching of independent room data.
-        // Only joined rooms actually use tags and power levels.
-        let (is_direct, tags, display_name, user_power_levels, inviter_info) = tokio::join!(
+        // Only joined rooms actually use tags, power levels, and media rules.
+        let (is_direct, tags, display_name, user_power_levels, inviter_info, media_rules) = tokio::join!(
             room.is_direct(),
             async {
                 if room.state() == RoomState::Joined { room.tags().await } else { Ok(None) }
@@ -4584,7 +4618,10 @@ impl RoomListServiceRoomInfo {
                     avatar_url: inviter.and_then(|m| m.avatar_url().map(ToOwned::to_owned)),
                     user_id: invite.inviter_id,
                 })
-            }
+            },
+            async {
+                if room.state() == RoomState::Joined { get_room_media_rules(&room).await } else { RoomMediaRules::default() }
+            },
         );
 
         let is_invited = room.state() == RoomState::Invited;
@@ -4594,6 +4631,12 @@ impl RoomListServiceRoomInfo {
             .and_then(|targets| targets.into_iter().next()?.into_user_id());
         let canonical_alias = room.canonical_alias();
         let alt_aliases = room.alt_aliases();
+        let display_name = get_name_or_alias(display_name.ok(), canonical_alias.as_deref(), &alt_aliases);
+        let room_avatar = RoomAvatar::new(
+            &RoomNameId::new(display_name.clone(), room.room_id().to_owned(), room.is_space()),
+            room.avatar_url(),
+            &room.heroes().await,
+        );
         Self {
             room_id: room.room_id().to_owned(),
             state: room.state(),
@@ -4610,14 +4653,15 @@ impl RoomListServiceRoomInfo {
             latest_event_is_unsent: room.latest_event_is_unsent(),
             num_unread_messages: room.num_unread_messages(),
             num_unread_mentions: room.num_unread_mentions(),
-            display_name: get_name_or_alias(display_name.ok(), canonical_alias.as_deref(), &alt_aliases),
-            room_avatar: room.avatar_url(),
+            display_name,
+            room_avatar,
             canonical_alias,
             alt_aliases,
             inviter_info,
             topic: is_invited.then(|| room.topic()).flatten(),
             join_rule: is_invited.then(|| room.join_rule().map(JoinRuleSummary::from)).flatten(),
             is_private: is_room_private(&room),
+            media_rules,
             num_joined_members: room.joined_members_count(),
             num_invited_members: room.invited_members_count(),
             members_synced: room.are_members_synced(),
@@ -4663,7 +4707,11 @@ impl UiTasks {
         sync_service: &SyncService,
         e2ee_ready_sender: &watch::Sender<bool>,
         executor: &ExecutorSender,
+        app_state_load: JoinHandle<()>,
     ) -> Self {
+        let room_list_service = sync_service.room_list_service();
+        // Set once we know which images and avatars are hidden, which the rooms list and spaces wait for.
+        let (is_media_preview_config_loaded_sender, is_media_preview_config_loaded) = watch::channel(false);
         Self {
             subscriber_task_handles: vec![
                 // Listen for changes to users' identities, e.g., after we verify someone.
@@ -4672,11 +4720,12 @@ impl UiTasks {
                 // Listen for updates to the blocked user list.
                 handle_blocked_user_list_subscriber(client.clone()),
                 handle_recent_emojis_subscriber(client.clone()),
-                handle_room_list_service_state_subscriber(sync_service.room_list_service().state()),
+                handle_media_preview_config_subscriber(client.clone(), app_state_load, room_list_service.state(), is_media_preview_config_loaded_sender),
+                handle_room_list_service_state_subscriber(room_list_service.state()),
                 handle_sync_service_state_subscriber(sync_service.state(), executor.clone()),
             ],
-            room_list_service_task: Some(Handle::current().spawn(room_list_service_loop(sync_service.room_list_service()))),
-            space_service_task: Some(Handle::current().spawn(space_service_loop(client.clone()))),
+            room_list_service_task: Some(Handle::current().spawn(room_list_service_loop(room_list_service, is_media_preview_config_loaded.clone()))),
+            space_service_task: Some(Handle::current().spawn(space_service_loop(client.clone(), is_media_preview_config_loaded))),
         }
     }
 
@@ -4931,10 +4980,10 @@ async fn start_matrix_client_login_and_sync(rt: Handle, requests: UnboundedRecei
                 {
                     log!("A new UI attached; restarting the tasks that keep it up to date.");
                     ui_tasks.abort_and_await().await;
-                    ui_tasks = UiTasks::spawn(&client, sync_service, &e2ee_ready_sender, &executor);
                     Cx::post_action(LoginAction::LoginSuccess);
                     notifications_sender.notify_ui_attached();
-                    handle_load_app_state(logged_in_user_id.clone(), notifications_sender.clone());
+                    let app_state_load = handle_load_app_state(logged_in_user_id.clone(), notifications_sender.clone());
+                    ui_tasks = UiTasks::spawn(&client, sync_service, &e2ee_ready_sender, &executor, app_state_load);
                 } else {
                     if let Some(cleanup) = cleanup_orphan_db_dirs.take() {
                         cleanup.await;
@@ -4992,9 +5041,9 @@ async fn start_matrix_client_login_and_sync(rt: Handle, requests: UnboundedRecei
                     session_task_handles.push(join_handle);
                     // Attempt to load the previously-saved app state.
                     // One-shot, drops on its own; not tracked.
-                    handle_load_app_state(logged_in_user_id.clone(), requests.clone());
+                    let app_state_load = handle_load_app_state(logged_in_user_id.clone(), requests.clone());
                     // These subscribe to the sync service's states before it starts, so they see all of them.
-                    ui_tasks = UiTasks::spawn(&client, &new_sync_service, &e2ee_ready_sender, &executor);
+                    ui_tasks = UiTasks::spawn(&client, &new_sync_service, &e2ee_ready_sender, &executor, app_state_load);
 
                     if let Some(_existing) = SYNC_SERVICE.lock().unwrap().replace(new_sync_service.clone()) {
                         error!("BUG: unexpectedly replaced an existing sync service when initializing the matrix client.");
@@ -5151,7 +5200,12 @@ static MAX_CONCURRENCY: LazyLock<usize> = LazyLock::new(||
 );
 
 /// The main async task that listens for changes to all rooms.
-async fn room_list_service_loop(room_list_service: Arc<RoomListService>) -> Result<()> {
+///
+/// No rooms are shown until `is_media_preview_config_loaded` is true, since we'd fetch avatars that should be hidden.
+async fn room_list_service_loop(
+    room_list_service: Arc<RoomListService>,
+    mut is_media_preview_config_loaded: watch::Receiver<bool>,
+) -> Result<()> {
     let all_rooms_list = room_list_service.all_rooms().await?;
     handle_room_list_service_loading_state(all_rooms_list.loading_state());
 
@@ -5186,6 +5240,7 @@ async fn room_list_service_loop(room_list_service: Arc<RoomListService>) -> Resu
     enqueue_rooms_list_update(RoomsListUpdate::ClearRooms);
     enqueue_rooms_list_update(RoomsListUpdate::RoomOrderUpdate(VecDiff::Clear));
 
+    let _ = is_media_preview_config_loaded.wait_for(|is_loaded| *is_loaded).await;
     pin_mut!(room_diff_stream);
     loop {
         let batch = tokio::select! {
@@ -5567,17 +5622,17 @@ async fn update_room(
         // First, we check for changes to room data that is relevant to any room,
         // including joined, invited, and other rooms.
         // This includes the room name and room avatar.
-        let was_name_changed = old_room.display_name != new_room.display_name
-            // An unnamed room is named differently once we learn that it's a space.
-            || old_room.is_space != new_room.is_space;
-        // A room with no avatar image uses a text avatar based on the room name, so we update that too.
-        if old_room.room_avatar != new_room.room_avatar
-            || (was_name_changed && new_room.room_avatar.is_none())
-        {
+        if old_room.room_avatar != new_room.room_avatar {
             log!("Updating room avatar for room {}", new_room_id);
-            spawn_fetch_room_avatar(new_room);
+            enqueue_rooms_list_update(RoomsListUpdate::UpdateRoomAvatar {
+                room_id: new_room_id.clone(),
+                room_avatar: new_room.room_avatar.clone(),
+            });
         }
-        if was_name_changed {
+        if old_room.display_name != new_room.display_name
+            // An unnamed room is named differently once we learn that it's a space.
+            || old_room.is_space != new_room.is_space
+        {
             log!("Updating room {} name: {:?} --> {:?}", new_room_id, old_room.display_name, new_room.display_name);
 
             enqueue_rooms_list_update(RoomsListUpdate::UpdateRoomName {
@@ -5650,6 +5705,14 @@ async fn update_room(
         // including the latest event, tags, unread counts, is_direct, tombstoned state, power levels, etc.
         // Invited or left rooms don't care about these details.
         if matches!(new_room.state, RoomState::Joined) { 
+            // This comes before the latest event, which might include images that should be hidden.
+            if old_room.media_rules != new_room.media_rules {
+                enqueue_rooms_list_update(RoomsListUpdate::UpdateMediaRules {
+                    room_id: new_room_id.clone(),
+                    media_rules: new_room.media_rules,
+                });
+            }
+
             // we can't just assume the latest event timestamp is larger. If a redaction happens,
             // then the latest event timestamp might go backwards, so we just need to test if they're different.
             if old_room.latest_event_timestamp != new_room.room.latest_event_timestamp()
@@ -5856,8 +5919,6 @@ async fn add_new_room(
         }
         RoomState::Invited => {
             let room_name_id = RoomNameId::new(new_room.display_name.clone(), new_room.room_id.clone(), new_room.is_space);
-            // Start with a basic text avatar; the avatar image will be fetched asynchronously below.
-            let room_avatar = avatar_from_room_name(room_name_id.name_for_avatar());
             let via = via_servers(
                 &new_room.room,
                 new_room.inviter_info.as_ref().map(|i| i.user_id.as_ref()),
@@ -5867,7 +5928,7 @@ async fn add_new_room(
                 room_name_id: room_name_id.clone(),
                 inviter_info: new_room.inviter_info.clone(),
                 via,
-                room_avatar,
+                room_avatar: new_room.room_avatar.clone(),
                 canonical_alias: new_room.canonical_alias.clone(),
                 alt_aliases: new_room.alt_aliases.clone(),
                 topic: new_room.topic.clone(),
@@ -5882,8 +5943,6 @@ async fn add_new_room(
                 room_name_id,
                 is_invite: true,
             });
-            // Spawn this after the update above, so the rooms list knows about the room first.
-            spawn_fetch_room_avatar(new_room);
             return Ok(());
         }
         // Joined spaces are handled by the SpaceService, so don't handle them here.
@@ -5949,15 +6008,13 @@ async fn add_new_room(
     let latest_event = new_room.room.latest_event().await;
     let latest = get_latest_event_details(&latest_event, None, room_list_service.client()).await;
     let room_name_id = RoomNameId::from((new_room.display_name.clone(), new_room.room_id.clone()));
-    // Start with a basic text avatar; the avatar image will be fetched asynchronously below.
-    let room_avatar = avatar_from_room_name(room_name_id.name_for_avatar());
     rooms_list::enqueue_rooms_list_update(RoomsListUpdate::AddJoinedRoom(JoinedRoomInfo {
         latest,
         tags: new_room.tags.clone().unwrap_or_default(),
         num_unread_messages: new_room.num_unread_messages,
         num_unread_mentions: new_room.num_unread_mentions,
         is_marked_unread: new_room.is_marked_unread,
-        room_avatar,
+        room_avatar: new_room.room_avatar.clone(),
         room_name_id: room_name_id.clone(),
         canonical_alias: new_room.canonical_alias.clone(),
         alt_aliases: new_room.alt_aliases.clone(),
@@ -5968,6 +6025,7 @@ async fn add_new_room(
         is_tombstoned: new_room.is_tombstoned,
         is_private: new_room.is_private,
         user_power_levels: new_room.user_power_levels,
+        media_rules: new_room.media_rules,
     }));
     // Start this after the update above, so the rooms list knows about the room first.
     start_latest_poll_subscriber(&new_room.room, latest_event);
@@ -6168,7 +6226,7 @@ async fn room_membership(room: &Room) -> RoomMembership {
 /// We emit this action even if the dock state is empty to ensure that prefs always get restored.
 ///
 /// The notifications task gets the saved prefs straight from here, so it never waits on the UI for them.
-fn handle_load_app_state(user_id: OwnedUserId, notifications_sender: NotificationsRequestSender) {
+fn handle_load_app_state(user_id: OwnedUserId, notifications_sender: NotificationsRequestSender) -> JoinHandle<()> {
     Handle::current().spawn(async move {
         match load_app_state(&user_id).await {
             Ok(Some(app_state)) => {
@@ -6190,7 +6248,7 @@ fn handle_load_app_state(user_id: OwnedUserId, notifications_sender: Notificatio
                 );
             }
         }
-    });
+    })
 }
 
 /// Shown whenever the homeserver tells us our login token is no good.
@@ -6697,7 +6755,7 @@ fn spawn_fetch_successor_room_preview(
             {
                 via.push(tombstone.sender().server_name().to_owned());
             }
-            match fetch_room_preview_with_avatar(
+            match fetch_room_preview(
                 &client,
                 room_id.deref().into(),
                 via.clone(),
@@ -6724,37 +6782,14 @@ fn spawn_fetch_successor_room_preview(
 }
 
 /// Fetches the full preview information for the given `room`.
-/// Also fetches that room preview's avatar, if it had an avatar URL.
-async fn fetch_room_preview_with_avatar(
+async fn fetch_room_preview(
     client: &Client,
     room: &RoomOrAliasId,
     via: Vec<OwnedServerName>,
 ) -> Result<FetchedRoomPreview, matrix_sdk::Error> {
     let room_preview = client.get_room_preview(room, via.clone()).await?;
-    // If this room has an avatar URL, fetch it.
-    let room_avatar = if let Some(avatar_url) = room_preview.avatar_url.clone() {
-        let media_request = MediaRequestParameters {
-            source: MediaSource::Plain(avatar_url.clone()),
-            format: AVATAR_THUMBNAIL_FORMAT.into(),
-        };
-        match client.media().get_media_content(&media_request, true).await {
-            Ok(avatar_content) => {
-                log!("Fetched avatar for room preview {:?} ({})", room_preview.name, room_preview.room_id);
-                Some(FetchedRoomAvatar::Image((avatar_url, avatar_content).into()))
-            }
-            Err(e) => {
-                log!("Failed to fetch avatar for room preview {:?} ({}), error: {e:?}",
-                    room_preview.name, room_preview.room_id
-                );
-                None
-            }
-        }
-    } else {
-        // The successor room did not have an avatar URL
-        None
-    };
     let alias = <&RoomId>::try_from(room).err().map(ToOwned::to_owned);
-    Ok(FetchedRoomPreview::from(client, room_preview, room_avatar, via, alias))
+    Ok(FetchedRoomPreview::from(client, room_preview, via, alias))
 }
 
 /// Waits until we have the creation event of the given joined room, which says whether it's a space.
@@ -7218,10 +7253,11 @@ async fn rank_matching_rooms(client: &Client, query: &str) -> Vec<MentionItem> {
             (room_state, matched_field, quality),
             room_name_id.to_string().to_lowercase(),
             RoomMentionCandidate {
+                room_avatar: RoomAvatar::new(&room_name_id, room.avatar_url(), &room.heroes().await),
                 room_name_id,
                 alias: canonical,
-                avatar_url: room.avatar_url(),
                 is_space: room.is_space(),
+                is_invite: room.state() == RoomState::Invited,
             },
         ));
     }
@@ -7564,6 +7600,11 @@ async fn timeline_subscriber_handler(
 
     let room_id = timeline.room().room_id().to_owned();
     log!("Starting timeline subscriber for room {room_id}, thread {thread_root_event_id:?}...");
+    // We send these before the first items, so that the UI never shows any images that should be hidden.
+    let (media_rules, mut new_media_rules) = observe_room_media_rules(timeline.room()).await;
+    if timeline_update_sender.send(TimelineUpdate::MediaRules(media_rules)).is_err() {
+        return;
+    }
     let (mut timeline_items, initial_subscriber) = timeline.subscribe().await;
     let mut subscriber: TimelineItemsStream = Box::pin(initial_subscriber);
     log!("Received initial timeline update of {} items for room {room_id}, thread {thread_root_event_id:?}.", timeline_items.len());
@@ -7702,6 +7743,14 @@ async fn timeline_subscriber_handler(
                     }
                 }
             }
+        }
+
+        Some(media_rules) = new_media_rules.next() => {
+            enqueue_rooms_list_update(RoomsListUpdate::UpdateMediaRules { room_id: room_id.clone(), media_rules });
+            if timeline_update_sender.send(TimelineUpdate::MediaRules(media_rules)).is_err() {
+                return;
+            }
+            SignalToUI::set_ui_signal();
         }
 
         // Keep polling pagination alongside timeline updates; awaiting it inside the
@@ -7987,52 +8036,6 @@ async fn timeline_subscriber_handler(
     } }
 
     error!("Error: unexpectedly ended timeline subscriber for room {room_id}, thread {thread_root_event_id:?}.");
-}
-
-/// Spawn a new async task to fetch the room's new avatar.
-fn spawn_fetch_room_avatar(room: &RoomListServiceRoomInfo) {
-    let room_name_id = RoomNameId::from((room.display_name.clone(), room.room_id.clone()));
-    spawn_fetch_room_avatar_inner(room.room.clone(), room_name_id);
-}
-
-/// Spawns an async task to fetch or compute the room's avatar and send it to the rooms list.
-fn spawn_fetch_room_avatar_inner(room: Room, room_name_id: RoomNameId) {
-    // Limit the number of concurrent room avatar fetches,
-    // as they can be expensive and max out the CPUs.
-    static ROOM_AVATAR_FETCH_LIMIT: Semaphore = Semaphore::const_new(8);
-
-    Handle::current().spawn(async move {
-        let Ok(_permit) = ROOM_AVATAR_FETCH_LIMIT.acquire().await else { return };
-        let room_id = room_name_id.room_id().clone();
-        let room_avatar = room_avatar(&room, &room_name_id).await;
-        rooms_list::enqueue_rooms_list_update(RoomsListUpdate::UpdateRoomAvatar {
-            room_id,
-            room_avatar,
-        });
-    });
-}
-
-/// Fetches and returns the avatar image for the given room (if one exists),
-/// otherwise returns a text avatar string of the first character of the room name.
-async fn room_avatar(room: &Room, room_name_id: &RoomNameId) -> FetchedRoomAvatar {
-    for avatar_url in get_room_avatar_uris(room).await.into_iter().flatten() {
-        let request = MediaRequestParameters {
-            source: MediaSource::Plain(avatar_url.clone()),
-            format: AVATAR_THUMBNAIL_FORMAT.into(),
-        };
-        if let Ok(avatar) = room.client().media().get_media_content(&request, true).await {
-            return FetchedRoomAvatar::Image((avatar_url, avatar).into());
-        }
-    }
-    utils::avatar_from_room_name(room_name_id.name_for_avatar())
-}
-
-/// Returns the URIs to try for the given room's avatar image, best first.
-///
-/// That's the room's own avatar, then for a room with only one hero (i.e., a 2-member DM), their avatar.
-pub(crate) async fn get_room_avatar_uris(room: &Room) -> [Option<OwnedMxcUri>; 2] {
-    let one_hero_avatar_url = <[_; 1]>::try_from(room.heroes().await).ok().and_then(|[one_hero]| one_hero.avatar_url);
-    [room.avatar_url(), one_hero_avatar_url]
 }
 
 /// The redirect URI for iOS, where the OAuth callback is delivered to the app itself.

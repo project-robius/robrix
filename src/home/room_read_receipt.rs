@@ -193,8 +193,7 @@ impl Widget for AvatarRow {
             self.area = Area::Empty;
             return DrawStep::done();
         }
-        // Avatars show a text placeholder while being fetched,
-        // keep retrying them until their image arrives.
+        // Keep retrying the avatars whose users' profiles are still being fetched.
         self.update_undrawn_avatars(cx);
         // The text beside us is a Fill that gets drawn after us, so it gets whatever width we leave.
         let width_left = cx.turtle().unused_inner_width() - cx.turtle_next_walk_offset().x - walk.margin.width();
@@ -280,7 +279,7 @@ impl AvatarRow {
 
     /// Populates avatars that haven't been drawn.
     ///
-    /// An avatar stays marked un-drawn while its image is being fetched
+    /// An avatar stays marked un-drawn while its user's profile is being fetched
     /// (showing a text placeholder), so this gets retried on each draw.
     fn update_undrawn_avatars(&mut self, cx: &mut Cx) {
         let Some(read_receipts) = self.read_receipts.as_ref() else { return };

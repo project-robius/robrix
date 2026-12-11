@@ -8,7 +8,7 @@ use std::{ops::Deref, rc::Rc};
 use makepad_widgets::*;
 use matrix_sdk::{RoomState, ruma::{OwnedRoomAliasId, OwnedRoomId, room::JoinRuleSummary}};
 
-use crate::{app::AppStateAction, avatar_cache::{self, AvatarCacheEntry}, block_user_modal::{BlockUserModalAction, BlockUserRequest}, home::rooms_list::RoomsListRef, join_leave_room_modal::{JoinLeaveModalKind, JoinLeaveRoomModalAction}, room::{BasicRoomDetails, FetchedRoomAvatar, FetchedRoomPreview, membership::{RoomMembership, RoomMembershipChanged, get_or_fetch_room_membership, get_room_membership}}, room_preview_cache::{self, CachedRoomPreview}, shared::{avatar::AvatarWidgetRefExt, collapsible_html::handle_link_clicked, restore_status_view::RestoreStatusViewWidgetExt}, sliding_sync::{is_user_blocked, submit_async_request, MatrixRequest}, utils::{self, RoomNameId}};
+use crate::{app::AppStateAction, block_user_modal::{BlockUserModalAction, BlockUserRequest}, home::rooms_list::RoomsListRef, join_leave_room_modal::{JoinLeaveModalKind, JoinLeaveRoomModalAction}, room::{BasicRoomDetails, FetchedRoomPreview, RoomAvatar, membership::{RoomMembership, RoomMembershipChanged, get_or_fetch_room_membership, get_room_membership}}, room_preview_cache::{self, CachedRoomPreview}, shared::{avatar::AvatarWidgetRefExt, collapsible_html::handle_link_clicked, restore_status_view::RestoreStatusViewWidgetExt}, sliding_sync::{is_user_blocked, submit_async_request, MatrixRequest}, utils::RoomNameId};
 
 use super::rooms_list::{AcceptedInviteKind, InviteState, InviterInfo, RoomsListAction, get_invited_rooms, set_invite_state};
 
@@ -62,7 +62,7 @@ script_mod! {
             flow: Down,
 
 
-            inviter_avatar := Avatar {
+            inviter_avatar := mod.widgets.ClickToShowAvatar {
                 width: 30,
                 height: 30,
                 text_view +: {
@@ -130,7 +130,7 @@ script_mod! {
             spacing: 10,
             flow: Down,
 
-            room_avatar := Avatar {
+            room_avatar := mod.widgets.ClickToShowAvatar {
                 width: 40,
                 height: 40,
 
@@ -535,24 +535,14 @@ impl Widget for InviteScreen {
         let inviter_view = self.view.view(cx, ids!(inviter_view));
         let (is_visible, invite_text) = if let Some(inviter) = info.inviter.as_ref() {
             let inviter_avatar = inviter_view.avatar(cx, ids!(inviter_avatar));
-            let mut drew_avatar = false;
-            if let Some(uri) = inviter.avatar_url.as_ref()
-                && let AvatarCacheEntry::Loaded(data) = avatar_cache::get_or_fetch_avatar(cx, uri)
-            {
-                drew_avatar = inviter_avatar.show_image(
-                    cx,
-                    None, // don't make this avatar clickable.
-                    |cx, img| utils::load_avatar_image(&img, cx, &(uri.clone(), data).into()),
-                ).is_ok();
-            }
-            if !drew_avatar {
-                inviter_avatar.show_text(
-                    cx,
-                    None,
-                    None, // don't make this avatar clickable.
-                    inviter.display_name.as_deref().unwrap_or_else(|| inviter.user_id.as_str()),
-                );
-            }
+            inviter_avatar.set_is_invite(true);
+            inviter_avatar.show_user(
+                cx,
+                &inviter.user_id,
+                inviter.avatar_url.as_ref(),
+                inviter.display_name.as_deref().unwrap_or_else(|| inviter.user_id.as_str()),
+                None,
+            );
             let inviter_name = inviter_view.label(cx, ids!(inviter_name));
             let inviter_user_id = inviter_view.label(cx, ids!(inviter_user_id));
             if let Some(inviter_user_name) = inviter.display_name.as_deref() {
@@ -581,23 +571,8 @@ impl Widget for InviteScreen {
         // Second, populate the room info, if we have it.
         let room_view = self.view.view(cx, ids!(room_view));
         let room_avatar = room_view.avatar(cx, ids!(room_avatar));
-        match &info.room_avatar() {
-            FetchedRoomAvatar::Text(text) => {
-                room_avatar.show_text(
-                    cx,
-                    None,
-                    None, // don't make this avatar clickable.
-                    text,
-                );
-            }
-            FetchedRoomAvatar::Image(avatar_image) => {
-                let _ = room_avatar.show_image(
-                    cx,
-                    None, // don't make this avatar clickable.
-                    |cx, img| utils::load_avatar_image(&img, cx, avatar_image),
-                );
-            }
-        }
+        room_avatar.set_is_invite(true);
+        room_avatar.show_room(cx, info.room_avatar(), None);
         let invite_room_label = info.room_name_id().to_string();
         room_view.label(cx, ids!(room_name)).set_text(cx, &invite_room_label);
 
@@ -813,7 +788,7 @@ impl InviteScreen {
                 }
                 self.info.get_or_insert_with(|| InviteDetails {
                     room_info: BasicRoomDetails::NameAndAvatar {
-                        room_avatar: utils::avatar_from_room_name(room_name_id.name_for_avatar()),
+                        room_avatar: RoomAvatar::new(&room_name_id, None, &[]),
                         room_name_id,
                     },
                     inviter: None,
@@ -839,7 +814,7 @@ impl InviteScreen {
         let invited_rooms = get_invited_rooms(cx);
         let invited_rooms = invited_rooms.borrow();
         let via = invited_rooms.get(info.room_id()).map_or(&[][..], |invite| invite.via.as_slice());
-        if let CachedRoomPreview::Loaded { preview, .. } = room_preview_cache::get_or_fetch_room_preview(
+        if let CachedRoomPreview::Loaded(preview) = room_preview_cache::get_or_fetch_room_preview(
             cx,
             (&**info.room_id()).into(),
             via,

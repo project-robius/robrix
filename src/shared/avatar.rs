@@ -5,8 +5,11 @@
 //! By default, an avatar displays the one-character text label.
 //! You can use [AvatarRef::set_text] to set the content of that text label,
 //! or [AvatarRef::show_image] to display an image instead of the text.
+//!
+//! An avatar only fetches its image once it gets drawn. If the user chose to hide that kind of avatar,
+//! we keep displaying the text label and never fetch the image, unless the user asks to see it.
 
-use std::sync::Arc;
+use std::path::Path;
 
 use makepad_widgets::*;
 use matrix_sdk::{ruma::{EventId, OwnedRoomId, OwnedUserId, UserId}};
@@ -18,11 +21,12 @@ use crate::{
     avatar_cache::{self, AvatarCacheEntry},
     home::{rooms_list::RoomsListRef, spaces_bar::SpacesBarRef},
     profile::{user_profile::{ShowUserProfileAction, UserProfile, UserProfileAndRoomId}, user_profile_cache},
-    room::FetchedRoomAvatar,
+    room::RoomAvatar,
     room_preview_cache::{self, CachedRoomPreview},
-    shared::styles::set_view_bg_color,
-    sliding_sync::{submit_async_request, MatrixRequest, TimelineKind},
-    utils::{self, RoomNameId},
+    settings::app_preferences::AppPreferencesGlobal,
+    shared::{lazy_view::LazyViewWidgetExt, popup_list::{PopupKind, enqueue_popup_notification}, styles::set_view_bg_color},
+    sliding_sync::{current_user_id, submit_async_request, MatrixRequest, TimelineKind},
+    utils,
 };
 
 /// How much each avatar drawn by [`draw_stacked_avatars()`] overlaps the one before it.
@@ -95,6 +99,38 @@ script_mod! {
             }
         }
     }
+
+    // An avatar that the user can click to show its image, if they chose to hide that kind of avatar.
+    mod.widgets.ClickToShowAvatar = mod.widgets.Avatar {
+        click_to_show: true
+        text_view +: {
+            flow: Down
+            // Use the empty space beneath the letter, so that what's below it fits into small avatars too.
+            spacing: -3
+            // Most avatars are too small for the text of a `ShowImageLabel`.
+            show_image_label := LazyView {
+                // The icon needs a view around it, since it can't be hidden by itself.
+                template: View {
+                    width: Fit, height: Fit
+                    Icon {
+                        width: Fit, height: Fit
+                        draw_icon +: {
+                            svg: (ICON_EYE_OPEN)
+                            color: (COLOR_TEXT_ON_ACCENT)
+                        }
+                        icon_walk: Walk{width: 14, height: 14}
+                    }
+                }
+            }
+            // Replaces that label until the image has been fetched.
+            loading_spinner := LazyView {
+                template: LoadingSpinner {
+                    width: 14, height: 14
+                    draw_bg +: { color: (COLOR_TEXT_ON_ACCENT) }
+                }
+            }
+        }
+    }
 }
 
 
@@ -104,7 +140,11 @@ enum AvatarDisplayState {
     /// No image was set, so the one-grapheme text label is visible.
     #[default]
     Text,
-    /// An image was set but is still being fetched/decoded, so we show text until it's ready.
+    /// An image was set but we don't have its data yet, so we show text.
+    ///
+    /// We only fetch it once this avatar gets drawn, and not at all while it's hidden.
+    ImageNotFetched,
+    /// An image was fetched but is still being decoded, so we show text until it's ready.
     ImageLoading,
     /// Showing the fully-decoded avatar image.
     Image,
@@ -129,10 +169,22 @@ pub struct Avatar {
     #[live] text_bg_color_disabled: Vec4f,
     #[live] text_bg_color_unknown_room: Vec4f,
 
+    /// Whether clicking this avatar shows its image if that's hidden.
+    /// This needs the extra views of a `ClickToShowAvatar`.
+    #[live] click_to_show: bool,
+
     /// Information about the user profile being shown in this Avatar.
     /// If `Some`, this Avatar will respond to clicks/taps.
     #[rust] info: Option<UserProfileAndRoomId>,
     #[rust] display_state: AvatarDisplayState,
+    /// Whether this avatar is the one of an invite's room or inviter.
+    #[rust] is_invite: bool,
+    /// The image that this avatar was set to, if it's one that can be hidden.
+    #[rust] avatar_image: Option<AvatarImage>,
+    /// Whether that image is hidden (see [`Avatar::should_hide_image()`]), as of the last time we checked.
+    #[rust] is_image_hidden: bool,
+    /// The last hidden image that the user clicked to show.
+    #[rust] clicked_image_uri: Option<OwnedMxcUri>,
     #[rust] applied_text_bg_color: Option<TextAvatarBgColor>,
 }
 
@@ -144,13 +196,9 @@ impl ScriptHook for Avatar {
             self.set_text_bg_color(cx, bg_color);
         }
         // A reapply (like rotation on mobile) resets the default visibility, so we need to set it again.
-        if !apply.is_script_reapply() {
-            return;
+        if apply.is_script_reapply() {
+            self.update_visibility(cx);
         }
-        let show_img = self.display_state != AvatarDisplayState::Text
-            && self.image(cx, ids!(img_view.img)).has_content();
-        self.view(cx, ids!(img_view)).set_visible(cx, show_img);
-        self.view(cx, ids!(text_view)).set_visible(cx, !show_img);
     }
 }
 
@@ -165,11 +213,26 @@ impl Widget for Avatar {
                     && self.image(cx, ids!(img_view.img)).has_content()
                 {
                     self.display_state = AvatarDisplayState::Image;
-                    self.view(cx, ids!(img_view)).set_visible(cx, true);
-                    self.view(cx, ids!(text_view)).set_visible(cx, false);
+                    self.update_visibility(cx);
                     self.view.redraw(cx);
                 }
             }
+        }
+
+        if self.click_to_show && self.is_image_hidden {
+            if let Hit::FingerUp(fue) = event.hits(cx, self.view.area())
+                && fue.is_over && fue.is_primary_hit() && fue.was_tap()
+            {
+                self.clicked_image_uri = self.avatar_image.as_ref().map(|image| image.uri.clone());
+                if let Some(image_uri) = &self.clicked_image_uri {
+                    avatar_cache::forget_failed_avatar(cx, image_uri);
+                }
+                self.update_visibility(cx);
+                // This draws our image, which fetches it if needed.
+                self.redraw(cx);
+                cx.set_cursor(MouseCursor::Default);
+            }
+            return;
         }
 
         let Some(info) = self.info.as_ref() else { return };
@@ -189,14 +252,21 @@ impl Widget for Avatar {
     }
 
     fn draw_walk(&mut self, cx: &mut Cx2d, scope: &mut Scope, walk: Walk) -> DrawStep {
+        if self.display_state == AvatarDisplayState::ImageNotFetched && !self.should_hide_image(cx) {
+            self.load_image(cx);
+        }
+        // Most widgets only set their avatars once, so we check here if the user has changed the setting since then.
+        if self.is_image_hidden != self.should_hide_image(cx) {
+            self.update_visibility(cx);
+        }
         self.view.draw_walk(cx, scope, walk)
     }
 
     fn set_text(&mut self, cx: &mut Cx, v: &str) {
         self.display_state = AvatarDisplayState::Text;
+        self.avatar_image = None;
         self.set_text_label(cx, v);
-        self.view(cx, ids!(img_view)).set_visible(cx, false);
-        self.view(cx, ids!(text_view)).set_visible(cx, true);
+        self.update_visibility(cx);
     }
 }
 
@@ -208,6 +278,66 @@ impl Avatar {
         let f = utils::user_name_first_letter(v)
             .unwrap_or("?").to_uppercase();
         self.label(cx, ids!(text_view.text)).set_text(cx, &f);
+    }
+
+    /// Returns whether this avatar's image should be hidden, such that its text label is shown instead.
+    ///
+    /// We never fetch a hidden image.
+    fn should_hide_image(&self, cx: &mut Cx) -> bool {
+        let Some(image) = self.avatar_image.as_ref() else { return false };
+        let prefs = &cx.global::<AppPreferencesGlobal>().0;
+        let is_kind_hidden = match image.kind {
+            AvatarKind::OwnUser => return false,
+            AvatarKind::OtherUser => prefs.hide_user_avatars,
+            AvatarKind::Room => prefs.hide_room_avatars,
+            AvatarKind::Space => prefs.hide_space_avatars,
+        };
+        let is_hidden = is_kind_hidden || (self.is_invite && prefs.hide_invite_avatars);
+        is_hidden && self.clicked_image_uri.as_ref() != Some(&image.uri)
+    }
+
+    /// Fetches this avatar's image, or starts decoding it if it has been fetched already.
+    fn load_image(&mut self, cx: &mut Cx) {
+        let Some(image_uri) = self.avatar_image.as_ref().map(|image| image.uri.clone()) else { return };
+        match avatar_cache::get_or_fetch_avatar(cx, &image_uri) {
+            AvatarCacheEntry::Loaded(data) => {
+                let img_ref = self.image(cx, ids!(img_view.img));
+                self.display_state = match utils::load_image_with_cache_key(&img_ref, cx, Path::new(image_uri.as_str()), data) {
+                    Ok(()) if img_ref.has_content() => AvatarDisplayState::Image,
+                    Ok(()) => AvatarDisplayState::ImageLoading,
+                    Err(_) => AvatarDisplayState::Text,
+                };
+                self.update_visibility(cx);
+            }
+            // Once it's fetched, everything gets redrawn, which brings us back here.
+            AvatarCacheEntry::Requested => {}
+            AvatarCacheEntry::Failed(reason) => if self.clicked_image_uri.as_ref() == Some(&image_uri) {
+                // The user can click this avatar again to retry.
+                self.clicked_image_uri = None;
+                self.update_visibility(cx);
+                enqueue_popup_notification(format!("Couldn't load this image: {reason}"), PopupKind::Error, Some(5.0));
+            }
+        }
+    }
+
+    /// Shows this avatar's image if it's ready and isn't hidden, or its text label otherwise.
+    fn update_visibility(&mut self, cx: &mut Cx) {
+        self.is_image_hidden = self.should_hide_image(cx);
+        let show_img = self.display_state == AvatarDisplayState::Image
+            && !self.is_image_hidden
+            && self.image(cx, ids!(img_view.img)).has_content();
+        self.view(cx, ids!(img_view)).set_visible(cx, show_img);
+        self.view(cx, ids!(text_view)).set_visible(cx, !show_img);
+
+        let can_click_to_show = self.click_to_show && self.is_image_hidden;
+        if self.click_to_show {
+            let is_fetching_clicked_image = self.display_state == AvatarDisplayState::ImageNotFetched
+                && self.avatar_image.as_ref().is_some_and(|image| self.clicked_image_uri.as_ref() == Some(&image.uri));
+            self.lazy_view(cx, ids!(text_view.show_image_label)).set_visible(cx, can_click_to_show);
+            self.lazy_view(cx, ids!(text_view.loading_spinner)).set_visible(cx, is_fetching_clicked_image);
+        }
+        // Without a cursor, this avatar leaves clicks and hovers to its parent, e.g., a list row.
+        self.view.cursor = (self.info.is_some() || can_click_to_show).then_some(MouseCursor::Hand);
     }
 
     /// Sets the text content of this avatar, making the user name visible
@@ -224,24 +354,10 @@ impl Avatar {
         &mut self,
         cx: &mut Cx,
         bg_color: Option<TextAvatarBgColor>,
-        info: Option<AvatarTextInfo>,
+        info: Option<AvatarInfo>,
         username: T,
     ) {
-        if let Some(AvatarTextInfo { user_id, username, room_id }) = info {
-            self.info = Some(UserProfileAndRoomId {
-                user_profile: UserProfile {
-                    user_id,
-                    username,
-                    avatar_state: AvatarState::Unknown,
-                },
-                room_id,
-            });
-            self.view.cursor = Some(MouseCursor::Hand);
-        } else {
-            self.info = None;
-            // Without a cursor, this avatar leaves clicks and hovers to its parent, e.g., a list row.
-            self.view.cursor = None;
-        }
+        self.info = info.map(|info| info.with_avatar_state(AvatarState::Unknown));
         self.set_text(cx, username.as_ref());
 
         // Apply background color if provided
@@ -265,52 +381,42 @@ impl Avatar {
     /// Sets the image content of this avatar, making the image visible
     /// and the user name text invisible.
     ///
-    /// If the image is still being loaded/decoded asynchronously and isn't ready yet,
-    /// the text label will still be shown until the image is ready.
+    /// The image gets fetched once this avatar is drawn, but only if it isn't hidden.
+    /// The text label is shown instead if the image is hidden or couldn't be loaded,
+    /// or until it has been fetched and decoded.
     ///
     /// ## Arguments
-    /// * `info`: information about the user represented by this avatar:
-    ///   the user name, user ID, room ID, and avatar image data.
-    ///   * Set this to `Some` to enable a user to click/tap on the Avatar itself.
-    ///   * Set this to `None` to disable the click/tap action.
-    /// * `image_set_function`: - a function that is passed in the `&mut Cx`
-    ///   and an [ImageRef] that refers to the image that will be displayed in this avatar.
-    ///   This allows the caller to set the image contents in any way they want.
-    ///   If `image_set_function` returns an error, no change is made to the avatar.
-    pub fn show_image<F, E>(
+    /// * `image`: the avatar image to show.
+    /// * All others are the same as in [`Avatar::show_text()`].
+    pub fn show_image<T: AsRef<str>>(
         &mut self,
         cx: &mut Cx,
-        info: Option<AvatarImageInfo>,
-        image_set_function: F,
-    ) -> Result<(), E>
-        where F: FnOnce(&mut Cx, ImageRef) -> Result<(), E>
-    {
-        let img_ref = self.image(cx, ids!(img_view.img));
-        let res = image_set_function(cx, img_ref.clone());
-        if res.is_ok() {
-            // Don't show the avatar image until it's been decoded in full (which is async).
-            let has_content = img_ref.has_content();
-            self.display_state = if has_content { AvatarDisplayState::Image } else { AvatarDisplayState::ImageLoading };
-            self.view(cx, ids!(img_view)).set_visible(cx, has_content);
-            self.view(cx, ids!(text_view)).set_visible(cx, !has_content);
-
-            if let Some(AvatarImageInfo { user_id, username, room_id, img_data }) = info {
-                self.info = Some(UserProfileAndRoomId {
-                    user_profile: UserProfile {
-                        user_id,
-                        username,
-                        avatar_state: AvatarState::Loaded(img_data),
-                    },
-                    room_id,
-                });
-                self.view.cursor = Some(MouseCursor::Hand);
-            } else {
-                self.info = None;
-                // Without a cursor, this avatar leaves clicks and hovers to its parent, e.g., a list row.
-                self.view.cursor = None;
-            }
+        bg_color: Option<TextAvatarBgColor>,
+        info: Option<AvatarInfo>,
+        username: T,
+        image: &AvatarImage,
+    ) {
+        self.info = info.map(|info| info.with_avatar_state(AvatarState::Known(Some(image.uri.clone()))));
+        self.set_text_label(cx, username.as_ref());
+        if let Some(bgc) = bg_color {
+            self.set_text_bg_color(cx, bgc);
         }
-        res
+        // Some widgets set the same image every time they're drawn, so we keep what we already have of it.
+        if self.avatar_image.as_ref() != Some(image) {
+            self.avatar_image = Some(image.clone());
+            self.display_state = AvatarDisplayState::ImageNotFetched;
+            self.redraw(cx);
+        }
+        self.update_visibility(cx);
+    }
+
+    /// Like [`Avatar::show_image()`], but for an image that the user picked themself, which is never hidden.
+    pub fn show_picked_image(&mut self, cx: &mut Cx, texture: Texture) {
+        self.image(cx, ids!(img_view.img)).set_texture(cx, Some(texture));
+        self.info = None;
+        self.display_state = AvatarDisplayState::Image;
+        self.avatar_image = None;
+        self.update_visibility(cx);
     }
 
     /// Sets the given avatar and returns a displayable username based on the
@@ -339,8 +445,8 @@ impl Avatar {
     /// ## Return
     /// Returns a tuple of:
     /// 1. The displayable username that should be used to populate the username field.
-    /// 2. A boolean indicating whether the user's profile info has been completely drawn
-    ///    (for purposes of caching it to avoid future redraws).
+    /// 2. A boolean indicating whether the user's profile is known, such that
+    ///    this function doesn't need to be called again for the same profile.
     pub fn set_avatar_and_get_username(
         &mut self,
         cx: &mut Cx,
@@ -392,135 +498,57 @@ impl Avatar {
             .or_else(try_get_cached_username_avatar)
             .unwrap_or((None, AvatarState::Unknown));
 
-        let (avatar_img_opt, profile_drawn) = match avatar_state {
-            AvatarState::Loaded(image) => (Some(image), true),
-            AvatarState::Known(Some(uri)) => match avatar_cache::get_or_fetch_avatar(cx, &uri) {
-                AvatarCacheEntry::Loaded(data) => (Some((uri, data).into()), true),
-                AvatarCacheEntry::Failed => (None, true),
-                AvatarCacheEntry::Requested => (None, false),
-            },
-            AvatarState::Known(None) | AvatarState::Failed => (None, true),
-            AvatarState::Unknown => (None, false),
-        };
-
         // Set sender to the display name if available, otherwise the user id.
         let username = username_opt
             .clone()
             .unwrap_or_else(|| avatar_user_id.to_string());
 
-        // Set the sender's avatar image, or use the username if no image is available.
-        avatar_img_opt.and_then(|image| {
-            self.show_image(
-                cx,
-                is_clickable.then(|| AvatarImageInfo::from((
-                    avatar_user_id.to_owned(),
-                    username_opt.clone(),
-                    timeline_kind.room_id().to_owned(),
-                    image.clone()
-                ))),
-                |cx, img| utils::load_avatar_image(&img, cx, &image),
-            )
-            .ok()
-        }).inspect(|_| {
-            // While the image is being decoded, show the text avatar as the placeholder.
-            if self.display_state == AvatarDisplayState::ImageLoading {
-                self.set_text_label(cx, &username);
-            }
-        }).unwrap_or_else(|| {
-            self.show_text(
-                cx,
-                None,
-                is_clickable.then(|| AvatarTextInfo::from((
-                    avatar_user_id.to_owned(),
-                    username_opt,
-                    timeline_kind.room_id().to_owned(),
-                ))),
-                &username,
-            )
+        let info = is_clickable.then(|| AvatarInfo {
+            user_id: avatar_user_id.to_owned(),
+            username: username_opt,
+            room_id: timeline_kind.room_id().to_owned(),
         });
-        (username, profile_drawn)
-    }
-
-    /// Shows the given user's avatar image once it's fetched, and otherwise the first letter of their name.
-    ///
-    /// This avatar isn't clickable, so clicks on it go to its parent, e.g., a list row.
-    /// Returns `false` if the image is still being fetched, in which case call this again later.
-    pub fn show_user(&mut self, cx: &mut Cx, avatar_url: Option<&OwnedMxcUri>, name: &str) -> bool {
-        self.show_image_or_text(cx, avatar_url, name, TextAvatarBgColor::Default)
-    }
-
-    /// Shows the image at the given avatar URL once it's fetched, and otherwise the first letter of `text`.
-    ///
-    /// Returns `false` if the image is still being fetched, in which case call this again later.
-    fn show_image_or_text(&mut self, cx: &mut Cx, avatar_url: Option<&OwnedMxcUri>, text: &str, bg_color: TextAvatarBgColor) -> bool {
-        // A reused avatar may have had another background color, e.g., for a room.
-        match avatar_url.map(|mxc| (mxc, avatar_cache::get_or_fetch_avatar(cx, mxc))) {
-            Some((mxc, AvatarCacheEntry::Loaded(data))) => {
-                let image = AvatarImage::from((mxc.clone(), data));
-                if self.show_image(cx, None, |cx, img| utils::load_avatar_image(&img, cx, &image)).is_ok() {
-                    // While the image is being decoded, show the text avatar as the placeholder.
-                    // (Toggling visibility on every call would redraw the whole window.)
-                    if self.display_state == AvatarDisplayState::ImageLoading {
-                        self.set_text_label(cx, text);
-                        self.set_text_bg_color(cx, bg_color);
-                    }
-                } else {
-                    self.show_text(cx, Some(bg_color), None, text);
-                }
-                true
-            }
-            Some((_, AvatarCacheEntry::Requested)) => {
-                self.show_text(cx, Some(bg_color), None, text);
-                false
-            }
-            Some((_, AvatarCacheEntry::Failed)) | None => {
-                self.show_text(cx, Some(bg_color), None, text);
-                true
-            }
+        // Set the sender's avatar image, or use the username if they don't have one.
+        match avatar_state.uri() {
+            Some(uri) => self.show_image(cx, None, info, &username, &AvatarImage::of_user(avatar_user_id, uri.clone())),
+            None => self.show_text(cx, None, info, &username),
         }
+        (username, !matches!(avatar_state, AvatarState::Unknown))
     }
 }
 
 impl AvatarRef {
-    /// See [`Avatar::show_user()`].
-    pub fn show_user(&self, cx: &mut Cx, avatar_url: Option<&OwnedMxcUri>, name: &str) -> bool {
-        self.borrow_mut().is_none_or(|mut inner| inner.show_user(cx, avatar_url, name))
+    /// Sets whether this avatar is the one of an invite's room or inviter, which the user can choose to hide.
+    ///
+    /// This takes effect the next time this avatar gets drawn.
+    pub fn set_is_invite(&self, is_invite: bool) {
+        if let Some(mut inner) = self.borrow_mut() {
+            inner.is_invite = is_invite;
+        }
     }
 
-    /// Shows a room's avatar from the rooms list or the avatar cache, else the first letter of its name.
+    /// Shows the given user's avatar image, or the first letter of their name if they don't have one.
     ///
-    /// Returns `false` if the image is still being fetched, in which case call this again later.
-    pub fn show_room(
+    /// This avatar isn't clickable, so clicks on it go to its parent, e.g., a list row.
+    pub fn show_user(
         &self,
         cx: &mut Cx,
-        room_id: &OwnedRoomId,
+        user_id: &UserId,
         avatar_url: Option<&OwnedMxcUri>,
-        name_for_avatar: Option<&str>,
-        bg_color: TextAvatarBgColor,
-    ) -> bool {
-        if cx.has_global::<RoomsListRef>()
-            && let Some(FetchedRoomAvatar::Image(image)) = cx.get_global::<RoomsListRef>().get_room_avatar(room_id)
-            && self.show_image(cx, None, |cx, img| utils::load_avatar_image(&img, cx, &image)).is_ok()
-        {
-            return true;
+        name: &str,
+        bg_color: Option<TextAvatarBgColor>,
+    ) {
+        match avatar_url {
+            Some(uri) => self.show_image(cx, bg_color, None, name, &AvatarImage::of_user(user_id, uri.clone())),
+            None => self.show_text(cx, bg_color, None, name),
         }
-        let FetchedRoomAvatar::Text(text) = utils::avatar_from_room_name(name_for_avatar) else { return true };
-        self.borrow_mut().is_none_or(|mut inner| inner.show_image_or_text(cx, avatar_url, &text, bg_color))
     }
 
-    /// Shows the given avatar of a room/space, or the first letter of its name like the rooms list does.
-    pub fn show_room_avatar(&self, cx: &mut Cx, room_avatar: Option<&FetchedRoomAvatar>, room_name: &RoomNameId) {
-        let name_avatar = utils::avatar_from_room_name(room_name.name_for_avatar());
-        // The name's letter shows until an image loads, or if it can't.
-        let text_avatar = match room_avatar {
-            Some(text_avatar @ FetchedRoomAvatar::Text(_)) => text_avatar,
-            _ => &name_avatar,
-        };
-        if let FetchedRoomAvatar::Text(text) = text_avatar {
-            self.show_text(cx, None, None, text);
-        }
-        if let Some(FetchedRoomAvatar::Image(image)) = room_avatar {
-            let _ = self.show_image(cx, None, |cx, img| utils::load_avatar_image(&img, cx, image));
+    /// Like [`AvatarRef::show_user()`], but for the avatar of a room or space.
+    pub fn show_room(&self, cx: &mut Cx, room_avatar: &RoomAvatar, bg_color: Option<TextAvatarBgColor>) {
+        match &room_avatar.image {
+            Some(image) => self.show_image(cx, bg_color, None, &room_avatar.first_letter, image),
+            None => self.show_text(cx, bg_color, None, &room_avatar.first_letter),
         }
     }
 
@@ -529,7 +557,7 @@ impl AvatarRef {
         &self,
         cx: &mut Cx,
         bg_color: Option<TextAvatarBgColor>,
-        info: Option<AvatarTextInfo>,
+        info: Option<AvatarInfo>,
         username: T,
     ) {
         if let Some(mut inner) = self.borrow_mut() {
@@ -538,18 +566,23 @@ impl AvatarRef {
     }
 
     /// See [`Avatar::show_image()`].
-    pub fn show_image<F, E>(
+    pub fn show_image<T: AsRef<str>>(
         &self,
         cx: &mut Cx,
-        info: Option<AvatarImageInfo>,
-        image_set_function: F,
-    ) -> Result<(), E>
-        where F: FnOnce(&mut Cx, ImageRef) -> Result<(), E>
-    {
+        bg_color: Option<TextAvatarBgColor>,
+        info: Option<AvatarInfo>,
+        username: T,
+        image: &AvatarImage,
+    ) {
         if let Some(mut inner) = self.borrow_mut() {
-            inner.show_image(cx, info, image_set_function)
-        } else {
-            Ok(())
+            inner.show_image(cx, bg_color, info, username, image);
+        }
+    }
+
+    /// See [`Avatar::show_picked_image()`].
+    pub fn show_picked_image(&self, cx: &mut Cx, texture: Texture) {
+        if let Some(mut inner) = self.borrow_mut() {
+            inner.show_picked_image(cx, texture);
         }
     }
 
@@ -608,119 +641,78 @@ fn get_stacked_avatar_walk(cx: &mut Cx, i: usize, avatar: &AvatarRef) -> Walk {
 }
 
 impl SelectedRoom {
-    /// Returns the avatar to be shown for this room/space, if it's known.
-    pub fn get_or_fetch_avatar(&self, cx: &mut Cx) -> Option<FetchedRoomAvatar> {
+    /// Returns the avatar to show for this room/space, which has no image until we know whether there is one.
+    pub fn get_or_fetch_avatar(&self, cx: &mut Cx) -> RoomAvatar {
         let room_id = self.room_id();
-        if !matches!(self, SelectedRoom::Space { .. }) {
-            return cx.has_global::<RoomsListRef>()
+        let avatar = if matches!(self, SelectedRoom::Space { .. }) {
+            // Spaces aren't in the rooms list, but the spaces bar knows the top-level joined ones.
+            cx.has_global::<SpacesBarRef>()
+                .then(|| cx.get_global::<SpacesBarRef>().get_space_avatar(room_id))
+                .flatten()
+                .or_else(|| match room_preview_cache::get_or_fetch_room_preview(cx, (&**room_id).into(), &[]) {
+                    CachedRoomPreview::Loaded(preview) => Some(preview.room_avatar.clone()),
+                    CachedRoomPreview::Requested => None,
+                })
+        } else {
+            cx.has_global::<RoomsListRef>()
                 .then(|| cx.get_global::<RoomsListRef>().get_room_avatar(room_id))
-                .flatten();
+                .flatten()
+        };
+        avatar.unwrap_or_else(|| RoomAvatar::new(self.room_name(), None, &[]))
+    }
+}
+
+/// Information about the user represented by a clickable avatar.
+pub struct AvatarInfo {
+    pub user_id: OwnedUserId,
+    pub username: Option<String>,
+    pub room_id: OwnedRoomId,
+}
+impl AvatarInfo {
+    fn with_avatar_state(self, avatar_state: AvatarState) -> UserProfileAndRoomId {
+        let Self { user_id, username, room_id } = self;
+        UserProfileAndRoomId {
+            user_profile: UserProfile { user_id, username, avatar_state },
+            room_id,
         }
-        // Spaces aren't in the rooms list, but the spaces bar knows the top-level joined ones.
-        cx.has_global::<SpacesBarRef>()
-            .then(|| cx.get_global::<SpacesBarRef>().get_space_avatar(room_id))
-            .flatten()
-            .or_else(|| match room_preview_cache::get_or_fetch_room_preview(cx, (&**room_id).into(), &[]) {
-                CachedRoomPreview::Loaded { preview, .. } => Some(preview.room_avatar.clone()),
-                CachedRoomPreview::Requested => None,
-            })
-    }
-}
-
-/// Information about a text-based Avatar.
-pub struct AvatarTextInfo {
-    pub user_id: OwnedUserId,
-    pub username: Option<String>,
-    pub room_id: OwnedRoomId,
-}
-impl From<(OwnedUserId, Option<String>, OwnedRoomId)> for AvatarTextInfo {
-    fn from((user_id, username, room_id): (OwnedUserId, Option<String>, OwnedRoomId)) -> Self {
-        Self { user_id, username, room_id }
-    }
-}
-
-/// Information about an image-based avatar.
-pub struct AvatarImageInfo {
-    pub user_id: OwnedUserId,
-    pub username: Option<String>,
-    pub room_id: OwnedRoomId,
-    pub img_data: AvatarImage,
-}
-impl From<(OwnedUserId, Option<String>, OwnedRoomId, AvatarImage)> for AvatarImageInfo {
-    fn from((user_id, username, room_id, img_data): (OwnedUserId, Option<String>, OwnedRoomId, AvatarImage)) -> Self {
-        Self { user_id, username, room_id, img_data }
     }
 }
 
 
-/// A fetched avatar: its image data and its MxcUri.
-#[derive(Clone)]
+/// Whose avatar it is, since the user can choose to hide each kind of avatar.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AvatarKind {
+    /// The current user, whose avatar is never hidden because they already know what it looks like.
+    OwnUser,
+    OtherUser,
+    Room,
+    Space,
+}
+
+/// The image of an avatar, which an [`Avatar`] only fetches once it's drawn and isn't hidden.
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct AvatarImage {
     pub uri: OwnedMxcUri,
-    pub data: Arc<[u8]>,
+    pub kind: AvatarKind,
 }
-impl<U, D> From<(U, D)> for AvatarImage
-where
-    U: Into<OwnedMxcUri>,
-    D: Into<Arc<[u8]>>,
-{
-    fn from((uri, data): (U, D)) -> Self {
-        Self { uri: uri.into(), data: data.into() }
-    }
-}
-impl From<AvatarImage> for AvatarState {
-    fn from(image: AvatarImage) -> Self {
-        Self::Loaded(image)
+impl AvatarImage {
+    /// Returns the image at the given URI as the avatar of the given user.
+    pub fn of_user(user_id: &UserId, uri: OwnedMxcUri) -> Self {
+        let is_own = current_user_id().is_some_and(|own_user_id| own_user_id == user_id);
+        Self { uri, kind: if is_own { AvatarKind::OwnUser } else { AvatarKind::OtherUser } }
     }
 }
 
-/// The currently-known state of an avatar for a user, room, or space.
-#[derive(Clone, Default)]
+/// The currently-known state of a user's avatar.
+#[derive(Clone, Debug, Default)]
 pub enum AvatarState {
-    /// It isn't yet known if this user/room/space has an avatar.
+    /// It isn't yet known if this user has an avatar.
     #[default] Unknown,
-    /// It is known that this user/room/space does or does not have an avatar.
+    /// It is known that this user does or does not have an avatar.
     Known(Option<OwnedMxcUri>),
-    /// The avatar is known to exist and has been fetched successfully.
-    Loaded(AvatarImage),
-    /// The avatar is known to exist but could not be fetched.
-    Failed,
-}
-impl std::fmt::Debug for AvatarState {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match self {
-            AvatarState::Unknown        => write!(f, "Unknown"),
-            AvatarState::Known(Some(_)) => write!(f, "Known(Some)"),
-            AvatarState::Known(None)    => write!(f, "Known(None)"),
-            AvatarState::Loaded(image)  => write!(f, "Loaded({} bytes)", image.data.len()),
-            AvatarState::Failed         => write!(f, "Failed"),
-        }
-    }
 }
 impl AvatarState {
-    /// Tries to update this `AvatarState` if it has a known avatar URI
-    /// by loading the avatar from the cache.
-    ///
-    /// Returns the fetched avatar if this `AvatarState` is in the `Loaded` state.
-    pub fn update_from_cache(&mut self, cx: &mut Cx) -> Option<&AvatarImage> {
-        if let Self::Known(Some(uri)) = self {
-            if let AvatarCacheEntry::Loaded(data) = avatar_cache::get_or_fetch_avatar(cx, uri) {
-                *self = Self::Loaded((uri.clone(), data).into());
-            }
-        }
-        self.image()
-    }
-
-    /// Returns the fetched avatar, if in the `Loaded` state.
-    pub fn image(&self) -> Option<&AvatarImage> {
-        if let Self::Loaded(image) = self {
-            Some(image)
-        } else {
-            None
-        }
-    }
-
-    /// Returns the avatar URI, if in the `Known` state and it exists.
+    /// Returns the avatar URI, if this user is known to have an avatar.
     pub fn uri(&self) -> Option<&OwnedMxcUri> {
         if let Self::Known(Some(uri)) = self {
             Some(uri)
@@ -729,9 +721,8 @@ impl AvatarState {
         }
     }
 
-    /// Returns true if this `AvatarState` indicates that the user/room/space has an avatar,
-    /// i.e. it is `Known(Some)` or `Loaded`.
+    /// Returns true if this `AvatarState` indicates that the user has an avatar.
     pub fn has_avatar(&self) -> bool {
-        matches!(self, Self::Known(Some(_)) | Self::Loaded(_))
+        self.uri().is_some()
     }
 }

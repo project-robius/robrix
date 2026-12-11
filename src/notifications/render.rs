@@ -8,10 +8,10 @@ use ruma::{
     events::{AnySyncMessageLikeEvent, SyncMessageLikeEvent, room::message::{MessageType, sanitize::remove_plain_reply_fallback}},
 };
 use tokio::time::Instant;
-use crate::{persistence::SavedMessage, sliding_sync::get_room_avatar_uris, utils::RoomNameId};
+use crate::{persistence::SavedMessage, room::RoomAvatar, shared::avatar::AvatarKind, utils::RoomNameId};
 use super::{
     INVITES_CHANNEL, MARK_AS_READ_ACTION_ID, MENTIONS_CHANNEL, MESSAGES_CHANNEL, META_READ_TARGETS, META_ROOM_ID, META_THREAD_ROOT_EVENT_ID,
-    NotificationKey, REPLY_ACTION_ID, ReadTargets,
+    NotificationKey, NotificationPrefs, REPLY_ACTION_ID, ReadTargets,
     actions::get_quick_reply_power_levels,
     avatars::AVATAR_WAIT_TIMEOUT,
     task::{CrateAnswer, NotificationsTaskState, RenderKind, RoomNotification},
@@ -62,10 +62,11 @@ impl NotificationsTaskState {
         let now = Instant::now();
         for room_id in &room_ids {
             if can_wait_for_avatars
+                && let Some(prefs) = &self.prefs
                 && let Some(room) = self.client.get_room(room_id)
                 && let Some(state) = self.rooms.get(room_id).filter(|state| !state.messages.is_empty() && !state.has_removed_posted_messages)
             {
-                let (_, avatar_uris) = get_avatar_uris(&room, state).await;
+                let (_, avatar_uris) = get_avatar_uris(&room, state, prefs).await;
                 self.avatars.fetch_avatars(&self.client, &avatar_uris, room_id).await;
                 if self.avatars.should_wait_for_any(&avatar_uris) && let Some(state) = self.rooms.get_mut(room_id) {
                     // Rooms that start waiting in one pass share a deadline, which later passes never push back,
@@ -162,7 +163,7 @@ impl NotificationsTaskState {
         let num_people = room.active_members_count().saturating_sub(room.active_service_members_count().unwrap_or(0));
         let mut conversation = Conversation::new(room_id.as_str(), get_room_name(room).await)
             .set_group_conversation(!(is_direct && num_people <= 2));
-        let (room_avatar_uri, avatar_uris) = get_avatar_uris(room, state).await;
+        let (room_avatar_uri, avatar_uris) = get_avatar_uris(room, state, prefs).await;
         let avatar_files = self.avatars.get_avatar_files(&self.client, &avatar_uris, room_id).await;
         if let Some(path) = room_avatar_uri.as_ref().and_then(|uri| avatar_files.get(uri)) {
             conversation = conversation.set_icon(path);
@@ -182,7 +183,9 @@ impl NotificationsTaskState {
             .set_reports_dismissal(true);
         for message in &state.messages {
             let mut sender = Person::new(message.sender_id.as_str(), message.sender_name.as_str());
-            if let Some(path) = message.sender_avatar_uri.as_deref().and_then(|uri| avatar_files.get(uri)) {
+            if !prefs.are_user_avatars_hidden
+                && let Some(path) = message.sender_avatar_uri.as_deref().and_then(|uri| avatar_files.get(uri))
+            {
                 sender = sender.set_icon(path);
             }
             let text = match &message.body {
@@ -284,10 +287,21 @@ impl NotificationsTaskState {
     }
 }
 
-/// Returns the room's own avatar, if it has one, along with every avatar its notification shows.
-async fn get_avatar_uris(room: &Room, state: &RoomNotification) -> (Option<OwnedMxcUri>, Vec<OwnedMxcUri>) {
-    let room_avatar_uri = get_room_avatar_uris(room).await.into_iter().flatten().next();
-    let sender_avatar_uris = state.messages.iter().filter_map(|message| message.sender_avatar_uri.clone());
+/// Returns the room's avatar, if it has one, along with every avatar its notification shows.
+///
+/// Both leave out the avatars that the user chose to hide, so we never fetch those.
+async fn get_avatar_uris(room: &Room, state: &RoomNotification, prefs: &NotificationPrefs) -> (Option<OwnedMxcUri>, Vec<OwnedMxcUri>) {
+    let room_avatar = RoomAvatar::new(&RoomNameId::from_room(room).await, room.avatar_url(), &room.heroes().await);
+    let room_avatar_uri = room_avatar.image
+        .filter(|image| match image.kind {
+            AvatarKind::OwnUser => true,
+            AvatarKind::OtherUser => !prefs.are_user_avatars_hidden,
+            AvatarKind::Room | AvatarKind::Space => !prefs.are_room_avatars_hidden,
+        })
+        .map(|image| image.uri);
+    let sender_avatar_uris = state.messages.iter()
+        .filter(|_| !prefs.are_user_avatars_hidden)
+        .filter_map(|message| message.sender_avatar_uri.clone());
     let avatar_uris = room_avatar_uri.iter().cloned().chain(sender_avatar_uris).collect();
     (room_avatar_uri, avatar_uris)
 }

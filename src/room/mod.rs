@@ -1,12 +1,11 @@
 //! Widgets, types, and functions related to a Matrix room.
 
-use std::sync::Arc;
 use makepad_widgets::ScriptVm;
 use matrix_sdk::{Client, RoomDisplayName, RoomHeroWithProfile, RoomState, room_preview::RoomPreview};
 use ruma::{OwnedMxcUri, OwnedRoomAliasId, OwnedRoomId, OwnedRoomOrAliasId, OwnedServerName, UserId, room::{JoinRuleSummary, RoomType}};
 
-use crate::shared::avatar::AvatarImage;
-use crate::utils::{RoomNameId, avatar_from_room_name, get_name_or_alias};
+use crate::shared::avatar::{AvatarImage, AvatarKind};
+use crate::utils::{RoomNameId, get_name_or_alias};
 
 pub mod attachment_buttons;
 pub mod membership;
@@ -64,11 +63,11 @@ pub enum BasicRoomDetails {
         room_name_id: RoomNameId,
         via: Vec<OwnedServerName>,
     },
-    /// We know the room's name and have fetched its full avatar,
+    /// We know the room's name and avatar,
     /// but not any auxiliary info like topic, aliases, etc.
     NameAndAvatar {
         room_name_id: RoomNameId,
-        room_avatar: FetchedRoomAvatar,
+        room_avatar: RoomAvatar,
     },
     /// We have fetched the full preview for this room,
     /// including its avatar and all other possible info about it.
@@ -103,10 +102,10 @@ impl BasicRoomDetails {
         }
     }
 
-    /// Returns the fetched avatar of this room.
+    /// Returns the avatar of this room.
     ///
     /// If this is the `RoomId`, `Name`, or `NameAndVia` variants, the avatar will be empty.
-    pub fn room_avatar(&self) -> &FetchedRoomAvatar {
+    pub fn room_avatar(&self) -> &RoomAvatar {
         match self {
             Self::RoomId(_)
             | Self::Name(_)
@@ -182,13 +181,13 @@ pub enum RoomPreviewAction {
     },
 }
 
-/// A modified [`RoomPreview`], augmented with the room's fetched avatar.
+/// A modified [`RoomPreview`], augmented with the room's avatar.
 #[derive(Clone, Debug)]
 pub struct FetchedRoomPreview {
     /// The room's ID and displayable name.
     pub room_name_id: RoomNameId,
-    /// The room's fetched avatar, ready to be displayed.
-    pub room_avatar: FetchedRoomAvatar,
+    /// The room's avatar, ready to be displayed.
+    pub room_avatar: RoomAvatar,
     /// The servers this preview was fetched through, which can also be asked when joining the room.
     pub via: Vec<OwnedServerName>,
     /// The alias this preview was fetched through, if any, which can also be used to join the room.
@@ -202,8 +201,6 @@ pub struct FetchedRoomPreview {
     pub canonical_alias: Option<OwnedRoomAliasId>,
     /// The room's topic, if set.
     pub topic: Option<String>,
-    /// The room's avatar URL, if set.
-    pub avatar_url: Option<OwnedMxcUri>,
     /// The number of joined members.
     pub num_joined_members: u64,
     /// The number of active members, if known (joined + invited).
@@ -228,7 +225,6 @@ impl FetchedRoomPreview {
     pub fn from(
         client: &Client,
         room_preview: RoomPreview,
-        room_avatar: Option<FetchedRoomAvatar>,
         via: Vec<OwnedServerName>,
         alias: Option<OwnedRoomAliasId>,
     ) -> Self {
@@ -257,14 +253,13 @@ impl FetchedRoomPreview {
         };
         let room_name_id = RoomNameId::new(display_name, room_preview.room_id, room_preview.room_type == Some(RoomType::Space));
         Self {
-            room_avatar: room_avatar.unwrap_or_else(|| avatar_from_room_name(room_name_id.name_for_avatar())),
+            room_avatar: RoomAvatar::new(&room_name_id, room_preview.avatar_url, room_preview.heroes.as_deref().unwrap_or_default()),
             room_name_id,
             via,
             alias,
             is_in_allowed_room,
             canonical_alias: room_preview.canonical_alias,
             topic: room_preview.topic,
-            avatar_url: room_preview.avatar_url,
             num_joined_members: room_preview.num_joined_members,
             num_active_members: room_preview.num_active_members,
             room_type: room_preview.room_type,
@@ -275,44 +270,44 @@ impl FetchedRoomPreview {
             heroes: room_preview.heroes,
         }
     }
-}
 
-
-static EMPTY_AVATAR: FetchedRoomAvatar = FetchedRoomAvatar::Text(String::new());
-
-/// A fully-fetched room avatar ready to be displayed.
-#[derive(Clone)]
-pub enum FetchedRoomAvatar {
-    Text(String),
-    Image(AvatarImage),
-}
-impl Default for FetchedRoomAvatar {
-    fn default() -> Self {
-        FetchedRoomAvatar::Text(String::from("?"))
-    }
-}
-impl From<AvatarImage> for FetchedRoomAvatar {
-    fn from(image: AvatarImage) -> Self {
-        FetchedRoomAvatar::Image(image)
-    }
-}
-impl std::fmt::Debug for FetchedRoomAvatar {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match self {
-            FetchedRoomAvatar::Text(text) => f.debug_tuple("Text").field(text).finish(),
-            FetchedRoomAvatar::Image(_) => f.debug_tuple("Image").finish(),
+    /// Corrects whether this is a space or a room, which we don't always know when we get its preview.
+    pub fn set_is_space(&mut self, is_space: bool) {
+        self.room_type = is_space.then_some(RoomType::Space);
+        self.room_name_id.set_is_space(is_space);
+        if let Some(image) = self.room_avatar.image.as_mut() {
+            image.kind = if is_space { AvatarKind::Space } else { AvatarKind::Room };
         }
     }
 }
-impl PartialEq for FetchedRoomAvatar {
-    fn eq(&self, other: &Self) -> bool {
-        match (self, other) {
-            (FetchedRoomAvatar::Text(t1), FetchedRoomAvatar::Text(t2)) => t1 == t2,
-            (FetchedRoomAvatar::Image(i1), FetchedRoomAvatar::Image(i2)) => {
-                Arc::ptr_eq(&i1.data, &i2.data)
+
+
+static EMPTY_AVATAR: RoomAvatar = RoomAvatar { image: None, first_letter: String::new() };
+
+/// The avatar of a room or space.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct RoomAvatar {
+    /// The avatar's image, if there is one.
+    pub image: Option<AvatarImage>,
+    /// The first letter of the room's name, which is shown instead if that image doesn't exist or is hidden.
+    pub first_letter: String,
+}
+impl RoomAvatar {
+    /// Returns the avatar of the room or space with the given name and avatar URL.
+    ///
+    /// A room with no avatar of its own shows the avatar of the one other person in it, if it has only one.
+    /// The `heroes`, i.e., a few of the room's other members, tell us who that is.
+    pub fn new(room_name_id: &RoomNameId, avatar_url: Option<OwnedMxcUri>, heroes: &[RoomHeroWithProfile]) -> Self {
+        let image = match heroes {
+            _ if room_name_id.is_space() => avatar_url.map(|uri| AvatarImage { uri, kind: AvatarKind::Space }),
+            // Some homeservers already give us that person's avatar as the room's avatar.
+            [RoomHeroWithProfile { user_id, avatar_url: Some(hero_avatar_url), .. }]
+                if avatar_url.as_ref().is_none_or(|url| url == hero_avatar_url) =>
+            {
+                Some(AvatarImage::of_user(user_id, hero_avatar_url.clone()))
             }
-            _ => false,
-        }
+            _ => avatar_url.map(|uri| AvatarImage { uri, kind: AvatarKind::Room }),
+        };
+        Self { image, first_letter: room_name_id.first_letter().unwrap_or("?").to_owned() }
     }
 }
-impl Eq for FetchedRoomAvatar { }

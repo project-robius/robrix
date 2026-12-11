@@ -8,7 +8,7 @@ use matrix_sdk::RoomState;
 use ruma::{OwnedRoomOrAliasId, OwnedServerName, RoomId, ServerName, room::{JoinRuleSummary, RoomType}};
 use rustc_hash::FxHashSet;
 
-use crate::{app::AppStateAction, avatar_cache::{self, AvatarCacheEntry}, directory_search::{DirectorySearchAction, RoomKind, RoomSearchResult, SEARCH_PAGE_SIZE, Search, SearchQuery, UserSearchResult, get_room_directory_servers}, home::{create_room_modal::CreateRoomModalAction, invite_screen::{JoinRoomResultAction, LeaveRoomResultAction}, navigation_tab_bar::NavigationBarAction}, logout::logout_confirm_modal::LogoutAction, profile::{user_profile::{UserProfilePaneInfo, UserProfileSlidingPaneWidgetExt, UserProfileSlidingPaneWidgetRefExt}, user_profile_cache}, room::{FetchedRoomAvatar, FetchedRoomPreview, RoomPreviewAction}, settings::app_preferences::AppPreferencesAction, shared::{avatar::{AvatarWidgetRefExt, TextAvatarBgColor}, collapsible_header::{CollapsibleHeaderAction, CollapsibleHeaderWidgetExt}, collapsible_html::handle_link_clicked, list_rows::{LIST_ROW_HEIGHT, draw_flat_list_status_row, handle_row_actions}, page_header::PAGE_SIDE_PADDING, popup_list::{PopupKind, enqueue_popup_notification}, styles::set_view_bg_color}, sliding_sync::{MatrixRequest, RoomPreviewResponseMode, submit_async_request}, utils::{self, MatchQuality}};
+use crate::{app::AppStateAction, directory_search::{DirectorySearchAction, RoomKind, RoomSearchResult, SEARCH_PAGE_SIZE, Search, SearchQuery, UserSearchResult, get_room_directory_servers}, home::{create_room_modal::CreateRoomModalAction, invite_screen::{JoinRoomResultAction, LeaveRoomResultAction}, navigation_tab_bar::NavigationBarAction}, logout::logout_confirm_modal::LogoutAction, profile::{user_profile::{UserProfilePaneInfo, UserProfileSlidingPaneWidgetExt, UserProfileSlidingPaneWidgetRefExt}, user_profile_cache}, room::{FetchedRoomPreview, RoomPreviewAction}, settings::app_preferences::AppPreferencesAction, shared::{avatar::{AvatarWidgetRefExt, TextAvatarBgColor}, collapsible_header::{CollapsibleHeaderAction, CollapsibleHeaderWidgetExt}, collapsible_html::handle_link_clicked, list_rows::{LIST_ROW_HEIGHT, draw_flat_list_status_row, handle_row_actions}, page_header::PAGE_SIDE_PADDING, popup_list::{PopupKind, enqueue_popup_notification}, styles::set_view_bg_color}, sliding_sync::{MatrixRequest, RoomPreviewResponseMode, submit_async_request}, utils::{self, MatchQuality}};
 
 /// The width of the Go buttons and the Edit button below the room search box, so they line up.
 const SEARCH_BUTTON_WIDTH: f64 = 72.0;
@@ -556,8 +556,7 @@ impl AddRoomState {
         };
         // Now we know for sure whether it's a space, which its preview may have gotten wrong.
         if is_space != (frp.room_type == Some(RoomType::Space)) {
-            frp.room_type = is_space.then_some(RoomType::Space);
-            frp.room_name_id.set_is_space(is_space);
+            frp.set_is_space(is_space);
         }
         *self = Self::Joined { frp };
         // We never get a `RoomLoadedSuccessfully` for a space, so we can go to it as soon as we've joined it.
@@ -1120,27 +1119,8 @@ impl Widget for AddRoomScreen {
 
                 // Populate the content of the fetched room preview.
                 let room_avatar = fetched_room_summary.avatar(cx, ids!(room_avatar));
-                match &frp.room_avatar {
-                    // We may not have this avatar's image yet, e.g., for a search result, so the avatar cache fetches it.
-                    FetchedRoomAvatar::Text(_) => {
-                        room_avatar.show_room(cx, frp.room_name_id.room_id(), frp.avatar_url.as_ref(), frp.room_name_id.name_for_avatar(), TextAvatarBgColor::UnknownRoom);
-                    }
-                    FetchedRoomAvatar::Image(avatar_image) => {
-                        let res = room_avatar.show_image(
-                            cx,
-                            None,
-                            |cx, img_ref| utils::load_avatar_image(&img_ref, cx, avatar_image),
-                        );
-                        if res.is_err() {
-                            room_avatar.show_text(
-                                cx,
-                                Some(TextAvatarBgColor::UnknownRoom),
-                                None,
-                                frp.room_name_id.first_letter().unwrap_or("?"),
-                            );
-                        }
-                    }
-                }
+                room_avatar.set_is_invite(frp.state == Some(RoomState::Invited));
+                room_avatar.show_room(cx, &frp.room_avatar, Some(TextAvatarBgColor::UnknownRoom));
 
                 let (room_or_space_lc, room_or_space_uc) = match &frp.room_type {
                     Some(RoomType::Space) => ("space", "Space"),
@@ -1685,15 +1665,10 @@ impl AddRoomScreen {
     /// We already have everything that its preview shows, so we don't have to fetch it.
     fn open_room_result(&mut self, cx: &mut Cx, key: LiveId) {
         self.pending_submit = None;
-        let Some((mut frp, is_exact_match)) = self.room_search.results.as_ref()
+        let Some((frp, is_exact_match)) = self.room_search.results.as_ref()
             .and_then(|results| results.rooms.items.iter().chain(&results.spaces.items).find(|room| room.row_key() == key))
             .map(|room| (room.preview.clone(), room.is_exact_match))
         else { return };
-        if let Some(avatar_url) = &frp.avatar_url
-            && let AvatarCacheEntry::Loaded(data) = avatar_cache::get_or_fetch_avatar(cx, avatar_url)
-        {
-            frp.room_avatar = FetchedRoomAvatar::Image((avatar_url.clone(), data).into());
-        }
         let room_or_alias_id: OwnedRoomOrAliasId = frp.alias.clone().map_or_else(|| frp.room_name_id.room_id().clone().into(), Into::into);
         // A room directory might not say which rooms are spaces, so we check the rooms that we don't know yet.
         if !is_exact_match && frp.state.is_none() && frp.room_type != Some(RoomType::Space) {
@@ -1711,8 +1686,7 @@ impl AddRoomScreen {
         if let AddRoomState::FetchedRoomPreview { frp, .. } = &mut self.state
             && frp.room_name_id.room_id() == room_id
         {
-            frp.room_type = Some(RoomType::Space);
-            frp.room_name_id.set_is_space(true);
+            frp.set_is_space(true);
         }
         if let Some(results) = self.room_search.results.as_mut()
             && let Some(index) = results.rooms.items.iter().position(|room| room.room_id() == room_id)
@@ -1726,8 +1700,7 @@ impl AddRoomScreen {
                 rooms.load_more_start_index -= 1;
             }
             let mut space = rooms.items.remove(index);
-            space.preview.room_type = Some(RoomType::Space);
-            space.preview.room_name_id.set_is_space(true);
+            space.preview.set_is_space(true);
             self.result_rows.populated.remove(&space.row_key());
             results.spaces.add_results(&[space], &mut self.result_rows);
         }
@@ -2035,9 +2008,7 @@ trait SearchResultRow: Clone {
     fn get_rank(&self) -> (MatchQuality, MatchQuality, Reverse<u64>);
 
     /// Sets the content of the given row to show this result.
-    ///
-    /// Returns `false` if its avatar is still being fetched, in which case call this again later.
-    fn populate_row(&self, cx: &mut Cx, row: &WidgetRef) -> bool;
+    fn populate_row(&self, cx: &mut Cx, row: &WidgetRef);
 }
 
 impl SearchResultRow for RoomSearchResult {
@@ -2059,7 +2030,7 @@ impl SearchResultRow for RoomSearchResult {
         (self.name_match.min(alias_match), self.name_match, Reverse(self.preview.num_joined_members))
     }
 
-    fn populate_row(&self, cx: &mut Cx, row: &WidgetRef) -> bool {
+    fn populate_row(&self, cx: &mut Cx, row: &WidgetRef) {
         let room_name = self.preview.room_name_id.name_for_avatar();
         row.label(cx, ids!(info.title)).set_text(cx, &self.preview.room_name_id.display());
         let members = match self.preview.num_joined_members {
@@ -2075,7 +2046,9 @@ impl SearchResultRow for RoomSearchResult {
             subtitle.insert_str(0, "✅ Joined · ");
         }
         row.label(cx, ids!(info.subtitle)).set_text(cx, &subtitle);
-        row.avatar(cx, ids!(avatar)).show_room(cx, self.room_id(), self.preview.avatar_url.as_ref(), room_name, TextAvatarBgColor::UnknownRoom)
+        let avatar_ref = row.avatar(cx, ids!(avatar));
+        avatar_ref.set_is_invite(self.preview.state == Some(RoomState::Invited));
+        avatar_ref.show_room(cx, &self.preview.room_avatar, Some(TextAvatarBgColor::UnknownRoom));
     }
 }
 
@@ -2097,11 +2070,11 @@ impl SearchResultRow for UserSearchResult {
         (MatchQuality::None, MatchQuality::None, Reverse(0))
     }
 
-    fn populate_row(&self, cx: &mut Cx, row: &WidgetRef) -> bool {
+    fn populate_row(&self, cx: &mut Cx, row: &WidgetRef) {
         let name = self.user_profile.displayable_name();
         row.label(cx, ids!(info.title)).set_text(cx, name);
         row.label(cx, ids!(info.subtitle)).set_text(cx, self.user_profile.user_id.as_str());
-        row.avatar(cx, ids!(avatar)).show_user(cx, self.user_profile.avatar_state.uri(), name)
+        row.avatar(cx, ids!(avatar)).show_user(cx, &self.user_profile.user_id, self.user_profile.avatar_state.uri(), name, None);
     }
 }
 
@@ -2141,8 +2114,8 @@ fn draw_search_section<T: SearchResultRow>(
             }
         }
         let Some(row) = list.item(cx, key, id!(result_row)) else { continue };
-        if !rows.populated.contains(&key) && result.populate_row(cx, &row) {
-            rows.populated.insert(key);
+        if rows.populated.insert(key) {
+            result.populate_row(cx, &row);
         }
         let is_focused = rows.focused.is_some_and(|(_, focused_key)| focused_key == key);
         let row_rect = cx.peek_walk_turtle(row_walk);

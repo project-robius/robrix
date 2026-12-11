@@ -5,7 +5,7 @@ use makepad_widgets::*;
 use crate::{
     app::AppState,
     home::quick_reaction::QuickReaction,
-    settings::{is_settings_screen_shown, set_input_enabled, update_toggle_description, app_preferences::{AppPreferences, AppPreferencesAction, AppPreferencesGlobal, Appearance, AppearanceGlobal, LinkPreviewStyle, MarkAsReadBehavior, ReadReceiptsPrivacy, ThumbnailMaxHeight, UiZoom, ViewModeOverride, set_appearance}, text_rendering::{is_simpler_text_rendering_enabled, set_simpler_text_rendering}},
+    settings::{is_settings_screen_shown, set_input_enabled, set_toggle_enabled, update_toggle_description, app_preferences::{AppPreferences, AppPreferencesAction, AppPreferencesGlobal, Appearance, AppearanceGlobal, AutoShowMedia, LinkPreviewStyle, MarkAsReadBehavior, ReadReceiptsPrivacy, ThumbnailMaxHeight, UiZoom, ViewModeOverride, set_appearance}, media_preview_config::{MediaPreviewConfigAction, set_auto_show_media, set_hide_invite_avatars}, text_rendering::{is_simpler_text_rendering_enabled, set_simpler_text_rendering}},
     shared::popup_list::{enqueue_popup_notification, PopupKind},
 };
 
@@ -50,6 +50,23 @@ const SEND_TYPING_NOTICES_DESC: (&str, &str) = (
     "<ul><li>Currently: others can see when you're typing a message.</li></ul>",
     "<ul><li>Currently: others can't see when you're typing.</li></ul>",
 );
+
+const AUTO_SHOW_MEDIA_DESC_ALWAYS: &str =
+    "<ul><li>Currently: media is fetched and shown automatically in all rooms.</li></ul>";
+const AUTO_SHOW_MEDIA_DESC_IN_PRIVATE_ROOMS: &str =
+    "<ul><li>Currently: media is only fetched and shown automatically in private rooms. In public rooms, tap/click on media to show it.</li></ul>";
+const AUTO_SHOW_MEDIA_DESC_NEVER: &str =
+    "<ul><li>Currently: media is never fetched and shown automatically in any room. You must tap/click on media to show it.</li></ul>";
+
+/// The radio buttons of each [`AutoShowMedia`] choice, in the order of its indexes.
+const AUTO_SHOW_MEDIA_RADIOS: &[&[LiveId]] = ids_array!(auto_show_media_always_radio, auto_show_media_private_rooms_radio, auto_show_media_never_radio);
+
+const HIDE_INVITE_AVATARS_DESC_ON: &str =
+    "<ul><li>Currently: avatars in invites are never fetched nor shown automatically.</li></ul>";
+const HIDE_INVITE_AVATARS_DESC_OFF: &str =
+    "<ul><li>Currently: avatars in invites are fetched and shown automatically (unless the above Avatar settings hide them).</li></ul>";
+const HIDE_INVITE_AVATARS_DESC_DISABLED: &str =
+    "<ul><li>Currently: the Avatar settings above already hide all avatars.</li></ul>";
 
 const MARK_AS_READ_DESC_VIEWING: &str =
     "<ul><li>Currently: messages are marked as read after you scroll or interact with a timeline.</li></ul>";
@@ -627,6 +644,75 @@ script_mod! {
 
         SubsectionLabel {
             margin: Inset{top: 10}
+            text: "Media (Images, Previews, Custom Emoji)"
+        }
+
+        View {
+            width: Fill, height: Fit
+            flow: Down,
+            margin: Inset{left: 6},
+
+            mod.widgets.SettingsItemLabel {
+                margin: Inset{top: 5, bottom: 5}
+                padding: 0
+                text: "Automatically fetch and show media:"
+            }
+            View {
+                width: Fill, height: Fit
+                flow: Down,
+                margin: Inset{bottom: 4},
+                spacing: 4,
+
+                auto_show_media_always_radio := mod.widgets.RobrixSettingsRadioButton {
+                    text: "Always, in all rooms (default)"
+                }
+                auto_show_media_private_rooms_radio := mod.widgets.RobrixSettingsRadioButton {
+                    text: "Only in private rooms"
+                }
+                auto_show_media_never_radio := mod.widgets.RobrixSettingsRadioButton {
+                    text: "Never (reduces data usage)"
+                }
+            }
+            auto_show_media_description := mod.widgets.SettingsSectionDescription {
+                body: "" // set dynamically, see `AUTO_SHOW_MEDIA_DESC_*`
+            }
+        }
+
+        SubsectionLabel {
+            margin: Inset{top: 10}
+            text: "Avatar Settings"
+        }
+
+        View {
+            width: Fill, height: Fit
+            flow: Down,
+            margin: Inset{left: 6},
+
+            hide_user_avatars_toggle := mod.widgets.RobrixSettingsToggle {
+                active: false,
+                text: "Hide user avatars"
+            }
+            hide_room_avatars_toggle := mod.widgets.RobrixSettingsToggle {
+                active: false,
+                text: "Hide room avatars"
+            }
+            hide_space_avatars_toggle := mod.widgets.RobrixSettingsToggle {
+                active: false,
+                text: "Hide space avatars"
+            }
+
+            // Disabled while all of the toggles above are on.
+            hide_invite_avatars_toggle := mod.widgets.RobrixSettingsToggle {
+                active: false,
+                text: "Hide user and room avatars for invites"
+            }
+            hide_invite_avatars_description := mod.widgets.SettingsSectionDescription {
+                body: "" // set dynamically, see `HIDE_INVITE_AVATARS_DESC_*`
+            }
+        }
+
+        SubsectionLabel {
+            margin: Inset{top: 10}
             text: "Maximum Height of Thumbnails & Previews"
         }
 
@@ -1085,6 +1171,68 @@ impl AppSettings {
             );
         }
 
+        if is_shown && let Some(index) = self.view.radio_button_set(cx, AUTO_SHOW_MEDIA_RADIOS).selected(cx, actions) {
+            let new_auto_show_media = AutoShowMedia::from_index(index);
+            if new_auto_show_media != app_state.app_prefs.auto_show_media {
+                set_auto_show_media(cx, app_state, new_auto_show_media);
+                Self::update_auto_show_media_description(cx, &self.view, new_auto_show_media);
+                enqueue_popup_notification(
+                    "Updated image visibility.",
+                    PopupKind::Success,
+                    Some(3.0),
+                );
+            }
+        }
+
+        let prefs = &mut app_state.app_prefs;
+        let mut is_avatar_visibility_changed = false;
+        for (toggle, is_hidden) in [
+            (ids!(hide_user_avatars_toggle), &mut prefs.hide_user_avatars),
+            (ids!(hide_room_avatars_toggle), &mut prefs.hide_room_avatars),
+            (ids!(hide_space_avatars_toggle), &mut prefs.hide_space_avatars),
+        ] {
+            if is_shown
+                && let Some(hide) = self.view.check_box(cx, toggle).changed(actions)
+                && hide != *is_hidden
+            {
+                *is_hidden = hide;
+                is_avatar_visibility_changed = true;
+            }
+        }
+        if is_avatar_visibility_changed {
+            prefs.on_hide_avatars_changed(cx);
+            set_toggle_enabled(cx, &self.view, ids!(hide_invite_avatars_toggle), !prefs.hides_all_avatars(), Animate::Yes);
+            Self::update_hide_invite_avatars_description(cx, &self.view, prefs);
+            enqueue_popup_notification(
+                "Updated avatar visibility.",
+                PopupKind::Success,
+                Some(3.0),
+            );
+        }
+
+        if is_shown
+            && let Some(hide) = self.view.check_box(cx, ids!(hide_invite_avatars_toggle)).changed(actions)
+            && hide != app_state.app_prefs.hide_invite_avatars
+        {
+            set_hide_invite_avatars(cx, app_state, hide);
+            Self::update_hide_invite_avatars_description(cx, &self.view, &app_state.app_prefs);
+            enqueue_popup_notification(
+                "Updated the visibility of avatars in invites.",
+                PopupKind::Success,
+                Some(3.0),
+            );
+        }
+
+        // The user can also change these in their other clients.
+        if actions.iter().any(|action| matches!(action.downcast_ref(), Some(MediaPreviewConfigAction::Updated { .. }))) {
+            let prefs = &app_state.app_prefs;
+            Self::select_auto_show_media_radio(cx, &self.view, prefs.auto_show_media, Animate::Yes);
+            Self::update_auto_show_media_description(cx, &self.view, prefs.auto_show_media);
+            self.view.check_box(cx, ids!(hide_invite_avatars_toggle))
+                .set_active(cx, prefs.hide_invite_avatars, Animate::Yes);
+            Self::update_hide_invite_avatars_description(cx, &self.view, prefs);
+        }
+
         let custom_input = self.view.text_input(cx, ids!(thumb_custom_input));
         if is_shown
             && let Some(selected) = self.view.radio_button_set(cx, ids_array!(
@@ -1267,6 +1415,15 @@ impl AppSettings {
             .set_active(cx, prefs.hide_bottom_bars_on_scroll, Animate::No);
         self.view.check_box(cx, ids!(show_invites_in_unread_filters_toggle))
             .set_active(cx, prefs.show_invites_in_unread_filters, Animate::No);
+        Self::select_auto_show_media_radio(cx, &self.view, prefs.auto_show_media, Animate::No);
+        self.view.check_box(cx, ids!(hide_user_avatars_toggle))
+            .set_active(cx, prefs.hide_user_avatars, Animate::No);
+        self.view.check_box(cx, ids!(hide_room_avatars_toggle))
+            .set_active(cx, prefs.hide_room_avatars, Animate::No);
+        self.view.check_box(cx, ids!(hide_space_avatars_toggle))
+            .set_active(cx, prefs.hide_space_avatars, Animate::No);
+        self.view.check_box(cx, ids!(hide_invite_avatars_toggle))
+            .set_active(cx, prefs.hide_invite_avatars, Animate::No);
         self.view.check_box(cx, ids!(show_read_receipts_toggle))
             .set_active(cx, prefs.show_read_receipts, Animate::No);
         self.view.check_box(cx, ids!(show_typing_notices_toggle))
@@ -1318,6 +1475,9 @@ impl AppSettings {
         update_toggle_description(cx, view, ids!(double_tap_to_react_description), prefs.double_tap_to_react, DOUBLE_TAP_TO_REACT_DESC);
         set_input_enabled(cx, view, ids!(quick_reaction_input), prefs.double_tap_to_react, Animate::No);
         update_toggle_description(cx, view, ids!(mouse_drag_scrolling_description), prefs.mouse_drag_scrolling, MOUSE_DRAG_SCROLLING_DESC);
+        Self::update_auto_show_media_description(cx, view, prefs.auto_show_media);
+        set_toggle_enabled(cx, view, ids!(hide_invite_avatars_toggle), !prefs.hides_all_avatars(), Animate::No);
+        Self::update_hide_invite_avatars_description(cx, view, prefs);
         update_toggle_description(cx, view, ids!(show_read_receipts_description), prefs.show_read_receipts, SHOW_READ_RECEIPTS_DESC);
         update_toggle_description(cx, view, ids!(show_typing_notices_description), prefs.show_typing_notices, SHOW_TYPING_NOTICES_DESC);
         update_toggle_description(cx, view, ids!(send_typing_notices_description), prefs.send_typing_notices, SEND_TYPING_NOTICES_DESC);
@@ -1344,6 +1504,32 @@ impl AppSettings {
 
         let custom_active = matches!(prefs.thumbnail_max_height, ThumbnailMaxHeight::Custom(_));
         set_input_enabled(cx, view, ids!(thumb_custom_input), custom_active, Animate::No);
+    }
+
+    fn select_auto_show_media_radio(cx: &mut Cx, view: &View, auto_show_media: AutoShowMedia, animate: Animate) {
+        for (index, radio) in view.radio_button_set(cx, AUTO_SHOW_MEDIA_RADIOS).iter().enumerate() {
+            radio.set_active(cx, index == auto_show_media.to_index(), animate);
+        }
+    }
+
+    fn update_auto_show_media_description(cx: &mut Cx, view: &View, auto_show_media: AutoShowMedia) {
+        let text = match auto_show_media {
+            AutoShowMedia::Always => AUTO_SHOW_MEDIA_DESC_ALWAYS,
+            AutoShowMedia::InPrivateRooms => AUTO_SHOW_MEDIA_DESC_IN_PRIVATE_ROOMS,
+            AutoShowMedia::Never => AUTO_SHOW_MEDIA_DESC_NEVER,
+        };
+        view.html(cx, ids!(auto_show_media_description)).set_text(cx, text);
+    }
+
+    fn update_hide_invite_avatars_description(cx: &mut Cx, view: &View, prefs: &AppPreferences) {
+        let text = if prefs.hides_all_avatars() {
+            HIDE_INVITE_AVATARS_DESC_DISABLED
+        } else if prefs.hide_invite_avatars {
+            HIDE_INVITE_AVATARS_DESC_ON
+        } else {
+            HIDE_INVITE_AVATARS_DESC_OFF
+        };
+        view.html(cx, ids!(hide_invite_avatars_description)).set_text(cx, text);
     }
 
     fn update_read_receipts_privacy_description(cx: &mut Cx, view: &View, privacy: ReadReceiptsPrivacy) {

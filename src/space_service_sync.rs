@@ -6,12 +6,12 @@ use eyeball_im::VectorDiff;
 use futures_util::{FutureExt, StreamExt};
 use imbl::Vector;
 use makepad_widgets::*;
-use matrix_sdk::{Client, RoomDisplayName, RoomState, media::MediaRequestParameters, ruma::api::error::ErrorKind};
+use matrix_sdk::{Client, RoomDisplayName, RoomState, ruma::api::error::ErrorKind};
 use matrix_sdk_ui::spaces::{SpaceRoom, SpaceRoomList, SpaceService, room_list::SpaceRoomListPaginationState};
-use ruma::{OwnedMxcUri, OwnedRoomId, RoomId, events::room::MediaSource, room::RoomType};
+use ruma::{OwnedRoomId, RoomId, room::RoomType};
 use rustc_hash::{FxBuildHasher, FxHashMap, FxHashSet};
-use tokio::{runtime::Handle, sync::mpsc::{UnboundedReceiver, UnboundedSender}, task::JoinHandle};
-use crate::{app::AppStateAction, home::{rooms_list::{RoomsListUpdate, enqueue_rooms_list_update}, spaces_bar::{JoinedSpaceInfo, SpacesListUpdate, enqueue_spaces_list_update}}, persistence, room::FetchedRoomAvatar, sliding_sync::{is_room_private, refresh_rooms_restricted_to, wait_for_create_event}, utils::{self, RoomNameId, stringify_matrix_error}};
+use tokio::{runtime::Handle, sync::{mpsc::{UnboundedReceiver, UnboundedSender}, watch}, task::JoinHandle};
+use crate::{app::AppStateAction, home::{rooms_list::{RoomsListUpdate, enqueue_rooms_list_update}, spaces_bar::{JoinedSpaceInfo, SpacesListUpdate, enqueue_spaces_list_update}}, persistence, room::RoomAvatar, sliding_sync::{is_room_private, refresh_rooms_restricted_to, wait_for_create_event}, utils::{RoomNameId, stringify_matrix_error}};
 
 /// Whether to enable verbose logging of all spaces service diff updates.
 const LOG_SPACE_SERVICE_DIFFS: bool = cfg!(feature = "log_space_service_diffs");
@@ -167,7 +167,9 @@ fn shutdown_space_room_list_tasks(
 
 
 /// The main async loop task that listens for changes to all top-level joined spaces.
-pub async fn space_service_loop(client: Client) -> anyhow::Result<()> {
+///
+/// No spaces are shown until `is_media_preview_config_loaded` is true, since we'd fetch avatars that should be hidden.
+pub async fn space_service_loop(client: Client, mut is_media_preview_config_loaded: watch::Receiver<bool>) -> anyhow::Result<()> {
     // Create a channel for sending space-related requests to this background worker.
     let (space_request_sender, mut receiver) = tokio::sync::mpsc::unbounded_channel::<SpaceRequest>();
     // Give the request sender channel endpoint to the RoomsList widget.
@@ -222,10 +224,11 @@ pub async fn space_service_loop(client: Client) -> anyhow::Result<()> {
         sender
     };
 
+    let _ = is_media_preview_config_loaded.wait_for(|is_loaded| *is_loaded).await;
     // Get the set of top-level (root) spaces that the user has joined.
     let (initial_spaces, mut spaces_diff_stream) = space_service.subscribe_to_top_level_joined_spaces().await;
     for space in &initial_spaces {
-        add_new_space(space, &client);
+        add_new_space(space);
     }
     let mut all_joined_spaces: Vector<SpaceRoom> = initial_spaces;
     if LOG_SPACE_SERVICE_DIFFS { log!("space_service: initial set: {all_joined_spaces:?}"); }
@@ -388,7 +391,7 @@ pub async fn space_service_loop(client: Client) -> anyhow::Result<()> {
                     VectorDiff::Append { values: new_spaces } => {
                         if LOG_SPACE_SERVICE_DIFFS { log!("space_service: diff Append {}", new_spaces.len()); }
                         for new_space in new_spaces {
-                            add_new_space(&new_space, &client);
+                            add_new_space(&new_space);
                             all_joined_spaces.push_back(new_space);
                         }
                     }
@@ -399,12 +402,12 @@ pub async fn space_service_loop(client: Client) -> anyhow::Result<()> {
                     }
                     VectorDiff::PushFront { value: new_space } => {
                         if LOG_SPACE_SERVICE_DIFFS { log!("space_service: diff PushFront"); }
-                        add_new_space(&new_space, &client);
+                        add_new_space(&new_space);
                         all_joined_spaces.push_front(new_space);
                     }
                     VectorDiff::PushBack { value: new_space } => {
                         if LOG_SPACE_SERVICE_DIFFS { log!("space_service: diff PushBack"); }
-                        add_new_space(&new_space, &client);
+                        add_new_space(&new_space);
                         all_joined_spaces.push_back(new_space);
                     }
                     remove_diff @ VectorDiff::PopFront => {
@@ -415,7 +418,6 @@ pub async fn space_service_loop(client: Client) -> anyhow::Result<()> {
                                 space,
                                 &mut peekable_diffs,
                                 &mut all_joined_spaces,
-                                &client,
                             ).await;
                         }
                     }
@@ -427,19 +429,18 @@ pub async fn space_service_loop(client: Client) -> anyhow::Result<()> {
                                 space,
                                 &mut peekable_diffs,
                                 &mut all_joined_spaces,
-                                &client,
                             ).await;
                         }
                     }
                     VectorDiff::Insert { index, value: new_space } => {
                         if LOG_SPACE_SERVICE_DIFFS { log!("space_service: diff Insert at {index}"); }
-                        add_new_space(&new_space, &client);
+                        add_new_space(&new_space);
                         all_joined_spaces.insert(index, new_space);
                     }
                     VectorDiff::Set { index, value: changed_space } => {
                         if LOG_SPACE_SERVICE_DIFFS { log!("space_service: diff Set at {index}"); }
                         if let Some(old_space) = all_joined_spaces.get(index) {
-                            update_space(old_space, &changed_space, &client).await;
+                            update_space(old_space, &changed_space).await;
                         } else {
                             error!("BUG: space_service diff: Set index {index} was out of bounds.");
                             continue;
@@ -455,7 +456,6 @@ pub async fn space_service_loop(client: Client) -> anyhow::Result<()> {
                                 space,
                                 &mut peekable_diffs,
                                 &mut all_joined_spaces,
-                                &client,
                             ).await;
                         } else {
                             error!("BUG: space_service: diff Remove index {remove_index} out of bounds, len {}", all_joined_spaces.len());
@@ -480,7 +480,7 @@ pub async fn space_service_loop(client: Client) -> anyhow::Result<()> {
                         }
                         enqueue_spaces_list_update(SpacesListUpdate::ClearSpaces);
                         for new_space in &new_spaces {
-                            add_new_space(new_space, &client);
+                            add_new_space(new_space);
                         }
                         all_joined_spaces = new_spaces;
                     }
@@ -527,15 +527,13 @@ pub async fn space_service_loop(client: Client) -> anyhow::Result<()> {
 }
 
 
-fn add_new_space(space: &SpaceRoom, client: &Client) {
+fn add_new_space(space: &SpaceRoom) {
     let space_name_id = RoomNameId::from_space_room(space);
-    // Start with a text avatar and fetch the real one in the background, just like with rooms.
-    let space_avatar = utils::avatar_from_room_name(space_name_id.name_for_avatar());
     let jsi = JoinedSpaceInfo {
+        space_avatar: RoomAvatar::new(&space_name_id, space.avatar_url.clone(), &[]),
         space_name_id,
         canonical_alias: space.canonical_alias.clone(),
         topic: space.topic.clone(),
-        space_avatar,
         num_joined_members: space.num_joined_members,
         join_rule: space.join_rule.clone(),
         world_readable: space.world_readable,
@@ -546,23 +544,6 @@ fn add_new_space(space: &SpaceRoom, client: &Client) {
     // Robrix might be showing an out-of-date name, so broadcast the new name.
     Cx::post_action(AppStateAction::RoomNameUpdated(jsi.space_name_id.clone()));
     enqueue_spaces_list_update(SpacesListUpdate::AddJoinedSpace(jsi));
-
-    // now that we've enqueued the `AddJoinedSpace` update, we can fetch its avatar.
-    if let Some(url) = space.avatar_url.clone() {
-        // Limit concurrent avatar fetches, just like in other cases.
-        static SPACE_AVATAR_FETCH_LIMIT: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(8);
-        let space_id = space.room_id.clone();
-        let space_display_name = space.display_name.clone();
-        let client2 = client.clone();
-        Handle::current().spawn(async move {
-            let Ok(_permit) = SPACE_AVATAR_FETCH_LIMIT.acquire().await else { return };
-            let Ok(avatar) = fetch_space_avatar(url, &client2)
-                .await
-                .inspect_err(|e| error!("Failed to fetch avatar for new space {space_display_name:?} ({space_id}): {e}"))
-                else { return };
-            enqueue_spaces_list_update(SpacesListUpdate::UpdateSpaceAvatar { space_id, avatar });
-        });
-    }
 }
 
 
@@ -580,7 +561,6 @@ async fn optimize_remove_then_add_into_update(
     space: SpaceRoom,
     peekable_diffs: &mut Peekable<impl Iterator<Item = VectorDiff<SpaceRoom>>>,
     all_joined_spaces: &mut Vector<SpaceRoom>,
-    client: &Client,
 ) {
     let next_diff_was_handled: bool;
     match peekable_diffs.peek() {
@@ -590,7 +570,7 @@ async fn optimize_remove_then_add_into_update(
             if LOG_SPACE_SERVICE_DIFFS {
                 log!("Optimizing {remove_diff:?} + Insert({insert_index}) into Update for space {}", space.room_id);
             }
-            update_space(&space, new_space, client).await;
+            update_space(&space, new_space).await;
             all_joined_spaces.insert(*insert_index, new_space.clone());
             next_diff_was_handled = true;
         }
@@ -600,7 +580,7 @@ async fn optimize_remove_then_add_into_update(
             if LOG_SPACE_SERVICE_DIFFS {
                 log!("Optimizing {remove_diff:?} + PushFront into Update for space {}", space.room_id);
             }
-            update_space(&space, new_space, client).await;
+            update_space(&space, new_space).await;
             all_joined_spaces.push_front(new_space.clone());
             next_diff_was_handled = true;
         }
@@ -610,7 +590,7 @@ async fn optimize_remove_then_add_into_update(
             if LOG_SPACE_SERVICE_DIFFS {
                 log!("Optimizing {remove_diff:?} + PushBack into Update for space {}", space.room_id);
             }
-            update_space(&space, new_space, client).await;
+            update_space(&space, new_space).await;
             all_joined_spaces.push_back(new_space.clone());
             next_diff_was_handled = true;
         }
@@ -628,7 +608,6 @@ async fn optimize_remove_then_add_into_update(
 async fn update_space(
     old_space: &SpaceRoom,
     new_space: &SpaceRoom,
-    client: &Client,
 ) {
     let new_space_id = new_space.room_id.clone();
     if old_space.room_id == new_space_id {
@@ -656,12 +635,12 @@ async fn update_space(
                 }
                 Some(RoomState::Joined) => {
                     log!("update_space(): adding new Joined space: {:?} ({new_space_id})", new_space.display_name);
-                    add_new_space(new_space, client);
+                    add_new_space(new_space);
                     return;
                 }
                 Some(RoomState::Invited) => {
                     log!("update_space(): adding new Invited space: {:?} ({new_space_id})", new_space.display_name);
-                    add_new_space(new_space, client);
+                    add_new_space(new_space);
                     return;
                 }
                 Some(RoomState::Knocked) => {
@@ -684,13 +663,14 @@ async fn update_space(
 
         // The SDK's name string is `foo` for both a space named `foo` and one with only the alias `#foo:server`,
         // so we also compare the parts that our name comes from.
+        let new_space_name = RoomNameId::from_space_room(new_space);
         if old_space.display_name != new_space.display_name
             || old_space.name != new_space.name
             || old_space.canonical_alias != new_space.canonical_alias
         {
             log!("Updating space {} name: {:?} --> {:?}", new_space_id, old_space.display_name, new_space.display_name);
             enqueue_spaces_list_update(SpacesListUpdate::UpdateSpaceName {
-                new_space_name: RoomNameId::from_space_room(new_space),
+                new_space_name: new_space_name.clone(),
             });
         }
 
@@ -703,24 +683,13 @@ async fn update_space(
         }
 
         // Here, we need to check each of the space's states to determine what has changed.
-        if old_space.avatar_url != new_space.avatar_url {
+        let old_avatar = RoomAvatar::new(&RoomNameId::from_space_room(old_space), old_space.avatar_url.clone(), &[]);
+        let new_avatar = RoomAvatar::new(&new_space_name, new_space.avatar_url.clone(), &[]);
+        if old_avatar != new_avatar {
             log!("Updating avatar for space {}", new_space_id);
-            let space_id = new_space_id.clone();
-            let space_name_id = RoomNameId::from_space_room(new_space);
-            let url_opt = new_space.avatar_url.clone();
-            let client2 = client.clone();
-            // Spawn a new task to fetch the space's new avatar in the background.
-            Handle::current().spawn(async move {
-                let space_avatar_opt = if let Some(url) = url_opt {
-                    fetch_space_avatar(url, &client2)
-                        .await
-                        .inspect_err(|e| error!("Failed to fetch avatar for space {space_name_id:?}: {e}"))
-                        .ok()
-                } else { None };
-                let avatar = space_avatar_opt.unwrap_or_else(
-                    || utils::avatar_from_room_name(space_name_id.name_for_avatar())
-                );
-                enqueue_spaces_list_update(SpacesListUpdate::UpdateSpaceAvatar { space_id, avatar });
+            enqueue_spaces_list_update(SpacesListUpdate::UpdateSpaceAvatar {
+                space_id: new_space_id.clone(),
+                avatar: new_avatar,
             });
         }
 
@@ -769,7 +738,7 @@ async fn update_space(
             old_space.room_id, new_space_id,
         );
         remove_space(old_space);
-        add_new_space(new_space, client);
+        add_new_space(new_space);
     }
 }
 
@@ -781,22 +750,6 @@ fn remove_space(space: &SpaceRoom) {
         new_state: space.state,
     });
 }
-
-
-/// Fetches the avatar for the space at the given URL.
-///
-/// Returns `Some` if the avatar image was successfully fetched.
-async fn fetch_space_avatar(url: OwnedMxcUri, client: &Client) -> matrix_sdk::Result<FetchedRoomAvatar> {
-    let request = MediaRequestParameters {
-        source: MediaSource::Plain(url.clone()),
-        format: utils::AVATAR_THUMBNAIL_FORMAT.into(),
-    };
-    client.media()
-        .get_media_content(&request, true)
-        .await
-        .map(|img_data| FetchedRoomAvatar::Image((url, img_data).into()))
-}
-
 
 
 /// Extension trait for `SpaceRoom` to provide utility methods.
