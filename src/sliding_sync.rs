@@ -711,6 +711,7 @@ pub enum MatrixRequest {
     /// This sends a read receipt for the latest-seen event,
     /// moves the fully-read marker to right after that event,
     /// and clears the unread flag for the given room.
+    /// That receipt covers older thread replies too, and each thread with newer replies gets its own.
     MarkRoomAsRead {
         room_id: OwnedRoomId,
         receipt_type: ReceiptType,
@@ -2061,20 +2062,45 @@ async fn matrix_worker_task(
                         return;
                     };
 
-                    match main_timeline.send_multiple_receipts(build_read_receipts(latest_event_id, &receipt_type)).await {
+                    // The room (unlike the timeline) always puts the main receipt on that event, which covers older thread
+                    // replies, so only threads with newer replies need their own, at their newest reply from someone else.
+                    let room = main_timeline.room();
+                    let mut thread_targets: Vec<(OwnedEventId, OwnedEventId)> = Vec::new();
+                    if let Some((event_cache, _drop_handles)) = get_room_event_cache(&room.client(), &room_id).await {
+                        let own_user_id = room.own_user_id();
+                        let _ = event_cache.rfind_map_event_in_memory_by(|event| {
+                            let event_id = event.event_id()?;
+                            if latest_event_id == event_id { return Some(()) }
+                            if let Some(root_event_id) = extract_thread_root(event.raw())
+                                && event.sender().as_deref() != Some(own_user_id)
+                                && !thread_targets.iter().any(|(root, _)| *root == root_event_id)
+                            {
+                                thread_targets.push((root_event_id, event_id.to_owned()));
+                            }
+                            None
+                        }).await;
+                    }
+
+                    match room.send_multiple_receipts(build_read_receipts(latest_event_id, &receipt_type)).await {
                         Ok(()) => {
                             log!("Marked room {room_id} as fully read");
-                            let user_id = main_timeline.room().own_user_id().to_owned();
+                            let user_id = room.own_user_id().to_owned();
                             let receipt = OwnReceipt::Room { room_id: room_id.clone() };
                             let _ = executor.send(ExecutorRequest::OwnReceiptSent { user_id, receipt });
                             enqueue_rooms_list_update(RoomsListUpdate::UpdateNumUnreadMessages {
-                                room_id,
+                                room_id: room_id.clone(),
                                 is_marked_unread: Some(false),
                                 unread_messages: UnreadMessageCount::Known(0),
                                 unread_mentions: 0,
                             });
                         }
                         Err(e) => error!("Failed to mark room {room_id} as fully read: {e:?}"),
+                    }
+
+                    for (root_event_id, event_id) in thread_targets {
+                        if let Err(e) = room.send_single_receipt(receipt_type.clone(), ReceiptThread::Thread(root_event_id), event_id).await {
+                            error!("Failed to mark a thread in room {room_id} as read: {e:?}");
+                        }
                     }
                 });
             }
