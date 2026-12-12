@@ -52,6 +52,7 @@
       <li>Instantly mention (and filter through) users and rooms</li>
       <li>Join or leave rooms by link, alias, or room ID</li>
       <li>Send and respond to invites, including full support for knocking on rooms</li>
+      <li>System notifications for new messages and invites, with Reply and Mark as Read buttons</li>
       <li>Login via SSO or username and password</li>
       <li>Offline mode with a persistent local event cache</li>
     </ul>
