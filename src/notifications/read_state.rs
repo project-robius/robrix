@@ -4,7 +4,7 @@ use matrix_sdk::{Client, Room, serde_helpers::extract_thread_root};
 use ruma::{EventId, OwnedEventId, OwnedRoomId, RoomId, events::receipt::{ReceiptThread, ReceiptType}};
 use rustc_hash::{FxHashMap, FxHashSet};
 use tokio::{sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel}, task::JoinHandle};
-use crate::sliding_sync::{get_fully_read_event_id, get_room_event_cache, get_thread_event_cache};
+use crate::sliding_sync::{get_room_event_cache, get_thread_event_cache};
 
 /// What to conclude when neither the event nor one of the user's receipts turns up.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -36,15 +36,8 @@ pub(crate) async fn get_read_events<'a>(
     // and the value is the events that the user's receipts in that timeline point to.
     let mut timeline_receipts = FxHashMap::default();
     for thread_root_event_id in unfound_events.values().cloned().collect::<FxHashSet<_>>() {
-        let receipts = match &thread_root_event_id {
-            Some(root) => load_own_receipts(room, ReceiptThread::Thread(root.clone())).await,
-            None => {
-                let mut receipts = load_own_receipts(room, ReceiptThread::Main).await;
-                receipts.extend(get_fully_read_event_id(room).await);
-                receipts
-            }
-        };
-        timeline_receipts.insert(thread_root_event_id, receipts);
+        let thread = thread_root_event_id.clone().map_or(ReceiptThread::Main, ReceiptThread::Thread);
+        timeline_receipts.insert(thread_root_event_id, load_own_receipts(room, thread).await);
     }
     unfound_events.retain(|event_id, thread_root_event_id| {
         let is_read = unthreaded_receipts.contains(event_id)

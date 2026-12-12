@@ -2556,7 +2556,11 @@ async fn matrix_worker_task(
                             let _ = writeln!(text, "latest event timestamp: {:?}, recency stamp: {:?}",
                                 room.latest_event_timestamp(), room.recency_stamp(),
                             );
-                            let _ = writeln!(text, "fully read event: {:?}", get_fully_read_event_id(&room).await);
+                            let fully_read_event_id = room.account_data_static::<FullyReadEventContent>().await
+                                .ok().flatten()
+                                .and_then(|event| event.deserialize().ok())
+                                .map(|event| event.content.event_id);
+                            let _ = writeln!(text, "fully read event: {fully_read_event_id:?}");
                             let _ = writeln!(text, "pinned events: {:?}", room.pinned_event_ids());
                             let _ = writeln!(text, "last prev_batch token: {:?}", room.last_prev_batch());
                             let _ = writeln!(text, "avatar url: {:?}", room.avatar_url());
@@ -6802,12 +6806,6 @@ pub async fn get_room_event_cache(client: &Client, room_id: &RoomId) -> Option<(
 /// Returns the event cache of the given thread, if the client has an event cache.
 pub async fn get_thread_event_cache(client: &Client, room_id: &RoomId, thread_root_event_id: &EventId) -> Option<(ThreadEventCache, Arc<EventCacheDropHandles>)> {
     client.event_cache()?.thread(room_id, thread_root_event_id).await.ok()
-}
-
-/// Returns the event that the user's fully read marker in the given room points to.
-pub async fn get_fully_read_event_id(room: &Room) -> Option<OwnedEventId> {
-    let event = room.account_data_static::<FullyReadEventContent>().await.ok()??;
-    Some(event.deserialize().ok()?.content.event_id)
 }
 
 /// Resolves a room link to determine whether we should show it as a room, space, or event.
