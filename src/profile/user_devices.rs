@@ -1,0 +1,348 @@
+//! A section of the user profile pane that lists the devices (sessions) that a user is logged in on,
+//! and whether each of them is verified.
+
+use makepad_widgets::*;
+use matrix_sdk::ruma::OwnedUserId;
+
+use crate::shared::collapsible_header::{CollapsibleHeaderAction, CollapsibleHeaderWidgetExt};
+use super::user_devices_cache::{UserDevice, UserDevicesState, UserDevicesUpdated, get_or_fetch_user_devices, refresh_user_devices};
+
+script_mod! {
+    use mod.prelude.widgets.*
+    use mod.widgets.*
+
+    // A small colored tag, e.g., one that shows whether a device is verified.
+    let DeviceTag = RoundedView {
+        visible: false
+        width: Fit, height: Fit
+        padding: Inset{top: 3, bottom: 3, left: 5, right: 7}
+        spacing: 4
+        align: Align{y: 0.5}
+        show_bg: true
+        draw_bg +: {
+            border_radius: 4.0
+        }
+    }
+
+    let DeviceTagLabel = Label {
+        width: Fit, height: Fit
+        padding: 0
+        draw_text +: {
+            text_style: MESSAGE_TEXT_STYLE { font_size: 9.5 },
+        }
+    }
+
+    let VerifiedTag = DeviceTag {
+        draw_bg +: {
+            color: (COLOR_BG_ACCEPT_GREEN)
+        }
+        Icon {
+            icon_walk: Walk{width: 12, height: 12}
+            draw_icon +: {
+                svg: (VERIFICATION_YES)
+                color: (COLOR_FG_ACCEPT_GREEN)
+            }
+        }
+        tag_label := DeviceTagLabel {
+            draw_text +: {
+                color: (COLOR_FG_ACCEPT_GREEN)
+            }
+            text: "Verified"
+        }
+    }
+
+    let UnverifiedTag = DeviceTag {
+        draw_bg +: {
+            color: (COLOR_BG_DANGER_RED)
+        }
+        Icon {
+            icon_walk: Walk{width: 12, height: 12}
+            draw_icon +: {
+                svg: (VERIFICATION_NO)
+                color: (COLOR_FG_DANGER_RED)
+            }
+        }
+        tag_label := DeviceTagLabel {
+            draw_text +: {
+                color: (COLOR_FG_DANGER_RED)
+            }
+            text: "Unverified"
+        }
+    }
+
+    // A single device in the list of a user's devices.
+    let UserDeviceRow = RoundedView {
+        width: Fill, height: Fit
+        flow: Down
+        spacing: 5
+        padding: Inset{top: 8, bottom: 9, left: 10, right: 10}
+        show_bg: true
+        draw_bg +: {
+            color: (COLOR_SETTINGS_LIST_BG)
+            border_radius: 4.0
+        }
+
+        // The device's name and whether it's the device we're using right now,
+        // which wrap onto more lines when they don't fit on one.
+        name_view := View {
+            width: Fill, height: Fit
+            flow: Flow.Right{wrap: true, row_align: RowAlign.Center}
+            spacing: 6
+            wrap_spacing: 4
+
+            // Hidden for a device without a name, which is common for other users' devices.
+            device_name := Label {
+                width: Fit{max: FitBound.Rel{base: Base.Line, factor: 1.0}}, height: Fit
+                padding: 0
+                margin: Inset{right: 2}
+                flow: Flow.Right{wrap: true}
+                max_lines: 3
+                text_overflow: Ellipsis
+                draw_text +: {
+                    color: (COLOR_TEXT_TITLE),
+                    text_style: USERNAME_TEXT_STYLE { font_size: 10.5 },
+                }
+            }
+
+            this_device_tag := DeviceTag {
+                padding: Inset{top: 3, bottom: 3, left: 7, right: 7}
+                draw_bg +: {
+                    color: (COLOR_BG_INFO_BLUE)
+                }
+                DeviceTagLabel {
+                    draw_text +: {
+                        color: (COLOR_FG_INFO_BLUE)
+                    }
+                    text: "This device"
+                }
+            }
+        }
+
+        // The device ID and whether it's verified, which wrap onto more lines when they don't fit on one.
+        View {
+            width: Fill, height: Fit
+            flow: Flow.Right{wrap: true, row_align: RowAlign.Center}
+            spacing: 6
+            wrap_spacing: 4
+
+            device_id := Label {
+                width: Fit{max: FitBound.Rel{base: Base.Line, factor: 1.0}}, height: Fit
+                padding: 0
+                margin: Inset{right: 2}
+                flow: Flow.Right{wrap: true}
+                max_lines: 2
+                text_overflow: Ellipsis
+                draw_text +: {
+                    color: (MESSAGE_TEXT_COLOR),
+                    text_style: theme.font_code { font_size: 9.5 },
+                }
+            }
+
+            verified_tag := VerifiedTag {}
+            unverified_tag := UnverifiedTag {}
+        }
+    }
+
+    mod.widgets.UserDevicesSection = #(UserDevicesSection::register_widget(vm)) {
+        width: Fill, height: Fit
+        flow: Down
+        spacing: 20
+
+        LineH { padding: 15 }
+
+        View {
+            width: Fill, height: Fit
+            flow: Down
+            spacing: 10
+            padding: Inset{left: 10, right: 10, bottom: 10}
+
+            Label {
+                width: Fill, height: Fit
+                flow: Flow.Right{wrap: true}
+                draw_text +: {
+                    text_style: USERNAME_TEXT_STYLE { font_size: 11.5 },
+                    color: (COLOR_TEXT_TITLE)
+                }
+                text: "Devices"
+            }
+
+            loading_view := View {
+                visible: false
+                width: Fill, height: Fit
+                flow: Right
+                spacing: 8
+                align: Align{y: 0.5}
+
+                LoadingSpinner {
+                    width: 16, height: 16
+                    draw_bg.color: (COLOR_ACTIVE_PRIMARY)
+                }
+                Label {
+                    width: Fill, height: Fit
+                    draw_text +: {
+                        color: (MESSAGE_TEXT_COLOR),
+                        text_style: MESSAGE_TEXT_STYLE { font_size: 10.5 },
+                    }
+                    text: "Loading devices..."
+                }
+            }
+
+            // Shown instead of the devices if there are none, or if we couldn't get them.
+            status_label := Label {
+                visible: false
+                width: Fill, height: Fit
+                flow: Flow.Right{wrap: true}
+                draw_text +: {
+                    color: (MESSAGE_TEXT_COLOR),
+                    text_style: MESSAGE_TEXT_STYLE { font_size: 10.5 },
+                }
+            }
+
+            // The header that expands the list of devices, next to a tag that says how many are unverified.
+            summary_view := View {
+                visible: false
+                width: Fill, height: Fit
+                flow: Flow.Right{wrap: true, row_align: RowAlign.Center}
+                spacing: 8
+                wrap_spacing: 6
+
+                devices_header := CollapsibleHeader {
+                    width: Fit, height: 30
+                    margin: 0
+                    padding: Inset{left: 5, right: 12, top: 5, bottom: 5}
+                    // Most people don't need to see each device, so the list starts out collapsed.
+                    starts_expanded: false
+                    draw_bg +: { color: (COLOR_BG_LAVENDER) }
+                    collapse_icon +: { draw_bg +: { color: (ROOM_NAME_TEXT_COLOR) } }
+                    label +: {
+                        width: Fit
+                        draw_text +: { color: (ROOM_NAME_TEXT_COLOR) }
+                    }
+                }
+
+                summary_verified_tag := VerifiedTag {}
+                summary_unverified_tag := UnverifiedTag {}
+            }
+
+            // A FlatList can't be hidden by itself, so we show or hide this view around it instead.
+            devices_list_view := View {
+                visible: false
+                width: Fill, height: Fit
+
+                devices_list := FlatList {
+                    width: Fill, height: Fit
+                    flow: Down
+                    spacing: 6
+                    scroll_bars: ScrollBars { show_scroll_x: false, show_scroll_y: false }
+
+                    device_row := UserDeviceRow {}
+                }
+            }
+        }
+    }
+}
+
+
+/// A section of the user profile pane that shows the devices that a user is logged in on.
+#[derive(Script, ScriptHook, Widget)]
+pub struct UserDevicesSection {
+    #[deref] view: View,
+    /// The user whose devices this section shows.
+    #[rust] user_id: Option<OwnedUserId>,
+}
+
+impl Widget for UserDevicesSection {
+    fn handle_event(&mut self, cx: &mut Cx, event: &Event, scope: &mut Scope) {
+        self.view.handle_event(cx, event, scope);
+
+        if let Event::Actions(actions) = event {
+            let devices_header = self.view.collapsible_header(cx, ids!(devices_header));
+            if let Some(action) = actions.find_widget_action(devices_header.widget_uid())
+                && let CollapsibleHeaderAction::Toggled = action.cast()
+            {
+                self.redraw(cx);
+            }
+            if self.user_id.is_some() && actions.iter().any(|a| a.downcast_ref::<UserDevicesUpdated>().is_some()) {
+                self.redraw(cx);
+            }
+        }
+    }
+
+    fn draw_walk(&mut self, cx: &mut Cx2d, scope: &mut Scope, walk: Walk) -> DrawStep {
+        let state = self.user_id.as_ref().map(|user_id| get_or_fetch_user_devices(cx, user_id));
+        let devices: &[UserDevice] = match &state {
+            Some(UserDevicesState::Loaded(devices)) => devices,
+            _ => &[],
+        };
+
+        self.view.view(cx, ids!(loading_view)).set_visible(cx, matches!(state, Some(UserDevicesState::Loading)));
+        let status = match &state {
+            Some(UserDevicesState::Loaded(_)) if devices.is_empty() => Some("This user has no devices that support encryption."),
+            Some(UserDevicesState::Failed) => Some("Couldn't load this user's devices."),
+            _ => None,
+        };
+        let status_label = self.view.label(cx, ids!(status_label));
+        status_label.set_visible(cx, status.is_some());
+        if let Some(status) = status {
+            status_label.set_text(cx, status);
+        }
+
+        self.view.view(cx, ids!(summary_view)).set_visible(cx, !devices.is_empty());
+        if !devices.is_empty() {
+            let num_unverified = devices.iter().filter(|device| !device.is_verified).count();
+            self.view.label(cx, ids!(devices_header.label)).set_text(cx, &format!(
+                "{} device{}",
+                devices.len(),
+                if devices.len() == 1 { "" } else { "s" },
+            ));
+            self.view.view(cx, ids!(summary_verified_tag)).set_visible(cx, num_unverified == 0);
+            self.view.label(cx, ids!(summary_verified_tag.tag_label)).set_text(
+                cx,
+                if devices.len() == 1 { "Verified" } else { "All verified" },
+            );
+            self.view.view(cx, ids!(summary_unverified_tag)).set_visible(cx, num_unverified > 0);
+            if num_unverified > 0 {
+                self.view.label(cx, ids!(summary_unverified_tag.tag_label)).set_text(
+                    cx,
+                    &if devices.len() == 1 { String::from("Unverified") } else { format!("{num_unverified} unverified") },
+                );
+            }
+        }
+        let is_expanded = self.view.collapsible_header(cx, ids!(devices_header)).is_expanded();
+        self.view.view(cx, ids!(devices_list_view)).set_visible(cx, is_expanded && !devices.is_empty());
+
+        while let Some(subview) = self.view.draw_walk(cx, scope, walk).step() {
+            // The list of devices is the only subview that we need to draw ourselves.
+            let flat_list_ref = subview.as_flat_list();
+            let Some(mut list) = flat_list_ref.borrow_mut() else {
+                error!("!!! UserDevicesSection::draw_walk(): BUG: expected a FlatList widget, but got something else");
+                continue;
+            };
+            for device in devices {
+                let Some(row) = list.item(cx, LiveId::from_str(device.device_id.as_str()), id!(device_row)) else { continue };
+                row.view(cx, ids!(name_view)).set_visible(cx, device.display_name.is_some() || device.is_this_device);
+                let device_name = row.label(cx, ids!(device_name));
+                device_name.set_visible(cx, device.display_name.is_some());
+                device_name.set_text(cx, device.display_name.as_deref().unwrap_or_default());
+                row.label(cx, ids!(device_id)).set_text(cx, device.device_id.as_str());
+                row.view(cx, ids!(verified_tag)).set_visible(cx, device.is_verified);
+                row.view(cx, ids!(unverified_tag)).set_visible(cx, !device.is_verified);
+                row.view(cx, ids!(this_device_tag)).set_visible(cx, device.is_this_device);
+                row.draw_all(cx, scope);
+            }
+            // Drop the rows of devices that we didn't draw this time, e.g., those of the previously-shown user.
+            list.items.retain_visible();
+        }
+        DrawStep::done()
+    }
+}
+
+impl UserDevicesSectionRef {
+    /// Shows the devices of the given user, getting their latest devices from the homeserver in the background.
+    pub fn show_user(&self, cx: &mut Cx, user_id: OwnedUserId) {
+        let Some(mut inner) = self.borrow_mut() else { return };
+        refresh_user_devices(cx, &user_id);
+        inner.user_id = Some(user_id);
+        inner.redraw(cx);
+    }
+}
