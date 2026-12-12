@@ -1,8 +1,9 @@
+use std::collections::BTreeSet;
 use std::fmt::Write;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use futures_util::StreamExt;
-use makepad_widgets::{error, log, Cx, SignalToUI};
+use makepad_widgets::{error, log, warning, Cx, SignalToUI};
 use matrix_sdk_base::crypto::{AcceptedProtocols, CancelInfo, EmojiShortAuthString, IdentityState};
 use matrix_sdk::{
     encryption::{
@@ -18,7 +19,10 @@ use tokio::{runtime::Handle, sync::mpsc::{UnboundedReceiver, UnboundedSender}};
 
 use crate::{
     home::{identity_reset_banner::IdentityReset, room_screen::TimelineUpdate},
-    profile::user_verification_cache::{enqueue_user_verification_update, UserVerificationState, UserVerificationUpdate},
+    profile::{
+        user_devices_cache::{enqueue_user_devices_update, UserDevice, UserDevicesUpdate},
+        user_verification_cache::{enqueue_user_verification_update, UserVerificationState, UserVerificationUpdate},
+    },
     shared::popup_list::{enqueue_popup_notification, PopupKind},
     sliding_sync::refresh_encryption_info_of_messages,
 };
@@ -153,6 +157,74 @@ pub fn handle_user_identities_subscriber(client: Client) -> tokio::task::JoinHan
             }
         }
     })
+}
+
+/// Keeps the UI's cache of users' devices up to date as their devices and identities change.
+pub fn handle_user_devices_subscriber(client: Client) -> tokio::task::JoinHandle<()> {
+    Handle::current().spawn(async move {
+        let encryption = client.encryption();
+        let (device_updates, identity_updates) = match (encryption.devices_stream().await, encryption.user_identities_stream().await) {
+            (Ok(device_updates), Ok(identity_updates)) => (device_updates, identity_updates),
+            (Err(e), _) | (_, Err(e)) => {
+                error!("Failed to subscribe to device updates: {e:?}");
+                return;
+            }
+        };
+        let mut device_updates = std::pin::pin!(device_updates);
+        let mut identity_updates = std::pin::pin!(identity_updates);
+        loop {
+            let update = tokio::select! {
+                Some(updates) = device_updates.next() => {
+                    let user_ids: BTreeSet<OwnedUserId> = updates.new.into_keys().chain(updates.changed.into_keys()).collect();
+                    // The store doesn't say whose devices it deleted,
+                    // so an update without any new or changed devices could be about anyone's devices.
+                    if user_ids.is_empty() { UserDevicesUpdate::AllChanged } else { UserDevicesUpdate::Changed(user_ids) }
+                }
+                // Whether a device's owner verified it depends on the owner's identity.
+                Some(updates) = identity_updates.next() => {
+                    if updates.new.is_empty() && updates.changed.is_empty() {
+                        continue;
+                    }
+                    UserDevicesUpdate::Changed(updates.new.into_keys().chain(updates.changed.into_keys()).collect())
+                }
+                else => return,
+            };
+            enqueue_user_devices_update(update);
+        }
+    })
+}
+
+/// Fetches the devices that the given user is logged in on and sends them to the UI's cache of users' devices.
+///
+/// If `query_server` is `true`, this first asks the homeserver for the user's latest devices.
+pub async fn fetch_user_devices(client: Client, user_id: OwnedUserId, query_server: bool) {
+    // Requesting the user's identity also gets their latest devices and saves them in the store.
+    let has_latest_devices = !query_server || client.encryption().request_user_identity(&user_id).await
+        .inspect_err(|e| warning!("Failed to get the latest devices of {user_id}: {e:?}"))
+        .is_ok();
+    let update = match client.encryption().get_user_devices(&user_id).await {
+        // Without their latest devices, having none could just mean that we never got their devices.
+        Ok(devices) if !has_latest_devices && devices.keys().next().is_none() => UserDevicesUpdate::FetchFailed { user_id },
+        Ok(devices) => {
+            let mut devices: Vec<UserDevice> = devices.devices()
+                // A dehydrated device only receives keys while all of its owner's real devices are logged out.
+                .filter(|device| !device.is_dehydrated())
+                .map(|device| UserDevice::new(&device, &client))
+                .collect();
+            // Our current device goes first, followed by the unverified devices, since they're the ones to look into.
+            devices.sort_by_cached_key(|device| (
+                !device.is_this_device,
+                device.is_verified,
+                device.display_name.as_deref().unwrap_or(device.device_id.as_str()).to_lowercase(),
+            ));
+            UserDevicesUpdate::Fetched { user_id, devices }
+        }
+        Err(e) => {
+            error!("Failed to get the devices of {user_id}: {e:?}");
+            UserDevicesUpdate::FetchFailed { user_id }
+        }
+    };
+    enqueue_user_devices_update(update);
 }
 
 /// Sends the members of the given room whose identities were reset to that room's timeline,
