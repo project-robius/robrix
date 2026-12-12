@@ -201,8 +201,8 @@ impl NotificationsTaskState {
         }
     }
 
-    /// Handles the user's fully read marker moving, e.g. on another device.
-    pub(crate) async fn on_fully_read_marker_moved(&mut self, room_id: &RoomId) {
+    /// Handles a sync bringing one of the user's own read receipts, e.g. from another device.
+    pub(crate) async fn on_own_receipt_received(&mut self, room_id: &RoomId) {
         let Some(room) = self.client.get_room(room_id) else { return };
         self.remove_read_messages(&room).await;
     }
