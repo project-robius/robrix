@@ -182,7 +182,10 @@ script_mod! {
                 padding: 8
                 room_info_button := RoomActionTextButton {draw_icon.svg: ICON_INFO}
                 // room_settings_button := RoomActionTextButton {draw_icon.svg: ICON_SETTINGS}
-                room_threads_button := RoomActionTextButton {draw_icon.svg: ICON_REPLY_IN_THREAD}
+                room_threads_button := RoomActionTextButton {
+                    draw_icon.svg: ICON_REPLY_IN_THREAD
+                    icon_walk +: { margin: Inset{top: 1.375, bottom: -1.375} }
+                }
                 room_members_button := RoomActionTextButton {draw_icon.svg: ICON_MEMBERS}
                 room_pinned_messages_button := RoomActionTextButton {draw_icon.svg: ICON_PIN}
                 // Invite isn't a toggle, so it's always green like our other invite buttons.

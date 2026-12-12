@@ -7,6 +7,7 @@ Other icons are individually attributed below, as required.
 
 * Add Wallet by Creative Stall from <a href="https://thenounproject.com/browse/icons/term/add-wallet/" target="_blank" title="Add Wallet Icons">Noun Project</a> (CC BY 3.0)
 * The emoji picker's icons (`emoji`, `history`, `hand_wave`, `animal_cat`, `food_pizza`, `vehicle_car`, `sport_soccer`, `lightbulb`, `symbols`, and `flag`) and the text reaction icon (`add_text_reaction`) are from Microsoft's [Fluent UI System Icons](https://github.com/microsoft/fluentui-system-icons) (MIT)
+* The reply icon (`reply`) and the bubble tails in the thread icon (`double_chat`) are from [Lucide](https://lucide.dev) (ISC)
 
 
 ## Data

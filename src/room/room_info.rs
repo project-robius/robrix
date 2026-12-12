@@ -175,6 +175,7 @@ script_mod! {
             threads := RoomInfoPaneButton {
                 button := RoomInfoButton {
                     draw_icon.svg: (ICON_REPLY_IN_THREAD)
+                    icon_walk +: { margin: Inset{top: 1.125, bottom: -1.125} }
                     text: "Threads"
                 }
                 RoomInfoPaneArrow {}

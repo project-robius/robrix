@@ -265,7 +265,7 @@ script_mod! {
                 margin: 0,
                 padding: Inset{top: 10, bottom: 10, left: 12, right: 15}
                 draw_icon.svg: (mod.widgets.ICON_DOUBLE_CHAT)
-                icon_walk: Walk{width: 22, height: 16, margin: Inset{left: -5, right: -3, top: 1, bottom: -1} }
+                icon_walk: Walk{width: 22, height: 16, margin: Inset{left: -5, right: -3, top: 1.375, bottom: -1.375} }
                 text: "Direct Message"
             }
 
