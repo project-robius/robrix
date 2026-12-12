@@ -646,6 +646,10 @@ pub struct RoomsList {
     /// Our copy of the app preference, which we re-read whenever the bubble filters change.
     #[rust] show_invites_in_unread_filters: bool,
 
+    /// Whether the SDK loads older events in the background, so we don't need to prepaginate rooms.
+    /// We only read this setting once, since it only takes effect after a restart.
+    #[rust(persistence::load_automatic_back_pagination())] is_automatic_back_pagination_enabled: bool,
+
     /// Rooms whose power levels we asked for in a batch that hasn't come back yet.
     #[rust] rooms_waiting_on_power_levels: FxHashSet<OwnedRoomId>,
     #[rust] is_initial_sync_done: bool,
@@ -2055,7 +2059,7 @@ impl Widget for RoomsList {
 
                         if !joined_room.has_been_shown {
                             joined_room.has_been_shown = true;
-                            if PREPAGINATE_VISIBLE_ROOMS {
+                            if PREPAGINATE_VISIBLE_ROOMS && !self.is_automatic_back_pagination_enabled {
                                 submit_async_request(MatrixRequest::PaginateTimeline {
                                     timeline_kind: TimelineKind::MainRoom {
                                         room_id: joined_room.room_name_id.room_id().clone(),
