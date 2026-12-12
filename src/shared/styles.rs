@@ -130,6 +130,8 @@ script_mod! {
 
     mod.widgets.MESSAGE_FONT_SIZE = 11
     mod.widgets.REDACTED_MESSAGE_FONT_SIZE = 10
+    // For a message that only contains a few emoji.
+    mod.widgets.LARGE_EMOJI_FONT_SIZE = 28
 
     mod.widgets.MESSAGE_TEXT_COLOR = #x333
     // notices (automated messages from bots) use a lighter color
