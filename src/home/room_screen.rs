@@ -28,7 +28,7 @@ use ruma::{OwnedUserId, api::client::receipt::create_receipt::v3::ReceiptType, e
 
 use matrix_sdk_ui::sync_service::State;
 use crate::{
-    app::{AppState, AppStateAction, PositiveConfirmationModalAction, SelectedRoom}, event_preview::{plaintext_body_of_timeline_item, text_preview_of_thread_reply, text_preview_of_timeline_item}, home::{edited_indicator::EditedIndicatorWidgetRefExt, invite_modal::InviteModalAction, link_preview::{LinkPreviewCache, LinkPreviewRef, LinkPreviewWidgetRefExt}, loading_pane::LoadingPaneWidgetExt, message_shield::MessageShieldWidgetRefExt, navigation_tab_bar::NavigationBarAction, room_image_viewer::{fetch_full_image_for_viewer, get_image_file_details, open_mxc_media}, rooms_list::{RoomsListAction, RoomsListRef, RoomsListUpdate, enqueue_rooms_list_update}, rooms_list_header::RoomsListHeaderAction, tombstone_footer::SuccessorRoomDetails}, media_cache::{get_image_cache_key, MediaCache, MediaCacheEntry}, moderation::ReportTarget, moderation_modal::{ModerationModalAction, ModerationRequest}, notifications::TappedTimelineShown, profile::{
+    app::{AppState, AppStateAction, PositiveConfirmationModalAction, SelectedRoom}, event_preview::{plaintext_body_of_timeline_item, text_preview_of_thread_reply, text_preview_of_timeline_item}, home::{edited_indicator::EditedIndicatorWidgetRefExt, invite_modal::InviteModalAction, link_preview::{LinkPreviewCache, LinkPreviewRef, LinkPreviewWidgetRefExt}, loading_pane::LoadingPaneWidgetExt, message_shield::MessageShieldWidgetRefExt, navigation_tab_bar::NavigationBarAction, read_receipts_popup::ShowReadReceiptsAction, room_image_viewer::{fetch_full_image_for_viewer, get_image_file_details, open_mxc_media}, rooms_list::{RoomsListAction, RoomsListRef, RoomsListUpdate, enqueue_rooms_list_update}, rooms_list_header::RoomsListHeaderAction, tombstone_footer::SuccessorRoomDetails}, media_cache::{get_image_cache_key, MediaCache, MediaCacheEntry}, moderation::ReportTarget, moderation_modal::{ModerationModalAction, ModerationRequest}, notifications::TappedTimelineShown, profile::{
         user_profile::{RoomMembershipInfo, ShowUserProfileAction, UserProfile, UserProfileAndRoomId, UserProfilePaneAction, UserProfilePaneInfo, UserProfileSlidingPaneRef, UserProfileSlidingPaneWidgetExt},
         user_profile_cache,
         user_verification_cache::{UserVerificationStatesUpdated, get_or_fetch_user_verification_state},
@@ -1168,6 +1168,19 @@ impl Widget for RoomScreen {
                     );
                 }
 
+                // Handle a click on an avatar row: show everyone who has seen the event.
+                if let Some((anchor, read_receipts)) = avatar_rows.iter().find_map(|row| row.clicked(actions)) {
+                    if let Some(tl) = self.tl_state.as_ref() {
+                        cx.action(ShowReadReceiptsAction {
+                            room_screen_widget_uid,
+                            timeline_kind: tl.kind.clone(),
+                            anchor,
+                            read_receipts,
+                        });
+                    }
+                    continue;
+                }
+
                 // Handle an image within the message being clicked.
                 let content_message = wr.text_or_image(cx, ids!(content.message.image));
                 let image_action = actions.find_widget_action(content_message.widget_uid()).cast();
@@ -1250,6 +1263,13 @@ impl Widget for RoomScreen {
 
             let room_pane_dock_uid = self.view.room_pane_dock(cx, ids!(room_pane_dock)).widget_uid();
             for action in actions {
+                // A popup that isn't within this RoomScreen (like the list of who has seen a message)
+                // asks us to show the profile of a user that was clicked in it.
+                if let ShowUserProfileAction::ShowUserProfile(info) = action.as_widget_action().widget_uid_eq(room_screen_widget_uid).cast() {
+                    self.show_user_profile_in_room(cx, &user_profile_sliding_pane, info);
+                    continue;
+                }
+
                 // Highlight the buttons in the room action bar for any panes that are currently shown.
                 if let RoomPaneDockAction::ShownPanesChanged(kinds) = action.as_widget_action().widget_uid_eq(room_pane_dock_uid).cast() {
                     self.view.room_action_bar(cx, ids!(room_actions)).set_shown_panes(cx, kinds);
@@ -1523,22 +1543,8 @@ impl Widget for RoomScreen {
             }
 
             // Handle the action that requests to show the user profile sliding pane.
-            if let ShowUserProfileAction::ShowUserProfile(UserProfileAndRoomId { user_profile, room_id }) = action.as_widget_action().cast() {
-                self.show_user_profile(
-                    cx,
-                    &user_profile_sliding_pane,
-                    UserProfilePaneInfo {
-                        user_profile,
-                        room: Some(RoomMembershipInfo {
-                            room_id,
-                            room_name: self.room_name_id.as_ref().map_or_else(
-                                || UNNAMED_ROOM.to_string(),
-                                |r| r.to_string(),
-                            ),
-                            room_member: None,
-                        }),
-                    },
-                );
+            if let ShowUserProfileAction::ShowUserProfile(info) = action.as_widget_action().cast() {
+                self.show_user_profile_in_room(cx, &user_profile_sliding_pane, info);
             }
 
             // Handle a button being clicked in this room's action bar.
@@ -3435,6 +3441,28 @@ impl RoomScreen {
         pane.set_info(cx, info);
         pane.show(cx);
         self.redraw(cx);
+    }
+
+    /// Shows the user profile sliding pane for the given user in the given room,
+    /// e.g., after their avatar was clicked.
+    fn show_user_profile_in_room(
+        &mut self,
+        cx: &mut Cx,
+        pane: &UserProfileSlidingPaneRef,
+        UserProfileAndRoomId { user_profile, room_id }: UserProfileAndRoomId,
+    ) {
+        let room_name = self.room_name_id.as_ref().map_or_else(
+            || UNNAMED_ROOM.to_string(),
+            |r| r.to_string(),
+        );
+        self.show_user_profile(
+            cx,
+            pane,
+            UserProfilePaneInfo {
+                user_profile,
+                room: Some(RoomMembershipInfo { room_id, room_name, room_member: None }),
+            },
+        );
     }
 
     /// Invoke this when this timeline is being shown,
