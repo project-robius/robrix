@@ -39,6 +39,8 @@ pub(crate) use self::{executor::spawn_executor, task::spawn_notifications_task};
 pub(crate) struct NotificationPrefs {
     pub is_enabled: bool,
     pub is_content_shown: bool,
+    pub are_user_avatars_hidden: bool,
+    pub are_room_avatars_hidden: bool,
     pub receipt_type: ReceiptType,
 }
 

@@ -32,10 +32,10 @@ use crate::{
     logout::logout_confirm_modal::LogoutAction,
     persistence,
     room::{
-        FetchedRoomAvatar,
+        RoomAvatar,
         room_display_filter::{FilterableRoom, RoomDisplayFilter, RoomDisplayFilterBuilder, RoomFilterCriteria, SortFn},
     },
-    settings::app_preferences::{AppPreferencesAction, AppPreferencesGlobal},
+    settings::{app_preferences::{AppPreferencesAction, AppPreferencesGlobal}, media_preview_config::RoomMediaRules},
     sliding_sync::BlockedUsersUpdated,
     shared::{
         jump_to_bottom_button::UnreadMessageCount,
@@ -241,7 +241,7 @@ pub enum RoomsListUpdate {
     /// Update the avatar for the given room.
     UpdateRoomAvatar {
         room_id: OwnedRoomId,
-        room_avatar: FetchedRoomAvatar,
+        room_avatar: RoomAvatar,
     },
     /// Update info about who invited us to the given room.
     UpdateInviterInfo {
@@ -269,6 +269,11 @@ pub enum RoomsListUpdate {
     UpdateIsPrivate {
         room_id: OwnedRoomId,
         is_private: bool,
+    },
+    /// Update the rules for showing the images in the given joined room.
+    UpdateMediaRules {
+        room_id: OwnedRoomId,
+        media_rules: RoomMediaRules,
     },
     /// Update the current user's power levels in a batch of rooms.
     UpdatePowerLevels {
@@ -431,11 +436,10 @@ pub struct JoinedRoomInfo {
     pub tags: Tags,
     /// A preview of the latest message in this room.
     pub latest: Option<LatestEventPreview>,
-    /// The avatar for this room: either an array of bytes holding the avatar image
-    /// or a string holding the first Unicode character of the room name.
-    pub room_avatar: FetchedRoomAvatar,
+    /// The avatar for this room.
+    pub room_avatar: RoomAvatar,
     /// Whether this room has been shown in the rooms list yet.
-    /// Determines whether we do first-time actions like pagination and fetching its avatar.
+    /// Determines whether we do first-time actions like pagination and fetching our power levels.
     pub has_been_shown: bool,
     /// Whether this room is currently selected in the UI.
     pub is_selected: bool,
@@ -449,6 +453,8 @@ pub struct JoinedRoomInfo {
     pub is_private: bool,
     /// The current user's power levels in this room, or `None` if they haven't been fetched yet.
     pub user_power_levels: Option<UserPowerLevels>,
+    /// The rules for showing the images in this room's messages, which also apply to their previews.
+    pub media_rules: RoomMediaRules,
 
     // TODO: we could store the parent chain(s) of this room, i.e., which spaces
     //       they are children of. One room can be in multiple spaces.
@@ -471,9 +477,8 @@ pub struct InvitedRoomInfo {
     pub join_rule: Option<JoinRuleSummary>,
     /// Whether the user would need another invite to join this room after rejecting this one.
     pub is_private: bool,
-    /// The avatar for this room: either an array of bytes holding the avatar image
-    /// or a string holding the first Unicode character of the room name.
-    pub room_avatar: FetchedRoomAvatar,
+    /// The avatar for this room.
+    pub room_avatar: RoomAvatar,
     /// Info about the user who invited us to this room, if available.
     pub inviter_info: Option<InviterInfo>,
     /// Servers to ask about this room, from most to least likely to still be in it.
@@ -994,6 +999,11 @@ impl RoomsList {
                         room.is_private = is_private;
                     } else if let Some(room) = self.invited_rooms.borrow_mut().get_mut(&room_id) {
                         room.is_private = is_private;
+                    }
+                }
+                RoomsListUpdate::UpdateMediaRules { room_id, media_rules } => {
+                    if let Some(room) = self.all_joined_rooms.get_mut(&room_id) {
+                        room.media_rules = media_rules;
                     }
                 }
                 RoomsListUpdate::RemoveRoom { room_id, new_state, is_space } => {
@@ -2058,9 +2068,6 @@ impl Widget for RoomsList {
                                     direction: PaginationDirection::Backwards,
                                 });
                             }
-                            submit_async_request(MatrixRequest::FetchRoomAvatar {
-                                room_name_id: joined_room.room_name_id.clone(),
-                            });
                             if joined_room.user_power_levels.is_none() {
                                 submit_async_request(MatrixRequest::GetRoomPowerLevels {
                                     room_id: joined_room.room_name_id.room_id().clone(),
@@ -2177,8 +2184,13 @@ impl RoomsListRef {
         self.borrow()?.all_joined_rooms.get(room_id)?.user_power_levels
     }
 
-    /// Returns the avatar for the given room, if it is known and fetched.
-    pub fn get_room_avatar(&self, room_id: &OwnedRoomId) -> Option<FetchedRoomAvatar> {
+    /// Returns the rules for showing the images in the given joined room, if it is known.
+    pub fn get_room_media_rules(&self, room_id: &OwnedRoomId) -> Option<RoomMediaRules> {
+        Some(self.borrow()?.all_joined_rooms.get(room_id)?.media_rules)
+    }
+
+    /// Returns the avatar for the given room, if it is known.
+    pub fn get_room_avatar(&self, room_id: &OwnedRoomId) -> Option<RoomAvatar> {
         let inner = self.borrow()?;
         inner.all_joined_rooms
             .get(room_id)

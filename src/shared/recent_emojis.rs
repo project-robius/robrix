@@ -11,25 +11,22 @@ use emojis::{Emoji, SkinTone};
 use futures_util::StreamExt;
 use makepad_widgets::{Cx, error};
 use matrix_sdk::{
-    Account, Client, HttpError,
+    Account, Client,
     ruma::{
         OwnedUserId, UInt,
         events::{False, GlobalAccountDataEvent, GlobalAccountDataEventContent, StaticEventContent, recent_emoji::RecentEmojiEventContent},
     },
 };
 use matrix_sdk_base::recent_emojis::RecentEmojisContent;
-use matrix_sdk_ui::sync_service::State;
 use rustc_hash::{FxHashMap, FxHashSet};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use tokio::{runtime::Handle, sync::mpsc::UnboundedSender, task::JoinHandle};
 use crate::{
     settings::app_preferences::AppPreferencesGlobal,
     shared::emoji_catalog::{can_draw, without_skin_tone},
-    sliding_sync::{MatrixRequest, get_client, get_sync_service, submit_async_request},
+    sliding_sync::{MatrixRequest, get_client, submit_async_request, wait_to_retry_if_offline},
 };
 
-/// How long we wait to try adding picks to the account data again, if it failed while syncing still seemed to work.
-const RETRY_DELAY: Duration = Duration::from_secs(5);
 /// How long we wait after a pick for any more picks, so a burst of them only updates the account data once.
 const WRITE_DELAY: Duration = Duration::from_secs(30);
 
@@ -299,23 +296,15 @@ pub fn spawn_recent_emoji_writer() -> UnboundedSender<(OwnedUserId, String)> {
                     }
                     Ok(())
                 }.await;
+                // We don't hold on to the client while we wait, so that the user can log out.
+                drop((client, account));
                 match result {
                     Ok(()) => break,
-                    // We're offline, so we try again once we're syncing again, before adding any later picks.
-                    Err(matrix_sdk::Error::Http(e)) if matches!(*e, HttpError::Reqwest(_)) => {
-                        let Some(sync_service) = get_sync_service() else { break };
-                        let mut state = sync_service.state();
-                        if matches!(state.get(), State::Running) {
-                            tokio::time::sleep(RETRY_DELAY).await;
-                        } else {
-                            while let Some(new_state) = state.next().await {
-                                if matches!(new_state, State::Running) {
-                                    break;
-                                }
-                            }
-                        }
-                    }
                     Err(e) => {
+                        // If we're offline, we try again later, before adding any later picks.
+                        if wait_to_retry_if_offline(&e).await {
+                            continue;
+                        }
                         error!("Failed to add {} emoji to the account's recent emoji: {e}", picks.len());
                         for (user_id, emoji) in picks.drain(..) {
                             Cx::post_action(RecentEmojisAction::PickNotSaved { user_id, emoji });

@@ -3,14 +3,14 @@ use makepad_widgets::*;
 use matrix_sdk::ruma::{OwnedRoomId, RoomId};
 
 use crate::{
-    room::FetchedRoomAvatar,
+    room::RoomAvatar,
     shared::{
-    avatar::AvatarWidgetExt,
+    avatar::{AvatarRef, AvatarWidgetExt},
         context_menu::ContextMenuClosed,
         hover_highlight::handle_hover_hit,
         html_or_plaintext::{HtmlOrPlaintextRef, HtmlOrPlaintextWidgetExt}, unread_badge::{UnreadBadgeRef, UnreadBadgeWidgetExt as _},
     },
-    utils::{self, relative_format, RoomNameId}
+    utils::{self, relative_format}
 };
 
 use super::rooms_list::{InvitedRoomInfo, InviterInfo, JoinedRoomInfo};
@@ -312,13 +312,14 @@ pub struct RoomsListEntryContent {
     #[rust] last_selection_drawn: Option<bool>,
 
     /// The avatar content that was last drawn for this room.
-    #[rust] last_avatar: Option<FetchedRoomAvatar>,
+    #[rust] last_avatar: Option<RoomAvatar>,
 
     /// The child widgets we set on every draw, looked up once since the whole list redraws while it scrolls.
     #[rust] child_refs: Option<EntryChildRefs>,
 }
 
 struct EntryChildRefs {
+    avatar: AvatarRef,
     room_name: LabelRef,
     timestamp: LabelRef,
     latest_message: HtmlOrPlaintextRef,
@@ -460,6 +461,7 @@ impl RoomsListEntryContent {
 
     fn child_refs(&mut self, cx: &mut Cx) -> &EntryChildRefs {
         self.child_refs.get_or_insert_with(|| EntryChildRefs {
+            avatar: self.view.avatar(cx, ids!(avatar)),
             room_name: self.view.label(cx, ids!(room_name)),
             timestamp: self.view.label(cx, ids!(timestamp)),
             latest_message: self.view.html_or_plaintext(cx, ids!(latest_message)),
@@ -480,7 +482,11 @@ impl RoomsListEntryContent {
         let child_refs = self.child_refs(cx);
         if let Some(latest) = room_info.latest.as_ref() {
             child_refs.timestamp.set_text(cx, latest.timestamp.and_then(relative_format).as_deref().unwrap_or(""));
-            child_refs.latest_message.show_html(cx, &latest.text);
+            let should_show_media = match &latest.sender {
+                Some(sender) => room_info.media_rules.should_show_media_from(cx, sender),
+                None => room_info.media_rules.should_show_others_media(cx),
+            };
+            child_refs.latest_message.show_message_html(cx, &latest.text, should_show_media);
         } else {
             child_refs.timestamp.set_text(cx, "");
             child_refs.latest_message.show_plaintext(cx, "[No recent messages]");
@@ -491,7 +497,7 @@ impl RoomsListEntryContent {
             room_info.num_unread_mentions,
             room_info.num_unread_messages,
         );
-        self.draw_common(cx, &room_info.room_avatar, &room_info.room_name_id, room_info.is_selected);
+        self.draw_common(cx, &room_info.room_avatar, room_info.is_selected);
         // Show tombstone icon if the room is tombstoned
         self.child_refs(cx).tombstone_icon.set_visible(cx, room_info.is_tombstoned);
     }
@@ -521,22 +527,22 @@ impl RoomsListEntryContent {
         child_refs.tombstone_icon.set_visible(cx, false);
         child_refs.unread_badge.update_counts(false, 1, 0);
 
-        self.draw_common(cx, &room_info.room_avatar, &room_info.room_name_id, room_info.is_selected);
+        self.draw_common(cx, &room_info.room_avatar, room_info.is_selected);
     }
 
     /// Populates the widgets common to both invited and joined rooms list entries.
     pub fn draw_common(
         &mut self,
         cx: &mut Cx,
-        room_avatar: &FetchedRoomAvatar,
-        room_name_id: &RoomNameId,
+        room_avatar: &RoomAvatar,
         is_selected: bool,
     ) {
+        let avatar_ref = self.child_refs(cx).avatar.clone();
+        avatar_ref.set_is_invite(self.is_invited);
         // Only redraw the avatar if it changed
         if self.last_avatar.as_ref() != Some(room_avatar) {
-            // A reused row shows this room's letter, not the last one's, while the image decodes.
             // Avatars in a RoomsListEntry shouldn't be clickable.
-            self.view.avatar(cx, ids!(avatar)).show_room_avatar(cx, Some(room_avatar), room_name_id);
+            avatar_ref.show_room(cx, room_avatar, None);
             self.last_avatar = Some(room_avatar.clone());
         }
 

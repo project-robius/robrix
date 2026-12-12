@@ -243,9 +243,11 @@ impl Widget for ThreadsList {
                                 self.state.mark_row_as_waiting_on_profile(index);
                             }
                             let sender_name = cached_name.as_deref().unwrap_or(latest.sender.as_str());
-                            latest_reply.child_by_path(ids!(latest_message)).as_html_or_plaintext().show_html(
+                            let should_show_media = self.state.media_rules.should_show_media_from(cx, &latest.sender);
+                            latest_reply.child_by_path(ids!(latest_message)).as_html_or_plaintext().show_message_html(
                                 cx,
-                                text_preview_of_thread_reply(&latest.sender, sender_name, latest.content.as_ref()),
+                                &text_preview_of_thread_reply(&latest.sender, sender_name, latest.content.as_ref()),
+                                should_show_media,
                             );
                         }
                     }

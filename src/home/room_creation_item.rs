@@ -406,7 +406,7 @@ impl RoomCreationItem {
     fn show_room(&mut self, cx: &mut Cx) {
         let Some(room_name_id) = self.room_name_id.as_ref() else { return };
         let room_avatar = get_rooms_list_avatar(cx, room_name_id);
-        self.view.avatar(cx, ids!(room_avatar)).show_room_avatar(cx, room_avatar.as_ref(), room_name_id);
+        self.view.avatar(cx, ids!(room_avatar)).show_room(cx, &room_avatar, None);
         let name = room_name_id.display();
         let room_name = self.view.label(cx, ids!(room_name));
         room_name.set_text(cx, &name);

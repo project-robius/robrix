@@ -4,7 +4,7 @@ use crossbeam_queue::SegQueue;
 use makepad_widgets::{Cx, SignalToUI};
 use matrix_sdk::ruma::OwnedMxcUri;
 
-use crate::sliding_sync::{submit_async_request, MatrixRequest};
+use crate::{sliding_sync::{submit_async_request, MatrixRequest}, utils::stringify_matrix_error};
 
 
 thread_local! {
@@ -19,7 +19,8 @@ thread_local! {
 pub enum AvatarCacheEntry {
     Loaded(Arc<[u8]>),
     Requested,
-    Failed,
+    /// Holds the reason why, see [`stringify_matrix_error()`].
+    Failed(&'static str),
 }
 
 pub struct AvatarUpdate {
@@ -49,7 +50,7 @@ pub fn process_avatar_updates(cx: &mut Cx) {
                 update.mxc_uri,
                 match update.avatar_data {
                     Ok(data) => AvatarCacheEntry::Loaded(data),
-                    Err(_e) => AvatarCacheEntry::Failed,
+                    Err(e) => AvatarCacheEntry::Failed(stringify_matrix_error(&e)),
                 },
             );
             should_redraw = true;
@@ -86,6 +87,15 @@ pub fn get_or_fetch_avatar(
             }
         }
     })
+}
+
+/// Allows the given avatar to be re-fetched if we previously failed to fetch it.
+pub fn forget_failed_avatar(_cx: &mut Cx, avatar_uri: &OwnedMxcUri) {
+    AVATAR_NEW_CACHE.with_borrow_mut(|cache| {
+        if matches!(cache.get(avatar_uri), Some(AvatarCacheEntry::Failed(_))) {
+            cache.remove(avatar_uri);
+        }
+    });
 }
 
 /// Removes all `Requested` and `Failed` entries from the avatar cache,

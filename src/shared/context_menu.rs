@@ -3,7 +3,7 @@
 use makepad_widgets::*;
 
 use crate::{
-    home::{nav_history_menu::NavHistoryMenuWidgetRefExt, new_message_context_menu::NewMessageContextMenuWidgetRefExt, room_context_menu::RoomContextMenuWidgetRefExt},
+    home::{nav_history_menu::NavHistoryMenuWidgetRefExt, new_message_context_menu::NewMessageContextMenuWidgetRefExt, read_receipts_popup::ReadReceiptsPopupWidgetRefExt, room_context_menu::RoomContextMenuWidgetRefExt},
     shared::emoji_picker_popup::EmojiPickerPopupWidgetRefExt,
 };
 
@@ -144,20 +144,22 @@ pub fn is_tap_outside(cx: &mut Cx, hit: &Hit, content_area: Area) -> bool {
     fue.is_over && !content_rect.contains(fue.abs_start) && !content_rect.contains(fue.abs)
 }
 
-/// Returns whether any of the app's context menus (or its emoji picker popup) is shown.
+/// Returns whether any of the app's context menus (or its emoji picker or read receipts popup) is shown.
 pub fn is_context_menu_shown(cx: &mut Cx, ui: &WidgetRef) -> bool {
     ui.new_message_context_menu(cx, ids!(new_message_context_menu)).is_currently_shown(cx)
         || ui.room_context_menu(cx, ids!(room_context_menu)).is_currently_shown(cx)
         || ui.nav_history_menu(cx, ids!(nav_history_menu)).is_currently_shown()
         || ui.emoji_picker_popup(cx, ids!(emoji_picker_popup)).is_currently_shown()
+        || ui.read_receipts_popup(cx, ids!(read_receipts_popup)).is_currently_shown()
 }
 
-/// Closes any of the app's context menus (or its emoji picker popup) that are shown.
+/// Closes any of the app's context menus (or its emoji picker or read receipts popup) that are shown.
 pub fn close_context_menus(cx: &mut Cx, ui: &WidgetRef) {
     ui.new_message_context_menu(cx, ids!(new_message_context_menu)).close(cx);
     ui.room_context_menu(cx, ids!(room_context_menu)).close(cx);
     ui.nav_history_menu(cx, ids!(nav_history_menu)).close(cx);
     ui.emoji_picker_popup(cx, ids!(emoji_picker_popup)).close(cx);
+    ui.read_receipts_popup(cx, ids!(read_receipts_popup)).close(cx);
 }
 
 /// Returns a margin that positions the context menu at `anchor_pos`, opening below it and towards the container's

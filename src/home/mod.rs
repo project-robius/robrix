@@ -40,6 +40,7 @@ pub mod nav_bar_pill;
 pub mod nav_history;
 pub mod nav_history_buttons;
 pub mod nav_history_menu;
+pub mod read_receipts_popup;
 pub mod title_bar_buttons;
 pub mod welcome_screen;
 pub mod event_reaction_list;
@@ -86,6 +87,7 @@ pub fn script_mod(vm: &mut ScriptVm) {
     event_source_modal::script_mod(vm);
     room_context_menu::script_mod(vm);
     nav_history_menu::script_mod(vm);
+    read_receipts_popup::script_mod(vm);
     invite_modal::script_mod(vm);
     leave_space_modal::script_mod(vm);
     invite_screen::script_mod(vm);

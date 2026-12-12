@@ -16,7 +16,7 @@ use ruma::{
 };
 use serde::{Deserialize, Serialize};
 
-use crate::{profile::user_profile::UserProfile, room::FetchedRoomPreview, settings::app_preferences::AppPreferencesGlobal, shared::avatar::AvatarState, sliding_sync::current_user_id, utils::{self, MatchQuality, RoomNameId}};
+use crate::{profile::user_profile::UserProfile, room::{FetchedRoomPreview, RoomAvatar}, settings::app_preferences::AppPreferencesGlobal, shared::avatar::AvatarState, sliding_sync::current_user_id, utils::{self, MatchQuality, RoomNameId}};
 
 /// How many results we ask for at a time.
 pub const SEARCH_PAGE_SIZE: u32 = 20;
@@ -291,7 +291,7 @@ impl RoomSearchResult {
     /// ranking it by how well it matches the given lowercase search term.
     fn from_preview(client: &Client, preview: RoomPreview, address: OwnedRoomOrAliasId, via: Vec<OwnedServerName>, term: Option<&str>) -> Self {
         let alias = <&RoomId>::try_from(&*address).err().map(ToOwned::to_owned);
-        let preview = FetchedRoomPreview::from(client, preview, None, via, alias);
+        let preview = FetchedRoomPreview::from(client, preview, via, alias);
         let (name_match, is_alias_match) = get_name_and_alias_match(&preview, term);
         Self { preview, is_exact_match: true, name_match, is_alias_match }
     }
@@ -313,7 +313,7 @@ impl RoomSearchResult {
                 via.push(server.to_owned());
             }
         }
-        let (state, is_direct, local_name) = match &known_room {
+        let (state, is_direct, local_name, heroes) = match &known_room {
             Some(room) => {
                 let state = room.state();
                 // Like a fetched preview, we only use our own copy of the name of a room that we're in or banned from.
@@ -321,9 +321,9 @@ impl RoomSearchResult {
                     RoomState::Joined | RoomState::Banned => Some(RoomNameId::from_room(room).await.into_inner().0),
                     _ => None,
                 };
-                (Some(state), room.is_direct().await.ok(), local_name)
+                (Some(state), room.is_direct().await.ok(), local_name, Some(room.heroes().await))
             }
-            None => (None, None, None),
+            None => (None, None, None, None),
         };
         let display_name = utils::get_name_or_alias(
             local_name.or_else(|| public_room.name.clone().filter(|name| !name.is_empty()).map(RoomDisplayName::Named)),
@@ -336,7 +336,11 @@ impl RoomSearchResult {
             .map_or(public_room.room_type, |create| create.room_type);
         let room_name_id = RoomNameId::new(display_name, public_room.room_id, room_type == Some(RoomType::Space));
         let preview = FetchedRoomPreview {
-            room_avatar: utils::avatar_from_room_name(room_name_id.name_for_avatar()),
+            room_avatar: RoomAvatar::new(
+                &room_name_id,
+                public_room.avatar_url.filter(|url| url.is_valid()),
+                heroes.as_deref().unwrap_or_default(),
+            ),
             room_name_id,
             via,
             alias: None,
@@ -344,7 +348,6 @@ impl RoomSearchResult {
             is_in_allowed_room: false,
             canonical_alias: public_room.canonical_alias,
             topic: public_room.topic,
-            avatar_url: public_room.avatar_url.filter(|url| url.is_valid()),
             num_joined_members: public_room.num_joined_members.into(),
             num_active_members: None,
             room_type,
@@ -352,7 +355,7 @@ impl RoomSearchResult {
             is_world_readable: Some(public_room.world_readable),
             state,
             is_direct,
-            heroes: None,
+            heroes,
         };
         let (name_match, is_alias_match) = get_name_and_alias_match(&preview, term);
         Self { preview, is_exact_match: false, name_match, is_alias_match }

@@ -9,7 +9,7 @@ use matrix_sdk::{
     ruma::{OwnedRoomId, OwnedServerName}, RoomState, SuccessorRoom
 };
 
-use crate::{app::AppStateAction, room::{BasicRoomDetails, FetchedRoomAvatar, FetchedRoomPreview}, shared::avatar::AvatarWidgetExt, utils};
+use crate::{app::AppStateAction, room::{BasicRoomDetails, FetchedRoomPreview}, shared::avatar::AvatarWidgetExt, utils};
 
 const DEFAULT_TOMBSTONE_REASON: &str = "This room has been replaced and is no longer active.";
 const DEFAULT_JOIN_BUTTON_TEXT: &str = "Go to the replacement room";
@@ -208,26 +208,8 @@ impl TombstoneFooter {
                         .then_some(DEFAULT_JOIN_BUTTON_TEXT)
                         .unwrap_or("Join the replacement room")
                 );
-                match &room_preview.room_avatar {
-                    FetchedRoomAvatar::Text(text) => {
-                        successor_room_avatar.show_text(cx, None, None, text);
-                    }
-                    FetchedRoomAvatar::Image(avatar_image) => {
-                        let res = successor_room_avatar.show_image(
-                            cx,
-                            None,
-                            |cx, img_ref| utils::load_avatar_image(&img_ref, cx, avatar_image),
-                        );
-                        if res.is_err() {
-                            successor_room_avatar.show_text(
-                                cx,
-                                None,
-                                None,
-                                room_preview.room_name_id.first_letter().unwrap_or("?"),
-                            );
-                        }
-                    }
-                }
+                successor_room_avatar.set_is_invite(room_preview.state == Some(RoomState::Invited));
+                successor_room_avatar.show_room(cx, &room_preview.room_avatar, None);
                 successor_room_name.set_text(cx, &room_preview.room_name_id.display());
                 self.successor_info = Some(room_preview.clone().into());
             }

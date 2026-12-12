@@ -11,8 +11,10 @@ use rustc_hash::FxHashSet;
 
 use crate::{
     event_preview::{UNSUPPORTED_MESSAGE_PREVIEW, text_preview_of_timeline_item},
+    home::rooms_list::RoomsListRef,
     profile::user_profile_cache::UserProfilesUpdated,
     room::pane_dock::FRAME_PADDING,
+    settings::media_preview_config::RoomMediaRules,
     shared::{avatar::AvatarWidgetRefExt, hover_highlight::handle_hover_hit_with_test, html_or_plaintext::HtmlOrPlaintextWidgetRefExt},
     sliding_sync::{MatrixRequest, RoomDataKind, TimelineEndpointsRecreated, TimelineKind, submit_async_request},
     utils::{self, RoomNameId},
@@ -302,8 +304,12 @@ pub struct MessageListState {
     rows_with_content: FxHashSet<usize>,
     /// The indices of the rows that are completely populated, including their sender's profile.
     populated_rows: FxHashSet<usize>,
-    /// Whether all rows were fully drawn, i.e., no senders' profiles or avatars are still being fetched.
+    /// Whether all rows were fully drawn, i.e., no senders' profiles are still being fetched.
     is_fully_drawn: bool,
+    /// The rules for showing the images in our room's messages, as of when our rows were last drawn.
+    pub(super) media_rules: RoomMediaRules,
+    /// Whether our rows show the images in others' messages.
+    is_showing_others_media: bool,
     /// Triggers every [`TIMESTAMP_REFRESH_INTERVAL`] to keep relative timestamps correct.
     timestamp_refresh_timer: Timer,
 }
@@ -320,6 +326,8 @@ impl MessageListState {
             rows_with_content: FxHashSet::default(),
             populated_rows: FxHashSet::default(),
             is_fully_drawn: true,
+            media_rules: RoomMediaRules::default(),
+            is_showing_others_media: false,
             timestamp_refresh_timer: Timer::empty(),
         }
     }
@@ -426,6 +434,16 @@ impl MessageListState {
     /// Sets how many rows the given list has, right before we draw them.
     pub fn prepare_list_for_draw(&mut self, cx: &mut Cx, list: &mut PortalList, count: usize) {
         self.is_fully_drawn = true;
+        self.media_rules = self.room_name_id.as_ref()
+            .and_then(|r| cx.get_global::<RoomsListRef>().get_room_media_rules(r.room_id()))
+            .unwrap_or_default();
+        let should_show_others_media = self.media_rules.should_show_others_media(cx);
+        if self.is_showing_others_media != should_show_others_media {
+            self.is_showing_others_media = should_show_others_media;
+            // This makes us set the content of every row again, which shows or hides the images in it.
+            self.rows_with_content.clear();
+            self.populated_rows.clear();
+        }
         list.set_item_range(cx, 0, count);
         // The list can shrink past its top row, e.g., when a restored position is beyond the messages loaded so far.
         // Its last row is then shown, which asks for more messages if there are any.
@@ -483,9 +501,11 @@ impl MessageListState {
             || String::from(UNSUPPORTED_MESSAGE_PREVIEW),
             |content| text_preview_of_timeline_item(content, message.sender, &username).format_under_username(&username, true),
         );
-        inner.view.child_by_path(ids!(preview.latest_message)).as_html_or_plaintext().show_html(
+        let should_show_media = self.media_rules.should_show_media_from(cx, message.sender);
+        inner.view.child_by_path(ids!(preview.latest_message)).as_html_or_plaintext().show_message_html(
             cx,
-            utils::replace_linebreaks_separators(&preview, true),
+            &utils::replace_linebreaks_separators(&preview, true),
+            should_show_media,
         );
         inner.timestamp = Some(message.timestamp);
         inner.refresh_timestamp(cx);

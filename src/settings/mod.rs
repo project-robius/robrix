@@ -11,6 +11,7 @@ pub mod privacy_settings;
 pub mod room_directory_settings;
 pub mod about_settings;
 pub mod app_preferences;
+pub mod media_preview_config;
 pub mod text_rendering;
 pub mod system_theme;
 
@@ -59,4 +60,11 @@ fn set_input_enabled(cx: &mut Cx, view: &View, input: &[LiveId], enabled: bool, 
     input_ref.set_is_read_only(cx, !enabled);
     let Some(mut input) = input_ref.borrow_mut() else { return };
     input.animator_toggle(cx, !enabled, animate, ids!(disabled.on), ids!(disabled.off));
+}
+
+/// Makes the given toggle clickable or not, with the matching enabled or disabled look.
+fn set_toggle_enabled(cx: &mut Cx, view: &View, toggle: &[LiveId], enabled: bool, animate: Animate) {
+    let toggle_ref = view.check_box(cx, toggle);
+    let Some(mut toggle) = toggle_ref.borrow_mut() else { return };
+    toggle.animator_toggle(cx, !enabled, animate, ids!(disabled.on), ids!(disabled.off));
 }

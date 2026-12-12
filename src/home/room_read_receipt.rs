@@ -46,6 +46,20 @@ script_mod! {
         plus_walk: Walk{width: Fit, height: Fit, margin: Inset{left: 3}}
     }
 }
+
+/// Actions emitted by an [`AvatarRow`].
+#[derive(Clone, Debug, Default)]
+pub enum AvatarRowAction {
+    /// The row was clicked/tapped, to show everyone who has seen its event.
+    Clicked {
+        /// The window-absolute rect of the row.
+        widget_rect: Rect,
+        read_receipts: IndexMap<OwnedUserId, Receipt>,
+    },
+    #[default]
+    None,
+}
+
 /// The widget that displays a list of read receipts.
 #[derive(Script, WidgetRef, WidgetSet, WidgetRegister)]
 pub struct AvatarRow {
@@ -161,8 +175,19 @@ impl Widget for AvatarRow {
         let widget_rect = self.area.rect(cx);
 
         let should_hover_in = match event.hits(cx, self.area) {
-            Hit::FingerLongPress(_)
-            | Hit::FingerHoverIn(..) => true,
+            Hit::FingerHoverIn(_) => {
+                cx.set_cursor(MouseCursor::Hand);
+                true
+            }
+            Hit::FingerLongPress(_) => true,
+            // A click/tap shows everyone who has seen the event.
+            Hit::FingerUp(fue) if fue.is_over && fue.is_primary_hit() && fue.was_tap() => {
+                cx.widget_action(uid, AvatarRowAction::Clicked {
+                    widget_rect,
+                    read_receipts: read_receipts.clone(),
+                });
+                false
+            }
             Hit::FingerUp(fue) if fue.is_over && fue.is_primary_hit() => true,
             Hit::FingerHoverOut(_) => {
                 cx.widget_action(uid,  RoomScreenTooltipActions::HoverOut);
@@ -193,8 +218,7 @@ impl Widget for AvatarRow {
             self.area = Area::Empty;
             return DrawStep::done();
         }
-        // Avatars show a text placeholder while being fetched,
-        // keep retrying them until their image arrives.
+        // Keep retrying the avatars whose users' profiles are still being fetched.
         self.update_undrawn_avatars(cx);
         // The text beside us is a Fill that gets drawn after us, so it gets whatever width we leave.
         let width_left = cx.turtle().unused_inner_width() - cx.turtle_next_walk_offset().x - walk.margin.width();
@@ -280,7 +304,7 @@ impl AvatarRow {
 
     /// Populates avatars that haven't been drawn.
     ///
-    /// An avatar stays marked un-drawn while its image is being fetched
+    /// An avatar stays marked un-drawn while its user's profile is being fetched
     /// (showing a text placeholder), so this gets retried on each draw.
     fn update_undrawn_avatars(&mut self, cx: &mut Cx) {
         let Some(read_receipts) = self.read_receipts.as_ref() else { return };
@@ -318,6 +342,13 @@ impl AvatarRowRef {
         } else {
             false
         }
+    }
+    /// Returns the rect and read receipts of this row if it was just clicked/tapped.
+    pub fn clicked(&self, actions: &Actions) -> Option<(Rect, IndexMap<OwnedUserId, Receipt>)> {
+        actions.filter_widget_actions(self.widget_uid()).find_map(|action| match action.cast() {
+            AvatarRowAction::Clicked { widget_rect, read_receipts } => Some((widget_rect, read_receipts)),
+            AvatarRowAction::None => None,
+        })
     }
     /// See [`AvatarRow::set_avatar_row()`].
     pub fn set_avatar_row(

@@ -11,7 +11,7 @@ use tokio::{runtime::Handle, sync::{broadcast::{self, error::RecvError}, mpsc::U
 use crate::{
     app::{AppState, ConfirmDeleteAction},
     notifications::{self, NotificationsAction, PermissionState, SessionState},
-    settings::{is_settings_screen_shown, set_input_enabled, update_toggle_description, app_preferences::{AppPreferences, AppPreferencesGlobal}},
+    settings::{is_settings_screen_shown, set_input_enabled, set_toggle_enabled, update_toggle_description, app_preferences::{AppPreferences, AppPreferencesGlobal}},
     shared::{confirmation_modal::ConfirmationModalContent, icon_button::set_icon_button_enabled, popup_list::{enqueue_popup_notification, PopupKind}},
     sliding_sync::{MatrixRequest, submit_async_request},
 };
@@ -394,7 +394,7 @@ impl NotificationSettings {
             update_toggle_description(cx, &self.view, ids!(show_system_notifications_description), show, SHOW_SYSTEM_NOTIFICATIONS_DESC);
             let permission = notifications::get_permission_state(cx);
             Self::update_notifications_status(cx, &self.view, permission, show);
-            Self::set_toggle_enabled(cx, &self.view, ids!(show_notification_content_toggle), show, Animate::Yes);
+            set_toggle_enabled(cx, &self.view, ids!(show_notification_content_toggle), show, Animate::Yes);
             app_state.app_prefs.on_show_system_notifications_changed(cx);
             if show {
                 notifications::request_permission(cx);
@@ -548,7 +548,7 @@ impl NotificationSettings {
     fn populate_safe(cx: &mut Cx, view: &View, prefs: &AppPreferences) {
         update_toggle_description(cx, view, ids!(show_system_notifications_description), prefs.show_system_notifications, SHOW_SYSTEM_NOTIFICATIONS_DESC);
         update_toggle_description(cx, view, ids!(show_notification_content_description), prefs.show_notification_content, SHOW_NOTIFICATION_CONTENT_DESC);
-        Self::set_toggle_enabled(cx, view, ids!(show_notification_content_toggle), prefs.show_system_notifications, Animate::No);
+        set_toggle_enabled(cx, view, ids!(show_notification_content_toggle), prefs.show_system_notifications, Animate::No);
         let permission = notifications::get_permission_state(cx);
         Self::update_notifications_status(cx, view, permission, prefs.show_system_notifications);
     }
@@ -608,7 +608,7 @@ impl NotificationSettings {
             if toggle_ref.active(cx) != is_on {
                 toggle_ref.set_active(cx, is_on, Animate::No);
             }
-            Self::set_toggle_enabled(cx, &self.view, toggle, is_known, Animate::No);
+            set_toggle_enabled(cx, &self.view, toggle, is_known, Animate::No);
             update_toggle_description(cx, &self.view, description, is_on, descriptions);
         }
 
@@ -618,13 +618,6 @@ impl NotificationSettings {
         set_icon_button_enabled(cx, &add_keyword_button, is_known, self.add_keyword_icon_color, self.add_keyword_icon_color_disabled);
         self.view.widget(cx, ids!(account_rules_spinner)).set_visible(cx, !self.account_rules_changes.is_empty());
         self.view.redraw(cx);
-    }
-
-    /// Makes the given toggle clickable or not, with the matching enabled or disabled look.
-    fn set_toggle_enabled(cx: &mut Cx, view: &View, toggle: &[LiveId], enabled: bool, animate: Animate) {
-        let toggle_ref = view.check_box(cx, toggle);
-        let Some(mut toggle) = toggle_ref.borrow_mut() else { return };
-        toggle.animator_toggle(cx, !enabled, animate, ids!(disabled.on), ids!(disabled.off));
     }
 }
 

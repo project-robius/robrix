@@ -9,7 +9,7 @@ use ruma::{OwnedRoomAliasId, room::JoinRuleSummary};
 use rustc_hash::{FxHashMap, FxHashSet};
 
 use crate::{
-    shared::avatar::AvatarState,
+    room::RoomAvatar,
     space_service_sync::SpaceRoomExt,
     utils::{RoomNameId, replace_linebreaks_separators},
 };
@@ -154,7 +154,7 @@ pub struct SpaceRoomInfo {
     pub room_name_id: RoomNameId,
     pub canonical_alias: Option<OwnedRoomAliasId>,
     pub topic: Option<String>,
-    pub avatar: AvatarState,
+    pub avatar: RoomAvatar,
     pub num_joined_members: u64,
     pub state: Option<RoomState>,
     #[allow(unused)]
@@ -171,13 +171,14 @@ impl SpaceRoomInfo {
 }
 impl From<&SpaceRoom> for SpaceRoomInfo {
     fn from(space_room: &SpaceRoom) -> Self {
+        let room_name_id = RoomNameId::from_space_room(space_room);
         SpaceRoomInfo {
-            room_name_id: RoomNameId::from_space_room(space_room),
+            avatar: RoomAvatar::new(&room_name_id, space_room.avatar_url.clone(), space_room.heroes.as_deref().unwrap_or_default()),
+            room_name_id,
             canonical_alias: space_room.canonical_alias.clone(),
             topic: space_room.topic.as_ref().map(|t| {
                 replace_linebreaks_separators(t.trim(), false).into_owned()
             }),
-            avatar: AvatarState::Known(space_room.avatar_url.clone()),
             num_joined_members: space_room.num_joined_members,
             state: space_room.state,
             join_rule: space_room.join_rule.clone(),
@@ -188,14 +189,15 @@ impl From<&SpaceRoom> for SpaceRoomInfo {
 }
 impl From<SpaceRoom> for SpaceRoomInfo {
     fn from(space_room: SpaceRoom) -> Self {
+        let room_name_id = RoomNameId::from_space_room(&space_room);
         SpaceRoomInfo {
-            room_name_id: RoomNameId::from_space_room(&space_room),
+            avatar: RoomAvatar::new(&room_name_id, space_room.avatar_url.clone(), space_room.heroes.as_deref().unwrap_or_default()),
+            room_name_id,
             children_count: space_room.is_space().then_some(space_room.children_count),
             canonical_alias: space_room.canonical_alias,
             topic: space_room.topic.map(|t| {
                 replace_linebreaks_separators(t.trim(), false).into_owned()
             }),
-            avatar: AvatarState::Known(space_room.avatar_url),
             num_joined_members: space_room.num_joined_members,
             state: space_room.state,
             join_rule: space_room.join_rule,

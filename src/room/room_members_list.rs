@@ -265,9 +265,8 @@ impl Widget for RoomMembersList {
                         let verification_state = get_or_fetch_user_verification_state(cx, entry.member.user_id());
                         row.user_verification_badge(cx, ids!(verification_badge)).show_state(cx, verification_state);
                         let avatar_url = entry.member.avatar_url().map(|u| u.to_owned());
-                        if row.avatar(cx, ids!(avatar)).show_user(cx, avatar_url.as_ref(), &entry.name) {
-                            self.populated_rows.insert(index);
-                        }
+                        row.avatar(cx, ids!(avatar)).show_user(cx, entry.member.user_id(), avatar_url.as_ref(), &entry.name, None);
+                        self.populated_rows.insert(index);
                     }
                     let color = if self.hovered_index == Some(index) { self.color_hover } else { self.color };
                     set_view_bg_color(cx, &row.as_view(), color);

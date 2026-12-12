@@ -9,8 +9,7 @@ use matrix_sdk::{media::{MediaFormat, MediaThumbnailSettings}, ruma::{api::clien
 use matrix_sdk_ui::{spaces::SpaceRoom, timeline::{EventTimelineItem, PaginationError, TimelineDetails}};
 
 use crate::{
-    room::FetchedRoomAvatar,
-    shared::{avatar::AvatarImage, popup_list::{enqueue_popup_notification, PopupKind}},
+    shared::popup_list::{enqueue_popup_notification, PopupKind},
     sliding_sync::{submit_async_request, MatrixRequest, TimelineKind},
     space_service_sync::SpaceRoomExt,
 };
@@ -207,20 +206,6 @@ pub fn text_line_height(cx: &mut Cx, draw_text: &DrawText) -> f64 {
         * draw_text.font_scale as f64
 }
 
-
-/// Loads the given fetched avatar into the given `ImageRef`.
-pub fn load_avatar_image(
-    img: &ImageRef,
-    cx: &mut Cx,
-    avatar: &AvatarImage,
-) -> Result<(), ImageError> {
-    load_image_with_cache_key(
-        img,
-        cx,
-        std::path::Path::new(avatar.uri.as_str()),
-        std::sync::Arc::clone(&avatar.data),
-    )
-}
 
 /// Loads the encoded image `data` into the given `ImageRef`,
 /// auto-detecting and handling any image format that makepad supports.
@@ -1388,6 +1373,10 @@ impl RoomNameId {
         matches!(self.display_name, RoomDisplayName::Empty)
     }
 
+    pub fn is_space(&self) -> bool {
+        self.is_space
+    }
+
     pub fn set_is_space(&mut self, is_space: bool) {
         self.is_space = is_space;
     }
@@ -1497,14 +1486,6 @@ impl From<(Option<RoomDisplayName>, OwnedRoomId)> for RoomNameId {
 /// Returns the first character of the given room name that isn't a `#` or `!` sigil.
 pub fn room_name_first_letter(room_name: &str) -> Option<&str> {
     room_name.graphemes(true).find(|&g| g != "#" && g != "!")
-}
-
-/// Returns a text avatar string containing the first character of the room name.
-///
-/// Skips the first character if it is a `#` or `!`, the sigils used for Room aliases and Room IDs.
-pub fn avatar_from_room_name(room_name: Option<&str>) -> FetchedRoomAvatar {
-    let first = room_name.and_then(room_name_first_letter).unwrap_or("?");
-    FetchedRoomAvatar::Text(first.to_owned())
 }
 
 /// Returns whether a soft keyboard is the only keyboard, so focusing a text input brings it up.

@@ -30,6 +30,9 @@ pub struct AppPreferences {
     /// Whether the user's recent emoji are shared with their other Matrix clients through their account data.
     #[serde(default = "default_true", deserialize_with = "deserialize_or_true")]
     pub sync_recent_emojis: bool,
+    /// Whether a text message that only contains a few emoji shows them in a larger font.
+    #[serde(default = "default_true", deserialize_with = "deserialize_or_true")]
+    pub enlarge_emoji_only_messages: bool,
     /// Whether a mouse or trackpad can scroll views by clicking and dragging them.
     #[serde(default = "default_true", deserialize_with = "deserialize_or_true")]
     pub mouse_drag_scrolling: bool,
@@ -40,6 +43,27 @@ pub struct AppPreferences {
     /// in the narrow layout, instead of shrinking the nav bar into a pill.
     #[serde(default, deserialize_with = "crate::utils::deserialize_or_default")]
     pub hide_bottom_bars_on_scroll: bool,
+    /// Where images in messages are shown right away.
+    ///
+    /// The account's `m.media_preview_config` has this setting too, see [`super::media_preview_config`].
+    #[serde(default, deserialize_with = "crate::utils::deserialize_or_default")]
+    pub auto_show_media: AutoShowMedia,
+    /// Whether the avatars of other users are hidden.
+    /// Hidden avatars only show the first letter of a name, and aren't fetched until the user clicks them.
+    #[serde(default, deserialize_with = "crate::utils::deserialize_or_default")]
+    pub hide_user_avatars: bool,
+    /// Like `hide_user_avatars`, but for the avatars of rooms.
+    #[serde(default, deserialize_with = "crate::utils::deserialize_or_default")]
+    pub hide_room_avatars: bool,
+    /// Like `hide_user_avatars`, but for the avatars of spaces.
+    #[serde(default, deserialize_with = "crate::utils::deserialize_or_default")]
+    pub hide_space_avatars: bool,
+    /// Whether invites hide the avatars of their room and inviter.
+    /// If `false`, the above preferences still decide which of those are hidden.
+    ///
+    /// The account's `m.media_preview_config` has this setting too, see [`super::media_preview_config`].
+    #[serde(default, deserialize_with = "crate::utils::deserialize_or_default")]
+    pub hide_invite_avatars: bool,
     /// Max height of image thumbnails in the room timeline.
     #[serde(default, deserialize_with = "crate::utils::deserialize_or_default")]
     pub thumbnail_max_height: ThumbnailMaxHeight,
@@ -92,9 +116,15 @@ impl Default for AppPreferences {
             double_tap_to_react: true,
             quick_reaction: QuickReaction::default(),
             sync_recent_emojis: true,
+            enlarge_emoji_only_messages: true,
             mouse_drag_scrolling: true,
             hide_header_on_scroll: true,
             hide_bottom_bars_on_scroll: false,
+            auto_show_media: AutoShowMedia::default(),
+            hide_user_avatars: false,
+            hide_room_avatars: false,
+            hide_space_avatars: false,
+            hide_invite_avatars: false,
             thumbnail_max_height: ThumbnailMaxHeight::default(),
             link_preview_style: LinkPreviewStyle::default(),
             ui_zoom: UiZoom::default(),
@@ -117,6 +147,8 @@ impl From<&AppPreferences> for NotificationPrefs {
         Self {
             is_enabled: prefs.show_system_notifications,
             is_content_shown: prefs.show_notification_content,
+            are_user_avatars_hidden: prefs.hide_user_avatars,
+            are_room_avatars_hidden: prefs.hide_room_avatars,
             receipt_type: prefs.read_receipts_privacy.to_receipt_type(),
         }
     }
@@ -160,6 +192,13 @@ impl AppPreferences {
         cx.global::<AppPreferencesGlobal>().0.sync_recent_emojis = self.sync_recent_emojis;
     }
 
+    /// Applies the current `enlarge_emoji_only_messages` value.
+    pub fn on_enlarge_emoji_only_messages_changed(&self, cx: &mut Cx) {
+        cx.global::<AppPreferencesGlobal>().0.enlarge_emoji_only_messages = self.enlarge_emoji_only_messages;
+        // This makes every timeline re-populate its messages, which redraws them at the new size.
+        cx.request_script_reapply();
+    }
+
     /// Applies the current `mouse_drag_scrolling` value.
     pub fn on_mouse_drag_scrolling_changed(&self, cx: &mut Cx) {
         cx.global::<AppPreferencesGlobal>().0.mouse_drag_scrolling = self.mouse_drag_scrolling;
@@ -174,6 +213,36 @@ impl AppPreferences {
     /// Applies the current `hide_bottom_bars_on_scroll` value.
     pub fn on_hide_bottom_bars_on_scroll_changed(&self, cx: &mut Cx) {
         cx.global::<AppPreferencesGlobal>().0.hide_bottom_bars_on_scroll = self.hide_bottom_bars_on_scroll;
+    }
+
+    /// Applies the current `auto_show_media` value.
+    pub fn on_auto_show_media_changed(&self, cx: &mut Cx) {
+        cx.global::<AppPreferencesGlobal>().0.auto_show_media = self.auto_show_media;
+        // This makes every timeline re-populate its messages, which shows or hides their images.
+        cx.request_script_reapply();
+    }
+
+    /// Applies the current `hide_user_avatars`, `hide_room_avatars`, and `hide_space_avatars` values.
+    pub fn on_hide_avatars_changed(&self, cx: &mut Cx) {
+        let global_prefs = &mut cx.global::<AppPreferencesGlobal>().0;
+        global_prefs.hide_user_avatars = self.hide_user_avatars;
+        global_prefs.hide_room_avatars = self.hide_room_avatars;
+        global_prefs.hide_space_avatars = self.hide_space_avatars;
+        // Avatars check these prefs at draw time, so redraw everything.
+        cx.redraw_all();
+        cx.action(AppPreferencesAction::HideAvatarsChanged);
+    }
+
+    /// Whether every kind of avatar is hidden. If so, `hide_invite_avatars` has no effect.
+    pub fn hides_all_avatars(&self) -> bool {
+        self.hide_user_avatars && self.hide_room_avatars && self.hide_space_avatars
+    }
+
+    /// Applies the current `hide_invite_avatars` value.
+    pub fn on_hide_invite_avatars_changed(&self, cx: &mut Cx) {
+        cx.global::<AppPreferencesGlobal>().0.hide_invite_avatars = self.hide_invite_avatars;
+        // Avatars check this pref at draw time, so redraw everything.
+        cx.redraw_all();
     }
 
     /// Broadcasts the current `thumbnail_max_height` to listening widgets.
@@ -319,9 +388,13 @@ impl AppPreferences {
         self.on_double_tap_to_react_changed(cx);
         self.on_quick_reaction_changed(cx);
         self.on_sync_recent_emojis_changed(cx);
+        self.on_enlarge_emoji_only_messages_changed(cx);
         self.on_mouse_drag_scrolling_changed(cx);
         self.on_hide_header_on_scroll_changed(cx);
         self.on_hide_bottom_bars_on_scroll_changed(cx);
+        self.on_auto_show_media_changed(cx);
+        self.on_hide_avatars_changed(cx);
+        self.on_hide_invite_avatars_changed(cx);
         self.on_thumbnail_max_height_changed(cx);
         self.on_link_preview_style_changed(cx);
         self.on_ui_zoom_changed(cx);
@@ -385,6 +458,36 @@ impl ViewModeOverride {
             }
             Self::ForceWide => live_id!(Desktop),
             Self::ForceNarrow => live_id!(Mobile),
+        }
+    }
+}
+
+/// Where images in messages are shown right away, including stickers, custom emoji, and the images in link previews.
+///
+/// Anywhere else, others' images stay hidden (and aren't even fetched) until the user clicks them.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum AutoShowMedia {
+    /// In every room.
+    #[default]
+    Always,
+    /// Only in private rooms, i.e., the ones that not just anyone can join.
+    InPrivateRooms,
+    /// Images are never shown right away.
+    Never,
+}
+impl AutoShowMedia {
+    pub fn from_index(index: usize) -> Self {
+        match index {
+            1 => Self::InPrivateRooms,
+            2 => Self::Never,
+            _ => Self::Always,
+        }
+    }
+    pub fn to_index(self) -> usize {
+        match self {
+            Self::Always => 0,
+            Self::InPrivateRooms => 1,
+            Self::Never => 2,
         }
     }
 }
@@ -604,6 +707,8 @@ impl Default for UiZoom {
 pub enum AppPreferencesAction {
     ViewModeChanged(ViewModeOverride),
     SendOnEnterChanged(bool),
+    /// See [`AppPreferencesGlobal`] for which avatars are hidden now.
+    HideAvatarsChanged,
     UiZoomChanged(UiZoom),
     ShowTypingNoticesChanged(bool),
     SendTypingNoticesChanged(bool),

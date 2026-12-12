@@ -105,12 +105,18 @@ script_mod! {
                 // The badge sticks out a bit above the avatar, so don't clip it.
                 clip_x: false, clip_y: false
 
-                avatar := Avatar {
+                avatar := mod.widgets.ClickToShowAvatar {
                     width: Fill, height: Fill
                     text_view +: {
                         text +: {
                             draw_text +: {
                                 text_style: theme.font_regular { font_size: 40.0 }
+                            }
+                        }
+                        show_image_label +: {
+                            template: mod.widgets.ShowImageLabel {
+                                icon +: { draw_icon +: { color: (COLOR_TEXT_ON_ACCENT) } }
+                                label +: { draw_text +: { color: (COLOR_TEXT_ON_ACCENT) } }
                             }
                         }
                     }
@@ -676,8 +682,6 @@ impl Widget for UserProfileSlidingPane {
             if let Some(room) = our_info.room.as_mut() {
                 room.room_member = room_member;
             }
-            // If we know the avatar URI, try to get/fetch the actual avatar image data.
-            our_info.avatar_state.update_from_cache(cx);
             self.redraw(cx);
         }
 
@@ -704,15 +708,6 @@ impl Widget for UserProfileSlidingPane {
                 }
                 self.redraw(cx);
             }
-        }
-
-        // A Signal may mean that the avatar image we're waiting for has been fetched.
-        if let Event::Signal = event
-            && let Some(our_info) = self.info.as_mut()
-            && our_info.avatar_state.uri().is_some()
-            && our_info.avatar_state.update_from_cache(cx).is_some()
-        {
-            self.redraw(cx);
         }
 
         let Some(info) = self.info.as_ref() else { return };
@@ -849,11 +844,13 @@ impl Widget for UserProfileSlidingPane {
         self.label(cx, ids!(user_id)).set_text(cx, info.user_id.as_str());
 
         // Set the avatar image, using the user name as a fallback.
-        let avatar_ref = self.avatar(cx, ids!(avatar));
-        info.avatar_state
-            .image()
-            .and_then(|image| avatar_ref.show_image(cx, None, |cx, img| utils::load_avatar_image(&img, cx, image)).ok())
-            .unwrap_or_else(|| avatar_ref.show_text(cx, None, None, info.displayable_name()));
+        self.avatar(cx, ids!(avatar)).show_user(
+            cx,
+            &info.user_id,
+            info.avatar_state.uri(),
+            info.displayable_name(),
+            None,
+        );
 
         let verification_state = get_or_fetch_user_verification_state(cx, &info.user_id);
         let is_verified = verification_state == Some(UserVerificationState::Verified);
@@ -948,14 +945,8 @@ impl UserProfileSlidingPane {
                     // Update avatar state, preferring that of the room member info.
                     if let Some(uri) = room_member.avatar_url() {
                         info.avatar_state = AvatarState::Known(Some(uri.to_owned()));
-                    }
-                    else {
-                        match new_profile.avatar_state {
-                            s @ AvatarState::Known(Some(_)) | s @ AvatarState::Loaded(_) => {
-                                info.avatar_state = s.clone();
-                            }
-                            _ => {}
-                        }
+                    } else if new_profile.avatar_state.has_avatar() {
+                        info.avatar_state = new_profile.avatar_state.clone();
                     }
                     // Update displayable username.
                     if info.username.is_none() {
@@ -979,7 +970,6 @@ impl UserProfileSlidingPane {
                 None => {}
             }
         }
-        info.avatar_state.update_from_cache(cx);
 
         // If TSP is enabled, populate the TSP verification info for this user.
         #[cfg(feature = "tsp")] {

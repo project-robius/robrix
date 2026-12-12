@@ -15,7 +15,7 @@ use crate::{
         space_tree::{SpaceRoomInfo, TreeEntry, TreeFilter, build_filtered_tree, set_tree_row_position},
     },
     shared::{
-        avatar::{AvatarWidgetRefExt, TextAvatarBgColor},
+        avatar::AvatarWidgetRefExt,
         icon_button::set_icon_button_enabled,
         list_rows::handle_row_actions,
         styles::set_view_bg_color,
@@ -318,15 +318,8 @@ impl Widget for LeaveSpaceModal {
                         TREE_INDENT_WIDTH,
                         *level as f64 * TREE_INDENT_WIDTH,
                     );
-                    if item.avatar(cx, ids!(avatar)).show_room(
-                        cx,
-                        info.room_name_id.room_id(),
-                        info.avatar.uri(),
-                        info.room_name_id.name_for_avatar(),
-                        TextAvatarBgColor::Default,
-                    ) {
-                        self.populated_rows.insert(index);
-                    }
+                    item.avatar(cx, ids!(avatar)).show_room(cx, &info.avatar, None);
+                    self.populated_rows.insert(index);
                 }
                 let checkbox = item.check_box(cx, ids!(checkbox));
                 let is_selected = self.selected_rooms.contains(info.room_name_id.room_id());

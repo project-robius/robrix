@@ -13,10 +13,10 @@ use crossbeam_queue::SegQueue;
 use makepad_widgets::*;
 use matrix_sdk::RoomState;
 use ruma::{OwnedRoomAliasId, OwnedRoomId, room::JoinRuleSummary};
-use rustc_hash::{FxBuildHasher, FxHashMap};
+use rustc_hash::FxBuildHasher;
 
 use crate::{
-    app::AppStateAction, home::{navigation_tab_bar::{NavigationBarAction, SelectedTab}, rooms_list::get_invited_rooms}, logout::logout_confirm_modal::LogoutAction, room::{FetchedRoomAvatar, room_display_filter::{RoomDisplayFilter, RoomDisplayFilterBuilder, RoomFilterCriteria, SortFn}}, settings::app_preferences::{AppPreferencesAction, ViewModeOverride}, shared::{avatar::AvatarWidgetExt, navigation_bar_button::NavigationBarButton, room_filter_input_bar::MainFilterAction, unread_badge::UnreadBadgeWidgetExt as _}, utils::{self, RoomNameId}
+    app::AppStateAction, home::{navigation_tab_bar::{NavigationBarAction, SelectedTab}, rooms_list::get_invited_rooms}, logout::logout_confirm_modal::LogoutAction, room::{RoomAvatar, room_display_filter::{RoomDisplayFilter, RoomDisplayFilterBuilder, RoomFilterCriteria, SortFn}}, settings::app_preferences::{AppPreferencesAction, ViewModeOverride}, shared::{avatar::AvatarWidgetExt, navigation_bar_button::NavigationBarButton, room_filter_input_bar::MainFilterAction, unread_badge::UnreadBadgeWidgetExt as _}, utils::RoomNameId
 };
 
 script_mod! {
@@ -192,7 +192,7 @@ pub struct SpacesBarEntry {
     #[deref] inner: NavigationBarButton,
 
     #[rust] space_name_id: Option<RoomNameId>,
-    #[rust] last_avatar: Option<FetchedRoomAvatar>,
+    #[rust] last_avatar: Option<RoomAvatar>,
     #[rust] is_invited: bool,
 }
 
@@ -238,7 +238,7 @@ impl SpacesBarEntry {
         &mut self,
         cx: &mut Cx,
         space_name_id: RoomNameId,
-        avatar: &FetchedRoomAvatar,
+        avatar: &RoomAvatar,
         is_selected: bool,
         is_invited: bool,
     ) {
@@ -246,22 +246,11 @@ impl SpacesBarEntry {
         // The name label isn't visible by default, but we populate it anyway.
         self.inner.view.label(cx, ids!(space_name)).set_text(cx, &space_name);
 
+        let avatar_ref = self.inner.view.avatar(cx, ids!(avatar));
+        avatar_ref.set_is_invite(is_invited);
         // Only populate the avatar if it has actually changed.
         if self.last_avatar.as_ref() != Some(avatar) {
-            let avatar_ref = self.inner.view.avatar(cx, ids!(avatar));
-            match avatar {
-                FetchedRoomAvatar::Text(text) => avatar_ref.show_text(cx, None, None, text),
-                FetchedRoomAvatar::Image(image) => {
-                    let res = avatar_ref.show_image(
-                        cx,
-                        None,
-                        |cx, img_ref| utils::load_avatar_image(&img_ref, cx, image),
-                    );
-                    if res.is_err() {
-                        avatar_ref.show_text(cx, None, None, space_name_id.first_letter().unwrap_or("?"));
-                    }
-                }
-            }
+            avatar_ref.show_room(cx, avatar, None);
             self.last_avatar = Some(avatar.clone());
         }
 
@@ -281,7 +270,7 @@ impl SpacesBarEntryRef {
         &self,
         cx: &mut Cx,
         space_name_id: RoomNameId,
-        avatar: &FetchedRoomAvatar,
+        avatar: &RoomAvatar,
         is_selected: bool,
         is_invited: bool,
     ) {
@@ -297,8 +286,8 @@ pub struct JoinedSpaceInfo {
     pub canonical_alias: Option<OwnedRoomAliasId>,
     /// The topic of the space, if any.
     pub topic: Option<String>,
-    /// The fully-fetched avatar for this space.
-    pub space_avatar: FetchedRoomAvatar,
+    /// The avatar for this space.
+    pub space_avatar: RoomAvatar,
     /// The number of members joined to the space.
     pub num_joined_members: u64,
     /// The join rule of the space.
@@ -313,7 +302,7 @@ pub struct JoinedSpaceInfo {
 
 struct InvitedSpaceInfo {
     space_name_id: RoomNameId,
-    space_avatar: FetchedRoomAvatar,
+    space_avatar: RoomAvatar,
 }
 
 
@@ -343,7 +332,7 @@ pub enum SpacesListUpdate {
     /// Update the avatar for the given space.
     UpdateSpaceAvatar {
         space_id: OwnedRoomId,
-        avatar: FetchedRoomAvatar,
+        avatar: RoomAvatar,
     },
     /// Update the number of joined members for the given space.
     UpdateNumJoinedMembers {
@@ -625,29 +614,14 @@ impl Widget for SpacesBar {
 impl SpacesBar {
      /// Handle all pending updates to the spaces list.
     fn handle_spaces_list_updates(&mut self, cx: &mut Cx, _event: &Event, _scope: &mut Scope) {
-        // The matrix SDK frequently issues `Clear` + `Append` updates in one batch,
-        // so we optimize for that. One thing we do is save avatars across a Clear + Append
-        // to avoid briefly flickering between the placeholder text avatar and the space's real avatar image.
-        let mut cleared_space_avatars: FxHashMap<OwnedRoomId, FetchedRoomAvatar> = FxHashMap::default();
-
         let mut num_updates: usize = 0;
         let mut should_regenerate_displayed_spaces = false;
         let mut scroll_to_space: Option<OwnedRoomId> = None;
         while let Some(update) = PENDING_SPACE_UPDATES.pop() {
             num_updates += 1;
             match update {
-                SpacesListUpdate::AddJoinedSpace(mut joined_space) => {
+                SpacesListUpdate::AddJoinedSpace(joined_space) => {
                     let space_id = joined_space.space_name_id.room_id().clone();
-                    if let FetchedRoomAvatar::Text(_) = joined_space.space_avatar
-                        && let Some(FetchedRoomAvatar::Image(image)) = self.all_joined_spaces
-                            .get(&space_id)
-                            .map(|s| &s.space_avatar)
-                            // If a space got re-added (e.g., for ordering changes),
-                            // try to recover its avatar from the known spaces (from before this update batch).
-                            .or_else(|| cleared_space_avatars.get(&space_id))
-                    {
-                        joined_space.space_avatar = FetchedRoomAvatar::Image(image.clone());
-                    }
                     self.all_joined_spaces.insert(space_id, joined_space);
                     should_regenerate_displayed_spaces = true;
                 }
@@ -735,10 +709,7 @@ impl SpacesBar {
                 }
 
                 SpacesListUpdate::ClearSpaces => {
-                    cleared_space_avatars.extend(
-                        self.all_joined_spaces.drain(..)
-                            .map(|(space_id, space)| (space_id, space.space_avatar))
-                    );
+                    self.all_joined_spaces.clear();
                     should_regenerate_displayed_spaces = true;
                 }
 
@@ -824,7 +795,7 @@ impl SpacesBar {
 
 impl SpacesBarRef {
     /// Returns the avatar of the given space, if it's a joined top-level space in this bar.
-    pub fn get_space_avatar(&self, space_id: &OwnedRoomId) -> Option<FetchedRoomAvatar> {
+    pub fn get_space_avatar(&self, space_id: &OwnedRoomId) -> Option<RoomAvatar> {
         self.borrow()?.all_joined_spaces.get(space_id).map(|space| space.space_avatar.clone())
     }
 

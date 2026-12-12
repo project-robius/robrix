@@ -12,9 +12,9 @@ crate are in [THIRD-PARTY-NOTICES.html](THIRD-PARTY-NOTICES.html).
 
 | Crates | License | SPDX |
 |-------:|---------|------|
-| 550 | MIT License | `MIT` |
+| 555 | MIT License | `MIT` |
 | 23 | Apache License 2.0 | `Apache-2.0` |
-| 21 | Unicode License v3 | `Unicode-3.0` |
+| 22 | Unicode License v3 | `Unicode-3.0` |
 | 11 | Mozilla Public License 2.0 | `MPL-2.0` |
 | 7 | BSD 3-Clause "New" or "Revised" License | `BSD-3-Clause` |
 | 6 | ISC License | `ISC` |
@@ -31,7 +31,7 @@ crate are in [THIRD-PARTY-NOTICES.html](THIRD-PARTY-NOTICES.html).
 | `ab_glyph_rasterizer` | 0.1.8 | Apache-2.0 |
 | `adler2` | 2.0.1 | 0BSD OR MIT OR Apache-2.0 |
 | `aead` | 0.6.1 | MIT OR Apache-2.0 |
-| `aes` | 0.9.3 | MIT OR Apache-2.0 |
+| `aes` | 0.9.4 | MIT OR Apache-2.0 |
 | `aho-corasick` | 1.1.3 | Unlicense OR MIT |
 | `allocator-api2` | 0.2.21 | MIT OR Apache-2.0 |
 | `android-build` | 0.1.3 | MIT |
@@ -45,7 +45,7 @@ crate are in [THIRD-PARTY-NOTICES.html](THIRD-PARTY-NOTICES.html).
 | `anymap3` | 1.1.0 | BlueOak-1.0.0 OR MIT OR Apache-2.0 |
 | `archery` | 1.2.1 | MPL-2.0 |
 | `arrayvec` | 0.7.6 | MIT OR Apache-2.0 |
-| `arrayvec` | 0.7.8 | MIT OR Apache-2.0 |
+| `arrayvec` | 0.7.9 | MIT OR Apache-2.0 |
 | `as_variant` | 1.3.0 | MPL-2.0 |
 | `ash` | 0.38.0+1.3.281 | MIT OR Apache-2.0 |
 | `assign` | 1.1.1 | MIT |
@@ -70,7 +70,7 @@ crate are in [THIRD-PARTY-NOTICES.html](THIRD-PARTY-NOTICES.html).
 | `aws-lc-sys` | 0.46.0 | ISC AND (Apache-2.0 OR ISC) AND Apache-2.0 AND MIT AND BSD-3-Clause AND (Apache-2.0 OR ISC OR MIT) AND (Apache-2.0 OR ISC OR MIT-0) |
 | `axum` | 0.8.9 | MIT |
 | `axum-core` | 0.5.6 | MIT |
-| `backon` | 1.6.0 | Apache-2.0 |
+| `backon` | 1.7.0 | Apache-2.0 |
 | `base16ct` | 1.0.0 | Apache-2.0 OR MIT |
 | `base64` | 0.22.1 | MIT OR Apache-2.0 |
 | `base64` | 0.23.1 | MIT OR Apache-2.0 |
@@ -79,7 +79,7 @@ crate are in [THIRD-PARTY-NOTICES.html](THIRD-PARTY-NOTICES.html).
 | `bit-vec` | 0.8.0 | Apache-2.0 OR MIT |
 | `bitflags` | 2.10.0 | MIT OR Apache-2.0 |
 | `bitflags` | 2.13.2 | MIT OR Apache-2.0 |
-| `blake3` | 1.8.7 | CC0-1.0 OR Apache-2.0 OR Apache-2.0 WITH LLVM-exception |
+| `blake3` | 1.8.9 | CC0-1.0 OR Apache-2.0 OR Apache-2.0 WITH LLVM-exception |
 | `block-buffer` | 0.10.4 | MIT OR Apache-2.0 |
 | `block-buffer` | 0.12.1 | MIT OR Apache-2.0 |
 | `block-padding` | 0.4.2 | MIT OR Apache-2.0 |
@@ -91,8 +91,8 @@ crate are in [THIRD-PARTY-NOTICES.html](THIRD-PARTY-NOTICES.html).
 | `bytemuck` | 1.25.0 | Zlib OR Apache-2.0 OR MIT |
 | `bytemuck` | 1.25.2 | Zlib OR Apache-2.0 OR MIT |
 | `byteorder` | 1.5.0 | Unlicense OR MIT |
-| `byteorder` | 1.5.0 | Unlicense OR MIT |
-| `bytes` | 1.12.1 | MIT |
+| `byteorder` | 1.5.1 | Unlicense OR MIT |
+| `bytes` | 1.12.2 | MIT |
 | `bytesize` | 2.7.0 | Apache-2.0 |
 | `cbc` | 0.2.1 | MIT OR Apache-2.0 |
 | `cc` | 1.10.0 | MIT OR Apache-2.0 |
@@ -117,7 +117,7 @@ crate are in [THIRD-PARTY-NOTICES.html](THIRD-PARTY-NOTICES.html).
 | `concurrent-queue` | 2.5.0 | Apache-2.0 OR MIT |
 | `const-oid` | 0.10.1 | Apache-2.0 OR MIT |
 | `const_panic` | 0.2.15 | Zlib |
-| `constant_time_eq` | 0.4.2 | CC0-1.0 OR MIT-0 OR Apache-2.0 |
+| `constant_time_eq` | 0.6.2 | CC0-1.0 OR MIT-0 OR Apache-2.0 |
 | `convert_case` | 0.6.0 | MIT |
 | `core-foundation` | 0.10.1 | MIT OR Apache-2.0 |
 | `core-foundation-sys` | 0.8.7 | MIT OR Apache-2.0 |
@@ -134,13 +134,13 @@ crate are in [THIRD-PARTY-NOTICES.html](THIRD-PARTY-NOTICES.html).
 | `ctor` | 0.2.9 | Apache-2.0 OR MIT |
 | `ctr` | 0.10.1 | MIT OR Apache-2.0 |
 | `ctutils` | 0.4.2 | Apache-2.0 OR MIT |
-| `curve25519-dalek` | 5.0.0 | BSD-3-Clause |
+| `curve25519-dalek` | 5.1.0 | BSD-3-Clause |
 | `curve25519-dalek-derive` | 0.1.1 | MIT OR Apache-2.0 |
 | `date_header` | 1.0.5 | MIT OR Apache-2.0 |
-| `deadpool` | 0.13.0 | MIT OR Apache-2.0 |
+| `deadpool` | 0.13.1 | MIT OR Apache-2.0 |
 | `deadpool-runtime` | 0.3.1 | MIT OR Apache-2.0 |
 | `deadpool-sync` | 0.2.0 | MIT OR Apache-2.0 |
-| `decancer` | 3.3.3 | MIT |
+| `decancer` | 4.0.0 | MIT |
 | `deranged` | 0.5.8 | MIT OR Apache-2.0 |
 | `digest` | 0.10.7 | MIT OR Apache-2.0 |
 | `digest` | 0.11.3 | MIT OR Apache-2.0 |
@@ -152,7 +152,7 @@ crate are in [THIRD-PARTY-NOTICES.html](THIRD-PARTY-NOTICES.html).
 | `ed25519` | 3.0.0 | Apache-2.0 OR MIT |
 | `ed25519-dalek` | 3.0.0 | BSD-3-Clause |
 | `either` | 1.15.0 | MIT OR Apache-2.0 |
-| `emojis` | 0.9.0 | (MIT OR Apache-2.0) AND Unicode-3.0 |
+| `emojis` | 0.9.1 | (MIT OR Apache-2.0) AND Unicode-3.0 |
 | `endi` | 1.1.1 | MIT |
 | `enumflags2` | 0.7.12 | MIT OR Apache-2.0 |
 | `enumflags2_derive` | 0.7.12 | MIT OR Apache-2.0 |
@@ -173,7 +173,8 @@ crate are in [THIRD-PARTY-NOTICES.html](THIRD-PARTY-NOTICES.html).
 | `fnv` | 1.0.7 | Apache-2.0  OR  MIT |
 | `foldhash` | 0.2.0 | Zlib |
 | `foldhash` | 0.2.0 | Zlib |
-| `form_urlencoded` | 1.2.2 | MIT OR Apache-2.0 |
+| `form_urlencoded` | 1.2.3 | MIT OR Apache-2.0 |
+| `fs4` | 1.1.1 | MIT OR Apache-2.0 |
 | `fs_extra` | 1.3.0 | MIT |
 | `futures` | 0.3.31 | MIT OR Apache-2.0 |
 | `futures-channel` | 0.3.34 | MIT OR Apache-2.0 |
@@ -191,9 +192,8 @@ crate are in [THIRD-PARTY-NOTICES.html](THIRD-PARTY-NOTICES.html).
 | `generic-array` | 0.14.7 | MIT |
 | `getrandom` | 0.2.16 | MIT OR Apache-2.0 |
 | `getrandom` | 0.3.3 | MIT OR Apache-2.0 |
-| `getrandom` | 0.4.3 | MIT OR Apache-2.0 |
-| `gloo-timers` | 0.3.0 | MIT OR Apache-2.0 |
-| `gloo-timers` | 0.4.0 | MIT OR Apache-2.0 |
+| `getrandom` | 0.4.4 | MIT OR Apache-2.0 |
+| `gloo-timers` | 0.4.1 | MIT OR Apache-2.0 |
 | `growable-bloom-filter` | 2.1.1 | MIT |
 | `h2` | 0.4.12 | MIT |
 | `hashbrown` | 0.16.1 | MIT OR Apache-2.0 |
@@ -207,10 +207,10 @@ crate are in [THIRD-PARTY-NOTICES.html](THIRD-PARTY-NOTICES.html).
 | `hilog-sys` | 0.1.8 | Apache-2.0 |
 | `hkdf` | 0.13.0 | MIT OR Apache-2.0 |
 | `hmac` | 0.13.0 | MIT OR Apache-2.0 |
-| `hpke` | 0.14.1 | MIT OR Apache-2.0 |
+| `hpke` | 0.15.2 | MIT OR Apache-2.0 |
 | `html5ever` | 0.39.0 | MIT OR Apache-2.0 |
 | `htmlize` | 1.1.0 | MIT OR Apache-2.0 |
-| `http` | 1.5.0 | MIT OR Apache-2.0 |
+| `http` | 1.6.0 | MIT OR Apache-2.0 |
 | `http-body` | 1.0.1 | MIT |
 | `http-body-util` | 0.1.3 | MIT |
 | `httparse` | 1.10.1 | MIT OR Apache-2.0 |
@@ -238,23 +238,24 @@ crate are in [THIRD-PARTY-NOTICES.html](THIRD-PARTY-NOTICES.html).
 | `ipnet` | 2.11.0 | MIT OR Apache-2.0 |
 | `iri-string` | 0.7.8 | MIT OR Apache-2.0 |
 | `is_terminal_polyfill` | 1.70.1 | MIT OR Apache-2.0 |
-| `itertools` | 0.14.0 | MIT OR Apache-2.0 |
 | `itertools` | 0.15.0 | MIT OR Apache-2.0 |
 | `itoa` | 1.0.15 | MIT OR Apache-2.0 |
+| `jiff` | 1.1.1 | Unlicense OR MIT |
+| `jiff-core` | 1.1.1 | Unlicense OR MIT |
 | `jni` | 0.21.1 | MIT OR Apache-2.0 |
 | `jni-sys` | 0.3.0 | MIT OR Apache-2.0 |
 | `jobserver` | 0.1.34 | MIT OR Apache-2.0 |
-| `js-sys` | 0.3.105 | MIT OR Apache-2.0 |
+| `js-sys` | 0.3.107 | MIT OR Apache-2.0 |
 | `js_int` | 0.2.2 | MIT |
 | `js_option` | 0.2.0 | MIT |
 | `konst` | 0.4.3 | Zlib |
 | `language-tags` | 0.3.2 | MIT OR Apache-2.0 |
 | `lazy_static` | 1.5.0 | MIT OR Apache-2.0 |
-| `libc` | 0.2.186 | MIT OR Apache-2.0 |
+| `libc` | 0.2.191 | MIT OR Apache-2.0 |
 | `libloading` | 0.8.8 | ISC |
 | `libloading` | 0.8.9 | ISC |
 | `libredox` | 0.1.10 | MIT |
-| `libsqlite3-sys` | 0.38.2 | MIT |
+| `libsqlite3-sys` | 0.40.0 | MIT |
 | `linkify` | 0.10.0 | MIT OR Apache-2.0 |
 | `linux-raw-sys` | 0.12.1 | Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT |
 | `litemap` | 0.8.0 | Unicode-3.0 |
@@ -315,17 +316,17 @@ crate are in [THIRD-PARTY-NOTICES.html](THIRD-PARTY-NOTICES.html).
 | `matchit` | 0.8.4 | MIT AND BSD-3-Clause |
 | `matrix-pickle` | 0.2.3 | Apache-2.0 |
 | `matrix-pickle-derive` | 0.2.3 | Apache-2.0 |
-| `matrix-sdk` | 0.19.1 | Apache-2.0 |
-| `matrix-sdk-base` | 0.19.1 | Apache-2.0 |
-| `matrix-sdk-common` | 0.19.1 | Apache-2.0 |
-| `matrix-sdk-crypto` | 0.19.1 | Apache-2.0 |
-| `matrix-sdk-sqlite` | 0.19.1 | Apache-2.0 |
-| `matrix-sdk-store-encryption` | 0.19.1 | Apache-2.0 |
-| `matrix-sdk-ui` | 0.19.1 | Apache-2.0 |
+| `matrix-sdk` | 0.20.0 | Apache-2.0 |
+| `matrix-sdk-base` | 0.20.0 | Apache-2.0 |
+| `matrix-sdk-common` | 0.20.0 | Apache-2.0 |
+| `matrix-sdk-crypto` | 0.20.0 | Apache-2.0 |
+| `matrix-sdk-sqlite` | 0.20.0 | Apache-2.0 |
+| `matrix-sdk-store-encryption` | 0.20.0 | Apache-2.0 |
+| `matrix-sdk-ui` | 0.20.0 | Apache-2.0 |
 | `memchr` | 2.7.6 | Unlicense OR MIT |
 | `memchr` | 2.7.6 | Unlicense OR MIT |
 | `memoffset` | 0.9.1 | MIT |
-| `mime` | 0.3.17 | MIT OR Apache-2.0 |
+| `mime` | 0.3.18 | MIT OR Apache-2.0 |
 | `mime2ext` | 0.1.54 | MIT |
 | `mime_guess` | 2.0.5 | MIT |
 | `miniz_oxide` | 0.8.9 | MIT OR Zlib OR Apache-2.0 |
@@ -375,7 +376,7 @@ crate are in [THIRD-PARTY-NOTICES.html](THIRD-PARTY-NOTICES.html).
 | `phf_codegen` | 0.13.1 | MIT |
 | `phf_generator` | 0.13.1 | MIT |
 | `phf_shared` | 0.13.1 | MIT |
-| `pin-project-lite` | 0.2.17 | Apache-2.0 OR MIT |
+| `pin-project-lite` | 0.2.19 | Apache-2.0 OR MIT |
 | `pin-utils` | 0.1.0 | MIT OR Apache-2.0 |
 | `piper` | 0.2.5 | MIT OR Apache-2.0 |
 | `pkg-config` | 0.3.32 | MIT OR Apache-2.0 |
@@ -383,22 +384,24 @@ crate are in [THIRD-PARTY-NOTICES.html](THIRD-PARTY-NOTICES.html).
 | `polling` | 3.11.0 | Apache-2.0 OR MIT |
 | `pollster` | 0.4.0 | Apache-2.0 OR MIT |
 | `poly1305` | 0.9.1 | Apache-2.0 OR MIT |
+| `portable-atomic` | 1.15.0 | Apache-2.0 OR MIT |
+| `portable-atomic-util` | 0.2.8 | Apache-2.0 OR MIT |
 | `potential_utf` | 0.1.3 | Unicode-3.0 |
 | `powerfmt` | 0.2.0 | MIT OR Apache-2.0 |
 | `ppv-lite86` | 0.2.21 | MIT OR Apache-2.0 |
 | `precomputed-hash` | 0.1.1 | MIT |
 | `proc-macro-crate` | 3.5.0 | MIT OR Apache-2.0 |
 | `proc-macro2` | 1.0.107 | MIT OR Apache-2.0 |
-| `prost` | 0.14.4 | Apache-2.0 |
-| `prost-derive` | 0.14.4 | Apache-2.0 |
+| `prost` | 0.14.6 | Apache-2.0 |
+| `prost-derive` | 0.14.6 | Apache-2.0 |
 | `pulldown-cmark` | 0.12.2 | MIT |
 | `pulldown-cmark` | 0.13.0 | MIT |
 | `pulldown-cmark-escape` | 0.11.0 | MIT |
 | `quote` | 1.0.47 | MIT OR Apache-2.0 |
 | `r-efi` | 5.3.0 | MIT OR Apache-2.0 OR LGPL-2.1-or-later |
-| `r-efi` | 6.0.0 | MIT OR Apache-2.0 OR LGPL-2.1-or-later |
+| `r-efi` | 7.2.0 | MIT OR Apache-2.0 OR LGPL-2.1-or-later |
 | `rand` | 0.8.5 | MIT OR Apache-2.0 |
-| `rand` | 0.10.2 | MIT OR Apache-2.0 |
+| `rand` | 0.10.5 | MIT OR Apache-2.0 |
 | `rand_chacha` | 0.3.1 | MIT OR Apache-2.0 |
 | `rand_core` | 0.6.4 | MIT OR Apache-2.0 |
 | `rand_core` | 0.9.3 | MIT OR Apache-2.0 |
@@ -410,9 +413,9 @@ crate are in [THIRD-PARTY-NOTICES.html](THIRD-PARTY-NOTICES.html).
 | `readlock-tokio` | 0.1.4 | MPL-2.0 |
 | `redox_syscall` | 0.5.17 | MIT |
 | `redox_users` | 0.5.2 | MIT |
-| `regex` | 1.13.1 | MIT OR Apache-2.0 |
-| `regex-automata` | 0.4.18 | MIT OR Apache-2.0 |
-| `regex-syntax` | 0.8.11 | MIT OR Apache-2.0 |
+| `regex` | 1.13.2 | MIT OR Apache-2.0 |
+| `regex-automata` | 0.4.19 | MIT OR Apache-2.0 |
+| `regex-syntax` | 0.8.12 | MIT OR Apache-2.0 |
 | `reqwest` | 0.13.5 | MIT OR Apache-2.0 |
 | `rfd` | 0.17.2 | MIT |
 | `rmp` | 0.8.14 | MIT |
@@ -430,14 +433,14 @@ crate are in [THIRD-PARTY-NOTICES.html](THIRD-PARTY-NOTICES.html).
 | `robius-use-makepad` | 0.1.1 | MIT |
 | `robius-web-auth-session` | 0.3.1 | MIT |
 | `robrix` | 1.0.0-beta.7 | MIT |
-| `ruma` | 0.17.0 | MIT |
-| `ruma-client-api` | 0.25.0 | MIT |
-| `ruma-common` | 0.20.0 | MIT |
-| `ruma-events` | 0.35.0 | MIT |
-| `ruma-html` | 0.9.0 | MIT |
-| `ruma-identifiers-validation` | 0.12.1 | MIT |
-| `ruma-macros` | 0.20.0 | MIT |
-| `rusqlite` | 0.40.2 | MIT |
+| `ruma` | 0.18.0 | MIT |
+| `ruma-client-api` | 0.26.0 | MIT |
+| `ruma-common` | 0.21.0 | MIT |
+| `ruma-events` | 0.36.0 | MIT |
+| `ruma-html` | 0.10.0 | MIT |
+| `ruma-identifiers-validation` | 0.14.1 | MIT |
+| `ruma-macros` | 0.20.3 | MIT |
+| `rusqlite` | 0.43.0 | MIT |
 | `rustc-hash` | 1.1.0 | Apache-2.0 OR MIT |
 | `rustc-hash` | 2.1.1 | Apache-2.0 OR MIT |
 | `rustc_version` | 0.4.1 | MIT OR Apache-2.0 |
@@ -466,8 +469,8 @@ crate are in [THIRD-PARTY-NOTICES.html](THIRD-PARTY-NOTICES.html).
 | `serde_bytes` | 0.11.19 | MIT OR Apache-2.0 |
 | `serde_core` | 1.0.229 | MIT OR Apache-2.0 |
 | `serde_derive` | 1.0.229 | MIT OR Apache-2.0 |
-| `serde_html_form` | 0.4.1 | MIT |
-| `serde_json` | 1.0.151 | MIT OR Apache-2.0 |
+| `serde_html_form` | 0.4.2 | MIT |
+| `serde_json` | 1.0.157 | MIT OR Apache-2.0 |
 | `serde_path_to_error` | 0.1.20 | MIT OR Apache-2.0 |
 | `serde_repr` | 0.1.21 | MIT OR Apache-2.0 |
 | `serde_spanned` | 1.1.1 | MIT OR Apache-2.0 |
@@ -475,7 +478,7 @@ crate are in [THIRD-PARTY-NOTICES.html](THIRD-PARTY-NOTICES.html).
 | `serdect` | 0.4.3 | Apache-2.0 OR MIT |
 | `sha1_smol` | 1.0.1 | BSD-3-Clause |
 | `sha2` | 0.10.9 | MIT OR Apache-2.0 |
-| `sha2` | 0.11.0 | MIT OR Apache-2.0 |
+| `sha2` | 0.11.3 | MIT OR Apache-2.0 |
 | `sharded-slab` | 0.1.7 | MIT |
 | `shlex` | 2.0.1 | MIT OR Apache-2.0 |
 | `signal-hook-registry` | 1.4.6 | Apache-2.0 OR MIT |
@@ -501,21 +504,21 @@ crate are in [THIRD-PARTY-NOTICES.html](THIRD-PARTY-NOTICES.html).
 | `tendril` | 0.5.0 | MIT OR Apache-2.0 |
 | `thiserror` | 1.0.69 | MIT OR Apache-2.0 |
 | `thiserror` | 2.0.18 | MIT OR Apache-2.0 |
-| `thiserror` | 2.0.20 | MIT OR Apache-2.0 |
+| `thiserror` | 2.0.21 | MIT OR Apache-2.0 |
 | `thiserror-impl` | 1.0.69 | MIT OR Apache-2.0 |
 | `thiserror-impl` | 2.0.18 | MIT OR Apache-2.0 |
-| `thiserror-impl` | 2.0.20 | MIT OR Apache-2.0 |
+| `thiserror-impl` | 2.0.21 | MIT OR Apache-2.0 |
 | `thread_local` | 1.1.9 | MIT OR Apache-2.0 |
 | `time` | 0.3.55 | MIT OR Apache-2.0 |
 | `time-core` | 0.1.9 | MIT OR Apache-2.0 |
 | `tinystr` | 0.8.1 | Unicode-3.0 |
 | `tinyvec` | 1.10.0 | Zlib OR Apache-2.0 OR MIT |
 | `tinyvec_macros` | 0.1.1 | MIT OR Apache-2.0 OR Zlib |
-| `tokio` | 1.53.1 | MIT |
+| `tokio` | 1.54.1 | MIT |
 | `tokio-macros` | 2.7.2 | MIT |
 | `tokio-rustls` | 0.26.3 | MIT OR Apache-2.0 |
 | `tokio-stream` | 0.1.19 | MIT |
-| `tokio-util` | 0.7.19 | MIT |
+| `tokio-util` | 0.7.20 | MIT |
 | `toml` | 1.1.2+spec-1.1.0 | MIT OR Apache-2.0 |
 | `toml_datetime` | 1.1.1+spec-1.1.0 | MIT OR Apache-2.0 |
 | `toml_edit` | 0.25.13+spec-1.1.0 | MIT OR Apache-2.0 |
@@ -543,38 +546,38 @@ crate are in [THIRD-PARTY-NOTICES.html](THIRD-PARTY-NOTICES.html).
 | `unicode-ccc` | 0.3.0 | MIT OR Apache-2.0 |
 | `unicode-ident` | 1.0.19 | (MIT OR Apache-2.0) AND Unicode-3.0 |
 | `unicode-ident` | 1.0.22 | (MIT OR Apache-2.0) AND Unicode-3.0 |
-| `unicode-normalization` | 0.1.25 | MIT OR Apache-2.0 |
+| `unicode-normalization` | 0.1.26 | (MIT OR Apache-2.0) AND Unicode-3.0 |
 | `unicode-properties` | 0.1.4 | MIT OR Apache-2.0 |
 | `unicode-script` | 0.5.8 | MIT OR Apache-2.0 |
 | `unicode-segmentation` | 1.12.0 | MIT OR Apache-2.0 |
 | `unicode-segmentation` | 1.13.3 | MIT OR Apache-2.0 |
 | `universal-hash` | 0.6.1 | MIT OR Apache-2.0 |
 | `untrusted` | 0.9.0 | ISC |
-| `url` | 2.5.8 | MIT OR Apache-2.0 |
+| `url` | 2.5.9 | MIT OR Apache-2.0 |
 | `utf-8` | 0.7.6 | MIT OR Apache-2.0 |
 | `utf8_iter` | 1.0.4 | Apache-2.0 OR MIT |
 | `utf8parse` | 0.2.2 | Apache-2.0 OR MIT |
-| `uuid` | 1.27.0 | Apache-2.0 OR MIT |
+| `uuid` | 1.29.3 | Apache-2.0 OR MIT |
 | `vcpkg` | 0.2.15 | MIT OR Apache-2.0 |
 | `version_check` | 0.9.5 | MIT OR Apache-2.0 |
-| `vodozemac` | 0.11.1 | Apache-2.0 |
+| `vodozemac` | 0.12.0 | Apache-2.0 |
 | `walkdir` | 2.5.0 | Unlicense OR MIT |
 | `want` | 0.3.1 | MIT |
 | `wasi` | 0.11.1+wasi-snapshot-preview1 | Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT |
 | `wasi` | 0.14.7+wasi-0.2.4 | Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT |
 | `wasip2` | 1.0.1+wasi-0.2.4 | Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT |
-| `wasm-bindgen` | 0.2.128 | MIT OR Apache-2.0 |
-| `wasm-bindgen-futures` | 0.4.78 | MIT OR Apache-2.0 |
-| `wasm-bindgen-macro` | 0.2.128 | MIT OR Apache-2.0 |
-| `wasm-bindgen-macro-support` | 0.2.128 | MIT OR Apache-2.0 |
-| `wasm-bindgen-shared` | 0.2.128 | MIT OR Apache-2.0 |
+| `wasm-bindgen` | 0.2.130 | MIT OR Apache-2.0 |
+| `wasm-bindgen-futures` | 0.4.80 | MIT OR Apache-2.0 |
+| `wasm-bindgen-macro` | 0.2.130 | MIT OR Apache-2.0 |
+| `wasm-bindgen-macro-support` | 0.2.130 | MIT OR Apache-2.0 |
+| `wasm-bindgen-shared` | 0.2.130 | MIT OR Apache-2.0 |
 | `wasm-streams` | 0.5.0 | MIT OR Apache-2.0 |
 | `wayland-backend` | 0.3.12 | MIT |
 | `wayland-client` | 0.31.12 | MIT |
 | `wayland-egl` | 0.32.9 | MIT |
 | `wayland-protocols` | 0.32.10 | MIT |
 | `wayland-sys` | 0.31.8 | MIT |
-| `web-sys` | 0.3.105 | MIT OR Apache-2.0 |
+| `web-sys` | 0.3.107 | MIT OR Apache-2.0 |
 | `web-time` | 1.1.0 | MIT OR Apache-2.0 |
 | `web_atoms` | 0.2.3 | MIT OR Apache-2.0 |
 | `webpki-root-certs` | 1.0.6 | CDLA-Permissive-2.0 |
@@ -597,8 +600,9 @@ crate are in [THIRD-PARTY-NOTICES.html](THIRD-PARTY-NOTICES.html).
 | `windows-interface` | 0.56.0 | MIT OR Apache-2.0 |
 | `windows-interface` | 0.59.2 | MIT OR Apache-2.0 |
 | `windows-link` | 0.1.3 | MIT OR Apache-2.0 |
-| `windows-link` | 0.2.0 | MIT OR Apache-2.0 |
 | `windows-link` | 0.2.1 | MIT OR Apache-2.0 |
+| `windows-link` | 0.2.1 | MIT OR Apache-2.0 |
+| `windows-link` | 0.101.0 | MIT OR Apache-2.0 |
 | `windows-numerics` | 0.2.0 | MIT OR Apache-2.0 |
 | `windows-result` | 0.1.2 | MIT OR Apache-2.0 |
 | `windows-result` | 0.3.4 | MIT OR Apache-2.0 |
@@ -608,6 +612,7 @@ crate are in [THIRD-PARTY-NOTICES.html](THIRD-PARTY-NOTICES.html).
 | `windows-sys` | 0.45.0 | MIT OR Apache-2.0 |
 | `windows-sys` | 0.52.0 | MIT OR Apache-2.0 |
 | `windows-sys` | 0.61.1 | MIT OR Apache-2.0 |
+| `windows-sys` | 0.101.0 | MIT OR Apache-2.0 |
 | `windows-targets` | 0.42.2 | MIT OR Apache-2.0 |
 | `windows-targets` | 0.52.6 | MIT OR Apache-2.0 |
 | `windows-threading` | 0.1.0 | MIT OR Apache-2.0 |
@@ -642,7 +647,7 @@ crate are in [THIRD-PARTY-NOTICES.html](THIRD-PARTY-NOTICES.html).
 | `zerocopy` | 0.8.39 | BSD-2-Clause OR Apache-2.0 OR MIT |
 | `zerofrom` | 0.1.6 | Unicode-3.0 |
 | `zerofrom-derive` | 0.1.6 | Unicode-3.0 |
-| `zeroize` | 1.9.0 | Apache-2.0 OR MIT |
+| `zeroize` | 1.9.2 | Apache-2.0 OR MIT |
 | `zeroize_derive` | 1.5.0 | Apache-2.0 OR MIT |
 | `zerotrie` | 0.2.2 | Unicode-3.0 |
 | `zerovec` | 0.11.4 | Unicode-3.0 |

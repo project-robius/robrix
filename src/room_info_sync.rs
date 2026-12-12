@@ -118,7 +118,6 @@ fn get_room_info_details(room: &Room) -> RoomInfoDetails {
     RoomInfoDetails {
         topic: room.topic(),
         alias: room.canonical_alias().or_else(|| room.alt_aliases().into_iter().next()),
-        avatar_url: room.avatar_url(),
         is_encrypted: (!encryption_state.is_unknown()).then(|| encryption_state.is_encrypted()),
         num_joined_members: room.joined_members_count(),
         predecessor_room: room.predecessor_room()

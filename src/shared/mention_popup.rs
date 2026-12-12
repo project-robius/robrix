@@ -14,6 +14,7 @@ use std::sync::Arc;
 use emojis::Emoji;
 use makepad_widgets::*;
 use crate::{
+    room::RoomAvatar,
     shared::{avatar::{TextAvatarBgColor, AvatarWidgetRefExt}, context_menu::{get_keyboard_height, get_popup_bounds}, list_rows::{LIST_ROW_HEIGHT, handle_row_actions, status_row}, slash_commands::SlashCommand, styles::set_view_bg_color},
     utils::{self, RoomNameId},
 };
@@ -107,8 +108,9 @@ script_mod! {
 pub struct RoomMentionCandidate {
     pub room_name_id: RoomNameId,
     pub alias: Option<OwnedRoomAliasId>,
-    pub avatar_url: Option<OwnedMxcUri>,
+    pub room_avatar: RoomAvatar,
     pub is_space: bool,
+    pub is_invite: bool,
 }
 
 /// A matching user, room/space, or slash command.
@@ -578,7 +580,10 @@ fn build_row(cx: &mut Cx, list: &mut PortalList, index: usize, item: &MentionIte
             let new_widget = list.item(cx, index, id!(row));
             new_widget.label(cx, ids!(info.title)).set_text(cx, display_name);
             new_widget.label(cx, ids!(info.subtitle)).set_text(cx, user_id.as_str());
-            new_widget.avatar(cx, ids!(avatar)).show_user(cx, avatar_url.as_ref(), display_name);
+            let avatar_ref = new_widget.avatar(cx, ids!(avatar));
+            // This row may have shown an invite before.
+            avatar_ref.set_is_invite(false);
+            avatar_ref.show_user(cx, user_id, avatar_url.as_ref(), display_name, Some(TextAvatarBgColor::Default));
             new_widget
         }
         MentionItem::NotifyRoom { room_name } => {
@@ -602,7 +607,9 @@ fn build_row(cx: &mut Cx, list: &mut PortalList, index: usize, item: &MentionIte
                 .filter(|alias| *alias != candidate.room_name_id.display())
                 .unwrap_or("");
             new_widget.label(cx, ids!(info.subtitle)).set_text(cx, alias);
-            new_widget.avatar(cx, ids!(avatar)).show_room(cx, candidate.room_name_id.room_id(), candidate.avatar_url.as_ref(), candidate.room_name_id.name_for_avatar(), TextAvatarBgColor::UnknownRoom);
+            let avatar_ref = new_widget.avatar(cx, ids!(avatar));
+            avatar_ref.set_is_invite(candidate.is_invite);
+            avatar_ref.show_room(cx, &candidate.room_avatar, Some(TextAvatarBgColor::UnknownRoom));
             new_widget
         }
         MentionItem::Command(cmd) => {
