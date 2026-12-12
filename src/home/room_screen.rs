@@ -757,7 +757,7 @@ script_mod! {
         top_space := mod.widgets.TopSpace { }
 
         // A jump to bottom button (with an unread message badge) that is shown
-        // when the timeline is not at the bottom.
+        // when the timeline is more than a screen away from the bottom.
         jump_to_bottom_button := JumpToBottomButton { }
     }
 
@@ -1682,7 +1682,7 @@ impl Widget for RoomScreen {
         let RoomScreenWidgetRefs { portal_list, top_space, jump_to_bottom_button, .. } = self.cached_widget_refs(cx);
         // Without a timeline, there's no bottom to jump to.
         if self.tl_state.is_none() {
-            jump_to_bottom_button.update_visibility(cx, true);
+            jump_to_bottom_button.hide(cx);
         }
 
         let room_screen_widget_uid = self.widget_uid();
@@ -2027,7 +2027,7 @@ impl RoomScreen {
                     // Set the portal list to the very bottom of the timeline.
                     portal_list.set_first_id_and_scroll(initial_items.len().saturating_sub(1), 0.0);
                     portal_list.set_tail_range(true);
-                    jump_to_bottom_button.update_visibility(cx, true);
+                    jump_to_bottom_button.hide(cx);
 
                     tl.items = initial_items;
                     tl.pending_knocks = PendingKnocks::new(&tl.items);
@@ -2180,7 +2180,7 @@ impl RoomScreen {
                         log!("process_timeline_updates(): jumping to bottom: first_id {} is out of bounds for {} new items", portal_list.first_id(), tl.items.len());
                         portal_list.set_first_id_and_scroll(tl.items.len().saturating_sub(1), 0.0);
                         portal_list.set_tail_range(true);
-                        jump_to_bottom_button.update_visibility(cx, true);
+                        jump_to_bottom_button.hide(cx);
                     }
                     //
                     // TODO: after a user is (un)blocked, all timelines are cleared. Handle that here.
