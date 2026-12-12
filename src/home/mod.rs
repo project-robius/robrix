@@ -18,6 +18,7 @@ pub mod tombstone_footer;
 pub mod loading_pane;
 pub mod location_preview;
 pub mod main_desktop_ui;
+pub mod message_action_bar;
 pub mod message_footer;
 pub mod message_shield;
 pub mod room_pane_screen;
@@ -84,6 +85,7 @@ pub fn script_mod(vm: &mut ScriptVm) {
     editing_pane::script_mod(vm);
     reaction_strip::script_mod(vm);
     new_message_context_menu::script_mod(vm);
+    message_action_bar::script_mod(vm);
     event_source_modal::script_mod(vm);
     room_context_menu::script_mod(vm);
     nav_history_menu::script_mod(vm);

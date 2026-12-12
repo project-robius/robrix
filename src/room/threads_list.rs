@@ -44,14 +44,16 @@ script_mod! {
                         width: Fit, height: Fit
                         flow: Right, spacing: #(ROW_SPACING)
                         align: Align{y: 0.5}
+                        clip_x: false, clip_y: false
                         View {
                             width: #(AVATAR_SIZE), height: Fit
                             flow: Down
                             align: Align{x: 0.5}
+                            clip_x: false, clip_y: false
                             Icon {
                                 width: Fit, height: Fit
                                 // It overhangs the count's line rather than pushing the count down.
-                                icon_walk: Walk{width: 20, height: 20, margin: Inset{top: -3, bottom: -3}}
+                                icon_walk: Walk{width: 20, height: 20, margin: Inset{top: -1.75, bottom: -4.25}}
                                 draw_icon +: {
                                     svg: (ICON_REPLY_IN_THREAD)
                                     color: (COLOR_THREAD_SUMMARY_REPLY_COUNT)

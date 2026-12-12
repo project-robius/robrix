@@ -44,6 +44,7 @@ script_mod! {
     mod.widgets.ICON_MUTE             = crate_resource("self://resources/icons/microphone_off.svg")
     mod.widgets.ICON_NOTIFICATIONS    = crate_resource("self://resources/icons/notifications.svg")
     mod.widgets.ICON_LINK             = crate_resource("self://resources/icons/link.svg")
+    mod.widgets.ICON_MORE             = crate_resource("self://resources/icons/more.svg")
     mod.widgets.ICON_PIN              = crate_resource("self://resources/icons/pin.svg")
     mod.widgets.ICON_POLL             = crate_resource("self://resources/icons/poll.svg")
     mod.widgets.ICON_POLL_END         = crate_resource("self://resources/icons/poll_end.svg")
