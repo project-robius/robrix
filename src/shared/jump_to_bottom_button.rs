@@ -1,5 +1,7 @@
 use makepad_widgets::*;
 
+use crate::shared::unread_badge::{UnreadBadgeRef, UnreadBadgeWidgetExt as _};
+
 pub const SCROLL_TO_BOTTOM_SPEED: f64 = 90.0;
 
 script_mod! {
@@ -52,51 +54,9 @@ script_mod! {
                 enable_long_press: true,
             }
 
-            // TODO: replace the below with the UnreadBadge widget
-
             // A badge overlay on the jump to bottom button showing unread messages
-            unread_message_badge := View {
+            unread_message_badge := UnreadBadge {
                 visible: false,
-                width: 25, height: 20,
-                align: Align { x: 0.5, y: 0.5 }
-                flow: Overlay,
-
-                green_rounded_label := View {
-                    width: Fill,
-                    height: Fill,
-                    show_bg: true,
-                    draw_bg +: {
-                        color: instance(COLOR_UNREAD_BADGE_MESSAGES)
-                        border_radius: uniform(4.0)
-                        // Adjust this border_size to larger value to make oval smaller
-                        border_size: uniform(2.0)
-
-                        pixel: fn() {
-                            let sdf = Sdf2d.viewport(self.pos * self.rect_size)
-                            sdf.box(
-                                self.border_size,
-                                self.border_size,
-                                self.rect_size.x - (self.border_size * 2.0),
-                                self.rect_size.y - (self.border_size * 2.0),
-                                max(1.0, self.border_radius)
-                            )
-                            sdf.fill_keep(self.color)
-                            return sdf.result;
-                        }
-                    }
-                }
-                // Label that displays the unread message count
-                unread_messages_count := Label {
-                    padding: 0,
-                    width: Fit,
-                    height: Fit,
-                    flow: Flow.Right { wrap: false },
-                    text: "",
-                    draw_text +: {
-                        color: (COLOR_TEXT_ON_ACCENT),
-                        text_style: theme.font_regular {font_size: 8.0},
-                    }
-                }
             }
         }
         
@@ -108,21 +68,18 @@ script_mod! {
 pub struct JumpToBottomButton {
     #[source] source: ScriptObjectRef,
     #[deref] view: View,
-    /// The unread badge's border size, which is smaller for counts with more digits.
-    #[rust] unread_badge_border_size: Option<f32>,
     /// The child widgets we use on every event and draw, looked up once.
     #[rust] child_refs: Option<ChildRefs>,
 }
 
 struct ChildRefs {
     inner_button: ButtonRef,
-    unread_message_badge: ViewRef,
+    unread_message_badge: UnreadBadgeRef,
 }
 
 impl ScriptHook for JumpToBottomButton {
-    fn on_after_reload(&mut self, vm: &mut ScriptVm) {
+    fn on_after_reload(&mut self, _vm: &mut ScriptVm) {
         self.child_refs = None;
-        vm.with_cx_mut(|cx| self.apply_unread_badge_border_size(cx));
     }
 }
 
@@ -164,7 +121,7 @@ impl JumpToBottomButton {
     fn child_refs(&mut self, cx: &mut Cx) -> &ChildRefs {
         self.child_refs.get_or_insert_with(|| ChildRefs {
             inner_button: self.view.button(cx, ids!(inner_button)),
-            unread_message_badge: self.view.view(cx, ids!(unread_message_badge)),
+            unread_message_badge: self.view.unread_badge(cx, ids!(unread_message_badge)),
         })
     }
 
@@ -172,7 +129,7 @@ impl JumpToBottomButton {
     /// e.g., once the timeline is at the bottom, since there's nothing below it to jump to.
     pub fn hide(&mut self, cx: &mut Cx) {
         self.visible = false;
-        self.child_refs(cx).unread_message_badge.set_visible(cx, false);
+        self.child_refs(cx).unread_message_badge.update_counts(false, 0, 0);
     }
 
     /// Updates the visibility of the jump to bottom button *without* redrawing.
@@ -191,48 +148,20 @@ impl JumpToBottomButton {
         }
     }
 
-    /// Sets both the jump to bottom view and its unread message badge to be visible.
+    /// Shows the unread message badge with the given `count`, along with the button itself.
     ///
     /// This does not automatically redraw any views.
-    /// If unread_message_count is `0`, the unread message badge is hidden.
+    /// If the count is `0`, the badge is hidden, but the button isn't, since `update_visibility()`
+    /// decides that based on how far the portal list is from its end.
     pub fn show_unread_message_badge(&mut self, cx: &mut Cx, count: UnreadMessageCount) {
+        let badge = &self.child_refs(cx).unread_message_badge;
         match count {
-            UnreadMessageCount::Unknown => {
-                self.visible = true;
-                self.child_refs(cx).unread_message_badge.set_visible(cx, true);
-                self.label(cx, ids!(unread_messages_count)).set_text(cx, "");
-            }
-            UnreadMessageCount::Known(0) => {
-                // Only hide the badge, not the entire button.
-                // The button's visibility is controlled by `update_visibility()`
-                // based on how far the portal list is from its end.
-                self.child_refs(cx).unread_message_badge.set_visible(cx, false);
-                self.label(cx, ids!(unread_messages_count)).set_text(cx, "");
-            }
-            UnreadMessageCount::Known(unread_message_count) => {
-                self.visible = true;
-                self.child_refs(cx).unread_message_badge.set_visible(cx, true);
-                let (border_size, plus_sign) = if unread_message_count > 99 {
-                    (0.0, "+")
-                } else if unread_message_count > 9 {
-                    (1.0, "")
-                } else {
-                    (2.0, "")
-                };
-                self.label(cx, ids!(unread_messages_count)).set_text(
-                    cx,
-                    &format!("{}{plus_sign}", std::cmp::min(unread_message_count, 99))
-                );
-                self.unread_badge_border_size = Some(border_size);
-                self.apply_unread_badge_border_size(cx);
-            }
+            UnreadMessageCount::Unknown => badge.show_unknown_count(),
+            UnreadMessageCount::Known(count) => badge.update_counts(false, 0, count),
         }
-    }
-
-    fn apply_unread_badge_border_size(&self, cx: &mut Cx) {
-        let Some(border_size) = self.unread_badge_border_size else { return };
-        self.view(cx, ids!(unread_message_badge.green_rounded_label))
-            .set_uniform(cx, id!(border_size), &[border_size]);
+        if badge.visible() {
+            self.visible = true;
+        }
     }
 
     /// Updates the visibility of the jump to bottom button and the unread message badge
