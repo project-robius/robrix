@@ -580,6 +580,10 @@ script_mod! {
                 active: true,
                 text: "Sync recent emoji across devices"
             }
+            enlarge_emoji_only_messages_toggle := mod.widgets.RobrixSettingsToggle {
+                active: true,
+                text: "Make emoji-only messages bigger"
+            }
         }
 
         mouse_drag_scrolling_section := View {
@@ -1102,6 +1106,19 @@ impl AppSettings {
             );
         }
 
+        if is_shown
+            && let Some(enabled) = self.view.check_box(cx, ids!(enlarge_emoji_only_messages_toggle)).changed(actions)
+            && enabled != app_state.app_prefs.enlarge_emoji_only_messages
+        {
+            app_state.app_prefs.enlarge_emoji_only_messages = enabled;
+            app_state.app_prefs.on_enlarge_emoji_only_messages_changed(cx);
+            enqueue_popup_notification(
+                "Updated the size of emoji-only messages.",
+                PopupKind::Success,
+                Some(3.0),
+            );
+        }
+
         let quick_reaction_input = self.view.text_input(cx, ids!(quick_reaction_input));
         if quick_reaction_input.returned(actions).is_some() || quick_reaction_input.key_focus_lost(actions) {
             // A blank input goes back to the default reaction.
@@ -1406,6 +1423,8 @@ impl AppSettings {
             .set_active(cx, prefs.double_tap_to_react, Animate::No);
         self.view.check_box(cx, ids!(sync_recent_emojis_toggle))
             .set_active(cx, prefs.sync_recent_emojis, Animate::No);
+        self.view.check_box(cx, ids!(enlarge_emoji_only_messages_toggle))
+            .set_active(cx, prefs.enlarge_emoji_only_messages, Animate::No);
 
         self.view.check_box(cx, ids!(mouse_drag_scrolling_toggle))
             .set_active(cx, prefs.mouse_drag_scrolling, Animate::No);

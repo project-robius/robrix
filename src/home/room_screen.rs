@@ -650,6 +650,32 @@ script_mod! {
         } } } } }
     }
 
+    // The text of a message that only contains a few emoji, in a larger font.
+    // `EMOJI_TEXT` draws every emoji in color, even the few that the regular font has in black.
+    mod.widgets.LargeEmojiText = HtmlOrPlaintext {
+        html_view +: { html +: {
+            font_size: (LARGE_EMOJI_FONT_SIZE)
+            text_style_normal: EMOJI_TEXT { font_size: (LARGE_EMOJI_FONT_SIZE) }
+            text_style_italic: EMOJI_TEXT { font_size: (LARGE_EMOJI_FONT_SIZE) }
+            text_style_bold: EMOJI_TEXT { font_size: (LARGE_EMOJI_FONT_SIZE) }
+            text_style_bold_italic: EMOJI_TEXT { font_size: (LARGE_EMOJI_FONT_SIZE) }
+            text_style_fixed: EMOJI_TEXT { font_size: (LARGE_EMOJI_FONT_SIZE) }
+        } }
+        plaintext_view +: { pt_label +: { draw_text +: {
+            text_style: EMOJI_TEXT { font_size: (LARGE_EMOJI_FONT_SIZE) }
+        } } }
+    }
+
+    // The view used for a text message that only contains a few emoji.
+    mod.widgets.EmojiMessage = mod.widgets.Message {
+        body +: { content +: { message := mod.widgets.LargeEmojiText {} } }
+    }
+
+    // The condensed version of `EmojiMessage`.
+    mod.widgets.CondensedEmojiMessage = mod.widgets.CondensedMessage {
+        body +: { content +: { message := mod.widgets.LargeEmojiText {} } }
+    }
+
 
     // The top space is used to display a loading message while the room is being paginated.
     mod.widgets.TopSpace = SolidView {
@@ -708,6 +734,8 @@ script_mod! {
             // Below, we must place all of the possible templates (views) that can be used in the portal list.
             Message := mod.widgets.Message {}
             CondensedMessage := mod.widgets.CondensedMessage {}
+            EmojiMessage := mod.widgets.EmojiMessage {}
+            CondensedEmojiMessage := mod.widgets.CondensedEmojiMessage {}
             ImageMessage := mod.widgets.ImageMessage {}
             CondensedImageMessage := mod.widgets.CondensedImageMessage {}
             PollMessage := mod.widgets.PollMessage {}
@@ -5238,16 +5266,29 @@ fn populate_message_view(
                 | MessageType::Notice(NoticeMessageEventContent { body, formatted, .. }) => {
                     has_html_body = formatted.as_ref().is_some_and(|f| f.format == MessageFormat::Html);
                     let is_notice = matches!(msg.msgtype(), MessageType::Notice(_));
-                    let template = match (is_notice, use_compact_view) {
-                        (false, false) => id!(Message),
-                        (false, true) => id!(CondensedMessage),
-                        (true, false) => id!(NoticeMessage),
-                        (true, true) => id!(CondensedNoticeMessage),
+                    // Checking for only emoji scans the whole text, so we don't redo it on every draw:
+                    // content that's already drawn keeps the template it was drawn with.
+                    let is_emoji_only = match list.get_item(item_id) {
+                        Some((template, _)) if item_drawn_status.content_drawn => {
+                            template == id!(EmojiMessage) || template == id!(CondensedEmojiMessage)
+                        }
+                        _ => cx.global::<AppPreferencesGlobal>().0.enlarge_emoji_only_messages
+                            && event_tl_item.contains_only_emojis(),
+                    };
+                    let template = match (is_notice, is_emoji_only, use_compact_view) {
+                        (false, false, false) => id!(Message),
+                        (false, false, true) => id!(CondensedMessage),
+                        (false, true, false) => id!(EmojiMessage),
+                        (false, true, true) => id!(CondensedEmojiMessage),
+                        (true, _, false) => id!(NoticeMessage),
+                        (true, _, true) => id!(CondensedNoticeMessage),
                     };
                     let (item, existed) = list.item_with_existed(cx, item_id, template);
                     if existed && item_drawn_status.content_drawn {
                         (item, true)
                     } else {
+                        // The SDK ignores the whitespace around the emoji, which would take up a lot of room at their size.
+                        let body = if is_emoji_only { body.trim() } else { body.as_str() };
                         let html_or_plaintext_ref =
                             item.html_or_plaintext(cx, ids!(content.message));
                         let mut link_preview_ref =
