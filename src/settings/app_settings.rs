@@ -5,6 +5,7 @@ use makepad_widgets::*;
 use crate::{
     app::AppState,
     home::quick_reaction::QuickReaction,
+    persistence,
     settings::{is_settings_screen_shown, set_input_enabled, update_toggle_description, app_preferences::{AppPreferences, AppPreferencesAction, AppPreferencesGlobal, Appearance, AppearanceGlobal, LinkPreviewStyle, MarkAsReadBehavior, ReadReceiptsPrivacy, ThumbnailMaxHeight, UiZoom, ViewModeOverride, set_appearance}, text_rendering::{is_simpler_text_rendering_enabled, set_simpler_text_rendering}},
     shared::popup_list::{enqueue_popup_notification, PopupKind},
 };
@@ -823,6 +824,25 @@ script_mod! {
                 }
             }
         }
+
+        SubsectionLabel {
+            margin: Inset{top: 10}
+            text: "Background Loading"
+        }
+
+        View {
+            width: Fill, height: Fit
+            flow: Down,
+            margin: Inset{left: 6},
+
+            automatic_back_pagination_toggle := mod.widgets.RobrixSettingsToggle {
+                active: true,
+                text: "Load older messages in the background"
+            }
+            mod.widgets.SettingsSectionDescription {
+                body: "<ul><li>Automatically back paginates room history for a more accurate latest message and unread count. Uses more data. Only takes effect after restarting Robrix.</li></ul>"
+            }
+        }
     }
 }
 
@@ -970,6 +990,25 @@ impl AppSettings {
                 PopupKind::Success,
                 Some(3.0),
             );
+        }
+
+        if is_shown && let Some(enabled) = self.view.check_box(cx, ids!(automatic_back_pagination_toggle)).changed(actions) {
+            match persistence::save_automatic_back_pagination(enabled) {
+                Ok(()) => enqueue_popup_notification(
+                    "Updated background loading. Restart Robrix to apply it.",
+                    PopupKind::Success,
+                    Some(3.0),
+                ),
+                Err(e) => {
+                    error!("Failed to save the background loading setting. Error: {e}");
+                    self.view.check_box(cx, ids!(automatic_back_pagination_toggle)).set_active(cx, !enabled, Animate::Yes);
+                    enqueue_popup_notification(
+                        "Failed to save the background loading setting.",
+                        PopupKind::Error,
+                        Some(4.0),
+                    );
+                }
+            }
         }
 
         if is_shown && let Some(cmd_enter_active) = self.view.check_box(cx, ids!(send_on_cmd_enter_toggle)).changed(actions)
@@ -1276,6 +1315,8 @@ impl AppSettings {
         let is_simpler_text_rendering = is_simpler_text_rendering_enabled(cx);
         self.view.check_box(cx, ids!(simpler_text_rendering_toggle))
             .set_active(cx, is_simpler_text_rendering, Animate::No);
+        self.view.check_box(cx, ids!(automatic_back_pagination_toggle))
+            .set_active(cx, persistence::load_automatic_back_pagination(), Animate::No);
 
         let (small, medium, large, custom, custom_text) = match prefs.thumbnail_max_height {
             ThumbnailMaxHeight::Small => (true, false, false, false, String::new()),

@@ -151,6 +151,7 @@ pub(crate) fn base_client_builder(db_path: &Path, passphrase: &str) -> matrix_sd
             auto_enable_backups: true,
         })
         .with_enable_share_history_on_invite(true)
+        .with_enable_automatic_back_pagination(persistence::load_automatic_back_pagination())
         .handle_refresh_tokens()
         // Use a 60 second timeout for all requests to the homeserver.
         // Yes, this is a long timeout, but the standard matrix homeserver is often very slow.
@@ -7018,12 +7019,15 @@ async fn update_latest_event(room: &Room) {
         let Some((event_cache, _drop_handles)) = get_room_event_cache(&room.client(), room.room_id()).await else { return };
         if event_cache.events().await.map_or(true, |events| events.is_empty()) { return }
         // The SDK only considers loaded events, so we load some older ones for it to pick a new latest event from.
-        let room_id = room.room_id().to_owned();
-        Handle::current().spawn(async move {
-            if let Err(e) = event_cache.pagination().run_backwards_once(50).await {
-                warning!("Failed to load older events for the preview of room {room_id}: {e:?}");
-            }
-        });
+        // Automatic back-pagination does this for us, if it's on.
+        if room.client().event_cache().is_some_and(|cache| cache.back_pagination_queue().is_none()) {
+            let room_id = room.room_id().to_owned();
+            Handle::current().spawn(async move {
+                if let Err(e) = event_cache.pagination().run_backwards_once(50).await {
+                    warning!("Failed to load older events for the preview of room {room_id}: {e:?}");
+                }
+            });
+        }
     }
     // Wait for the previous poll's task to stop, or else it could still replace this newer preview.
     let old_subscriber = ALL_JOINED_ROOMS.lock().unwrap()
