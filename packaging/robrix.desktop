@@ -9,6 +9,7 @@ Name={{name}}
 Terminal=false
 Type=Application
 StartupWMClass=robrix
+X-GNOME-UsesNotifications=true
 {{#if mime_type}}
 MimeType={{mime_type}}
 {{/if}}

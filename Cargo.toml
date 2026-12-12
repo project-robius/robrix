@@ -26,7 +26,8 @@ robius-share       = { git = "https://github.com/project-robius/robius" }
 robius-speech      = { git = "https://github.com/project-robius/robius" }
 ## a git dep until the new robius-theme crate is published.
 robius-theme       = { git = "https://github.com/project-robius/robius", branch = "system_theme" }
-robius-notifications = { git = "https://github.com/project-robius/robius", features = ["log"] }
+## `apple-communication` needs the entitlement from our provisioning profiles; builds without it get plain notifications.
+robius-notifications = { git = "https://github.com/project-robius/robius", features = ["log", "apple-communication"] }
 robius-use-makepad = "0.1.1" ## auto-configures all `robius-*` crates to work with Makepad.
 
 

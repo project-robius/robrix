@@ -77,6 +77,9 @@ set_str      APPLE_ID                   "${APPLE_ID:-}"
 set_str      APPLE_PASSWORD             "${APPLE_PASSWORD:-}"
 set_str      APPLE_TEAM_ID              "${APPLE_TEAM_ID:-}"
 
+echo "-- macOS communication notifications (optional) --"
+set_file_b64 APPLE_MACOS_PROVISIONING_PROFILE "${APPLE_MACOS_PROVISIONING_PROFILE_FILE:-}"
+
 echo "-- iOS (optional) --"
 set_file     APP_STORE_CONNECT_API_KEY_CONTENT "${APP_STORE_CONNECT_API_KEY_FILE:-}"
 set_str      APP_STORE_CONNECT_KEY_ID          "${APP_STORE_CONNECT_KEY_ID:-}"

@@ -533,6 +533,17 @@ jobs:
           certificate: ${{ secrets.APPLE_CERTIFICATE }}
           password: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
 
+      # Without this secret, the DMG still builds, just without communication notifications.
+      - name: Write the macOS provisioning profile
+        env:
+          APPLE_MACOS_PROVISIONING_PROFILE: ${{ secrets.APPLE_MACOS_PROVISIONING_PROFILE }}
+        run: |
+          if [[ -n "$APPLE_MACOS_PROVISIONING_PROFILE" ]]; then
+            PROFILE_FILE="$RUNNER_TEMP/robrix.provisionprofile"
+            echo "$APPLE_MACOS_PROVISIONING_PROFILE" | base64 --decode > "$PROFILE_FILE"
+            echo "MACOS_PROVISIONING_PROFILE=$PROFILE_FILE" >> "$GITHUB_ENV"
+          fi
+
       # The script signs, notarizes, and staples the DMG itself, so there's
       # no separate notarize step. Mirrors running it locally.
       - name: Build, sign, notarize, and staple the DMG
