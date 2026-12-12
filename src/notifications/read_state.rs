@@ -1,6 +1,6 @@
 //! Whether the user already read an event, going by their own receipts.
 
-use matrix_sdk::{Client, Room, serde_helpers::extract_thread_root};
+use matrix_sdk::{Client, Room, event_cache::is_implicit_read_receipt, serde_helpers::extract_thread_root};
 use ruma::{EventId, OwnedEventId, OwnedRoomId, RoomId, events::receipt::{ReceiptThread, ReceiptType}};
 use rustc_hash::{FxHashMap, FxHashSet};
 use tokio::{sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel}, task::JoinHandle};
@@ -63,7 +63,7 @@ pub(crate) async fn get_read_events<'a>(
                     read_timelines.insert(thread_root_event_id.clone());
                 }
             }
-            if event.sender().as_deref() == Some(own_user_id) {
+            if is_implicit_read_receipt(event, own_user_id) {
                 read_timelines.insert(extract_thread_root(event.raw()));
             }
             if let Some(thread_root_event_id) = unfound_events.remove(event_id)
