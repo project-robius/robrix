@@ -48,7 +48,7 @@ use crate::{
         user_verification_cache::{UserVerificationState, UserVerificationUpdate, enqueue_user_verification_update},
     }, room::{FetchedRoomPreview, RoomAvatar, RoomPreviewAction, membership::{JoinMethod, RemovedBy, RoomMembership, RoomMembershipUpdate, enqueue_room_membership_update}, pinned_messages_list::PinnedMessagesAction, room_members_list::{LISTED_MEMBERSHIPS, RoomMembersChanged, RoomMembersFetchAction}}, room_info_sync::{room_info_subscriber_handler, set_room_notification_mode}, room_preview_cache::{RoomPreviewUpdate, enqueue_room_preview_update}, settings::{account_settings::AccountManagementUrl, media_preview_config::{RoomMediaRules, get_room_media_rules, handle_media_preview_config_subscriber, observe_room_media_rules, spawn_media_preview_config_writer}, notification_settings::{AccountNotificationRulesChange, spawn_account_notification_rules_handler}}, shared::{
         attachment_download::{MediaDownloadResult, media_source_mxc}, avatar::AvatarState, file_upload_modal::{AttachmentUpload, FileUploadAttemptId, FileUploadMetadata}, jump_to_bottom_button::UnreadMessageCount, mention_popup::{MentionItem, RoomMentionCandidate}, mentionable_text_input::MentionMatches, popup_list::{PopupKind, enqueue_popup_notification}, recent_emojis::{handle_recent_emojis_subscriber, spawn_recent_emoji_writer}
-    }, space_service_sync::space_service_loop, threads_list_sync::{get_bundled_thread_summary, threads_list_subscriber_handler}, utils::{self, AVATAR_THUMBNAIL_FORMAT, MatchQuality, RoomNameId, VecDiff, alias_localpart, get_name_or_alias}, verification::{add_verification_event_handlers_and_sync_client, handle_user_identities_subscriber}
+    }, space_service_sync::space_service_loop, threads_list_sync::{get_bundled_thread_summary, threads_list_subscriber_handler}, utils::{self, AVATAR_THUMBNAIL_FORMAT, MatchQuality, RoomNameId, VecDiff, alias_localpart, get_name_or_alias}, verification::{add_verification_event_handlers_and_sync_client, handle_user_devices_subscriber, handle_user_identities_subscriber}
 };
 
 #[derive(Parser, Default)]
@@ -806,6 +806,14 @@ pub enum MatrixRequest {
     /// The response is delivered to the [`crate::profile::user_verification_cache`].
     GetUserVerificationState {
         user_id: OwnedUserId,
+    },
+    /// Request to fetch the devices (sessions) that the given user is logged in on.
+    /// The response is delivered to the [`crate::profile::user_devices_cache`].
+    GetUserDevices {
+        user_id: OwnedUserId,
+        /// Whether to first ask the homeserver for this user's latest devices.
+        /// We only keep the devices of users that we share an encrypted room with up to date.
+        query_server: bool,
     },
     /// Request to accept that the given user reset their identity, which stops the warnings about it.
     /// If we had verified them before, this also withdraws that verification.
@@ -2495,6 +2503,13 @@ async fn matrix_worker_task(
                     };
                     enqueue_user_verification_update(UserVerificationUpdate::States(vec![(user_id, state)]));
                 });
+            }
+
+            MatrixRequest::GetUserDevices { user_id, query_server } => {
+                let Some(client) = get_client() else { continue };
+                let _get_user_devices_task = Handle::current().spawn(
+                    crate::verification::fetch_user_devices(client, user_id, query_server)
+                );
             }
 
             MatrixRequest::AcknowledgeIdentityReset { user_id } => {
@@ -4747,6 +4762,8 @@ impl UiTasks {
             subscriber_task_handles: vec![
                 // Listen for changes to users' identities, e.g., after we verify someone.
                 handle_user_identities_subscriber(client.clone()),
+                // Listen for changes to users' devices, e.g., after someone logs in on a new device.
+                handle_user_devices_subscriber(client.clone()),
                 handle_recovery_state_subscriber(client.clone(), e2ee_ready_sender.subscribe()),
                 // Listen for updates to the blocked user list.
                 handle_blocked_user_list_subscriber(client.clone()),

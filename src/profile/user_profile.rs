@@ -7,6 +7,7 @@ use crate::{
     block_user_modal::{BlockUserModalAction, BlockUserRequest}, moderation::{MemberAbilities, MemberAbilitiesFetched, MemberAction, MemberModeration, ReportTarget}, moderation_modal::{ModerationModalAction, ModerationRequest}, remove_messages_modal::{RemoveMessagesModalAction, RemoveMessagesRequest}, room::room_members_list::RoomMembersChanged, shared::{avatar::{AvatarState, AvatarWidgetExt}, popup_list::{PopupKind, enqueue_popup_notification}, styles::set_view_bg_color, verification_badge::UserVerificationBadgeWidgetExt}, sliding_sync::{MatrixRequest, current_user_id, is_user_blocked, submit_async_request}, utils, verification::UserVerificationRequestAction
 };
 use super::{
+    user_devices::UserDevicesSectionWidgetExt,
     user_profile_cache::{self, UserProfilesUpdated},
     user_verification_cache::{UserVerificationState, UserVerificationStatesUpdated, get_or_fetch_user_verification_state},
 };
@@ -322,6 +323,9 @@ script_mod! {
                 text: "Report User"
             }
         }
+
+        // The devices that this user is logged in on, and whether each one is verified.
+        devices_section := UserDevicesSection { }
 
         moderation_divider := LineH { padding: 15 }
 
@@ -977,6 +981,8 @@ impl UserProfileSlidingPane {
             self.view.tsp_verify_user(cx, ids!(tsp_verify_user))
                 .show(cx, info.user_id.clone());
         }
+
+        self.view.user_devices_section(cx, ids!(devices_section)).show_user(cx, info.user_id.clone());
 
         self.is_showing_current_account = current_user_id().is_some_and(|uid| uid == info.user_id);
         self.info = Some(info);
