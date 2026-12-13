@@ -303,7 +303,7 @@ pub enum UserDevicesAction {
 }
 
 /// The most users whose devices we keep in [`RECENT_USER_DEVICES`].
-const MAX_RECENT_USERS: usize = 3;
+const MAX_RECENT_USERS: usize = 2;
 
 thread_local! {
     /// The devices of the users that we showed most recently, most recent first,
