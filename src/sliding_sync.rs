@@ -808,7 +808,7 @@ pub enum MatrixRequest {
         user_id: OwnedUserId,
     },
     /// Request to fetch the devices (sessions) that the given user is logged in on.
-    /// The response is delivered to the [`crate::profile::user_devices_cache`].
+    /// The response is sent to the UI as a [`crate::profile::user_devices::UserDevicesAction`].
     GetUserDevices {
         user_id: OwnedUserId,
         /// Whether to first ask the homeserver for this user's latest devices.

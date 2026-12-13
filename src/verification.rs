@@ -20,7 +20,7 @@ use tokio::{runtime::Handle, sync::mpsc::{UnboundedReceiver, UnboundedSender}};
 use crate::{
     home::{identity_reset_banner::IdentityReset, room_screen::TimelineUpdate},
     profile::{
-        user_devices_cache::{enqueue_user_devices_update, UserDevice, UserDevicesUpdate},
+        user_devices::{UserDevice, UserDevicesAction},
         user_verification_cache::{enqueue_user_verification_update, UserVerificationState, UserVerificationUpdate},
     },
     shared::popup_list::{enqueue_popup_notification, PopupKind},
@@ -159,7 +159,7 @@ pub fn handle_user_identities_subscriber(client: Client) -> tokio::task::JoinHan
     })
 }
 
-/// Keeps the UI's cache of users' devices up to date as their devices and identities change.
+/// Tells the UI whenever users' devices change, including whether their owners verified them.
 pub fn handle_user_devices_subscriber(client: Client) -> tokio::task::JoinHandle<()> {
     Handle::current().spawn(async move {
         let encryption = client.encryption();
@@ -173,28 +173,28 @@ pub fn handle_user_devices_subscriber(client: Client) -> tokio::task::JoinHandle
         let mut device_updates = std::pin::pin!(device_updates);
         let mut identity_updates = std::pin::pin!(identity_updates);
         loop {
-            let update = tokio::select! {
+            let action = tokio::select! {
                 Some(updates) = device_updates.next() => {
                     let user_ids: BTreeSet<OwnedUserId> = updates.new.into_keys().chain(updates.changed.into_keys()).collect();
                     // The store doesn't say whose devices it deleted,
                     // so an update without any new or changed devices could be about anyone's devices.
-                    if user_ids.is_empty() { UserDevicesUpdate::AllChanged } else { UserDevicesUpdate::Changed(user_ids) }
+                    if user_ids.is_empty() { UserDevicesAction::AllChanged } else { UserDevicesAction::Changed(user_ids) }
                 }
                 // Whether a device's owner verified it depends on the owner's identity.
                 Some(updates) = identity_updates.next() => {
                     if updates.new.is_empty() && updates.changed.is_empty() {
                         continue;
                     }
-                    UserDevicesUpdate::Changed(updates.new.into_keys().chain(updates.changed.into_keys()).collect())
+                    UserDevicesAction::Changed(updates.new.into_keys().chain(updates.changed.into_keys()).collect())
                 }
                 else => return,
             };
-            enqueue_user_devices_update(update);
+            Cx::post_action(action);
         }
     })
 }
 
-/// Fetches the devices that the given user is logged in on and sends them to the UI's cache of users' devices.
+/// Gets the devices that the given user is logged in on and sends them to the UI.
 ///
 /// If `query_server` is `true`, this first asks the homeserver for the user's latest devices.
 pub async fn fetch_user_devices(client: Client, user_id: OwnedUserId, query_server: bool) {
@@ -202,9 +202,9 @@ pub async fn fetch_user_devices(client: Client, user_id: OwnedUserId, query_serv
     let has_latest_devices = !query_server || client.encryption().request_user_identity(&user_id).await
         .inspect_err(|e| warning!("Failed to get the latest devices of {user_id}: {e:?}"))
         .is_ok();
-    let update = match client.encryption().get_user_devices(&user_id).await {
+    let action = match client.encryption().get_user_devices(&user_id).await {
         // Without their latest devices, having none could just mean that we never got their devices.
-        Ok(devices) if !has_latest_devices && devices.keys().next().is_none() => UserDevicesUpdate::FetchFailed { user_id },
+        Ok(devices) if !has_latest_devices && devices.keys().next().is_none() => UserDevicesAction::FetchFailed { user_id },
         Ok(devices) => {
             let mut devices: Vec<UserDevice> = devices.devices()
                 // A dehydrated device only receives keys while all of its owner's real devices are logged out.
@@ -217,14 +217,14 @@ pub async fn fetch_user_devices(client: Client, user_id: OwnedUserId, query_serv
                 device.is_verified,
                 device.display_name.as_deref().unwrap_or(device.device_id.as_str()).to_lowercase(),
             ));
-            UserDevicesUpdate::Fetched { user_id, devices }
+            UserDevicesAction::Fetched { user_id, devices }
         }
         Err(e) => {
             error!("Failed to get the devices of {user_id}: {e:?}");
-            UserDevicesUpdate::FetchFailed { user_id }
+            UserDevicesAction::FetchFailed { user_id }
         }
     };
-    enqueue_user_devices_update(update);
+    Cx::post_action(action);
 }
 
 /// Sends the members of the given room whose identities were reset to that room's timeline,

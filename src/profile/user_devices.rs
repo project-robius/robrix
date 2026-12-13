@@ -1,11 +1,15 @@
 //! A section of the user profile pane that lists the devices (sessions) that a user is logged in on,
 //! and whether each of them is verified.
 
-use makepad_widgets::*;
-use matrix_sdk::ruma::OwnedUserId;
+use std::{cell::RefCell, collections::BTreeSet, rc::Rc};
 
-use crate::shared::collapsible_header::{CollapsibleHeaderAction, CollapsibleHeaderWidgetExt};
-use super::user_devices_cache::{UserDevice, UserDevicesState, UserDevicesUpdated, get_or_fetch_user_devices, refresh_user_devices};
+use makepad_widgets::*;
+use matrix_sdk::{encryption::identities::Device, ruma::{OwnedDeviceId, OwnedUserId, UserId}, Client};
+
+use crate::{
+    shared::collapsible_header::{CollapsibleHeaderAction, CollapsibleHeaderWidgetExt},
+    sliding_sync::{submit_async_request, MatrixRequest},
+};
 
 script_mod! {
     use mod.prelude.widgets.*
@@ -252,12 +256,107 @@ script_mod! {
 }
 
 
+/// A device (session) that a user is logged in on.
+#[derive(Clone, Debug)]
+pub struct UserDevice {
+    pub device_id: OwnedDeviceId,
+    /// The device's name, which many homeservers don't share with other users.
+    pub display_name: Option<String>,
+    /// Whether this device's owner has verified it, or we verified it ourselves.
+    pub is_verified: bool,
+    /// Whether this is the device that we're logged in on right now.
+    pub is_this_device: bool,
+}
+impl UserDevice {
+    pub fn new(device: &Device, client: &Client) -> Self {
+        let is_ours = client.user_id() == Some(device.user_id());
+        Self {
+            device_id: device.device_id().to_owned(),
+            display_name: device.display_name()
+                .map(str::trim)
+                .filter(|name| !name.is_empty())
+                .map(ToOwned::to_owned),
+            // We always trust the keys of the device we're logged in on,
+            // so only our own cross-signing identity can verify one of our devices.
+            is_verified: device.is_cross_signed_by_owner() || (!is_ours && device.is_locally_trusted()),
+            is_this_device: is_ours && client.device_id() == Some(device.device_id()),
+        }
+    }
+}
+
+/// Actions sent from background tasks to the UI about the devices of users.
+#[derive(Debug)]
+pub enum UserDevicesAction {
+    /// The devices of the given user, which can be empty.
+    Fetched {
+        user_id: OwnedUserId,
+        devices: Vec<UserDevice>,
+    },
+    /// We couldn't get the devices of the given user.
+    FetchFailed {
+        user_id: OwnedUserId,
+    },
+    /// The devices of these users changed, e.g., one of them logged in on a new device or verified one.
+    Changed(BTreeSet<OwnedUserId>),
+    /// The devices of any user may have changed, e.g., because one of them logged out of a device.
+    AllChanged,
+}
+
+/// The most users whose devices we keep in [`RECENT_USER_DEVICES`].
+const MAX_RECENT_USERS: usize = 3;
+
+thread_local! {
+    /// The devices of the users that we showed most recently, most recent first,
+    /// so that showing one of them again doesn't need to get their devices from the homeserver again.
+    static RECENT_USER_DEVICES: RefCell<Vec<(OwnedUserId, Rc<[UserDevice]>)>> = const { RefCell::new(Vec::new()) };
+}
+
+/// Returns the given user's devices if we showed them recently, making them the most recent ones.
+fn get_recent_user_devices(user_id: &UserId) -> Option<Rc<[UserDevice]>> {
+    RECENT_USER_DEVICES.with_borrow_mut(|recent| {
+        let index = recent.iter().position(|(id, _)| id == user_id)?;
+        recent[..=index].rotate_right(1);
+        Some(recent[0].1.clone())
+    })
+}
+
+/// Saves the given user's devices as the most recent ones, forgetting the least recent ones beyond the limit.
+fn save_recent_user_devices(user_id: &UserId, devices: Rc<[UserDevice]>) {
+    RECENT_USER_DEVICES.with_borrow_mut(|recent| {
+        recent.retain(|(id, _)| id != user_id);
+        recent.insert(0, (user_id.to_owned(), devices));
+        recent.truncate(MAX_RECENT_USERS);
+    });
+}
+
+/// Forgets the devices of all the users that we showed recently.
+pub fn clear_user_devices_cache(_cx: &mut Cx) {
+    RECENT_USER_DEVICES.with_borrow_mut(|recent| recent.clear());
+}
+
+/// What we know about the devices of the user that a [`UserDevicesSection`] shows.
+#[derive(Default)]
+enum UserDevicesState {
+    /// We're fetching the user's devices.
+    #[default]
+    Loading,
+    /// The user's devices, which can be empty.
+    Loaded(Rc<[UserDevice]>),
+    /// We couldn't get the user's devices.
+    Failed,
+}
+
 /// A section of the user profile pane that shows the devices that a user is logged in on.
 #[derive(Script, ScriptHook, Widget)]
 pub struct UserDevicesSection {
     #[deref] view: View,
     /// The user whose devices this section shows.
     #[rust] user_id: Option<OwnedUserId>,
+    /// The devices of the user that this section shows.
+    #[rust] devices: UserDevicesState,
+    /// Whether the user's devices changed since we last got them,
+    /// in which case we get them again the next time that this section is drawn.
+    #[rust] is_stale: bool,
 }
 
 impl Widget for UserDevicesSection {
@@ -271,23 +370,61 @@ impl Widget for UserDevicesSection {
             {
                 self.redraw(cx);
             }
-            if self.user_id.is_some() && actions.iter().any(|a| a.downcast_ref::<UserDevicesUpdated>().is_some()) {
+
+            let Some(user_id) = self.user_id.as_deref() else { return };
+            let mut needs_redraw = false;
+            for action in actions {
+                match action.downcast_ref() {
+                    Some(UserDevicesAction::Fetched { user_id: fetched_user_id, devices }) if fetched_user_id == user_id => {
+                        let devices: Rc<[UserDevice]> = devices.as_slice().into();
+                        save_recent_user_devices(user_id, devices.clone());
+                        self.devices = UserDevicesState::Loaded(devices);
+                        needs_redraw = true;
+                    }
+                    // Keep showing the devices that we already had, if any.
+                    Some(UserDevicesAction::FetchFailed { user_id: failed_user_id }) if failed_user_id == user_id => {
+                        if let UserDevicesState::Loading = self.devices {
+                            self.devices = UserDevicesState::Failed;
+                            needs_redraw = true;
+                        }
+                    }
+                    Some(UserDevicesAction::Changed(user_ids)) if user_ids.contains(user_id) => {
+                        self.is_stale = true;
+                        needs_redraw = true;
+                    }
+                    Some(UserDevicesAction::AllChanged) => {
+                        self.is_stale = true;
+                        needs_redraw = true;
+                    }
+                    _ => {}
+                }
+            }
+            if needs_redraw {
                 self.redraw(cx);
             }
         }
     }
 
     fn draw_walk(&mut self, cx: &mut Cx2d, scope: &mut Scope, walk: Walk) -> DrawStep {
-        let state = self.user_id.as_ref().map(|user_id| get_or_fetch_user_devices(cx, user_id));
-        let devices: &[UserDevice] = match &state {
-            Some(UserDevicesState::Loaded(devices)) => devices,
+        // We only get the user's changed devices when we draw them, so we don't get them while the pane is hidden.
+        if self.is_stale && let Some(user_id) = &self.user_id {
+            self.is_stale = false;
+            // The store already has the user's latest devices, so there's no need to ask the server again.
+            submit_async_request(MatrixRequest::GetUserDevices { user_id: user_id.clone(), query_server: false });
+        }
+
+        let devices: &[UserDevice] = match &self.devices {
+            UserDevicesState::Loaded(devices) => devices,
             _ => &[],
         };
 
-        self.view.view(cx, ids!(loading_view)).set_visible(cx, matches!(state, Some(UserDevicesState::Loading)));
-        let status = match &state {
-            Some(UserDevicesState::Loaded(_)) if devices.is_empty() => Some("This user has no devices that support encryption."),
-            Some(UserDevicesState::Failed) => Some("Couldn't load this user's devices."),
+        self.view.view(cx, ids!(loading_view)).set_visible(
+            cx,
+            self.user_id.is_some() && matches!(self.devices, UserDevicesState::Loading),
+        );
+        let status = match &self.devices {
+            UserDevicesState::Loaded(_) if devices.is_empty() => Some("This user has no devices that support encryption."),
+            UserDevicesState::Failed => Some("Couldn't load this user's devices."),
             _ => None,
         };
         let status_label = self.view.label(cx, ids!(status_label));
@@ -347,11 +484,35 @@ impl Widget for UserDevicesSection {
 }
 
 impl UserDevicesSectionRef {
-    /// Shows the devices of the given user, getting their latest devices from the homeserver in the background.
+    /// Shows the devices of the given user.
+    ///
+    /// If we showed this user recently, this shows the devices we got for them back then right away.
+    /// Otherwise, this gets their latest devices from the homeserver in the background.
     pub fn show_user(&self, cx: &mut Cx, user_id: OwnedUserId) {
         let Some(mut inner) = self.borrow_mut() else { return };
-        refresh_user_devices(cx, &user_id);
+        if let Some(devices) = get_recent_user_devices(&user_id) {
+            inner.devices = UserDevicesState::Loaded(devices);
+            // No need to ask the homeserver again, but we re-read them from the store
+            // in case we heard about changes to them while we weren't showing them.
+            submit_async_request(MatrixRequest::GetUserDevices { user_id: user_id.clone(), query_server: false });
+        } else {
+            inner.devices = UserDevicesState::Loading;
+            submit_async_request(MatrixRequest::GetUserDevices { user_id: user_id.clone(), query_server: true });
+        }
+        // The request above will get the user's latest devices anyway.
+        inner.is_stale = false;
         inner.user_id = Some(user_id);
+        inner.redraw(cx);
+    }
+
+    /// Stops showing any user's devices.
+    ///
+    /// The devices that this section showed stay among the recent ones, in case we show their user again soon.
+    pub fn reset(&self, cx: &mut Cx) {
+        let Some(mut inner) = self.borrow_mut() else { return };
+        inner.user_id = None;
+        inner.devices = UserDevicesState::Loading;
+        inner.is_stale = false;
         inner.redraw(cx);
     }
 }

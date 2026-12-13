@@ -1065,6 +1065,7 @@ impl UserProfileSlidingPaneRef {
         inner.animator_cut(cx, ids!(panel.hide));
         inner.is_animating_out = false;
         inner.info = None;
+        inner.view.user_devices_section(cx, ids!(devices_section)).reset(cx);
         inner.view(cx, ids!(bg_view)).set_visible(cx, false);
         if cx.has_key_focus(inner.view.area()) {
             cx.revert_key_focus();
