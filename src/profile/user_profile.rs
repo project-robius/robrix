@@ -324,9 +324,6 @@ script_mod! {
             }
         }
 
-        // The devices that this user is logged in on, and whether each one is verified.
-        devices_section := UserDevicesSection { }
-
         moderation_divider := LineH { padding: 15 }
 
         moderation_actions := View {
@@ -389,6 +386,9 @@ script_mod! {
         // A view that allows the user to verify a new DID and associate it
         // with a particular Matrix User ID.
         tsp_verify_user := TspVerifyUser { }
+
+        // The devices that this user is logged in on, and whether each one is verified.
+        devices_section := UserDevicesSection { }
     }
 
 

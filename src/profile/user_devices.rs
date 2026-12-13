@@ -15,9 +15,10 @@ script_mod! {
     let DeviceTag = RoundedView {
         visible: false
         width: Fit, height: Fit
-        padding: Inset{top: 3, bottom: 3, left: 5, right: 7}
-        spacing: 4
-        align: Align{y: 0.5}
+        padding: Inset{top: 3, bottom: 3, left: 6, right: 7}
+        flow: Flow.Right{row_align: RowAlign.Baseline}
+        // The icon is narrower than its box, which makes this space look a bit wider.
+        spacing: 3
         show_bg: true
         draw_bg +: {
             border_radius: 4.0
@@ -32,12 +33,17 @@ script_mod! {
         }
     }
 
+    let DeviceTagIcon = Icon {
+        // Centers it on the capital letters of the tag's text.
+        baseline: Baseline.At(10.4)
+        icon_walk: Walk{width: 12, height: 12}
+    }
+
     let VerifiedTag = DeviceTag {
         draw_bg +: {
             color: (COLOR_BG_ACCEPT_GREEN)
         }
-        Icon {
-            icon_walk: Walk{width: 12, height: 12}
+        DeviceTagIcon {
             draw_icon +: {
                 svg: (VERIFICATION_YES)
                 color: (COLOR_FG_ACCEPT_GREEN)
@@ -55,8 +61,7 @@ script_mod! {
         draw_bg +: {
             color: (COLOR_BG_DANGER_RED)
         }
-        Icon {
-            icon_walk: Walk{width: 12, height: 12}
+        DeviceTagIcon {
             draw_icon +: {
                 svg: (VERIFICATION_NO)
                 color: (COLOR_FG_DANGER_RED)
@@ -75,7 +80,7 @@ script_mod! {
         width: Fill, height: Fit
         flow: Down
         spacing: 5
-        padding: Inset{top: 8, bottom: 9, left: 10, right: 10}
+        padding: 10
         show_bg: true
         draw_bg +: {
             color: (COLOR_SETTINGS_LIST_BG)
@@ -86,15 +91,17 @@ script_mod! {
         // which wrap onto more lines when they don't fit on one.
         name_view := View {
             width: Fill, height: Fit
-            flow: Flow.Right{wrap: true, row_align: RowAlign.Center}
-            spacing: 6
+            // Trims the space above the name's capital letters,
+            // so they're as far from the top of the row as the tags are from its bottom.
+            margin: Inset{top: -3.5}
+            flow: Flow.Right{wrap: true, row_align: RowAlign.Baseline}
+            spacing: 8
             wrap_spacing: 4
 
             // Hidden for a device without a name, which is common for other users' devices.
             device_name := Label {
                 width: Fit{max: FitBound.Rel{base: Base.Line, factor: 1.0}}, height: Fit
                 padding: 0
-                margin: Inset{right: 2}
                 flow: Flow.Right{wrap: true}
                 max_lines: 3
                 text_overflow: Ellipsis
@@ -105,6 +112,8 @@ script_mod! {
             }
 
             this_device_tag := DeviceTag {
+                // Gives back the space trimmed above the name, as this tag has no space above it to trim.
+                margin: Inset{top: 3.5}
                 padding: Inset{top: 3, bottom: 3, left: 7, right: 7}
                 draw_bg +: {
                     color: (COLOR_BG_INFO_BLUE)
@@ -121,14 +130,13 @@ script_mod! {
         // The device ID and whether it's verified, which wrap onto more lines when they don't fit on one.
         View {
             width: Fill, height: Fit
-            flow: Flow.Right{wrap: true, row_align: RowAlign.Center}
-            spacing: 6
+            flow: Flow.Right{wrap: true, row_align: RowAlign.Baseline}
+            spacing: 8
             wrap_spacing: 4
 
             device_id := Label {
                 width: Fit{max: FitBound.Rel{base: Base.Line, factor: 1.0}}, height: Fit
                 padding: 0
-                margin: Inset{right: 2}
                 flow: Flow.Right{wrap: true}
                 max_lines: 2
                 text_overflow: Ellipsis
@@ -199,6 +207,7 @@ script_mod! {
             }
 
             // The header that expands the list of devices, next to a tag that says how many are unverified.
+            // The tag is centered on the header rather than lined up with its text, since both of them are boxes.
             summary_view := View {
                 visible: false
                 width: Fill, height: Fit
