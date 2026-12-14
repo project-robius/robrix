@@ -7,6 +7,7 @@ use crate::{
     block_user_modal::{BlockUserModalAction, BlockUserRequest}, moderation::{MemberAbilities, MemberAbilitiesFetched, MemberAction, MemberModeration, ReportTarget}, moderation_modal::{ModerationModalAction, ModerationRequest}, remove_messages_modal::{RemoveMessagesModalAction, RemoveMessagesRequest}, room::room_members_list::RoomMembersChanged, shared::{avatar::{AvatarState, AvatarWidgetExt}, popup_list::{PopupKind, enqueue_popup_notification}, styles::set_view_bg_color, verification_badge::UserVerificationBadgeWidgetExt}, sliding_sync::{MatrixRequest, current_user_id, is_user_blocked, submit_async_request}, utils, verification::UserVerificationRequestAction
 };
 use super::{
+    user_devices::UserDevicesSectionWidgetExt,
     user_profile_cache::{self, UserProfilesUpdated},
     user_verification_cache::{UserVerificationState, UserVerificationStatesUpdated, get_or_fetch_user_verification_state},
 };
@@ -385,6 +386,9 @@ script_mod! {
         // A view that allows the user to verify a new DID and associate it
         // with a particular Matrix User ID.
         tsp_verify_user := TspVerifyUser { }
+
+        // The devices that this user is logged in on, and whether each one is verified.
+        devices_section := UserDevicesSection { }
     }
 
 
@@ -978,6 +982,8 @@ impl UserProfileSlidingPane {
                 .show(cx, info.user_id.clone());
         }
 
+        self.view.user_devices_section(cx, ids!(devices_section)).show_user(cx, info.user_id.clone());
+
         self.is_showing_current_account = current_user_id().is_some_and(|uid| uid == info.user_id);
         self.info = Some(info);
         self.member_abilities = MemberAbilities::empty();
@@ -1059,6 +1065,7 @@ impl UserProfileSlidingPaneRef {
         inner.animator_cut(cx, ids!(panel.hide));
         inner.is_animating_out = false;
         inner.info = None;
+        inner.view.user_devices_section(cx, ids!(devices_section)).reset(cx);
         inner.view(cx, ids!(bg_view)).set_visible(cx, false);
         if cx.has_key_focus(inner.view.area()) {
             cx.revert_key_focus();
