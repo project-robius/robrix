@@ -35,7 +35,7 @@ use crate::{
     },
     room::{reply_preview::{CollapsiblePreviewRef, CollapsiblePreviewWidgetRefExt}, room_input_bar::{RoomInputBarState, RoomInputBarWidgetRefExt}, typing_notice::TypingNoticeWidgetExt},
     shared::{
-        attachment_download::{enqueue_already_downloading_notification, download_display_state, DownloadDisplayState, DownloadKind, DownloadStatus, DownloadableAttachment, PendingDownload, PendingDownloadState, TimelineUpdateSenderOption, TransferKind, media_source_mxc, start_attachment_download, start_attachment_download_and_open, start_attachment_share}, avatar::{AvatarState, AvatarWidgetRefExt}, confirmation_modal::ConfirmationModalContent, downloaded_files::DownloadedFiles, emoji_picker_popup::get_emoji_picker_popup, file_upload_modal::FileUploadAttemptId, hover_highlight::handle_hover_hit, html_or_plaintext::{HtmlOrPlaintextRef, HtmlOrPlaintextWidgetRefExt, RobrixHtmlLinkAction}, image_viewer::{ImageViewerAction, ImageViewerMetaData, LoadState}, inline_image::hide_inline_images, jump_to_bottom_button::{JumpToBottomButtonRef, JumpToBottomButtonWidgetExt, UnreadMessageCount, SCROLL_TO_BOTTOM_SPEED}, lazy_view::{LazyViewRef, LazyViewWidgetExt, LazyViewWidgetRefExt}, popup_list::{PopupKind, enqueue_popup_notification}, restore_status_view::RestoreStatusViewWidgetExt, room_input_popup_menu::{RoomInputPopupMenuAction, RoomInputPopupMenuRef, RoomInputPopupMenuWidgetExt}, styles::set_view_bg_color, text_or_image::{TextOrImageAction, TextOrImageRef, TextOrImageWidgetRefExt}, timestamp::TimestampWidgetRefExt, verification_badge::UserVerificationBadgeWidgetRefExt
+        attachment_download::{enqueue_already_downloading_notification, download_display_state, DownloadDisplayState, DownloadKind, DownloadStatus, DownloadableAttachment, PendingDownload, PendingDownloadState, TimelineUpdateSenderOption, TransferKind, media_source_mxc, start_attachment_download, start_attachment_download_and_open, start_attachment_share}, avatar::{AvatarState, AvatarWidgetRefExt}, confirmation_modal::ConfirmationModalContent, downloaded_files::DownloadedFiles, emoji_picker_popup::get_emoji_picker_popup, file_upload_modal::FileUploadAttemptId, hover_highlight::handle_hover_hit, html_or_plaintext::{HtmlOrPlaintextRef, HtmlOrPlaintextWidgetRefExt, RobrixHtmlLinkAction}, image_viewer::{ImageViewerAction, ImageViewerMetaData, LoadState}, inline_image::hide_inline_images, jump_to_bottom_button::{JumpToBottomButtonRef, JumpToBottomButtonWidgetExt, UnreadMessageCount, JUMP_TO_BOTTOM_BUTTON_HEIGHT, JUMP_TO_BOTTOM_BUTTON_WIDTH, SCROLL_TO_BOTTOM_SPEED}, lazy_view::{LazyViewRef, LazyViewWidgetExt, LazyViewWidgetRefExt}, popup_list::{PopupKind, enqueue_popup_notification}, restore_status_view::RestoreStatusViewWidgetExt, room_input_popup_menu::{RoomInputPopupMenuAction, RoomInputPopupMenuRef, RoomInputPopupMenuWidgetExt}, styles::set_view_bg_color, text_or_image::{TextOrImageAction, TextOrImageRef, TextOrImageWidgetRefExt}, timestamp::TimestampWidgetRefExt, verification_badge::UserVerificationBadgeWidgetRefExt
     },
     sliding_sync::{BackwardsPaginateUntilEventRequest, MatrixRequest, PaginationDirection, TimelineEndpoints, TimelineKind, TimelineRequestSender, UserPowerLevels, current_user_id, submit_async_request, take_timeline_endpoints, TimelineEndpointsRecreated}, utils::{self, ANIMATED_MEDIA_THUMBNAIL_FORMAT, MEDIA_THUMBNAIL_FORMAT, RoomNameId, unix_time_millis_to_datetime}
 };
@@ -59,11 +59,13 @@ use crate::room::{
 };
 use crate::home::failed_send_banner::{BlockedSend, FailedSendBannerWidgetExt};
 use crate::home::identity_reset_banner::{IdentityReset, IdentityResetBannerWidgetExt};
+use crate::home::message_action_bar::{ActionBarButton, MessageActionBarLayer, MessageActionBarRef, MessageActionBarWidgetRefExt};
 use crate::home::message_footer::{MessageFooterRef, link_footer_to_text};
 use crate::home::send_status_indicator::{SendStatusIndicatorAction, SendStatusIndicatorRef, SendStatusIndicatorWidgetExt};
 use crate::room::room_input_bar::RoomInputBarWidgetExt;
 use crate::settings::app_preferences::{AppPreferencesAction, AppPreferencesGlobal, MarkAsReadBehavior, preferred_receipt_type};
 use crate::settings::media_preview_config::RoomMediaRules;
+use crate::{LivePtr, widget_ref_from_live_ptr};
 
 use rangemap::RangeSet;
 
@@ -308,6 +310,9 @@ script_mod! {
         thread_summary_bg_color_hover: (COLOR_THREAD_SUMMARY_BG_HOVER)
         transfer_icon_color: (COLOR_TEXT_ON_ACCENT)
         transfer_icon_color_disabled: (COLOR_FG_DISABLED)
+        // Floats over this message while the mouse hovers over it.
+        // It isn't part of this message's layout, so showing it never moves anything.
+        action_bar: mod.widgets.MessageActionBar {}
 
         show_bg: true
         draw_bg +: {
@@ -753,6 +758,10 @@ script_mod! {
             ReadMarker := mod.widgets.ReadMarker {}
         }
 
+        // The action bar of the message that the mouse hovers over floats over the list,
+        // beneath the overlays below.
+        action_bar_layer := mod.widgets.MessageActionBarLayer { }
+
         // The top space is displayed as an overlay at the top of the timeline.
         top_space := mod.widgets.TopSpace { }
 
@@ -815,26 +824,6 @@ script_mod! {
                 // The popup menu for uploading/sending other content to this room,
                 // which is controlled by actions from the RoomInputBar.
                 room_input_popup_menu := RoomInputPopupMenu { }
-
-
-                /*
-                 * TODO: add the action bar back in as a series of floating buttons.
-                 *
-                message_action_bar_popup := PopupNotification {
-                    align: Align{x: 0.0, y: 0.0}
-                    content: {
-                        height: Fit,
-                        width: Fit,
-                        show_bg: false,
-                        align: Align{
-                            x: 0.5,
-                            y: 0.5
-                        }
-
-                        message_action_bar := MessageActionBar {}
-                    }
-                }
-                */
             }
         }
     }
@@ -1466,14 +1455,6 @@ impl Widget for RoomScreen {
                 }
             }
 
-            /*
-            // close message action bar if scrolled.
-            if portal_list.scrolled(actions) {
-                let message_action_bar_popup = self.popup_notification(cx, ids!(message_action_bar_popup));
-                message_action_bar_popup.close(cx);
-            }
-            */
-
             // Back paginate the timeline when the start of the timeline comes into view.
             self.send_pagination_request_on_reached_start(cx, actions, &portal_list);
 
@@ -1616,43 +1597,6 @@ impl Widget for RoomScreen {
                 return false;
             }
 
-            /*
-            match action.as_widget_action().widget_uid_eq(room_screen_widget_uid).cast() {
-                MessageAction::ActionBarClose => {
-                    let message_action_bar_popup = self.popup_notification(cx, ids!(message_action_bar_popup));
-                    let message_action_bar = message_action_bar_popup.message_action_bar(cx, ids!(message_action_bar));
-
-                    // close only if the active message is requesting it to avoid double closes.
-                    if let Some(message_widget_uid) = message_action_bar.message_widget_uid() {
-                        if action.as_widget_action().widget_uid_eq(message_widget_uid).is_some() {
-                            message_action_bar_popup.close(cx);
-                        }
-                    }
-                }
-                MessageAction::ActionBarOpen { item_id, message_rect } => {
-                    let message_action_bar_popup = self.popup_notification(cx, ids!(message_action_bar_popup));
-                    let message_action_bar = message_action_bar_popup.message_action_bar(cx, ids!(message_action_bar));
-
-                    let margin_x = 50.;
-
-                    let coords = dvec2(
-                        (message_rect.pos.x + message_rect.size.x) - margin_x,
-                        message_rect.pos.y,
-                    );
-
-                    script_apply_eval!(cx, message_action_bar_popup, {
-                        content +: { margin +: { left: #(coords.x), top: #(coords.y) } }
-                    });
-
-                    if let Some(message_widget_uid) = action.as_widget_action().map(|a| a.widget_uid) {
-                        message_action_bar_popup.open(cx);
-                        message_action_bar.initialize_with_data(cx, widget_uid, message_widget_uid, item_id);
-                    }
-                }
-                _ => {}
-            }
-            */
-
             // Keep all unhandled actions so we can add them back to the global action list below.
             true
         });
@@ -1688,7 +1632,17 @@ impl Widget for RoomScreen {
         let room_screen_widget_uid = self.widget_uid();
         let mut is_list_drawn = false;
         while let Some(subview) = self.view.draw_walk(cx, scope, walk).step() {
-            // Here, we only need to handle drawing the portal list.
+            // Now that the list has placed its messages, we can draw the action bar over the hovered one.
+            if let Some(mut layer) = subview.borrow_mut::<MessageActionBarLayer>() {
+                let drawn_bars = if is_list_drawn {
+                    draw_message_action_bars(cx, scope, &portal_list, &jump_to_bottom_button)
+                } else {
+                    Vec::new()
+                };
+                layer.set_drawn_bars(drawn_bars);
+                continue;
+            }
+            // Other than that, we only need to handle drawing the portal list.
             let portal_list_ref = subview.as_portal_list();
             let Some(mut list_ref) = portal_list_ref.borrow_mut() else {
                 error!("!!! RoomScreen::draw_walk(): BUG: expected a PortalList widget, but got something else");
@@ -3301,10 +3255,6 @@ impl RoomScreen {
                 MessageAction::HighlightMessage(..) => { }
                 // This is handled by the top-level App itself.
                 MessageAction::OpenMessageContextMenu { .. } => { }
-                // This isn't yet handled, as we need to completely redesign it.
-                MessageAction::ActionBarOpen { .. } => { }
-                // This isn't yet handled, as we need to completely redesign it.
-                MessageAction::ActionBarClose => { }
                 MessageAction::None => { }
             }
         }
@@ -5248,6 +5198,8 @@ fn populate_message_view(
     let mut set_username_and_get_avatar_retval = None;
     let mut has_room_mention = false;
     let mut download_info: Option<DownloadableAttachment> = None;
+    // Whether the message shows buttons beneath it to download and share its `download_info`.
+    let mut shows_download_section = true;
     let should_show_media = media_rules.should_show_media_from(cx, event_tl_item.sender())
         || shown_media.contains(&event_tl_item.identifier());
 
@@ -5411,32 +5363,24 @@ fn populate_message_view(
                     let (item, existed) = list.item_with_existed(cx, item_id, template);
                     let was_cached = existed && item_drawn_status.content_drawn;
                     let text_or_image_ref = item.text_or_image(cx, ids!(content.message.image));
-                    let fallback = if was_cached {
-                        // Cached path re-reads the status the widget already has.
-                        text_or_image_ref.status().is_text().then(|| DownloadableAttachment {
-                            media_source: image.source.clone(),
-                            filename: image.filename().to_owned(),
-                            size: image.info.as_ref().and_then(|i| i.size).map(u64::from),
-                            kind: DownloadKind::Image,
-                        })
-                    } else {
-                        let (is_image_fully_drawn, fallback) = populate_image_message_content_with_fallback(
+                    if !was_cached {
+                        new_drawn_status.content_drawn = populate_or_hide_image_message_content(
                             cx,
                             &text_or_image_ref,
                             image.info.as_deref(),
                             image.source.clone(),
                             msg.body(),
                             media_cache,
-                            image.filename(),
-                            image.info.as_ref().and_then(|i| i.size).map(u64::from),
-                            DownloadKind::Image,
                             should_show_media,
                         );
-                        new_drawn_status.content_drawn = is_image_fully_drawn;
                         populate_media_caption(cx, &item, image.formatted_caption(), image.caption(), should_show_media);
-                        fallback
-                    };
-                    download_info = fallback;
+                    }
+                    (download_info, shows_download_section) = image_download_info(&text_or_image_ref, DownloadableAttachment {
+                        media_source: image.source.clone(),
+                        filename: image.filename().to_owned(),
+                        size: image.info.as_ref().and_then(|i| i.size).map(u64::from),
+                        kind: DownloadKind::Image,
+                    });
                     (item, was_cached)
                 }
                 MessageType::Location(location) => {
@@ -5621,32 +5565,24 @@ fn populate_message_view(
 
             let text_or_image_ref = item.text_or_image(cx, ids!(content.message.image));
             let media_source: MediaSource = source.clone().into();
-            let filename = if body.is_empty() { "sticker" } else { body.as_str() };
-            let size = info.size.map(u64::from);
-            download_info = if was_cached {
-                text_or_image_ref.status().is_text().then(|| DownloadableAttachment {
-                    media_source,
-                    filename: filename.to_owned(),
-                    size,
-                    kind: DownloadKind::Image,
-                })
-            } else {
-                let (is_image_fully_drawn, fallback) = populate_image_message_content_with_fallback(
+            if !was_cached {
+                new_drawn_status.content_drawn = populate_or_hide_image_message_content(
                     cx,
                     &text_or_image_ref,
                     Some(info),
-                    media_source,
+                    media_source.clone(),
                     body,
                     media_cache,
-                    filename,
-                    size,
-                    DownloadKind::Image,
                     should_show_media,
                 );
-                new_drawn_status.content_drawn = is_image_fully_drawn;
                 populate_media_caption(cx, &item, None, None, should_show_media);
-                fallback
-            };
+            }
+            (download_info, shows_download_section) = image_download_info(&text_or_image_ref, DownloadableAttachment {
+                media_source,
+                filename: if body.is_empty() { "sticker" } else { body.as_str() }.to_owned(),
+                size: info.size.map(u64::from),
+                kind: DownloadKind::Image,
+            });
             (item, was_cached)
         }
         MsgLikeKind::Poll(poll_state) => {
@@ -5785,6 +5721,7 @@ fn populate_message_view(
         message_details,
         event_tl_item,
         download_info,
+        shows_download_section,
         download_state,
         is_reply_expanded,
         is_newest_sent,
@@ -5991,22 +5928,17 @@ fn populate_media_caption(
     caption_view.set_visible(cx, should_show);
 }
 
-/// Like `populate_image_message_content`, but also returns metadata
-/// about how to download the image if we were unable to show a preview of it.
-///
-/// If `should_show_media` is false, this hides the image instead, without fetching it.
-fn populate_image_message_content_with_fallback(
+/// Like `populate_image_message_content`, but if `should_show_media` is false,
+/// this hides the image instead, without fetching it.
+fn populate_or_hide_image_message_content(
     cx: &mut Cx,
     text_or_image_ref: &TextOrImageRef,
     image_info_source: Option<&ImageInfo>,
     original_source: MediaSource,
     body: &str,
     media_cache: &mut MediaCache,
-    filename: &str,
-    size: Option<u64>,
-    kind: DownloadKind,
     should_show_media: bool,
-) -> (bool, Option<DownloadableAttachment>) {
+) -> bool {
     // An image that we can't show anyway isn't hidden, since all it shows is text that says so.
     if !should_show_media
         && let Some(info) = image_info_source
@@ -6017,24 +5949,32 @@ fn populate_image_message_content_with_fallback(
             .filter(|aspect_ratio| aspect_ratio.is_normal())
             .unwrap_or(16.0 / 9.0);
         text_or_image_ref.show_hidden_image(cx, aspect_ratio);
-        return (true, None);
+        return true;
     }
 
-    let fully_drawn = populate_image_message_content(
+    populate_image_message_content(
         cx,
         text_or_image_ref,
         image_info_source,
-        original_source.clone(),
+        original_source,
         body,
         media_cache,
-    );
-    let fallback = text_or_image_ref.status().is_text().then(|| DownloadableAttachment {
-        media_source: original_source,
-        filename: filename.to_owned(),
-        size,
-        kind,
-    });
-    (fully_drawn, fallback)
+    )
+}
+
+/// Returns how to download the image `attachment` shown in the given `TextOrImage`, unless it's hidden,
+/// and whether its message should show buttons to download and share it beneath it.
+///
+/// A message only shows those buttons if it couldn't show its image,
+/// but the user can still download and share a shown image from its action bar or the image viewer.
+fn image_download_info(
+    text_or_image_ref: &TextOrImageRef,
+    attachment: DownloadableAttachment,
+) -> (Option<DownloadableAttachment>, bool) {
+    let status = text_or_image_ref.status();
+    // A hidden image mustn't be fetched until the user chooses to show it.
+    let can_download = status.is_text() || status.is_image();
+    (can_download.then_some(attachment), status.is_text())
 }
 
 /// Draws an image into the given `text_or_image_ref`.
@@ -6868,15 +6808,6 @@ pub enum MessageAction {
         abs_pos: DVec2,
         own_reactions: Vec<String>,
     },
-    /// The user requested opening the message action bar
-    ActionBarOpen {
-        /// At the given timeline item index
-        item_id: usize,
-        /// The message rect, so the action bar can be positioned relative to it
-        message_rect: Rect,
-    },
-    /// The user requested closing the message action bar
-    ActionBarClose,
     #[default]
     None,
 }
@@ -6900,6 +6831,8 @@ pub struct Message {
     /// The icon colors of the download and share buttons when enabled and disabled.
     #[live] transfer_icon_color: Vec4f,
     #[live] transfer_icon_color_disabled: Vec4f,
+    /// The template of the action bar that floats over this message while the mouse hovers over it.
+    #[live] action_bar: Option<LivePtr>,
 
     #[rust] details: Option<MessageDetails>,
     #[rust] context_menu_trigger: ContextMenuTrigger,
@@ -6907,10 +6840,17 @@ pub struct Message {
     /// what to save when the user clicks it. `None` for plain text messages,
     /// which hide the download button entirely.
     #[rust] download_info: Option<DownloadableAttachment>,
+    /// Whether the buttons to download and share the `download_info` are shown beneath this message.
+    /// A shown image doesn't have them, but its action bar does.
+    #[rust] is_download_section_shown: bool,
     /// Cached so `set_data` can reset_hover only on the buttons that just
     /// transitioned into visibility, not on every redraw.
     #[rust] download_state: DownloadDisplayState,
     #[rust] quick_reaction_taps: QuickReactionTaps,
+    /// Whether our action bar is shown, which it is while the mouse hovers over this message.
+    #[rust] is_action_bar_shown: bool,
+    /// The action bar, which we only build from its template once it's first shown.
+    #[rust] action_bar_ref: Option<MessageActionBarRef>,
 
     // Belowhere: cached references to child widgets, for efficiency.
     #[rust] replied_to_message_view: Option<LazyViewRef>,
@@ -6936,6 +6876,9 @@ impl ScriptHook for Message {
         self.download_section = None;
         self.footer = None;
         self.poll_view = None;
+        // A reload never reaches the action bar that we built from its template, so we build it again.
+        self.action_bar_ref = None;
+        self.is_action_bar_shown = false;
     }
 }
 
@@ -6957,6 +6900,12 @@ impl Widget for Message {
 
         // determine if any other ancestor widget has already claimed this pointer event.
         let claim_before = event.pointer_claimed_area();
+        // Our action bar floats over us and the messages around us, so it handles events before
+        // any message does (see `MessageActionBarLayer`), which keeps the parts of us beneath it
+        // from handling them. Yet the pointer being over it still counts as being over us.
+        let is_over_action_bar = self.is_action_bar_shown
+            && self.action_bar_ref.as_ref().is_some_and(|action_bar| action_bar.owns_area(cx, claim_before));
+        let claim_before = if is_over_action_bar { Area::Empty } else { claim_before };
 
         if let Some(abs_pos) = self.context_menu_trigger.handle_press(
             cx,
@@ -7068,7 +7017,9 @@ impl Widget for Message {
 
         // Finally, handle any hits on the rest of the message body itself.
         let message_view_area = self.view.area();
-        let body_hit = handle_hover_hit(self, cx, event, message_view_area, claim_before, self.context_menu_trigger.is_menu_open);
+        // Our action bar can stick out past us, e.g., beneath a single-line message.
+        let keep_hovered = self.context_menu_trigger.is_menu_open || is_over_action_bar;
+        let body_hit = handle_hover_hit(self, cx, event, message_view_area, claim_before, keep_hovered);
         match body_hit {
             // On touch, taking the key focus would hide the keyboard
             // even when the user is just scrolling the timeline.
@@ -7078,14 +7029,9 @@ impl Widget for Message {
             Hit::FingerUp(fe) => if let Some(details) = &self.details {
                 self.quick_reaction_taps.handle_finger_up(cx, &fe, details);
             }
-            Hit::FingerHoverIn(..) => {
-                // TODO: here, show the "action bar" buttons upon hover-in
-            }
-            Hit::FingerHoverOut(_fho) => {
-                // TODO: here, hide the "action bar" buttons upon hover-out
-            }
             _ => { }
         }
+        self.update_action_bar_visibility(cx, event, claim_before, is_over_action_bar);
 
         // All of our claim sites have run by now, so a press claimed since our
         // entry snapshot came from within us; remember it for the LongPress guard.
@@ -7195,6 +7141,13 @@ impl Widget for Message {
                     self.open_context_menu(cx, details, abs_pos);
                 }
             }
+
+            // Handle clicks on the buttons in our action bar.
+            if let Some(action_bar) = self.action_bar_ref.clone()
+                && let Some((button, popup_anchor)) = action_bar.clicked(cx, actions)
+            {
+                self.handle_action_bar_click(cx, button, popup_anchor);
+            }
         }
     }
 
@@ -7222,12 +7175,13 @@ impl Message {
 
     /// Whether a click/tap at `abs` is within a child widget (within this message) that has its own hit behavior.
     ///
-    /// This currently includes: reactions, download/share buttons, the read receipts row.
+    /// This currently includes: reactions, download/share buttons, the read receipts row, the action bar.
     /// On long-presses specifically, it also excludes timestamps, edited indicators, and TSP sign indicators.
     fn is_within_excluded_child(&self, cx: &mut Cx, abs: DVec2, is_long_press: bool) -> bool {
         self.view.widget(cx, ids!(reaction_list)).as_reaction_list().contains_button(cx, abs)
             || self.view.widget(cx, ids!(avatar_row)).area().clipped_rect(cx).contains(abs)
             || self.view.widget(cx, ids!(content.download_section)).area().clipped_rect(cx).contains(abs)
+            || self.shown_action_bar_rect(cx).is_some_and(|rect| rect.contains(abs))
             || (is_long_press && (
                 self.view.send_status_indicator(cx, ids!(send_status_indicator)).has_tooltip_at(cx, abs)
                 || self.view.widget(cx, ids!(timestamp)).area().clipped_rect(cx).contains(abs)
@@ -7240,6 +7194,146 @@ impl Message {
     fn open_context_menu(&mut self, cx: &mut Cx, details: MessageDetails, abs_pos: DVec2) {
         let own_reactions = self.view.widget(cx, ids!(reaction_list)).as_reaction_list().get_own_reactions();
         self.context_menu_trigger.open_menu(cx, details, abs_pos, own_reactions);
+    }
+
+    /// Returns where our action bar is on the screen, if it's shown and was drawn.
+    fn shown_action_bar_rect(&self, cx: &Cx) -> Option<Rect> {
+        if !self.is_action_bar_shown {
+            return None;
+        }
+        let rect = self.action_bar_ref.as_ref()?.area().clipped_rect(cx);
+        (rect.size.x > 0.0 && rect.size.y > 0.0).then_some(rect)
+    }
+
+    /// Shows our action bar while the mouse hovers over us or over the action bar itself, and hides it otherwise.
+    ///
+    /// This follows the same rules as our hover highlight (see [`handle_hover_hit()`]).
+    /// Only a mouse can hover, so touchscreens never show the action bar.
+    fn update_action_bar_visibility(&mut self, cx: &mut Cx, event: &Event, claim_before: Area, is_over_action_bar: bool) {
+        let is_shown = match event {
+            Event::MouseMove(mm) => {
+                if !is_over_action_bar && !self.view.area().clipped_rect(cx).contains(mm.abs) {
+                    false
+                } else if cx.fingers.first_mouse_button.is_some() {
+                    // Dragging a press (e.g., to select text) doesn't change what's hovered.
+                    return;
+                } else {
+                    // Something in front of us (e.g., the jump to bottom button) is hovered instead.
+                    claim_before.is_empty()
+                }
+            }
+            // Scrolling moves us away from the mouse, so we wait for the mouse to move again.
+            // A trackpad also sends scroll events that don't scroll, e.g., whenever it's touched.
+            Event::Scroll(se) if se.scroll.y != 0.0 => false,
+            Event::MouseLeave(_) | Event::ClearHover => false,
+            _ => return,
+        };
+        // A context menu that we opened (e.g., from the action bar's "more" button) keeps it shown.
+        if !is_shown && self.context_menu_trigger.is_menu_open {
+            return;
+        }
+        if self.set_action_bar_shown(cx, is_shown) {
+            self.redraw(cx);
+        }
+    }
+
+    /// Shows or hides our action bar, building it the first time that it's shown.
+    ///
+    /// Returns `false` if it was already shown (or hidden). This doesn't redraw it.
+    fn set_action_bar_shown(&mut self, cx: &mut Cx, is_shown: bool) -> bool {
+        if is_shown == self.is_action_bar_shown {
+            return false;
+        }
+        self.is_action_bar_shown = is_shown;
+        if is_shown {
+            if self.action_bar_ref.is_none() {
+                self.action_bar_ref = Some(widget_ref_from_live_ptr(cx, self.action_bar).as_message_action_bar());
+            }
+            self.update_action_bar_buttons(cx);
+        } else if let Some(action_bar) = &self.action_bar_ref {
+            // The mouse may still be over one of its buttons.
+            action_bar.reset_hover(cx);
+        }
+        // It still gets events until it's no longer drawn, which it ignores while hidden.
+        if let Some(action_bar) = &self.action_bar_ref {
+            action_bar.set_visible(cx, is_shown);
+        }
+        true
+    }
+
+    /// Shows only the buttons in our action bar for the actions that can be taken on this message.
+    fn update_action_bar_buttons(&self, cx: &mut Cx) {
+        let (Some(action_bar), Some(details)) = (&self.action_bar_ref, &self.details) else { return };
+        let attachment = self.download_info.is_some().then_some(&self.download_state);
+        action_bar.show_buttons(cx, details.abilities, attachment);
+    }
+
+    /// Takes the action of the given `button` in our action bar.
+    ///
+    /// A menu or emoji picker that the button opens goes at `popup_anchor`, just beneath the button.
+    fn handle_action_bar_click(&mut self, cx: &mut Cx, button: ActionBarButton, popup_anchor: Rect) {
+        let Some(details) = self.details.clone() else { return };
+        let room_screen_widget_uid = details.room_screen_widget_uid;
+        let attachment = || self.download_info.clone();
+        let action = match button {
+            ActionBarButton::React => MessageAction::OpenReactionPicker { details, anchor_rect: popup_anchor },
+            ActionBarButton::Reply => MessageAction::Reply(details),
+            ActionBarButton::ReplyInThread => MessageAction::ReplyInThread(details),
+            ActionBarButton::Edit => MessageAction::Edit(details),
+            ActionBarButton::Download => {
+                let Some(info) = attachment() else { return };
+                MessageAction::DownloadAttachment(info)
+            }
+            ActionBarButton::Open => {
+                let Some(info) = attachment() else { return };
+                MessageAction::OpenAttachment(info)
+            }
+            ActionBarButton::Share => {
+                let Some(info) = attachment() else { return };
+                MessageAction::ShareAttachment(info)
+            }
+            // Like a right-click, but the menu goes beneath the "more" button, lined up with its right edge.
+            ActionBarButton::More => {
+                self.animator_play(cx, ids!(bg_hover.on));
+                let anchor_pos = dvec2(popup_anchor.pos.x + popup_anchor.size.x, popup_anchor.pos.y);
+                self.open_context_menu(cx, details, anchor_pos);
+                return;
+            }
+        };
+        cx.widget_action(room_screen_widget_uid, action);
+    }
+
+    /// Draws our action bar if it's shown, over the part of us that's within the timeline's `viewport`,
+    /// and returns it if so.
+    ///
+    /// The timeline's list must have already placed us where we'll be shown.
+    /// The action bar moves aside for the jump to bottom button at `jump_to_bottom_rect`,
+    /// and for our read receipts and send status, which are often at the end of our last line.
+    pub fn draw_action_bar(
+        &mut self,
+        cx: &mut Cx2d,
+        scope: &mut Scope,
+        viewport: Rect,
+        jump_to_bottom_rect: Option<Rect>,
+    ) -> Option<MessageActionBarRef> {
+        if !self.is_action_bar_shown {
+            return None;
+        }
+        let action_bar = self.action_bar_ref.clone()?;
+        // We weren't drawn this time, e.g., because we're scrolled out of view.
+        let area = self.view.area();
+        if !area.is_valid(cx) {
+            return None;
+        }
+        let read_receipts = self.view.widget(cx, ids!(avatar_row)).area();
+        let send_status = self.send_status_indicator(cx).area();
+        let avoid: Vec<Rect> = jump_to_bottom_rect.into_iter()
+            .chain([read_receipts, send_status].into_iter().map(|area| area.rect(cx)))
+            // Ones that aren't shown have no size.
+            .filter(|rect| rect.size.x > 0.0 && rect.size.y > 0.0)
+            .collect();
+        action_bar.draw_over_message(cx, scope, area.rect(cx), viewport, &avoid);
+        Some(action_bar)
     }
 
     /// Returns the thread summary, or an empty ref if this message has never shown one.
@@ -7269,13 +7363,14 @@ impl Message {
         details: MessageDetails,
         event_tl_item: &EventTimelineItem,
         download_info: Option<DownloadableAttachment>,
+        shows_download_section: bool,
         download_state: DownloadDisplayState,
         is_reply_expanded: bool,
         is_newest_sent: bool,
         is_blocked_by_failed_send: bool,
         is_room_encrypted: bool,
     ) {
-        let prev_section_visible = self.download_info.is_some();
+        let prev_section_visible = self.is_download_section_shown;
         let prev_state = self.download_state;
 
         // If the message details changed, reset any UI state that belongs to the old message.
@@ -7284,6 +7379,7 @@ impl Message {
             self.quick_reaction_taps = QuickReactionTaps::default();
             self.animator_cut(cx, ids!(bg_hover.off));
             self.animator_cut(cx, ids!(highlight.off));
+            self.set_action_bar_shown(cx, false);
         }
 
         self.details = Some(details);
@@ -7294,7 +7390,8 @@ impl Message {
         // Re-apply this every time to ensure a re-used portallist item is still correctly expanded.
         self.replied_to_message_view(cx).set_expanded(is_reply_expanded);
 
-        let section_visible = self.download_info.is_some();
+        let section_visible = self.download_info.is_some() && shows_download_section;
+        self.is_download_section_shown = section_visible;
         self.download_section
             .get_or_insert_with(|| self.view.lazy_view(cx, ids!(content.download_section)))
             .set_visible(cx, section_visible);
@@ -7338,6 +7435,10 @@ impl Message {
             }
         }
         self.download_state = download_state;
+        // What can be done to this message may have changed, e.g., once it was sent.
+        if self.is_action_bar_shown {
+            self.update_action_bar_buttons(cx);
+        }
     }
 
     /// Sets whether the given download or share button can be clicked, and makes it look that way too.
@@ -7432,6 +7533,7 @@ impl MessageRef {
         details: MessageDetails,
         event_tl_item: &EventTimelineItem,
         download_info: Option<DownloadableAttachment>,
+        shows_download_section: bool,
         download_state: DownloadDisplayState,
         is_reply_expanded: bool,
         is_newest_sent: bool,
@@ -7439,8 +7541,33 @@ impl MessageRef {
         is_room_encrypted: bool,
     ) {
         let Some(mut inner) = self.borrow_mut() else { return };
-        inner.set_data(cx, details, event_tl_item, download_info, download_state, is_reply_expanded, is_newest_sent, is_blocked_by_failed_send, is_room_encrypted);
+        inner.set_data(cx, details, event_tl_item, download_info, shows_download_section, download_state, is_reply_expanded, is_newest_sent, is_blocked_by_failed_send, is_room_encrypted);
     }
+}
+
+/// Draws the action bar of the message that the mouse hovers over, within the timeline's list,
+/// and returns the action bars that were drawn.
+///
+/// This must happen after the list has placed all of its messages.
+fn draw_message_action_bars(
+    cx: &mut Cx2d,
+    scope: &mut Scope,
+    portal_list: &PortalListRef,
+    jump_to_bottom_button: &JumpToBottomButtonRef,
+) -> Vec<MessageActionBarRef> {
+    let Some(list) = portal_list.borrow() else { return Vec::new() };
+    let viewport = list.area().rect(cx);
+    // The jump to bottom button floats over the bottom right corner of the list.
+    let jump_to_bottom_rect = jump_to_bottom_button.visible().then(|| Rect {
+        pos: dvec2(
+            viewport.pos.x + viewport.size.x - JUMP_TO_BOTTOM_BUTTON_WIDTH,
+            viewport.pos.y + viewport.size.y - JUMP_TO_BOTTOM_BUTTON_HEIGHT,
+        ),
+        size: dvec2(JUMP_TO_BOTTOM_BUTTON_WIDTH, JUMP_TO_BOTTOM_BUTTON_HEIGHT),
+    });
+    list.items().values()
+        .filter_map(|item| item.widget.borrow_mut::<Message>()?.draw_action_bar(cx, scope, viewport, jump_to_bottom_rect))
+        .collect()
 }
 
 /// Lets the user edit the given message in the editing pane, or the given poll in the poll editor.

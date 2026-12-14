@@ -91,7 +91,7 @@ script_mod! {
 
             reply_in_thread_button := mod.widgets.ContextMenuButton {
                 draw_icon +: { svg: (ICON_REPLY_IN_THREAD) }
-                icon_walk +: { margin: Inset{top: 1} }
+                icon_walk +: { margin: Inset{top: 1.875, bottom: -0.875} }
                 text: "Reply In Thread"
             }
 
