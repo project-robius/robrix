@@ -1,5 +1,7 @@
 use makepad_widgets::*;
 
+use crate::shared::unread_badge::{UnreadBadgeRef, UnreadBadgeWidgetExt as _};
+
 pub const SCROLL_TO_BOTTOM_SPEED: f64 = 90.0;
 /// The width of the space that the jump to bottom button takes up in the bottom right corner of the timeline.
 pub const JUMP_TO_BOTTOM_BUTTON_WIDTH: f64 = 65.0;
@@ -13,7 +15,7 @@ script_mod! {
 
     mod.widgets.ICO_JUMP_TO_BOTTOM = crate_resource("self://resources/icon_jump_to_bottom.svg")
 
-    // A jump to bottom button that appears when the timeline is not at the bottom.
+    // A jump to bottom button that appears when the timeline is more than a screen away from the bottom.
     mod.widgets.JumpToBottomButton = #(JumpToBottomButton::register_widget(vm)) {
         width: Fill,
         height: Fill,
@@ -56,51 +58,9 @@ script_mod! {
                 enable_long_press: true,
             }
 
-            // TODO: replace the below with the UnreadBadge widget
-
             // A badge overlay on the jump to bottom button showing unread messages
-            unread_message_badge := View {
+            unread_message_badge := UnreadBadge {
                 visible: false,
-                width: 25, height: 20,
-                align: Align { x: 0.5, y: 0.5 }
-                flow: Overlay,
-
-                green_rounded_label := View {
-                    width: Fill,
-                    height: Fill,
-                    show_bg: true,
-                    draw_bg +: {
-                        color: instance(COLOR_UNREAD_BADGE_MESSAGES)
-                        border_radius: uniform(4.0)
-                        // Adjust this border_size to larger value to make oval smaller
-                        border_size: uniform(2.0)
-
-                        pixel: fn() {
-                            let sdf = Sdf2d.viewport(self.pos * self.rect_size)
-                            sdf.box(
-                                self.border_size,
-                                self.border_size,
-                                self.rect_size.x - (self.border_size * 2.0),
-                                self.rect_size.y - (self.border_size * 2.0),
-                                max(1.0, self.border_radius)
-                            )
-                            sdf.fill_keep(self.color)
-                            return sdf.result;
-                        }
-                    }
-                }
-                // Label that displays the unread message count
-                unread_messages_count := Label {
-                    padding: 0,
-                    width: Fit,
-                    height: Fit,
-                    flow: Flow.Right { wrap: false },
-                    text: "",
-                    draw_text +: {
-                        color: (COLOR_TEXT_ON_ACCENT),
-                        text_style: theme.font_regular {font_size: 8.0},
-                    }
-                }
             }
         }
         
@@ -112,21 +72,18 @@ script_mod! {
 pub struct JumpToBottomButton {
     #[source] source: ScriptObjectRef,
     #[deref] view: View,
-    /// The unread badge's border size, which is smaller for counts with more digits.
-    #[rust] unread_badge_border_size: Option<f32>,
     /// The child widgets we use on every event and draw, looked up once.
     #[rust] child_refs: Option<ChildRefs>,
 }
 
 struct ChildRefs {
     inner_button: ButtonRef,
-    unread_message_badge: ViewRef,
+    unread_message_badge: UnreadBadgeRef,
 }
 
 impl ScriptHook for JumpToBottomButton {
-    fn on_after_reload(&mut self, vm: &mut ScriptVm) {
+    fn on_after_reload(&mut self, _vm: &mut ScriptVm) {
         self.child_refs = None;
-        vm.with_cx_mut(|cx| self.apply_unread_badge_border_size(cx));
     }
 }
 
@@ -168,69 +125,47 @@ impl JumpToBottomButton {
     fn child_refs(&mut self, cx: &mut Cx) -> &ChildRefs {
         self.child_refs.get_or_insert_with(|| ChildRefs {
             inner_button: self.view.button(cx, ids!(inner_button)),
-            unread_message_badge: self.view.view(cx, ids!(unread_message_badge)),
+            unread_message_badge: self.view.unread_badge(cx, ids!(unread_message_badge)),
         })
+    }
+
+    /// Hides the jump to bottom button and its unread message badge *without* redrawing,
+    /// e.g., once the timeline is at the bottom, since there's nothing below it to jump to.
+    pub fn hide(&mut self, cx: &mut Cx) {
+        self.visible = false;
+        self.child_refs(cx).unread_message_badge.update_counts(false, 0, 0);
     }
 
     /// Updates the visibility of the jump to bottom button *without* redrawing.
     ///
-    /// * If `is_at_bottom` is `true`, both the main jump to bottom view and
-    ///   the unread message badge are made invisible, since there's nothing
-    ///   below the viewport to jump to.
-    /// * If `is_at_bottom` is `false`, only the main jump to bottom "parent" view
-    ///   is made visible; the unread message badge is *not* made visible, as that is done
-    ///   via a separate call to [`JumpToBottomButton::show_unread_message_badge()`].
-    pub fn update_visibility(&mut self, cx: &mut Cx, is_at_bottom: bool) {
-        if is_at_bottom {
-            self.visible = false;
-            self.child_refs(cx).unread_message_badge.set_visible(cx, false);
-        } else {
-            self.visible = true;
+    /// The button only shows once the bottom of the `portal_list` is more than a viewport's height
+    /// away, since it's easy enough to scroll down the rest of the way from closer than that.
+    /// While it shows the unread message badge, though, it stays visible until the bottom
+    /// to let the user know that there are new messages down there.
+    fn update_visibility(&mut self, cx: &mut Cx, portal_list: &PortalListRef) {
+        if portal_list.is_at_end() {
+            self.hide(cx);
+        } else if !self.child_refs(cx).unread_message_badge.visible() {
+            let viewport_height = portal_list.area().rect(cx).size.y;
+            self.visible = portal_list.distance_to_end(cx)
+                .is_some_and(|distance| distance > viewport_height);
         }
     }
 
-    /// Sets both the jump to bottom view and its unread message badge to be visible.
+    /// Shows the unread message badge with the given `count`, along with the button itself.
     ///
     /// This does not automatically redraw any views.
-    /// If unread_message_count is `0`, the unread message badge is hidden.
+    /// If the count is `0`, the badge is hidden, but the button isn't, since `update_visibility()`
+    /// decides that based on how far the portal list is from its end.
     pub fn show_unread_message_badge(&mut self, cx: &mut Cx, count: UnreadMessageCount) {
+        let badge = &self.child_refs(cx).unread_message_badge;
         match count {
-            UnreadMessageCount::Unknown => {
-                self.visible = true;
-                self.child_refs(cx).unread_message_badge.set_visible(cx, true);
-                self.label(cx, ids!(unread_messages_count)).set_text(cx, "");
-            }
-            UnreadMessageCount::Known(0) => {
-                // Only hide the badge, not the entire button.
-                // The button's visibility is controlled by `update_visibility()`
-                // based on whether the portal list is at the end.
-                self.child_refs(cx).unread_message_badge.set_visible(cx, false);
-                self.label(cx, ids!(unread_messages_count)).set_text(cx, "");
-            }
-            UnreadMessageCount::Known(unread_message_count) => {
-                self.visible = true;
-                self.child_refs(cx).unread_message_badge.set_visible(cx, true);
-                let (border_size, plus_sign) = if unread_message_count > 99 {
-                    (0.0, "+")
-                } else if unread_message_count > 9 {
-                    (1.0, "")
-                } else {
-                    (2.0, "")
-                };
-                self.label(cx, ids!(unread_messages_count)).set_text(
-                    cx,
-                    &format!("{}{plus_sign}", std::cmp::min(unread_message_count, 99))
-                );
-                self.unread_badge_border_size = Some(border_size);
-                self.apply_unread_badge_border_size(cx);
-            }
+            UnreadMessageCount::Unknown => badge.show_unknown_count(),
+            UnreadMessageCount::Known(count) => badge.update_counts(false, 0, count),
         }
-    }
-
-    fn apply_unread_badge_border_size(&self, cx: &mut Cx) {
-        let Some(border_size) = self.unread_badge_border_size else { return };
-        self.view(cx, ids!(unread_message_badge.green_rounded_label))
-            .set_uniform(cx, id!(border_size), &[border_size]);
+        if badge.visible() {
+            self.visible = true;
+        }
     }
 
     /// Updates the visibility of the jump to bottom button and the unread message badge
@@ -249,7 +184,7 @@ impl JumpToBottomButton {
         // Note: here, we could choose to set visibility ONLY IF the portallist was scrolled.
         //       However, we intentionally skip that check, as it's actually more expensive
         //       to check if the portallist has been scrolled than to just directly
-        //       query the portallist's `at_end` state and set the visibility accordingly.
+        //       query how far the portallist is from its end and set the visibility accordingly.
 
         if self.child_refs(cx).inner_button.clicked(actions) {
             portal_list.smooth_scroll_to_end(
@@ -257,10 +192,8 @@ impl JumpToBottomButton {
                 SCROLL_TO_BOTTOM_SPEED,
                 None,
             );
-            self.update_visibility(cx, false);
-        } else {
-            self.update_visibility(cx, portal_list.is_at_end());
         }
+        self.update_visibility(cx, portal_list);
 
         if self.visible != was_visible {
             self.redraw(cx);
@@ -270,7 +203,7 @@ impl JumpToBottomButton {
     /// Updates the visibility of the jump to bottom button after the portal list has been drawn.
     pub fn update_visibility_after_draw(&mut self, cx: &mut Cx, portal_list: &PortalListRef) {
         let was_visible = self.visible;
-        self.update_visibility(cx, portal_list.is_at_end());
+        self.update_visibility(cx, portal_list);
         if self.visible != was_visible {
             cx.redraw_area_in_draw(portal_list.area());
         }
@@ -278,10 +211,10 @@ impl JumpToBottomButton {
 }
 
 impl JumpToBottomButtonRef {
-    /// See [`JumpToBottomButton::update_visibility()`].
-    pub fn update_visibility(&self, cx: &mut Cx, is_at_bottom: bool) {
+    /// See [`JumpToBottomButton::hide()`].
+    pub fn hide(&self, cx: &mut Cx) {
         if let Some(mut inner) = self.borrow_mut() {
-            inner.update_visibility(cx, is_at_bottom);
+            inner.hide(cx);
         }
     }
 

@@ -101,8 +101,10 @@ pub struct UnreadBadge {
     #[live] is_marked_unread: bool,
     #[live] unread_mentions: u64,
     #[live] unread_messages: u64,
-    /// The above 3 value that were last drawn (to avoid re-applying their styling).
-    #[rust] last_drawn: Option<(bool, u64, u64)>,
+    /// Whether there are unread messages, but we don't know how many.
+    #[rust] has_unknown_count: bool,
+    /// The above 4 values that were last drawn (to avoid re-applying their styling).
+    #[rust] last_drawn: Option<(bool, u64, u64, bool)>,
 }
 
 impl ScriptHook for UnreadBadge {
@@ -136,7 +138,7 @@ impl Widget for UnreadBadge {
         }
 
         // Styling and label depend only on these counts, so skip them when they haven't changed.
-        let now = (self.is_marked_unread, self.unread_mentions, self.unread_messages);
+        let now = (self.is_marked_unread, self.unread_mentions, self.unread_messages, self.has_unknown_count);
         if self.last_drawn == Some(now) {
             return self.view.draw_walk(cx, scope, walk);
         }
@@ -159,8 +161,9 @@ impl Widget for UnreadBadge {
             let badge_color = if self.is_marked_unread { self.badge_color_marked } else { self.badge_color_messages };
             Some((border_size, badge_color, 0.0))
         }
-        // If this room is only marked as unread, show the badge as a dot.
-        else if self.is_marked_unread {
+        // If this room is only marked as unread, or there are unread messages but we don't know
+        // how many, show the badge as a dot.
+        else if self.is_marked_unread || self.has_unknown_count {
             self.label(cx, ids!(label_count)).set_text(cx, "");
             Some((6.0, self.badge_color_marked, 0.0)) // larger border size = smaller badge size
         }
@@ -189,7 +192,20 @@ impl UnreadBadgeRef {
             inner.is_marked_unread = is_marked_unread;
             inner.unread_mentions = num_unread_mentions;
             inner.unread_messages = num_unread_messages;
+            inner.has_unknown_count = false;
             inner.visible = is_marked_unread || num_unread_mentions > 0 || num_unread_messages > 0;
+        }
+    }
+
+    /// Shows the badge as a dot without a count, for when there are unread messages
+    /// but we don't know how many. This doesn't explicitly redraw the badge.
+    pub fn show_unknown_count(&self) {
+        if let Some(mut inner) = self.borrow_mut() {
+            inner.is_marked_unread = false;
+            inner.unread_mentions = 0;
+            inner.unread_messages = 0;
+            inner.has_unknown_count = true;
+            inner.visible = true;
         }
     }
 }

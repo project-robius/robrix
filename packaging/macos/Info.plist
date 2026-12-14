@@ -64,6 +64,11 @@
 	<string>Robrix needs permission to share your current location to a Matrix room.</string>
 	<key>NSLocationDefaultAccuracyReduced</key>
 	<false/>
+	<!-- With the entitlement from our provisioning profile, this lets notifications show the sender's avatar. -->
+	<key>NSUserActivityTypes</key>
+	<array>
+		<string>INSendMessageIntent</string>
+	</array>
 	
 </dict>
 </plist>

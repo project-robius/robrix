@@ -17,7 +17,7 @@ use matrix_sdk_ui::{RoomListService, room_list_service::State as RoomListState};
 use robius_notifications::{Error as NotificationsError, NotificationSettings, PermissionOptions, SettingsScope};
 use ruma::{
     MilliSecondsSinceUnixEpoch, OwnedEventId, OwnedRoomId, OwnedUserId, RoomId,
-    events::{fully_read::FullyReadEvent, room::encrypted::{EncryptedEventScheme, OriginalSyncRoomEncryptedEvent, Relation as EncryptedRelation}},
+    events::{receipt::{ReceiptType, SyncReceiptEvent}, room::encrypted::{EncryptedEventScheme, OriginalSyncRoomEncryptedEvent, Relation as EncryptedRelation}},
 };
 use rustc_hash::{FxHashMap, FxHashSet};
 use tokio::{
@@ -238,13 +238,16 @@ async fn run_notifications_task(
         std::future::ready(())
     });
     let _undecrypted_handler_guard = client.event_handler_drop_guard(undecrypted_handler);
-    // Notable room updates don't cover the fully read marker, so we watch it ourselves.
-    let (fully_read_sender, mut fully_read_rooms) = unbounded_channel();
-    let fully_read_handler = client.add_event_handler(move |_: FullyReadEvent, room: Room| {
-        let _ = fully_read_sender.send(room.room_id().to_owned());
+    // Notable updates only come for receipts that change the room's unread state,
+    // but any of the user's own receipts can mark shown messages as read, so we re-check on each one.
+    let (own_receipt_sender, mut own_receipt_rooms) = unbounded_channel();
+    let own_receipt_handler = client.add_event_handler(move |event: SyncReceiptEvent, room: Room| {
+        if [ReceiptType::Read, ReceiptType::ReadPrivate].into_iter().any(|receipt_type| event.content.user_receipt(room.own_user_id(), receipt_type).is_some()) {
+            let _ = own_receipt_sender.send(room.room_id().to_owned());
+        }
         std::future::ready(())
     });
-    let _fully_read_handler_guard = client.event_handler_drop_guard(fully_read_handler);
+    let _own_receipt_handler_guard = client.event_handler_drop_guard(own_receipt_handler);
 
     let mut notable_updates = client.room_info_notable_update_receiver();
     let Some(event_cache) = client.event_cache() else {
@@ -330,7 +333,7 @@ async fn run_notifications_task(
         tokio::select! {
             Some(request) = request_receiver.recv() => state.handle_request(request).await,
             Some(candidate) = candidates.recv() => state.judge_candidate(candidate).await,
-            Some(room_id) = fully_read_rooms.recv() => state.on_fully_read_marker_moved(&room_id).await,
+            Some(room_id) = own_receipt_rooms.recv() => state.on_own_receipt_received(&room_id).await,
             update = notable_updates.recv() => {
                 if matches!(update, Err(RecvError::Closed)) { break }
                 state.handle_notable_update(update).await;
@@ -395,6 +398,9 @@ async fn run_notifications_task(
         }
         while let Some(update) = try_recv_ready(&mut notable_updates) {
             state.handle_notable_update(update).await;
+        }
+        while let Ok(room_id) = own_receipt_rooms.try_recv() {
+            state.on_own_receipt_received(&room_id).await;
         }
 
         if mem::take(&mut state.should_judge_waiting_candidates) {

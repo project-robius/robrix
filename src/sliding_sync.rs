@@ -152,6 +152,7 @@ pub(crate) fn base_client_builder(db_path: &Path, passphrase: &str) -> matrix_sd
             auto_enable_backups: true,
         })
         .with_enable_share_history_on_invite(true)
+        .with_enable_automatic_back_pagination(persistence::load_automatic_back_pagination())
         .handle_refresh_tokens()
         // Use a 60 second timeout for all requests to the homeserver.
         // Yes, this is a long timeout, but the standard matrix homeserver is often very slow.
@@ -711,6 +712,7 @@ pub enum MatrixRequest {
     /// This sends a read receipt for the latest-seen event,
     /// moves the fully-read marker to right after that event,
     /// and clears the unread flag for the given room.
+    /// That receipt covers older thread replies too, and each thread with newer replies gets its own.
     MarkRoomAsRead {
         room_id: OwnedRoomId,
         receipt_type: ReceiptType,
@@ -2065,20 +2067,45 @@ async fn matrix_worker_task(
                         return;
                     };
 
-                    match main_timeline.send_multiple_receipts(build_read_receipts(latest_event_id, &receipt_type)).await {
+                    // The room (unlike the timeline) always puts the main receipt on that event, which covers older thread
+                    // replies, so only threads with newer replies need their own, at their newest reply from someone else.
+                    let room = main_timeline.room();
+                    let mut thread_targets: Vec<(OwnedEventId, OwnedEventId)> = Vec::new();
+                    if let Some((event_cache, _drop_handles)) = get_room_event_cache(&room.client(), &room_id).await {
+                        let own_user_id = room.own_user_id();
+                        let _ = event_cache.rfind_map_event_in_memory_by(|event| {
+                            let event_id = event.event_id()?;
+                            if latest_event_id == event_id { return Some(()) }
+                            if let Some(root_event_id) = extract_thread_root(event.raw())
+                                && event.sender().as_deref() != Some(own_user_id)
+                                && !thread_targets.iter().any(|(root, _)| *root == root_event_id)
+                            {
+                                thread_targets.push((root_event_id, event_id.to_owned()));
+                            }
+                            None
+                        }).await;
+                    }
+
+                    match room.send_multiple_receipts(build_read_receipts(latest_event_id, &receipt_type)).await {
                         Ok(()) => {
                             log!("Marked room {room_id} as fully read");
-                            let user_id = main_timeline.room().own_user_id().to_owned();
+                            let user_id = room.own_user_id().to_owned();
                             let receipt = OwnReceipt::Room { room_id: room_id.clone() };
                             let _ = executor.send(ExecutorRequest::OwnReceiptSent { user_id, receipt });
                             enqueue_rooms_list_update(RoomsListUpdate::UpdateNumUnreadMessages {
-                                room_id,
+                                room_id: room_id.clone(),
                                 is_marked_unread: Some(false),
                                 unread_messages: UnreadMessageCount::Known(0),
                                 unread_mentions: 0,
                             });
                         }
                         Err(e) => error!("Failed to mark room {room_id} as fully read: {e:?}"),
+                    }
+
+                    for (root_event_id, event_id) in thread_targets {
+                        if let Err(e) = room.send_single_receipt(receipt_type.clone(), ReceiptThread::Thread(root_event_id), event_id).await {
+                            error!("Failed to mark a thread in room {room_id} as read: {e:?}");
+                        }
                     }
                 });
             }
@@ -2534,7 +2561,11 @@ async fn matrix_worker_task(
                             let _ = writeln!(text, "latest event timestamp: {:?}, recency stamp: {:?}",
                                 room.latest_event_timestamp(), room.recency_stamp(),
                             );
-                            let _ = writeln!(text, "fully read event: {:?}", get_fully_read_event_id(&room).await);
+                            let fully_read_event_id = room.account_data_static::<FullyReadEventContent>().await
+                                .ok().flatten()
+                                .and_then(|event| event.deserialize().ok())
+                                .map(|event| event.content.event_id);
+                            let _ = writeln!(text, "fully read event: {fully_read_event_id:?}");
                             let _ = writeln!(text, "pinned events: {:?}", room.pinned_event_ids());
                             let _ = writeln!(text, "last prev_batch token: {:?}", room.last_prev_batch());
                             let _ = writeln!(text, "avatar url: {:?}", room.avatar_url());
@@ -6812,12 +6843,6 @@ pub async fn get_thread_event_cache(client: &Client, room_id: &RoomId, thread_ro
     client.event_cache()?.thread(room_id, thread_root_event_id).await.ok()
 }
 
-/// Returns the event that the user's fully read marker in the given room points to.
-pub async fn get_fully_read_event_id(room: &Room) -> Option<OwnedEventId> {
-    let event = room.account_data_static::<FullyReadEventContent>().await.ok()??;
-    Some(event.deserialize().ok()?.content.event_id)
-}
-
 /// Resolves a room link to determine whether we should show it as a room, space, or event.
 async fn resolve_room_link(
     client: &Client,
@@ -7053,12 +7078,15 @@ async fn update_latest_event(room: &Room) {
         let Some((event_cache, _drop_handles)) = get_room_event_cache(&room.client(), room.room_id()).await else { return };
         if event_cache.events().await.map_or(true, |events| events.is_empty()) { return }
         // The SDK only considers loaded events, so we load some older ones for it to pick a new latest event from.
-        let room_id = room.room_id().to_owned();
-        Handle::current().spawn(async move {
-            if let Err(e) = event_cache.pagination().run_backwards_once(50).await {
-                warning!("Failed to load older events for the preview of room {room_id}: {e:?}");
-            }
-        });
+        // Automatic back-pagination does this for us, if it's on.
+        if room.client().event_cache().is_some_and(|cache| cache.back_pagination_queue().is_none()) {
+            let room_id = room.room_id().to_owned();
+            Handle::current().spawn(async move {
+                if let Err(e) = event_cache.pagination().run_backwards_once(50).await {
+                    warning!("Failed to load older events for the preview of room {room_id}: {e:?}");
+                }
+            });
+        }
     }
     // Wait for the previous poll's task to stop, or else it could still replace this newer preview.
     let old_subscriber = ALL_JOINED_ROOMS.lock().unwrap()

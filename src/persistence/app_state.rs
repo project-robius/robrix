@@ -13,6 +13,8 @@ const APPEARANCE_FILE_NAME: &str = "appearance.json";
 
 const SIMPLER_TEXT_RENDERING_FILE_NAME: &str = "simpler_text_rendering.json";
 
+const AUTOMATIC_BACK_PAGINATION_FILE_NAME: &str = "automatic_back_pagination.json";
+
 /// Persistable state of the window's size, position, and fullscreen status.
 #[derive(Default, Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct WindowGeomState {
@@ -121,6 +123,16 @@ pub fn load_simpler_text_rendering() -> bool {
 /// Saves whether text uses simpler rendering on this device.
 pub fn save_simpler_text_rendering(enabled: bool) -> anyhow::Result<()> {
     save_device_setting(SIMPLER_TEXT_RENDERING_FILE_NAME, enabled)
+}
+
+/// Loads whether the SDK back-paginates rooms in the background on this device, which is on by default.
+pub fn load_automatic_back_pagination() -> bool {
+    load_device_setting::<Option<bool>>(AUTOMATIC_BACK_PAGINATION_FILE_NAME).unwrap_or(true)
+}
+
+/// Saves whether the SDK back-paginates rooms in the background on this device.
+pub fn save_automatic_back_pagination(enabled: bool) -> anyhow::Result<()> {
+    save_device_setting(AUTOMATIC_BACK_PAGINATION_FILE_NAME, enabled)
 }
 
 /// Save the current app state to persistent storage.

@@ -39,6 +39,9 @@
 #   APPLE_PASSWORD  App-specific password for that Apple ID
 #   APPLE_TEAM_ID   Apple Developer Team ID
 #
+# Optional environment variable:
+#   MACOS_PROVISIONING_PROFILE  Developer ID .provisionprofile that grants communication notifications
+#
 # The Developer ID signing certificate name is read from
 # package.metadata.packager.macos.signing_identity in Cargo.toml.
 #
@@ -72,6 +75,38 @@ fi
 if [[ ! -f "$BG_IMAGE" ]]; then
     echo "Error: DMG background image not found at $BG_IMAGE" >&2
     exit 1
+fi
+
+# macOS won't launch an app whose restricted entitlements aren't granted by its embedded profile,
+# so the communication notifications entitlement only goes in alongside a profile that grants it.
+PROFILE="${MACOS_PROVISIONING_PROFILE:-}"
+if [[ -n "$PROFILE" ]]; then
+    if [[ ! -f "$PROFILE" ]]; then
+        echo "Error: provisioning profile not found at $PROFILE" >&2
+        exit 1
+    fi
+    PROFILE_PLIST=$(mktemp)
+    security cms -D -i "$PROFILE" > "$PROFILE_PLIST"
+    profile_value() { /usr/libexec/PlistBuddy -c "Print :$1" "$PROFILE_PLIST" 2>/dev/null || true; }
+    TEAM_ID=$(profile_value TeamIdentifier:0)
+    BUNDLE_ID=$(/usr/libexec/PlistBuddy -c "Print :CFBundleIdentifier" "$PROJECT_DIR/packaging/macos/Info.plist")
+    if [[ "$(profile_value ProvisionsAllDevices)" != "true" \
+        || "$(profile_value Entitlements:com.apple.application-identifier)" != "$TEAM_ID.$BUNDLE_ID" \
+        || "$(profile_value Entitlements:com.apple.developer.usernotifications.communication)" != "true" ]]; then
+        echo "Error: $PROFILE isn't a Developer ID profile for $BUNDLE_ID with Communication Notifications." >&2
+        exit 1
+    fi
+    rm -f "$PROFILE_PLIST"
+    SIGNING_ENTITLEMENTS=$(mktemp)
+    cp "$ENTITLEMENTS" "$SIGNING_ENTITLEMENTS"
+    /usr/libexec/PlistBuddy \
+        -c "Add :com.apple.application-identifier string $TEAM_ID.$BUNDLE_ID" \
+        -c "Add :com.apple.developer.team-identifier string $TEAM_ID" \
+        -c "Add :com.apple.developer.usernotifications.communication bool true" \
+        "$SIGNING_ENTITLEMENTS"
+    ENTITLEMENTS="$SIGNING_ENTITLEMENTS"
+else
+    echo "==> No MACOS_PROVISIONING_PROFILE, so notifications won't be communication notifications."
 fi
 
 # Read signing_identity from Cargo.toml. Use [[:space:]] -- BSD sed on macOS
@@ -195,6 +230,10 @@ echo "==> Found unsigned DMG: $DMG_FILE"
 
 # --- Step 3: Codesign the standalone .app -------------------------------------
 
+if [[ -n "$PROFILE" ]]; then
+    cp "$PROFILE" "$APP_PATH/Contents/embedded.provisionprofile"
+    echo "==> Embedded the provisioning profile"
+fi
 echo "==> Codesigning $APP_PATH..."
 xattr -cr "$APP_PATH"
 codesign_with_retry "$APP_PATH/Contents/MacOS/robrix" app
