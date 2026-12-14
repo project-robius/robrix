@@ -196,13 +196,24 @@ pub fn handle_user_devices_subscriber(client: Client) -> tokio::task::JoinHandle
 
 /// Gets the devices that the given user is logged in on and sends them to the UI.
 ///
-/// If `query_server` is `true`, this first asks the homeserver for the user's latest devices.
+/// If `query_server` is `true`, this first asks the homeserver for the user's latest devices,
+/// unless the SDK already keeps their devices up to date.
 pub async fn fetch_user_devices(client: Client, user_id: OwnedUserId, query_server: bool) {
-    // Requesting the user's identity also gets their latest devices and saves them in the store.
-    let has_latest_devices = !query_server || client.encryption().request_user_identity(&user_id).await
-        .inspect_err(|e| warning!("Failed to get the latest devices of {user_id}: {e:?}"))
-        .is_ok();
-    let action = match client.encryption().get_user_devices(&user_id).await {
+    let encryption = client.encryption();
+    let is_tracked = encryption.tracked_users().await
+        .inspect_err(|e| warning!("Failed to get the users whose devices the SDK keeps up to date: {e:?}"))
+        .is_ok_and(|tracked_users| tracked_users.contains(&user_id));
+    let mut devices = encryption.get_user_devices(&user_id).await;
+    let mut has_latest_devices = true;
+    // If the SDK doesn't have any of this user's devices, it may just not have gotten them yet.
+    if query_server && (!is_tracked || matches!(&devices, Ok(devices) if devices.keys().next().is_none())) {
+        // Requesting the user's identity also gets their latest devices and saves them in the store.
+        has_latest_devices = encryption.request_user_identity(&user_id).await
+            .inspect_err(|e| warning!("Failed to get the latest devices of {user_id}: {e:?}"))
+            .is_ok();
+        devices = encryption.get_user_devices(&user_id).await;
+    }
+    let action = match devices {
         // Without their latest devices, having none could just mean that we never got their devices.
         Ok(devices) if !has_latest_devices && devices.keys().next().is_none() => UserDevicesAction::FetchFailed { user_id },
         Ok(devices) => {
@@ -217,7 +228,7 @@ pub async fn fetch_user_devices(client: Client, user_id: OwnedUserId, query_serv
                 device.is_verified,
                 device.display_name.as_deref().unwrap_or(device.device_id.as_str()).to_lowercase(),
             ));
-            UserDevicesAction::Fetched { user_id, devices }
+            UserDevicesAction::Fetched { user_id, devices, is_tracked }
         }
         Err(e) => {
             error!("Failed to get the devices of {user_id}: {e:?}");

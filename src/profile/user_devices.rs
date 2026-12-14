@@ -291,6 +291,9 @@ pub enum UserDevicesAction {
     Fetched {
         user_id: OwnedUserId,
         devices: Vec<UserDevice>,
+        /// Whether the SDK keeps this user's devices up to date and tells us when they change,
+        /// which it does for ourselves and everyone that we share an encrypted room with.
+        is_tracked: bool,
     },
     /// We couldn't get the devices of the given user.
     FetchFailed {
@@ -303,30 +306,62 @@ pub enum UserDevicesAction {
 }
 
 /// The most users whose devices we keep in [`RECENT_USER_DEVICES`].
-const MAX_RECENT_USERS: usize = 2;
+const MAX_RECENT_USERS: usize = 3;
 
-thread_local! {
-    /// The devices of the users that we showed most recently, most recent first,
-    /// so that showing one of them again doesn't need to get their devices from the homeserver again.
-    static RECENT_USER_DEVICES: RefCell<Vec<(OwnedUserId, Rc<[UserDevice]>)>> = const { RefCell::new(Vec::new()) };
+/// The devices of a user that we showed recently.
+#[derive(Clone)]
+struct RecentUserDevices {
+    user_id: OwnedUserId,
+    /// The user's devices, or `None` if we haven't gotten them yet.
+    devices: Option<Rc<[UserDevice]>>,
+    /// Whether the SDK tells us when this user's devices change, as in [`UserDevicesAction::Fetched`].
+    is_tracked: bool,
 }
 
-/// Returns the given user's devices if we showed them recently, making them the most recent ones.
-fn get_recent_user_devices(user_id: &UserId) -> Option<Rc<[UserDevice]>> {
+thread_local! {
+    /// The devices of the users that we showed most recently, most recent first.
+    ///
+    /// We keep these users' devices up to date for as long as they're here, but not anyone else's.
+    static RECENT_USER_DEVICES: RefCell<Vec<RecentUserDevices>> = const { RefCell::new(Vec::new()) };
+}
+
+/// Makes the given user the most recently shown one, forgetting the least recent ones beyond the limit,
+/// and returns what we know about their devices.
+fn show_recent_user(user_id: &UserId) -> RecentUserDevices {
     RECENT_USER_DEVICES.with_borrow_mut(|recent| {
-        let index = recent.iter().position(|(id, _)| id == user_id)?;
-        recent[..=index].rotate_right(1);
-        Some(recent[0].1.clone())
+        if let Some(index) = recent.iter().position(|recent_user| recent_user.user_id == *user_id) {
+            recent[..=index].rotate_right(1);
+        } else {
+            recent.insert(0, RecentUserDevices { user_id: user_id.to_owned(), devices: None, is_tracked: false });
+            recent.truncate(MAX_RECENT_USERS);
+        }
+        recent[0].clone()
     })
 }
 
-/// Saves the given user's devices as the most recent ones, forgetting the least recent ones beyond the limit.
-fn save_recent_user_devices(user_id: &UserId, devices: Rc<[UserDevice]>) {
-    RECENT_USER_DEVICES.with_borrow_mut(|recent| {
-        recent.retain(|(id, _)| id != user_id);
-        recent.insert(0, (user_id.to_owned(), devices));
-        recent.truncate(MAX_RECENT_USERS);
+/// Keeps the devices of the users that we showed recently up to date.
+///
+/// This must see every [`UserDevicesAction`], even while no user profile is shown.
+pub fn handle_user_devices_action(_cx: &mut Cx, action: &UserDevicesAction) {
+    RECENT_USER_DEVICES.with_borrow_mut(|recent| match action {
+        UserDevicesAction::Fetched { user_id, devices, is_tracked } => {
+            if let Some(recent_user) = recent.iter_mut().find(|recent_user| recent_user.user_id == *user_id) {
+                recent_user.devices = Some(devices.as_slice().into());
+                recent_user.is_tracked = *is_tracked;
+            }
+        }
+        UserDevicesAction::FetchFailed { .. } => {}
+        UserDevicesAction::Changed(user_ids) => recent.iter()
+            .filter(|recent_user| user_ids.contains(&recent_user.user_id))
+            .for_each(refetch_recent_user_devices),
+        UserDevicesAction::AllChanged => recent.iter().for_each(refetch_recent_user_devices),
     });
+}
+
+/// Gets the devices of a user that we showed recently again, after they changed.
+fn refetch_recent_user_devices(recent_user: &RecentUserDevices) {
+    // The store already has their changed devices, so there's no need to ask the homeserver.
+    submit_async_request(MatrixRequest::GetUserDevices { user_id: recent_user.user_id.clone(), query_server: false });
 }
 
 /// Forgets the devices of all the users that we showed recently.
@@ -354,9 +389,6 @@ pub struct UserDevicesSection {
     #[rust] user_id: Option<OwnedUserId>,
     /// The devices of the user that this section shows.
     #[rust] devices: UserDevicesState,
-    /// Whether the user's devices changed since we last got them,
-    /// in which case we get them again the next time that this section is drawn.
-    #[rust] is_stale: bool,
 }
 
 impl Widget for UserDevicesSection {
@@ -375,10 +407,8 @@ impl Widget for UserDevicesSection {
             let mut needs_redraw = false;
             for action in actions {
                 match action.downcast_ref() {
-                    Some(UserDevicesAction::Fetched { user_id: fetched_user_id, devices }) if fetched_user_id == user_id => {
-                        let devices: Rc<[UserDevice]> = devices.as_slice().into();
-                        save_recent_user_devices(user_id, devices.clone());
-                        self.devices = UserDevicesState::Loaded(devices);
+                    Some(UserDevicesAction::Fetched { user_id: fetched_user_id, devices, .. }) if fetched_user_id == user_id => {
+                        self.devices = UserDevicesState::Loaded(devices.as_slice().into());
                         needs_redraw = true;
                     }
                     // Keep showing the devices that we already had, if any.
@@ -387,14 +417,6 @@ impl Widget for UserDevicesSection {
                             self.devices = UserDevicesState::Failed;
                             needs_redraw = true;
                         }
-                    }
-                    Some(UserDevicesAction::Changed(user_ids)) if user_ids.contains(user_id) => {
-                        self.is_stale = true;
-                        needs_redraw = true;
-                    }
-                    Some(UserDevicesAction::AllChanged) => {
-                        self.is_stale = true;
-                        needs_redraw = true;
                     }
                     _ => {}
                 }
@@ -406,13 +428,6 @@ impl Widget for UserDevicesSection {
     }
 
     fn draw_walk(&mut self, cx: &mut Cx2d, scope: &mut Scope, walk: Walk) -> DrawStep {
-        // We only get the user's changed devices when we draw them, so we don't get them while the pane is hidden.
-        if self.is_stale && let Some(user_id) = &self.user_id {
-            self.is_stale = false;
-            // The store already has the user's latest devices, so there's no need to ask the server again.
-            submit_async_request(MatrixRequest::GetUserDevices { user_id: user_id.clone(), query_server: false });
-        }
-
         let devices: &[UserDevice] = match &self.devices {
             UserDevicesState::Loaded(devices) => devices,
             _ => &[],
@@ -484,35 +499,28 @@ impl Widget for UserDevicesSection {
 }
 
 impl UserDevicesSectionRef {
-    /// Shows the devices of the given user.
+    /// Shows the devices of the given user, which we keep up to date while they're among the last few users shown.
     ///
-    /// If we showed this user recently, this shows the devices we got for them back then right away.
-    /// Otherwise, this gets their latest devices from the homeserver in the background.
+    /// If they already were, this shows their devices right away.
+    /// If the SDK doesn't tell us when their devices change, this also asks the homeserver for their latest devices.
     pub fn show_user(&self, cx: &mut Cx, user_id: OwnedUserId) {
         let Some(mut inner) = self.borrow_mut() else { return };
-        if let Some(devices) = get_recent_user_devices(&user_id) {
-            inner.devices = UserDevicesState::Loaded(devices);
-            // No need to ask the homeserver again, but we re-read them from the store
-            // in case we heard about changes to them while we weren't showing them.
-            submit_async_request(MatrixRequest::GetUserDevices { user_id: user_id.clone(), query_server: false });
-        } else {
-            inner.devices = UserDevicesState::Loading;
+        let RecentUserDevices { devices, is_tracked, .. } = show_recent_user(&user_id);
+        if devices.is_none() || !is_tracked {
             submit_async_request(MatrixRequest::GetUserDevices { user_id: user_id.clone(), query_server: true });
         }
-        // The request above will get the user's latest devices anyway.
-        inner.is_stale = false;
+        inner.devices = devices.map_or(UserDevicesState::Loading, UserDevicesState::Loaded);
         inner.user_id = Some(user_id);
         inner.redraw(cx);
     }
 
     /// Stops showing any user's devices.
     ///
-    /// The devices that this section showed stay among the recent ones, in case we show their user again soon.
+    /// The user that this section showed is still among the last few users shown, whose devices we keep up to date.
     pub fn reset(&self, cx: &mut Cx) {
         let Some(mut inner) = self.borrow_mut() else { return };
         inner.user_id = None;
         inner.devices = UserDevicesState::Loading;
-        inner.is_stale = false;
         inner.redraw(cx);
     }
 }

@@ -811,8 +811,9 @@ pub enum MatrixRequest {
     /// The response is sent to the UI as a [`crate::profile::user_devices::UserDevicesAction`].
     GetUserDevices {
         user_id: OwnedUserId,
-        /// Whether to first ask the homeserver for this user's latest devices.
-        /// We only keep the devices of users that we share an encrypted room with up to date.
+        /// Whether to first ask the homeserver for this user's latest devices,
+        /// which we only do if the SDK doesn't already keep their devices up to date.
+        /// The SDK only does so for ourselves and the users that we share an encrypted room with.
         query_server: bool,
     },
     /// Request to accept that the given user reset their identity, which stops the warnings about it.
