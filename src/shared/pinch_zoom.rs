@@ -18,7 +18,7 @@ use std::cell::Cell;
 
 use makepad_widgets::{
     event::{TouchPoint, TouchState},
-    scroll_motion::{estimate_release_velocity, push_sample, stretch_displayed, stretch_raw, FrameClock, ScrollSample, FLING_MIN_TOTAL_DELTA, RUBBER_BAND_TOUCH_RANGE},
+    scroll_motion::{estimate_release_velocity, push_sample, touch_stretch_displayed, touch_stretch_raw, FrameClock, ScrollSample, FLING_MIN_TOTAL_DELTA},
     *,
 };
 use crate::shared::double_tap::{DOUBLE_TAP_TIMEOUT, Tap};
@@ -38,6 +38,8 @@ const DOUBLE_TAP_ZOOM: f64 = 2.0;
 /// Zooming out beyond the minimum resists like a rubber band does,
 /// and never gets this many percent beyond it.
 const MAX_UNDERZOOM_PERCENT: f64 = 40.0;
+/// How much of a pinch past the minimum zoom shows at first, before the rubber band stiffens.
+const UNDERZOOM_STRETCH: f64 = 0.55;
 /// How close an edge of the content can be moved to the opposite edge of the viewport,
 /// as a fraction of the viewport's width or height.
 const PAN_PADDING_FRACTION: f64 = 0.5;
@@ -559,15 +561,14 @@ impl PinchZoom {
         // The rubber band works on how many percent below the minimum a zoom level is.
         let get_excess = |zoom: f64| (MIN_ZOOM / zoom - 1.0).max(0.0) * 100.0;
         let get_zoom = |excess: f64| MIN_ZOOM / (1.0 + excess / 100.0);
-        let length = MAX_UNDERZOOM_PERCENT / RUBBER_BAND_TOUCH_RANGE;
         // We take the resistance off of where we are, zoom, and then put it back on.
         let raw_zoom = factor * if self.zoom < MIN_ZOOM {
-            get_zoom(stretch_raw(get_excess(self.zoom), length, true))
+            get_zoom(touch_stretch_raw(get_excess(self.zoom), MAX_UNDERZOOM_PERCENT, UNDERZOOM_STRETCH))
         } else {
             self.zoom
         };
         let zoom = if raw_zoom < MIN_ZOOM {
-            get_zoom(stretch_displayed(get_excess(raw_zoom), length, true))
+            get_zoom(touch_stretch_displayed(get_excess(raw_zoom), MAX_UNDERZOOM_PERCENT, UNDERZOOM_STRETCH))
         } else {
             raw_zoom
         };

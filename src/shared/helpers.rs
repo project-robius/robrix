@@ -9,6 +9,12 @@ script_mod! {
     mod.widgets.ScrollBar.draw_bg.color = (COLOR_SCROLL_BAR_HANDLE)
     mod.widgets.ScrollBar.draw_bg.color_hover = (COLOR_SCROLL_BAR_HANDLE_HOVER)
     mod.widgets.ScrollBar.draw_bg.color_drag = (COLOR_SCROLL_BAR_HANDLE_DRAG)
+    // A mouse drag that starts on a button presses it rather than scrolling, except where a view opts in.
+    mod.widgets.ScrollBar.mouse_drags_from_widgets = false
+    // A touch on a faded bar's strip goes to the content underneath, like a tap at a list's edge.
+    mod.widgets.ScrollBar.pass_touches_when_faded = true
+    // A list follows a drag from the move that takes it, so the content doesn't jump to catch up.
+    mod.widgets.PortalList.drag_catches_up = false
 
     // Every toggle, checkbox, and radio button uses this styling.
     mod.widgets.ToggleFlat.draw_bg.color = (COLOR_TOGGLE_BG)
@@ -76,6 +82,8 @@ script_mod! {
         align: Align{y: 0.5}
         margin: 0,
         padding: 10,
+        // An empty input stays one line tall, ending its empty text in "…" if it doesn't fit.
+        wrap_empty_text: false
         scroll_bar_inset: (mod.widgets.TEXT_INPUT_SCROLL_BAR_INSET)
 
         draw_bg +: {
@@ -130,6 +138,8 @@ script_mod! {
 
     // A read-only CodeView with our light-theme syntax highlighting colors.
     mod.widgets.LightCodeView = mod.widgets.CodeView {
+        // Our code previews are read-only snippets, so they don't need a Find button over their text.
+        find_open +: { visible: false }
         editor +: {
             word_wrap: true
             scroll_bars +: {

@@ -508,7 +508,7 @@ impl Widget for HideOnScrollView {
                         let shows_header_space = position_after.0 == 0 && scrolled < header_bottom - 0.5;
                         let is_at_end = match &scroller {
                             Scroller::RoomsList(list) => list.is_at_end(),
-                            Scroller::Page(scroll_view) => scroll_view.scroll_pos().y >= scroll_view.max_scroll_pos().y - 0.5,
+                            Scroller::Page(scroll_view) => scroll_view.scroll_extent().is_some_and(|extent| extent.pos.y >= extent.max().y - 0.5),
                         };
                         let is_too_short = position_after.0 == 0 && scrolled < rest_scroll - 0.5 && is_at_end;
                         // The bars slide fully in or out, whichever is closer. They slide in if the filter bar
@@ -636,7 +636,7 @@ impl Widget for HideOnScrollView {
                 }
                 // A page that got too short to scroll just went back to its top without any event,
                 // so we ask for one, which shows its bars again.
-                if refs.scroll_view.scroll_pos().y < 0.5 && (self.hidden_fraction > 0.0 || self.pill.state.is_shrunk) {
+                if refs.scroll_view.scroll_extent().map_or(0.0, |extent| extent.pos.y) < 0.5 && (self.hidden_fraction > 0.0 || self.pill.state.is_shrunk) {
                     cx.new_next_frame();
                 }
             }
@@ -749,7 +749,8 @@ impl Scroller {
     fn position(&self) -> (usize, f64) {
         match self {
             Scroller::RoomsList(list) => (list.first_id(), list.scroll_position()),
-            Scroller::Page(scroll_view) => (0, -scroll_view.scroll_pos().y),
+            // We leave out a page's rubber-band stretch past either end.
+            Scroller::Page(scroll_view) => (0, -scroll_view.scroll_extent().map_or(0.0, |extent| extent.pos.y.clamp(0.0, extent.max().y))),
         }
     }
 }

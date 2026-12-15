@@ -40,6 +40,12 @@ script_mod! {
                 window.inner_size: vec2(1280, 800)
                 window.title: "Robrix"
                 pass.clear_color: (COLOR_WINDOW_CLEAR)
+                // Ctrl+F10 would record the user's chats to a video file, so we turn those keys off.
+                screen_cap.hotkey_enabled: false
+                // A narrow window still shows as much of our title as fits, never a blank caption.
+                caption_title_min_letters: 0
+                // Our caption only holds desktop controls; without window chrome, the home screen shows them.
+                caption_toolbar_without_chrome: false
                 caption_bar +: {
                     draw_bg.color: (COLOR_CAPTION_BAR_BG)
                     caption_label +: {
@@ -222,10 +228,13 @@ script_mod! {
 }
 
 // This runs before App::script_mod, so even the first frame uses the saved appearance.
-app_main!(App, configure: |cx| {
+// Our EMOJI_TEXT draws emoji with Noto everywhere, so we bundle it even where the OS would draw them.
+app_main!(App, font_assets: ["makepad_widgets/resources/NotoColorEmoji.ttf"], configure: |cx| {
     cx.set_global(AppearanceGlobal(persistence::load_appearance()));
     system_theme::init(cx);
     apply_simpler_text_rendering(cx, persistence::load_simpler_text_rendering());
+    // Android's native flings coast way too long, so we scroll the same way on every platform.
+    makepad_widgets::scroll_motion::set_native_android_touch(false);
 });
 
 #[derive(Script)]
@@ -968,8 +977,10 @@ impl AppMain for App {
             .unwrap_or_else(|_| tracing_subscriber::EnvFilter::new(
                 "info,matrix_sdk::latest_events=warn,matrix_sdk_ui::timeline::tasks=error",
             ));
+        // Color codes only help a terminal; logcat and log files would show them as junk.
         let _ = tracing_subscriber::fmt()
             .with_env_filter(filter)
+            .with_ansi(std::io::IsTerminal::is_terminal(&std::io::stdout()))
             .try_init();
 
         crate::notifications::init_process();
@@ -1125,6 +1136,7 @@ impl App {
                 MacosMenu::Sub {
                     name: "Robrix".into(),
                     items: vec![MacosMenu::Item {
+                        dock: false,
                         name: "Quit Robrix".into(),
                         command: live_id!(quit),
                         key: KeyCode::KeyQ,
@@ -1136,6 +1148,7 @@ impl App {
                     name: "View".into(),
                     items: vec![
                         MacosMenu::Item {
+                            dock: false,
                             name: "Zoom In".into(),
                             command: live_id!(zoom_in),
                             key: KeyCode::Equals,
@@ -1143,6 +1156,7 @@ impl App {
                             enabled: true,
                         },
                         MacosMenu::Item {
+                            dock: false,
                             name: "Zoom Out".into(),
                             command: live_id!(zoom_out),
                             key: KeyCode::Minus,
@@ -1151,6 +1165,7 @@ impl App {
                         },
                         MacosMenu::Line,
                         MacosMenu::Item {
+                            dock: false,
                             name: "Reset Zoom".into(),
                             command: live_id!(reset_zoom),
                             key: KeyCode::Key0,
@@ -1402,8 +1417,10 @@ impl AppState {
 #[derive(Clone, Default, Debug, Serialize, Deserialize)]
 pub struct SavedDockState {
     /// All items contained in the dock, keyed by their room or space ID.
+    #[serde(with = "crate::persistence::saved_dock::dock_items")]
     pub dock_items: HashMap<LiveId, DockItem>,
     /// The rooms that are currently open, keyed by their room or space ID.
+    #[serde(with = "crate::persistence::saved_dock::live_id_map")]
     pub open_rooms: FxHashMap<LiveId, SelectedRoom>,
     /// The order in which room/thread tabs were last viewed,
     /// from oldest at the front to most recent at the end.

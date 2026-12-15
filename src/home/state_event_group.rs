@@ -1048,7 +1048,7 @@ impl WidgetNode for AvatarStack {
             visit(live_id_num!(avatar, i as u64), WidgetRef::clone(avatar));
         }
     }
-    fn skip_widget_tree_search(&self) -> bool { true }
+    fn search_scope(&self) -> bool { true }
     fn cancel_children_impl(&self, _visit: &mut dyn FnMut(LiveId, WidgetRef)) -> bool { true }
 }
 

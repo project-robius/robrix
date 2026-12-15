@@ -143,7 +143,7 @@ impl JumpToBottomButton {
             self.hide(cx);
         } else if !self.child_refs(cx).unread_message_badge.visible() {
             let viewport_height = portal_list.area().rect(cx).size.y;
-            self.visible = portal_list.distance_to_end(cx)
+            self.visible = portal_list.distance_to_end()
                 .is_some_and(|distance| distance > viewport_height);
         }
     }

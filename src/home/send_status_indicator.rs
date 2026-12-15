@@ -7,7 +7,7 @@ use matrix_sdk::{QueueWedgeError, media::MediaError, ruma::{api::error::ErrorKin
 use matrix_sdk_base::crypto::{OlmError, SessionRecipientCollectionError};
 use matrix_sdk_ui::timeline::{EventSendState, EventTimelineItem};
 
-use crate::{LivePtr, sliding_sync::is_offline, utils::{SERVER_REJECTED_TEXT, UNKNOWN_ERROR_TEXT, format_decimal_file_size, stringify_matrix_error}, widget_ref_from_live_ptr};
+use crate::{LivePtr, sliding_sync::is_offline, utils::{SERVER_REJECTED_TEXT, UNKNOWN_ERROR_TEXT, format_decimal_file_size, stringify_matrix_error}, scan_live_ptrs, widget_ref_from_live_ptr};
 
 script_mod! {
     use mod.prelude.widgets.*
@@ -265,6 +265,14 @@ const HIT_MARGIN: Inset = Inset { left: 8.0, top: 5.0, right: 5.0, bottom: 5.0 }
 const ICON_WITH_SPACING: f64 = 18.0;
 
 impl Widget for SendStatusIndicator {
+    fn scan(&mut self, cx: &mut Cx, scan: &ScanEvent, scope: &mut Scope) {
+        let templates = [
+            self.sending_icon, self.queued_icon, self.sent_icon, self.failed_icon,
+            self.progress_label, self.sent_label, self.failed_label, self.queued_label, self.blocked_label,
+        ];
+        scan_live_ptrs(cx, scan, scope, &templates);
+    }
+
     fn handle_event(&mut self, cx: &mut Cx, event: &Event, _scope: &mut Scope) {
         if self.info.is_none() { return }
         let uid = self.widget_uid();

@@ -201,7 +201,8 @@ impl Widget for SettingsScreen {
             let scroll_view = self.view.view(cx, ids!(scroll_view));
             let section_rect = self.view.widget(cx, ids!(notification_settings)).area().rect(cx);
             // Drawn positions already have the current scroll subtracted, so we add it back.
-            let section_y = section_rect.pos.y - scroll_view.area().rect(cx).pos.y + scroll_view.scroll_pos().y;
+            let scroll_y = scroll_view.scroll_extent().map_or(0.0, |extent| extent.pos.y);
+            let section_y = section_rect.pos.y - scroll_view.area().rect(cx).pos.y + scroll_y;
             scroll_view.smooth_scroll_to(cx, dvec2(0.0, section_y));
         }
         DrawStep::done()

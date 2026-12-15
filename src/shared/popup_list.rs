@@ -1,7 +1,7 @@
 use std::borrow::Cow;
 use crossbeam_queue::SegQueue;
 use makepad_widgets::*;
-use crate::{LivePtr, view_from_live_ptr};
+use crate::{LivePtr, scan_live_ptrs, view_from_live_ptr};
 
 static PENDING_POPUP_NOTIFICATIONS: SegQueue<PopupItem> = SegQueue::new();
 
@@ -422,6 +422,10 @@ impl ScriptHook for RobrixPopupNotification {
 }
 
 impl Widget for RobrixPopupNotification {
+    fn scan(&mut self, cx: &mut Cx, scan: &ScanEvent, scope: &mut Scope) {
+        scan_live_ptrs(cx, scan, scope, &[self.content]);
+    }
+
     fn handle_event(&mut self, cx: &mut Cx, event: &Event, scope: &mut Scope) {
         if matches!(event, Event::Signal) {
             while let Some(popup_item) = PENDING_POPUP_NOTIFICATIONS.pop() {
@@ -452,7 +456,8 @@ impl Widget for RobrixPopupNotification {
 
     fn draw_walk(&mut self, cx: &mut Cx2d, scope: &mut Scope, walk: Walk) -> DrawStep {
         let draw_list = self.draw_list.as_mut().unwrap();
-        draw_list.begin_overlay_reuse(cx);
+        // The popup tier keeps notifications above any open modal, which we draw before this list.
+        draw_list.begin_popup_overlay(cx);
         self.draw_bg.begin(cx, walk, self.layout);
         if !self.popups.is_empty() {
             cx.begin_turtle(walk, self.layout);

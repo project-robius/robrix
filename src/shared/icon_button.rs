@@ -37,6 +37,24 @@ script_mod! {
                     }
                 }
             }
+            // We color a disabled button's icon ourselves, so the disabled look leaves its opacity alone.
+            disabled: {
+                default: @off
+                off: AnimatorState {
+                    from: {all: Forward {duration: 0.0}}
+                    apply: {
+                        draw_bg: {disabled: 0.0}
+                        draw_text: {disabled: 0.0}
+                    }
+                }
+                on: AnimatorState {
+                    from: {all: Forward {duration: 0.2}}
+                    apply: {
+                        draw_bg: {disabled: 1.0}
+                        draw_text: {disabled: 1.0}
+                    }
+                }
+            }
         }
 
         draw_bg +: {
