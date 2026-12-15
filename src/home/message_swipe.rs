@@ -14,7 +14,7 @@ use std::f64::consts::PI;
 
 use makepad_widgets::{makepad_platform::event::{DigitId, finger::{TAP_COUNT_DISTANCE, TouchState}}, *};
 
-use super::new_message_context_menu::MessageAbilities;
+use super::{new_message_context_menu::{MessageAbilities, MessageDetails}, room_screen::MessageAction};
 
 /// How far a finger must go sideways before we decide whether it's swiping a message.
 const SWIPE_DECISION_DISTANCE: f64 = 10.0;
@@ -66,15 +66,15 @@ script_mod! {
     }
 }
 
-/// What letting go of a swiped message does.
+/// What letting go of a swiped message does, which double-tapping it can also do (see [`super::message_double_tap`]).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum SwipeAction {
+pub enum ReplyOrEdit {
     Reply,
     Edit,
 }
 
-impl SwipeAction {
-    /// Swiping the user's own message edits it, if it can be edited, and swiping any other message replies to it.
+impl ReplyOrEdit {
+    /// The user's own message is edited, if it can be edited, and any other message is replied to.
     pub fn for_message(abilities: MessageAbilities) -> Option<Self> {
         // Only the user's own messages can be edited.
         if abilities.contains(MessageAbilities::CanEdit) {
@@ -83,6 +83,14 @@ impl SwipeAction {
             Some(Self::Reply)
         } else {
             None
+        }
+    }
+
+    /// The action that replies to the given message, or edits it.
+    pub fn message_action(self, details: MessageDetails) -> MessageAction {
+        match self {
+            Self::Reply => MessageAction::Reply(details),
+            Self::Edit => MessageAction::Edit(details),
         }
     }
 }
@@ -100,7 +108,7 @@ pub enum SwipeUpdate {
     Started,
     /// The finger let go of the message, which takes the given action, if any.
     /// The message now slides back into place.
-    Released(Option<SwipeAction>),
+    Released(Option<ReplyOrEdit>),
     /// The message has slid back into place.
     Ended,
 }
@@ -110,10 +118,10 @@ enum SwipeState {
     #[default]
     Idle,
     /// A finger landed on the message, which may turn out to be a swipe once it has moved far enough to tell.
-    Pressed { digit_id: DigitId, action: SwipeAction },
+    Pressed { digit_id: DigitId, action: ReplyOrEdit },
     /// A finger is swiping the message, which takes its `action` if it's let go while `is_armed`.
     /// The finger has gone at most `peak` to the left of where it landed.
-    Swiping { digit_id: DigitId, action: SwipeAction, is_armed: bool, peak: f64 },
+    Swiping { digit_id: DigitId, action: ReplyOrEdit, is_armed: bool, peak: f64 },
     /// The message is sliding back into place from `from`, where it was let go.
     Settling { from: f64, animation: Animation },
 }
@@ -153,7 +161,7 @@ pub struct MessageSwipe {
     /// How far to the left of where it belongs the message is.
     #[rust] offset: f64,
     /// The action whose icon the swipe reveals, if any.
-    #[rust] icon: Option<SwipeAction>,
+    #[rust] icon: Option<ReplyOrEdit>,
     /// Whether letting go takes the `icon`'s action, which fills in its circle.
     #[rust] is_icon_active: bool,
     /// The circle's spring to its new size, while it's springing.
@@ -172,7 +180,7 @@ impl MessageSwipe {
     /// Call it after the message and everything in it have handled the event, given the area
     /// that had claimed the pointer before them (see [`Event::pointer_claimed_area()`]),
     /// and the `action` that swiping the message takes, if it can be swiped.
-    pub fn handle_event(&mut self, cx: &mut Cx, event: &Event, claim_before: Area, action: Option<SwipeAction>) -> SwipeUpdate {
+    pub fn handle_event(&mut self, cx: &mut Cx, event: &Event, claim_before: Area, action: Option<ReplyOrEdit>) -> SwipeUpdate {
         // A hidden message (e.g., one scrolled out of view) misses the frame that it asked for,
         // and gets a later one once it's shown again, so any later frame counts too.
         if let Event::NextFrame(ne) = event
@@ -214,7 +222,7 @@ impl MessageSwipe {
         }
     }
 
-    fn handle_finger_down(&mut self, cx: &mut Cx, fe: &FingerDownEvent, touch_count: usize, action: Option<SwipeAction>) -> SwipeUpdate {
+    fn handle_finger_down(&mut self, cx: &mut Cx, fe: &FingerDownEvent, touch_count: usize, action: Option<ReplyOrEdit>) -> SwipeUpdate {
         match self.state {
             // A message that's still sliding back into place can't be swiped again until it's there.
             SwipeState::Settling { .. } => SwipeUpdate::None,
@@ -295,7 +303,7 @@ impl MessageSwipe {
     }
 
     /// Lets go of the message, which takes the given action and slides back into place.
-    fn let_go(&mut self, cx: &mut Cx, action: Option<SwipeAction>) -> SwipeUpdate {
+    fn let_go(&mut self, cx: &mut Cx, action: Option<ReplyOrEdit>) -> SwipeUpdate {
         self.state = SwipeState::Settling { from: self.offset, animation: Animation::default() };
         // An armed swipe that gets canceled (e.g., by a second finger) empties its circle.
         self.set_icon_active(cx, action.is_some());
@@ -409,8 +417,8 @@ impl MessageSwipe {
             size: dvec2(self.offset, viewport.size.y),
         });
         let (draw_icon, circle_color_active) = match action {
-            SwipeAction::Reply => (&mut self.draw_reply_icon, self.circle_color_reply),
-            SwipeAction::Edit => (&mut self.draw_edit_icon, self.circle_color_edit),
+            ReplyOrEdit::Reply => (&mut self.draw_reply_icon, self.circle_color_reply),
+            ReplyOrEdit::Edit => (&mut self.draw_edit_icon, self.circle_color_edit),
         };
         self.draw_circle.color = if self.is_icon_active { circle_color_active } else { self.circle_color };
         self.draw_circle.draw_abs(cx, square(CIRCLE_SIZE));

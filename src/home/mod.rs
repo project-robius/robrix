@@ -19,6 +19,7 @@ pub mod loading_pane;
 pub mod location_preview;
 pub mod main_desktop_ui;
 pub mod message_action_bar;
+pub mod message_double_tap;
 pub mod message_footer;
 pub mod message_shield;
 pub mod message_swipe;

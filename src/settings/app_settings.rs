@@ -6,7 +6,7 @@ use crate::{
     app::AppState,
     home::quick_reaction::QuickReaction,
     persistence,
-    settings::{is_settings_screen_shown, set_input_enabled, set_toggle_enabled, update_toggle_description, app_preferences::{AppPreferences, AppPreferencesAction, AppPreferencesGlobal, Appearance, AppearanceGlobal, AutoShowMedia, LinkPreviewStyle, MarkAsReadBehavior, ReadReceiptsPrivacy, ThumbnailMaxHeight, UiZoom, ViewModeOverride, set_appearance}, media_preview_config::{MediaPreviewConfigAction, set_auto_show_media, set_hide_invite_avatars}, text_rendering::{is_simpler_text_rendering_enabled, set_simpler_text_rendering}},
+    settings::{is_settings_screen_shown, select_radio, set_input_enabled, set_toggle_enabled, update_toggle_description, app_preferences::{AppPreferences, AppPreferencesAction, AppPreferencesGlobal, Appearance, AppearanceGlobal, AutoShowMedia, DoubleTapAction, LinkPreviewStyle, MarkAsReadBehavior, ReadReceiptsPrivacy, ThumbnailMaxHeight, UiZoom, ViewModeOverride, set_appearance}, media_preview_config::{MediaPreviewConfigAction, set_auto_show_media, set_hide_invite_avatars}, text_rendering::{is_simpler_text_rendering_enabled, set_simpler_text_rendering}},
     shared::popup_list::{enqueue_popup_notification, PopupKind},
 };
 
@@ -25,20 +25,29 @@ const UI_ZOOM_DESCRIPTION: &str = "<ul><li>Scales the entire UI uniformly.</li><
 #[cfg(not(target_vendor = "apple"))]
 const UI_ZOOM_DESCRIPTION: &str = "<ul><li>Scales the entire UI uniformly.</li><li>'Ctrl + +/-' zooms in or out, 'Ctrl + 0' resets zoom.</li></ul>";
 
+const APPEARANCE_DESC_AUTO: &str =
+    "<ul><li>Currently: Robrix matches your system's light or dark appearance.</li></ul>";
+const APPEARANCE_DESC_LIGHT: &str =
+    "<ul><li>Currently: Robrix always uses the light theme.</li></ul>";
+const APPEARANCE_DESC_DARK: &str =
+    "<ul><li>Currently: Robrix always uses the dark theme.</li></ul>";
+
+const VIEW_MODE_DESC_AUTOMATIC: &str =
+    "<ul><li>Currently: Robrix adapts its layout to the window's width.</li></ul>";
+const VIEW_MODE_DESC_FORCE_WIDE: &str =
+    "<ul><li>Currently: Robrix always uses the wide (desktop) layout.</li></ul>";
+const VIEW_MODE_DESC_FORCE_NARROW: &str =
+    "<ul><li>Currently: Robrix always uses the narrow (mobile) layout.</li></ul>";
+
 const READ_RECEIPTS_PRIVACY_DESC_EVERYONE: &str =
     "<ul><li>Currently: others can see how far you've read.</li></ul>";
 const READ_RECEIPTS_PRIVACY_DESC_OWN_DEVICES: &str =
     "<ul><li>Currently: only your own devices can see how far you've read.</li></ul>";
 
+/// The radio buttons of each [`DoubleTapAction`] choice, in the order of its indexes.
+const DOUBLE_TAP_ACTION_RADIOS: &[&[LiveId]] = ids_array!(double_tap_react_radio, double_tap_reply_or_edit_radio, double_tap_nothing_radio);
+
 // The descriptions beneath each on/off toggle, as `(on, off)` pairs.
-const DOUBLE_TAP_TO_REACT_DESC: (&str, &str) = (
-    "<ul><li>Currently: double tapping/clicking a message toggles this reaction.</li></ul>",
-    "<ul><li>Currently: double-tapping a message does nothing.</li></ul>",
-);
-const SWIPE_GESTURES_ON_MESSAGES_DESC: (&str, &str) = (
-    "<ul><li>Currently: swiping a message to the left replies to it, or edits it if it's yours.</li></ul>",
-    "<ul><li>Currently: swiping a message does nothing.</li></ul>",
-);
 const MOUSE_DRAG_SCROLLING_DESC: (&str, &str) = (
     "<ul><li>Currently: scroll via mouse wheel, trackpad, or clicking and dragging.</li></ul>",
     "<ul><li>Currently: scroll via mouse wheel or trackpad swipes.</li></ul>",
@@ -439,8 +448,8 @@ script_mod! {
                 selected_item: 0
             }
         }
-        mod.widgets.SettingsSectionDescription {
-            body: "<ul><li>Auto follows your system's light or dark appearance. If the system has no preference, Robrix uses the light theme.</li></ul>"
+        appearance_description := mod.widgets.SettingsSectionDescription {
+            body: "" // set dynamically, see `APPEARANCE_DESC_*`
         }
 
 
@@ -461,8 +470,8 @@ script_mod! {
                 selected_item: 0
             }
         }
-        mod.widgets.SettingsSectionDescription {
-            body: "<ul><li>By default, the app layout auto-adapts based on width.</li></ul>"
+        view_mode_description := mod.widgets.SettingsSectionDescription {
+            body: "" // set dynamically, see `VIEW_MODE_DESC_*`
         }
 
 
@@ -558,29 +567,6 @@ script_mod! {
             flow: Down,
             margin: Inset{left: 6},
 
-            View {
-                width: Fill, height: Fit
-                flow: Flow.Right{wrap: true, row_align: RowAlign.Center}
-                spacing: 6,
-
-                double_tap_to_react_toggle := mod.widgets.RobrixSettingsToggle {
-                    active: true,
-                    text: "Double-tap to react with:"
-                }
-                // Read-only while `double_tap_to_react_toggle` is off.
-                quick_reaction_input := RobrixTextInput {
-                    width: 50, height: Fit
-                    // The toggle has more margin above it than below it.
-                    margin: Inset{top: 5}
-                    padding: Inset{left: 8, right: 8, top: 5, bottom: 5}
-                    empty_text: ":+1:"
-                    autocapitalize: None,
-                    autocorrect: Disabled,
-                }
-            }
-            double_tap_to_react_description := mod.widgets.SettingsSectionDescription {
-                body: "" // set dynamically, see `DOUBLE_TAP_TO_REACT_DESC`
-            }
             sync_recent_emojis_toggle := mod.widgets.RobrixSettingsToggle {
                 active: true,
                 text: "Sync recent emoji across devices"
@@ -593,7 +579,7 @@ script_mod! {
 
         SubsectionLabel {
             margin: Inset{top: 10}
-            text: "Swipe Gestures"
+            text: "Gestures"
         }
 
         View {
@@ -601,12 +587,46 @@ script_mod! {
             flow: Down,
             margin: Inset{left: 6},
 
+            mod.widgets.SettingsItemLabel {
+                margin: Inset{top: 5, bottom: 5}
+                padding: 0
+                text: "Double-tap/click on a message to:"
+            }
+            View {
+                width: Fill, height: Fit
+                flow: Down,
+                margin: Inset{bottom: 4},
+                spacing: 4,
+
+                View {
+                    width: Fill, height: Fit
+                    flow: Right,
+                    align: Align{y: 0.5}
+                    spacing: 6,
+
+                    double_tap_react_radio := mod.widgets.RobrixSettingsRadioButton {
+                        text: "React with:"
+                    }
+                    // Read-only unless `double_tap_react_radio` is selected.
+                    quick_reaction_input := RobrixTextInput {
+                        width: 50, height: Fit
+                        padding: Inset{left: 8, right: 8, top: 5, bottom: 5}
+                        empty_text: ":+1:"
+                        autocapitalize: None,
+                        autocorrect: Disabled,
+                    }
+                }
+                double_tap_reply_or_edit_radio := mod.widgets.RobrixSettingsRadioButton {
+                    text: "Reply to it (or edit your own)"
+                }
+                double_tap_nothing_radio := mod.widgets.RobrixSettingsRadioButton {
+                    text: "Do nothing"
+                }
+            }
+
             swipe_gestures_on_messages_toggle := mod.widgets.RobrixSettingsToggle {
                 active: true,
                 text: "Swipe left on a message to reply or edit"
-            }
-            swipe_gestures_on_messages_description := mod.widgets.SettingsSectionDescription {
-                body: "" // set dynamically, see `SWIPE_GESTURES_ON_MESSAGES_DESC`
             }
         }
 
@@ -1019,6 +1039,7 @@ impl AppSettings {
             let new_appearance = Appearance::from_index(index);
             if new_appearance != cx.global::<AppearanceGlobal>().0 {
                 set_appearance(cx, new_appearance);
+                Self::update_appearance_description(cx, &self.view, new_appearance);
                 enqueue_popup_notification(
                     "Updated appearance setting.",
                     PopupKind::Success,
@@ -1031,6 +1052,7 @@ impl AppSettings {
             let new_mode = ViewModeOverride::from_index(index);
             if new_mode != app_state.app_prefs.view_mode {
                 app_state.app_prefs.view_mode = new_mode;
+                Self::update_view_mode_description(cx, &self.view, new_mode);
                 app_state.app_prefs.on_view_mode_changed(cx);
                 enqueue_popup_notification(
                     "Updated view mode setting.",
@@ -1140,19 +1162,18 @@ impl AppSettings {
             }
         }
 
-        if is_shown
-            && let Some(enabled) = self.view.check_box(cx, ids!(double_tap_to_react_toggle)).changed(actions)
-            && enabled != app_state.app_prefs.double_tap_to_react
-        {
-            app_state.app_prefs.double_tap_to_react = enabled;
-            update_toggle_description(cx, &self.view, ids!(double_tap_to_react_description), enabled, DOUBLE_TAP_TO_REACT_DESC);
-            set_input_enabled(cx, &self.view, ids!(quick_reaction_input), enabled, Animate::Yes);
-            app_state.app_prefs.on_double_tap_to_react_changed(cx);
-            enqueue_popup_notification(
-                "Updated double-tap to react.",
-                PopupKind::Success,
-                Some(3.0),
-            );
+        if is_shown && let Some(index) = self.view.radio_button_set(cx, DOUBLE_TAP_ACTION_RADIOS).selected(cx, actions) {
+            let new_action = DoubleTapAction::from_index(index);
+            if new_action != app_state.app_prefs.double_tap_action {
+                app_state.app_prefs.double_tap_action = new_action;
+                set_input_enabled(cx, &self.view, ids!(quick_reaction_input), new_action == DoubleTapAction::React, Animate::Yes);
+                app_state.app_prefs.on_double_tap_action_changed(cx);
+                enqueue_popup_notification(
+                    "Updated double-tap gesture.",
+                    PopupKind::Success,
+                    Some(3.0),
+                );
+            }
         }
 
         if is_shown
@@ -1160,7 +1181,6 @@ impl AppSettings {
             && enabled != app_state.app_prefs.swipe_gestures_on_messages
         {
             app_state.app_prefs.swipe_gestures_on_messages = enabled;
-            update_toggle_description(cx, &self.view, ids!(swipe_gestures_on_messages_description), enabled, SWIPE_GESTURES_ON_MESSAGES_DESC);
             app_state.app_prefs.on_swipe_gestures_on_messages_changed(cx);
             enqueue_popup_notification(
                 "Updated swipe gestures.",
@@ -1319,7 +1339,7 @@ impl AppSettings {
         // The user can also change these in their other clients.
         if actions.iter().any(|action| matches!(action.downcast_ref(), Some(MediaPreviewConfigAction::Updated { .. }))) {
             let prefs = &app_state.app_prefs;
-            Self::select_auto_show_media_radio(cx, &self.view, prefs.auto_show_media, Animate::Yes);
+            select_radio(cx, &self.view, AUTO_SHOW_MEDIA_RADIOS, prefs.auto_show_media.to_index(), Animate::Yes);
             Self::update_auto_show_media_description(cx, &self.view, prefs.auto_show_media);
             self.view.check_box(cx, ids!(hide_invite_avatars_toggle))
                 .set_active(cx, prefs.hide_invite_avatars, Animate::Yes);
@@ -1495,8 +1515,7 @@ impl AppSettings {
         // `on_after_apply`. Fine here cuz we're outside any apply walk.
         let send_toggle = self.view.check_box(cx, ids!(send_on_cmd_enter_toggle));
         send_toggle.set_active(cx, !prefs.send_on_enter, Animate::No);
-        self.view.check_box(cx, ids!(double_tap_to_react_toggle))
-            .set_active(cx, prefs.double_tap_to_react, Animate::No);
+        select_radio(cx, &self.view, DOUBLE_TAP_ACTION_RADIOS, prefs.double_tap_action.to_index(), Animate::No);
         self.view.check_box(cx, ids!(swipe_gestures_on_messages_toggle))
             .set_active(cx, prefs.swipe_gestures_on_messages, Animate::No);
         self.view.check_box(cx, ids!(sync_recent_emojis_toggle))
@@ -1512,7 +1531,7 @@ impl AppSettings {
             .set_active(cx, prefs.hide_bottom_bars_on_scroll, Animate::No);
         self.view.check_box(cx, ids!(show_invites_in_unread_filters_toggle))
             .set_active(cx, prefs.show_invites_in_unread_filters, Animate::No);
-        Self::select_auto_show_media_radio(cx, &self.view, prefs.auto_show_media, Animate::No);
+        select_radio(cx, &self.view, AUTO_SHOW_MEDIA_RADIOS, prefs.auto_show_media.to_index(), Animate::No);
         self.view.check_box(cx, ids!(hide_user_avatars_toggle))
             .set_active(cx, prefs.hide_user_avatars, Animate::No);
         self.view.check_box(cx, ids!(hide_room_avatars_toggle))
@@ -1558,9 +1577,11 @@ impl AppSettings {
         let appearance = cx.global::<AppearanceGlobal>().0;
         view.drop_down2(cx, ids!(appearance_dropdown))
             .set_selected_item(cx, appearance.to_index());
+        Self::update_appearance_description(cx, view, appearance);
 
         view.drop_down2(cx, ids!(view_mode_dropdown))
             .set_selected_item(cx, prefs.view_mode.to_index());
+        Self::update_view_mode_description(cx, view, prefs.view_mode);
 
         view.drop_down2(cx, ids!(read_receipts_privacy_dropdown))
             .set_selected_item(cx, prefs.read_receipts_privacy.to_index());
@@ -1571,9 +1592,7 @@ impl AppSettings {
         view.drop_down2(cx, ids!(link_preview_style_dropdown))
             .set_selected_item(cx, prefs.link_preview_style.to_index());
         Self::update_link_preview_style_description(cx, view, prefs.link_preview_style);
-        update_toggle_description(cx, view, ids!(double_tap_to_react_description), prefs.double_tap_to_react, DOUBLE_TAP_TO_REACT_DESC);
-        set_input_enabled(cx, view, ids!(quick_reaction_input), prefs.double_tap_to_react, Animate::No);
-        update_toggle_description(cx, view, ids!(swipe_gestures_on_messages_description), prefs.swipe_gestures_on_messages, SWIPE_GESTURES_ON_MESSAGES_DESC);
+        set_input_enabled(cx, view, ids!(quick_reaction_input), prefs.double_tap_action == DoubleTapAction::React, Animate::No);
         update_toggle_description(cx, view, ids!(mouse_drag_scrolling_description), prefs.mouse_drag_scrolling, MOUSE_DRAG_SCROLLING_DESC);
         Self::update_auto_show_media_description(cx, view, prefs.auto_show_media);
         set_toggle_enabled(cx, view, ids!(hide_invite_avatars_toggle), !prefs.hides_all_avatars(), Animate::No);
@@ -1606,10 +1625,22 @@ impl AppSettings {
         set_input_enabled(cx, view, ids!(thumb_custom_input), custom_active, Animate::No);
     }
 
-    fn select_auto_show_media_radio(cx: &mut Cx, view: &View, auto_show_media: AutoShowMedia, animate: Animate) {
-        for (index, radio) in view.radio_button_set(cx, AUTO_SHOW_MEDIA_RADIOS).iter().enumerate() {
-            radio.set_active(cx, index == auto_show_media.to_index(), animate);
-        }
+    fn update_appearance_description(cx: &mut Cx, view: &View, appearance: Appearance) {
+        let text = match appearance {
+            Appearance::Auto => APPEARANCE_DESC_AUTO,
+            Appearance::Light => APPEARANCE_DESC_LIGHT,
+            Appearance::Dark => APPEARANCE_DESC_DARK,
+        };
+        view.html(cx, ids!(appearance_description)).set_text(cx, text);
+    }
+
+    fn update_view_mode_description(cx: &mut Cx, view: &View, view_mode: ViewModeOverride) {
+        let text = match view_mode {
+            ViewModeOverride::Automatic => VIEW_MODE_DESC_AUTOMATIC,
+            ViewModeOverride::ForceWide => VIEW_MODE_DESC_FORCE_WIDE,
+            ViewModeOverride::ForceNarrow => VIEW_MODE_DESC_FORCE_NARROW,
+        };
+        view.html(cx, ids!(view_mode_description)).set_text(cx, text);
     }
 
     fn update_auto_show_media_description(cx: &mut Cx, view: &View, auto_show_media: AutoShowMedia) {

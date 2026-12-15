@@ -62,6 +62,13 @@ fn set_input_enabled(cx: &mut Cx, view: &View, input: &[LiveId], enabled: bool, 
     input.animator_toggle(cx, !enabled, animate, ids!(disabled.on), ids!(disabled.off));
 }
 
+/// Selects the radio button at the `selected` index among the given `radios`, and unselects the others.
+fn select_radio(cx: &mut Cx, view: &View, radios: &[&[LiveId]], selected: usize, animate: Animate) {
+    for (index, radio) in view.radio_button_set(cx, radios).iter().enumerate() {
+        radio.set_active(cx, index == selected, animate);
+    }
+}
+
 /// Makes the given toggle clickable or not, with the matching enabled or disabled look.
 fn set_toggle_enabled(cx: &mut Cx, view: &View, toggle: &[LiveId], enabled: bool, animate: Animate) {
     let toggle_ref = view.check_box(cx, toggle);
