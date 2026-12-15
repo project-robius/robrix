@@ -35,6 +35,10 @@ const DOUBLE_TAP_TO_REACT_DESC: (&str, &str) = (
     "<ul><li>Currently: double tapping/clicking a message toggles this reaction.</li></ul>",
     "<ul><li>Currently: double-tapping a message does nothing.</li></ul>",
 );
+const SWIPE_GESTURES_ON_MESSAGES_DESC: (&str, &str) = (
+    "<ul><li>Currently: swiping a message to the left replies to it, or edits it if it's yours.</li></ul>",
+    "<ul><li>Currently: swiping a message does nothing.</li></ul>",
+);
 const MOUSE_DRAG_SCROLLING_DESC: (&str, &str) = (
     "<ul><li>Currently: scroll via mouse wheel, trackpad, or clicking and dragging.</li></ul>",
     "<ul><li>Currently: scroll via mouse wheel or trackpad swipes.</li></ul>",
@@ -587,6 +591,25 @@ script_mod! {
             }
         }
 
+        SubsectionLabel {
+            margin: Inset{top: 10}
+            text: "Swipe Gestures"
+        }
+
+        View {
+            width: Fill, height: Fit
+            flow: Down,
+            margin: Inset{left: 6},
+
+            swipe_gestures_on_messages_toggle := mod.widgets.RobrixSettingsToggle {
+                active: true,
+                text: "Swipe left on a message to reply or edit"
+            }
+            swipe_gestures_on_messages_description := mod.widgets.SettingsSectionDescription {
+                body: "" // set dynamically, see `SWIPE_GESTURES_ON_MESSAGES_DESC`
+            }
+        }
+
         mouse_drag_scrolling_section := View {
             width: Fill, height: Fit
             flow: Down,
@@ -1133,6 +1156,20 @@ impl AppSettings {
         }
 
         if is_shown
+            && let Some(enabled) = self.view.check_box(cx, ids!(swipe_gestures_on_messages_toggle)).changed(actions)
+            && enabled != app_state.app_prefs.swipe_gestures_on_messages
+        {
+            app_state.app_prefs.swipe_gestures_on_messages = enabled;
+            update_toggle_description(cx, &self.view, ids!(swipe_gestures_on_messages_description), enabled, SWIPE_GESTURES_ON_MESSAGES_DESC);
+            app_state.app_prefs.on_swipe_gestures_on_messages_changed(cx);
+            enqueue_popup_notification(
+                "Updated swipe gestures.",
+                PopupKind::Success,
+                Some(3.0),
+            );
+        }
+
+        if is_shown
             && let Some(enabled) = self.view.check_box(cx, ids!(sync_recent_emojis_toggle)).changed(actions)
             && enabled != app_state.app_prefs.sync_recent_emojis
         {
@@ -1460,6 +1497,8 @@ impl AppSettings {
         send_toggle.set_active(cx, !prefs.send_on_enter, Animate::No);
         self.view.check_box(cx, ids!(double_tap_to_react_toggle))
             .set_active(cx, prefs.double_tap_to_react, Animate::No);
+        self.view.check_box(cx, ids!(swipe_gestures_on_messages_toggle))
+            .set_active(cx, prefs.swipe_gestures_on_messages, Animate::No);
         self.view.check_box(cx, ids!(sync_recent_emojis_toggle))
             .set_active(cx, prefs.sync_recent_emojis, Animate::No);
         self.view.check_box(cx, ids!(enlarge_emoji_only_messages_toggle))
@@ -1534,6 +1573,7 @@ impl AppSettings {
         Self::update_link_preview_style_description(cx, view, prefs.link_preview_style);
         update_toggle_description(cx, view, ids!(double_tap_to_react_description), prefs.double_tap_to_react, DOUBLE_TAP_TO_REACT_DESC);
         set_input_enabled(cx, view, ids!(quick_reaction_input), prefs.double_tap_to_react, Animate::No);
+        update_toggle_description(cx, view, ids!(swipe_gestures_on_messages_description), prefs.swipe_gestures_on_messages, SWIPE_GESTURES_ON_MESSAGES_DESC);
         update_toggle_description(cx, view, ids!(mouse_drag_scrolling_description), prefs.mouse_drag_scrolling, MOUSE_DRAG_SCROLLING_DESC);
         Self::update_auto_show_media_description(cx, view, prefs.auto_show_media);
         set_toggle_enabled(cx, view, ids!(hide_invite_avatars_toggle), !prefs.hides_all_avatars(), Animate::No);

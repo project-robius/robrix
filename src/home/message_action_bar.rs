@@ -331,7 +331,8 @@ impl MessageActionBarRef {
     }
 }
 
-/// The place in the timeline where the room screen draws the action bar of the message that the mouse hovers over.
+/// The place in the timeline where the room screen draws the action bar of the message that the mouse hovers over,
+/// and the icon beside a message that a finger is swiping (see `MessageSwipe`).
 ///
 /// This comes right after the timeline's list, so the room screen draws the action bar
 /// only once the list has placed all of its messages, and beneath the timeline's other overlays.

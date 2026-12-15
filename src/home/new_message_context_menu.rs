@@ -395,6 +395,11 @@ impl ContextMenuTrigger {
         );
     }
 
+    /// Forgets the press that a long press would have to be part of, e.g., once that press turned into a swipe.
+    pub fn forget_press(&mut self) {
+        self.pressed_touch_uid = None;
+    }
+
     /// Returns whether the given action closed the context menu that we opened.
     pub fn handle_menu_closed(&mut self, action: &Action) -> bool {
         let was_closed = self.is_menu_open && action.downcast_ref::<ContextMenuClosed>().is_some();
