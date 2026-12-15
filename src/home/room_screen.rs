@@ -60,6 +60,7 @@ use crate::room::{
 use crate::home::failed_send_banner::{BlockedSend, FailedSendBannerWidgetExt};
 use crate::home::identity_reset_banner::{IdentityReset, IdentityResetBannerWidgetExt};
 use crate::home::message_action_bar::{ActionBarButton, MessageActionBarLayer, MessageActionBarRef, MessageActionBarWidgetRefExt};
+use crate::home::message_swipe::{MessageSwipe, SwipeAction, SwipeUpdate};
 use crate::home::message_footer::{MessageFooterRef, link_footer_to_text};
 use crate::home::send_status_indicator::{SendStatusIndicatorAction, SendStatusIndicatorRef, SendStatusIndicatorWidgetExt};
 use crate::room::room_input_bar::RoomInputBarWidgetExt;
@@ -313,6 +314,8 @@ script_mod! {
         // Floats over this message while the mouse hovers over it.
         // It isn't part of this message's layout, so showing it never moves anything.
         action_bar: mod.widgets.MessageActionBar {}
+        // Swiping this message to the left with a finger replies to it, or edits it if it's the user's own.
+        swipe: mod.widgets.MessageSwipe {}
 
         show_bg: true
         draw_bg +: {
@@ -759,7 +762,7 @@ script_mod! {
         }
 
         // The action bar of the message that the mouse hovers over floats over the list,
-        // beneath the overlays below.
+        // beneath the overlays below, and so does the icon beside a message that's being swiped.
         action_bar_layer := mod.widgets.MessageActionBarLayer { }
 
         // The top space is displayed as an overlay at the top of the timeline.
@@ -1632,9 +1635,11 @@ impl Widget for RoomScreen {
         let room_screen_widget_uid = self.widget_uid();
         let mut is_list_drawn = false;
         while let Some(subview) = self.view.draw_walk(cx, scope, walk).step() {
-            // Now that the list has placed its messages, we can draw the action bar over the hovered one.
+            // Now that the list has placed its messages, we can draw the action bar over the hovered one,
+            // and the icon beside the one that's being swiped.
             if let Some(mut layer) = subview.borrow_mut::<MessageActionBarLayer>() {
                 let drawn_bars = if is_list_drawn {
+                    draw_message_swipe_icons(cx, &portal_list);
                     draw_message_action_bars(cx, scope, &portal_list, &jump_to_bottom_button)
                 } else {
                     Vec::new()
@@ -6833,6 +6838,8 @@ pub struct Message {
     #[live] transfer_icon_color_disabled: Vec4f,
     /// The template of the action bar that floats over this message while the mouse hovers over it.
     #[live] action_bar: Option<LivePtr>,
+    /// A finger can swipe this message to the left to reply to it or edit it.
+    #[live] swipe: MessageSwipe,
 
     #[rust] details: Option<MessageDetails>,
     #[rust] context_menu_trigger: ContextMenuTrigger,
@@ -6879,6 +6886,7 @@ impl ScriptHook for Message {
         // A reload never reaches the action bar that we built from its template, so we build it again.
         self.action_bar_ref = None;
         self.is_action_bar_shown = false;
+        self.swipe.reset();
     }
 }
 
@@ -6897,6 +6905,7 @@ impl Widget for Message {
         let Some(d) = self.details.as_ref() else { return };
         let room_screen_widget_uid = d.room_screen_widget_uid;
         let thread_root_event_id = d.thread_root_event_id.clone();
+        let abilities = d.abilities;
 
         // determine if any other ancestor widget has already claimed this pointer event.
         let claim_before = event.pointer_claimed_area();
@@ -7033,6 +7042,41 @@ impl Widget for Message {
         }
         self.update_action_bar_visibility(cx, event, claim_before, is_over_action_bar);
 
+        // A finger can swipe us to reply to us or edit us, unless the user turned that off. This comes after everything
+        // else that handles presses on us, since it takes the press from whichever of them has it once it's a swipe.
+        let swipe_action = match event {
+            Event::TouchUpdate(_) if cx.global::<AppPreferencesGlobal>().0.swipe_gestures_on_messages => SwipeAction::for_message(abilities),
+            _ => None,
+        };
+        match self.swipe.handle_event(cx, event, claim_before, swipe_action) {
+            SwipeUpdate::None => {}
+            // An animation doesn't change anything about the press, so it leaves our highlight alone.
+            SwipeUpdate::Animated => self.redraw(cx),
+            SwipeUpdate::Ended => {
+                if !self.context_menu_trigger.is_menu_open {
+                    self.animator_play(cx, ids!(bg_hover.off));
+                }
+                self.redraw(cx);
+            }
+            update => {
+                // We stay highlighted until we're back in place, even if the press was on something within us
+                // that lets go of our highlight when the swipe takes the press from it, like our reply preview.
+                self.animator_play(cx, ids!(bg_hover.on));
+                match update {
+                    // A long press can't open our context menu in the middle of a swipe.
+                    SwipeUpdate::Started => self.context_menu_trigger.forget_press(),
+                    SwipeUpdate::Released(Some(action)) => if let Some(details) = self.details.clone() {
+                        cx.widget_action(room_screen_widget_uid, match action {
+                            SwipeAction::Reply => MessageAction::Reply(details),
+                            SwipeAction::Edit => MessageAction::Edit(details),
+                        });
+                    }
+                    _ => {}
+                }
+                self.redraw(cx);
+            }
+        }
+
         // All of our claim sites have run by now, so a press claimed since our
         // entry snapshot came from within us; remember it for the LongPress guard.
         self.context_menu_trigger.track_touches(event, claim_before);
@@ -7158,7 +7202,17 @@ impl Widget for Message {
         let mention = if self.details.as_ref().is_some_and(|d| d.should_be_highlighted) { 1.0 } else { 0.0 };
         self.view.draw_bg.set_dyn_instance(cx, id!(mention), &[mention]);
 
-        self.view.draw_walk(cx, scope, walk)
+        // A swipe moves us to the left of where we belong, without changing our width.
+        let offset = self.swipe.offset();
+        let mut walk = walk;
+        walk.margin.left -= offset;
+        walk.margin.right += offset;
+        let step = self.view.draw_walk(cx, scope, walk);
+        if step.is_done() {
+            let rect = self.view.area().rect(cx);
+            self.swipe.set_area(cx, Rect { pos: dvec2(rect.pos.x + offset, rect.pos.y), size: rect.size });
+        }
+        step
     }
 }
 
@@ -7336,6 +7390,18 @@ impl Message {
         Some(action_bar)
     }
 
+    /// Draws the icon that a swipe reveals beside us while we're swiped, within the timeline's `viewport`.
+    ///
+    /// The timeline's list must have already placed us where we'll be shown.
+    pub fn draw_swipe_icon(&mut self, cx: &mut Cx2d, viewport: Rect) {
+        let area = self.view.area();
+        // We weren't drawn this time, e.g., because we're scrolled out of view.
+        if self.swipe.offset() <= 0.0 || !area.is_valid(cx) {
+            return;
+        }
+        self.swipe.draw_icon(cx, area.rect(cx), viewport);
+    }
+
     /// Returns the thread summary, or an empty ref if this message has never shown one.
     fn thread_root_summary_view(&mut self, cx: &mut Cx) -> ViewRef {
         if let Some(view) = &self.thread_root_summary_view {
@@ -7380,6 +7446,7 @@ impl Message {
             self.animator_cut(cx, ids!(bg_hover.off));
             self.animator_cut(cx, ids!(highlight.off));
             self.set_action_bar_shown(cx, false);
+            self.swipe.reset();
         }
 
         self.details = Some(details);
@@ -7568,6 +7635,19 @@ fn draw_message_action_bars(
     list.items().values()
         .filter_map(|item| item.widget.borrow_mut::<Message>()?.draw_action_bar(cx, scope, viewport, jump_to_bottom_rect))
         .collect()
+}
+
+/// Draws the icon that a swipe reveals beside each message that's being swiped, within the timeline's list.
+///
+/// This must happen after the list has placed all of its messages.
+fn draw_message_swipe_icons(cx: &mut Cx2d, portal_list: &PortalListRef) {
+    let Some(list) = portal_list.borrow() else { return };
+    let viewport = list.area().rect(cx);
+    for item in list.items().values() {
+        if let Some(mut message) = item.widget.borrow_mut::<Message>() {
+            message.draw_swipe_icon(cx, viewport);
+        }
+    }
 }
 
 /// Lets the user edit the given message in the editing pane, or the given poll in the poll editor.

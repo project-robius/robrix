@@ -27,6 +27,9 @@ pub struct AppPreferences {
     pub double_tap_to_react: bool,
     #[serde(default, deserialize_with = "crate::utils::deserialize_or_default")]
     pub quick_reaction: QuickReaction,
+    /// Whether swiping a message to the left with a finger replies to it, or edits it if it's the user's own.
+    #[serde(default = "default_true", deserialize_with = "deserialize_or_true")]
+    pub swipe_gestures_on_messages: bool,
     /// Whether the user's recent emoji are shared with their other Matrix clients through their account data.
     #[serde(default = "default_true", deserialize_with = "deserialize_or_true")]
     pub sync_recent_emojis: bool,
@@ -115,6 +118,7 @@ impl Default for AppPreferences {
             send_on_enter: true,
             double_tap_to_react: true,
             quick_reaction: QuickReaction::default(),
+            swipe_gestures_on_messages: true,
             sync_recent_emojis: true,
             enlarge_emoji_only_messages: true,
             mouse_drag_scrolling: true,
@@ -185,6 +189,11 @@ impl AppPreferences {
     /// Applies the current `quick_reaction` value.
     pub fn on_quick_reaction_changed(&self, cx: &mut Cx) {
         cx.global::<AppPreferencesGlobal>().0.quick_reaction = self.quick_reaction.clone();
+    }
+
+    /// Applies the current `swipe_gestures_on_messages` value.
+    pub fn on_swipe_gestures_on_messages_changed(&self, cx: &mut Cx) {
+        cx.global::<AppPreferencesGlobal>().0.swipe_gestures_on_messages = self.swipe_gestures_on_messages;
     }
 
     /// Applies the current `sync_recent_emojis` value.
@@ -387,6 +396,7 @@ impl AppPreferences {
         self.on_send_on_enter_changed(cx);
         self.on_double_tap_to_react_changed(cx);
         self.on_quick_reaction_changed(cx);
+        self.on_swipe_gestures_on_messages_changed(cx);
         self.on_sync_recent_emojis_changed(cx);
         self.on_enlarge_emoji_only_messages_changed(cx);
         self.on_mouse_drag_scrolling_changed(cx);
