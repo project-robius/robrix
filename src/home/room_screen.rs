@@ -60,7 +60,7 @@ use crate::room::{
 use crate::home::failed_send_banner::{BlockedSend, FailedSendBannerWidgetExt};
 use crate::home::identity_reset_banner::{IdentityReset, IdentityResetBannerWidgetExt};
 use crate::home::message_action_bar::{ActionBarButton, MessageActionBarLayer, MessageActionBarRef, MessageActionBarWidgetRefExt};
-use crate::home::message_swipe::{MessageSwipe, SwipeAction, SwipeUpdate};
+use crate::home::message_swipe::{MessageSwipe, ReplyOrEdit, SwipeUpdate};
 use crate::home::message_footer::{MessageFooterRef, link_footer_to_text};
 use crate::home::send_status_indicator::{SendStatusIndicatorAction, SendStatusIndicatorRef, SendStatusIndicatorWidgetExt};
 use crate::room::room_input_bar::RoomInputBarWidgetExt;
@@ -70,7 +70,7 @@ use crate::{LivePtr, widget_ref_from_live_ptr};
 
 use rangemap::RangeSet;
 
-use super::{event_reaction_list::{ReactionData, toggle_reaction}, loading_pane::LoadingPaneRef, new_message_context_menu::{MessageAbilities, MessageDetails, ContextMenuTrigger}, quick_reaction::QuickReactionTaps, room_read_receipt::{self, populate_read_receipts}};
+use super::{event_reaction_list::{ReactionData, toggle_reaction}, loading_pane::LoadingPaneRef, message_double_tap::MessageDoubleTap, new_message_context_menu::{MessageAbilities, MessageDetails, ContextMenuTrigger}, room_read_receipt::{self, populate_read_receipts}};
 
 /// The maximum number of timeline items to search through
 /// when looking for a particular event.
@@ -6853,7 +6853,7 @@ pub struct Message {
     /// Cached so `set_data` can reset_hover only on the buttons that just
     /// transitioned into visibility, not on every redraw.
     #[rust] download_state: DownloadDisplayState,
-    #[rust] quick_reaction_taps: QuickReactionTaps,
+    #[rust] double_tap: MessageDoubleTap,
     /// Whether our action bar is shown, which it is while the mouse hovers over this message.
     #[rust] is_action_bar_shown: bool,
     /// The action bar, which we only build from its template once it's first shown.
@@ -7036,7 +7036,7 @@ impl Widget for Message {
                 cx.set_key_focus(message_view_area);
             }
             Hit::FingerUp(fe) => if let Some(details) = &self.details {
-                self.quick_reaction_taps.handle_finger_up(cx, &fe, details);
+                self.double_tap.handle_finger_up(cx, &fe, details);
             }
             _ => { }
         }
@@ -7045,7 +7045,7 @@ impl Widget for Message {
         // A finger can swipe us to reply to us or edit us, unless the user turned that off. This comes after everything
         // else that handles presses on us, since it takes the press from whichever of them has it once it's a swipe.
         let swipe_action = match event {
-            Event::TouchUpdate(_) if cx.global::<AppPreferencesGlobal>().0.swipe_gestures_on_messages => SwipeAction::for_message(abilities),
+            Event::TouchUpdate(_) if cx.global::<AppPreferencesGlobal>().0.swipe_gestures_on_messages => ReplyOrEdit::for_message(abilities),
             _ => None,
         };
         match self.swipe.handle_event(cx, event, claim_before, swipe_action) {
@@ -7066,10 +7066,7 @@ impl Widget for Message {
                     // A long press can't open our context menu in the middle of a swipe.
                     SwipeUpdate::Started => self.context_menu_trigger.forget_press(),
                     SwipeUpdate::Released(Some(action)) => if let Some(details) = self.details.clone() {
-                        cx.widget_action(room_screen_widget_uid, match action {
-                            SwipeAction::Reply => MessageAction::Reply(details),
-                            SwipeAction::Edit => MessageAction::Edit(details),
-                        });
+                        cx.widget_action(room_screen_widget_uid, action.message_action(details));
                     }
                     _ => {}
                 }
@@ -7442,7 +7439,7 @@ impl Message {
         // If the message details changed, reset any UI state that belongs to the old message.
         if self.details.as_ref().is_none_or(|d| d.timeline_event_id != details.timeline_event_id) {
             self.context_menu_trigger = ContextMenuTrigger::default();
-            self.quick_reaction_taps = QuickReactionTaps::default();
+            self.double_tap = MessageDoubleTap::default();
             self.animator_cut(cx, ids!(bg_hover.off));
             self.animator_cut(cx, ids!(highlight.off));
             self.set_action_bar_shown(cx, false);
