@@ -1,16 +1,18 @@
 //! Turning a room's shown messages, or the pending invites, into a `Notification`.
 
-use std::{mem, time::{Duration, SystemTime}};
+use std::{iter, mem, time::{Duration, SystemTime}};
 use matrix_sdk::{Room, RoomState};
 use robius_notifications::{Action, Conversation, Message, MessageLayout, Notification, Person, SemanticAction, Sound, Urgency};
 use ruma::{
     MilliSecondsSinceUnixEpoch, OwnedEventId, OwnedMxcUri, OwnedRoomId, OwnedUserId, RoomId, UserId,
-    events::{AnySyncMessageLikeEvent, SyncMessageLikeEvent, room::message::{MessageType, sanitize::remove_plain_reply_fallback}},
+    events::{AnySyncMessageLikeEvent, SyncMessageLikeEvent, room::message::{MessageFormat, MessageType, sanitize::remove_plain_reply_fallback}},
+    html::{ElementData, Html, NodeRef},
+    matrix_uri::MatrixId,
 };
 use tokio::time::Instant;
 use crate::{
     persistence::SavedMessage, room::RoomAvatar, settings::media_preview_config::get_room_media_rules,
-    shared::avatar::AvatarKind, utils::RoomNameId,
+    shared::avatar::AvatarKind, utils::{self, RoomNameId},
 };
 use super::{
     INVITES_CHANNEL, MARK_AS_READ_ACTION_ID, MENTIONS_CHANNEL, MESSAGES_CHANNEL, META_READ_TARGETS, META_ROOM_ID, META_THREAD_ROOT_EVENT_ID,
@@ -428,11 +430,145 @@ pub(crate) fn get_message_type_text(msgtype: &MessageType, sender_name: &str) ->
     if formatted.as_ref().is_some_and(|formatted| formatted.body.contains("data-mx-spoiler")) {
         return "Sent a spoiler".to_owned();
     }
-    match remove_plain_reply_fallback(body).trim() {
-        body if is_blank(body) => "Sent a message".to_owned(),
-        body if is_emote => format!("* {sender_name} {body}"),
-        body => body.to_owned(),
+    // We show what the timeline shows, since a plain body can have a mention's user ID or link
+    // where the timeline shows a name, and Android offers to open those as web links.
+    let html_text = formatted.as_ref()
+        .filter(|formatted| formatted.format == MessageFormat::Html)
+        .map(|formatted| get_html_text(&formatted.body));
+    let text = match &html_text {
+        Some(text) if !is_blank(text) => text.as_str(),
+        _ => remove_plain_reply_fallback(body).trim(),
+    };
+    match text {
+        text if is_blank(text) => "Sent a message".to_owned(),
+        text if is_emote => format!("* {sender_name} {text}"),
+        text => text.to_owned(),
     }
+}
+
+/// Returns the text that an HTML message body shows in the timeline, without its formatting.
+///
+/// A link shows only its text, so a user mention shows `@` and a name rather than a user ID or link.
+fn get_html_text(html: &str) -> String {
+    // The timeline shows what this leaves, which has no reply fallback and no deeply nested elements.
+    let html = Html::parse(html);
+    html.sanitize();
+    let mut text = HtmlText::default();
+    for node in html.children() {
+        text.push_node(&node, false);
+    }
+    text.text
+}
+
+/// The plain text of some HTML, on the lines that the HTML shows it on.
+#[derive(Default)]
+struct HtmlText {
+    text: String,
+    /// What goes between the text so far and the next text.
+    separator: Separator,
+    /// The marker of the list item whose text comes next.
+    list_marker: Option<String>,
+    /// Whether the next text is a user mention's, which gets an `@` before it unless it has one.
+    is_mention_next: bool,
+}
+
+#[derive(Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord)]
+enum Separator {
+    #[default]
+    None,
+    Space,
+    LineBreak,
+}
+
+impl HtmlText {
+    /// Adds the text that the given node shows, keeping its whitespace if it's `preformatted`.
+    fn push_node(&mut self, node: &NodeRef, is_preformatted: bool) {
+        if let Some(text) = node.as_text() {
+            let text = text.borrow();
+            if is_preformatted {
+                for (i, line) in text.split('\n').enumerate() {
+                    if i > 0 { self.separate(Separator::LineBreak) }
+                    self.push_str(line);
+                }
+            } else {
+                // HTML shows each run of whitespace as one space.
+                for (i, word) in text.split(|c: char| c.is_ascii_whitespace()).enumerate() {
+                    if i > 0 { self.separate(Separator::Space) }
+                    self.push_str(word);
+                }
+            }
+            return;
+        }
+        let Some(element) = node.as_element() else { return };
+        let name = &*element.name.local;
+        match name {
+            "br" => return self.separate(Separator::LineBreak),
+            // A custom emoji is an image whose alt text is its shortcode.
+            "img" => return self.push_str(&get_attribute(element, "alt").unwrap_or_default()),
+            _ => {}
+        }
+        let is_block = matches!(name,
+            "p" | "div" | "pre" | "blockquote" | "h1" | "h2" | "h3" | "h4" | "h5" | "h6" | "ul" | "ol" | "li"
+            | "hr" | "table" | "caption" | "tr" | "details" | "summary"
+        );
+        let is_mention = name == "a" && get_attribute(element, "href")
+            .and_then(|href| utils::parse_matrix_link(&href))
+            .is_some_and(|(id, _)| matches!(id, MatrixId::User(_)));
+        if is_block { self.separate(Separator::LineBreak) }
+        if name == "li" { self.list_marker = Some(get_list_marker(node)) }
+        if is_mention { self.is_mention_next = true }
+        for child in node.children() {
+            self.push_node(&child, is_preformatted || name == "pre");
+        }
+        if name == "li" { self.list_marker = None }
+        if is_mention { self.is_mention_next = false }
+        if is_block {
+            self.separate(Separator::LineBreak);
+        } else if matches!(name, "td" | "th") {
+            self.separate(Separator::Space);
+        }
+    }
+
+    /// Puts at least the given separator before the next text.
+    fn separate(&mut self, separator: Separator) {
+        self.separator = self.separator.max(separator);
+    }
+
+    fn push_str(&mut self, s: &str) {
+        if s.is_empty() { return }
+        match mem::take(&mut self.separator) {
+            _ if self.text.is_empty() => {}
+            Separator::None => {}
+            Separator::Space => self.text.push(' '),
+            Separator::LineBreak => self.text.push('\n'),
+        }
+        if let Some(marker) = self.list_marker.take() {
+            self.text.push_str(&marker);
+        }
+        if mem::take(&mut self.is_mention_next) && !s.starts_with('@') {
+            self.text.push('@');
+        }
+        self.text.push_str(s);
+    }
+}
+
+/// Returns what goes before a list item's text: its number in an ordered list, or else a bullet.
+fn get_list_marker(item: &NodeRef) -> String {
+    let parent = item.parent();
+    let Some(list) = parent.as_ref().and_then(NodeRef::as_element).filter(|list| &*list.name.local == "ol") else {
+        return "• ".to_owned();
+    };
+    let start = get_attribute(list, "start").and_then(|start| start.trim().parse::<i64>().ok()).unwrap_or(1);
+    let num_items_before = iter::successors(item.prev_sibling(), NodeRef::prev_sibling)
+        .filter(|node| node.as_element().is_some_and(|element| &*element.name.local == "li"))
+        .count();
+    format!("{}. ", start.saturating_add(num_items_before as i64))
+}
+
+fn get_attribute(element: &ElementData, name: &str) -> Option<String> {
+    element.attrs.borrow().iter()
+        .find(|attribute| &*attribute.name.local == name)
+        .map(|attribute| attribute.value.to_string())
 }
 
 /// Returns whether `text` is blank the way the crate sees it, since it shows NULs as spaces.
