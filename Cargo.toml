@@ -14,18 +14,19 @@ version = "1.0.0-beta.8"
 metadata.makepad-auto-version = "zqpv-Yj-K7WNVK2I8h5Okhho46Q="
 
 [dependencies]
-makepad-widgets = { git = "https://github.com/kevinaboos/makepad", branch = "stroke_joins_robrix", features = ["serde"] }
-makepad-code-editor = { git = "https://github.com/kevinaboos/makepad", branch = "stroke_joins_robrix" }
+makepad-widgets = { git = "https://github.com/kevinaboos/makepad", branch = "long_press_feedback_robrix", features = ["serde"] }
+makepad-code-editor = { git = "https://github.com/kevinaboos/makepad", branch = "long_press_feedback_robrix" }
 
 
 robius-directories = { git = "https://github.com/project-robius/robius" }
 robius-file-picker = { git = "https://github.com/project-robius/robius" }
+robius-haptics     = { git = "https://github.com/project-robius/robius" }
 robius-location    = { git = "https://github.com/project-robius/robius" }
 robius-open        = { git = "https://github.com/project-robius/robius" }
 robius-share       = { git = "https://github.com/project-robius/robius" }
 robius-speech      = { git = "https://github.com/project-robius/robius" }
 ## a git dep until the new robius-theme crate is published.
-robius-theme       = { git = "https://github.com/project-robius/robius", branch = "system_theme" }
+robius-theme       = { git = "https://github.com/project-robius/robius" }
 ## `apple-communication` needs the entitlement from our provisioning profiles; builds without it get plain notifications.
 robius-notifications = { git = "https://github.com/project-robius/robius", features = ["log", "apple-communication"] }
 robius-use-makepad = "0.1.1" ## auto-configures all `robius-*` crates to work with Makepad.
@@ -170,7 +171,7 @@ askar-storage = { git = "https://github.com/openwallet-foundation/askar.git" }
 
 ## makepad-android-state 0.1.1 and robius-android-env 0.2.1 aren't on crates.io yet.
 ## Patching both here gives makepad and every robius crate the same single copy of each.
-makepad-android-state = { git = "https://github.com/kevinaboos/makepad", branch = "stroke_joins_robrix" }
+makepad-android-state = { git = "https://github.com/kevinaboos/makepad", branch = "long_press_feedback_robrix" }
 robius-android-env = { git = "https://github.com/project-robius/robius-android-env" }
 
 
