@@ -26,7 +26,7 @@ pub(crate) async fn build_quick_reply(
 ) -> Result<RoomMessageEventContent, ReplyFailure> {
     let Some(power_levels) = get_quick_reply_power_levels(room).await else { return Err(ReplyFailure::CannotPost) };
     let mut content = match slash_commands::parse_input(text, power_levels) {
-        SlashCommandOutcome::Message(content) => content.add_mentions(Mentions::new()),
+        SlashCommandOutcome::Message(message) => message.with_mentions(Mentions::new()).to_content(),
         SlashCommandOutcome::Action(_) => return Err(ReplyFailure::CommandNotSent(None)),
         SlashCommandOutcome::Error(error) => return Err(ReplyFailure::CommandNotSent(Some(error))),
     };

@@ -658,6 +658,15 @@ impl MentionableTextInputRef {
         text_input.set_key_focus(cx);
     }
 
+    /// Adds the given mentions to the ones that this input's text might have,
+    /// e.g., when a message that failed to send is put back into this input.
+    pub fn add_possible_mentions(&self, mentions: &Mentions) {
+        if let Some(mut inner) = self.borrow_mut() {
+            inner.possible_mentions.user_ids.extend(mentions.user_ids.iter().cloned());
+            inner.possible_mentions.room |= mentions.room;
+        }
+    }
+
     /// Clears the possible mentions, e.g., after we've sent the edit.
     pub fn clear_mentions(&self) {
         if let Some(mut inner) = self.borrow_mut() {
@@ -677,7 +686,7 @@ impl MentionableTextInputRef {
         let entered_text = inner.add_via_to_room_links(entered_text);
         match slash_commands::parse_input(&entered_text, inner.user_power_levels) {
             SlashCommandOutcome::Message(message) => SlashCommandOutcome::Message(
-                message.add_mentions(inner.real_mentions_in_markdown(&entered_text))
+                message.with_mentions(inner.real_mentions_in_markdown(&entered_text))
             ),
             other => other,
         }
@@ -808,7 +817,7 @@ fn user_mention_link(user_id: &UserId, name: &str) -> String {
 }
 
 /// Returns true if `text` contains a standalone `@room` word.
-fn contains_room_mention(text: &str) -> bool {
+pub(crate) fn contains_room_mention(text: &str) -> bool {
     const ROOM_MENTION: &str = "@room";
     text.match_indices(ROOM_MENTION).any(|(i, _)| {
         let has_whitespace_before = text[..i].chars().next_back().is_none_or(|c| c.is_whitespace());

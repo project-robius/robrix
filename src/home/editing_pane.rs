@@ -2,17 +2,17 @@ use makepad_widgets::{text::selection::Cursor, *};
 use matrix_sdk::{
     room::edit::EditedContent,
     ruma::{
-        events::room::message::{FormattedBody, MessageType, RoomMessageEventContentWithoutRelation},
+        events::{Mentions, room::message::{FormattedBody, MessageType, RoomMessageEventContentWithoutRelation}},
     },
 };
 use matrix_sdk_ui::timeline::{EventTimelineItem, MsgLikeKind, TimelineEventItemId, TimelineItemContent};
 
-use crate::shared::mentionable_text_input::{MentionableTextInputWidgetExt, MentionableTextInputWidgetRefExt, MentionableTextInputState};
+use crate::shared::mentionable_text_input::{contains_room_mention, MentionableTextInputWidgetExt, MentionableTextInputWidgetRefExt, MentionableTextInputState};
 use crate::{
     settings::app_preferences::{AppPreferencesGlobal, AppPreferencesAction},
     shared::popup_list::{enqueue_popup_notification, PopupKind},
     sliding_sync::{submit_async_request, MatrixRequest, TimelineKind},
-    utils::has_only_soft_keyboard,
+    utils::{self, has_only_soft_keyboard},
 };
 
 script_mod! {
@@ -260,104 +260,30 @@ impl Widget for EditingPane {
                 // The edit is the text as shown now, so stop adding dictated words to it.
                 mentionable_input.cancel_dictation(cx);
                 let edited_text = mentionable_input.add_via_to_room_links(edit_text_input.text().trim());
-                let edited_content = match info.event_tl_item.content() {
+                let edit = match info.event_tl_item.content() {
                     TimelineItemContent::MsgLike(msg_like_content) => {
                         match &msg_like_content.kind {
                             MsgLikeKind::Message(message) => {
-                                // Only these types of messages can be edited.
-                                let mut edited_content = match message.msgtype() {
-                                    // TODO: try to distinguish between plaintext, markdown, and html messages,
-                                    //       For now, we just assume that all messages are markdown.
-                                    //       But this is a problem, since the body of the text/emote message might not be markdown.
-
-                                    // TODO: also handle "/html" or "/plain" prefixes, just like when sending new messages.
-                                    MessageType::Text(_text) => EditedContent::RoomMessage(
-                                        RoomMessageEventContentWithoutRelation::text_markdown(&edited_text),
-                                    ),
-                                    MessageType::Emote(_emote) => EditedContent::RoomMessage(
-                                        RoomMessageEventContentWithoutRelation::emote_markdown(
-                                            &edited_text,
-                                        ),
-                                    ),
-                                    // TODO: support adding/removing attachments.
-                                    //       For now, we just support modifying the body/formatted body of the message.
-                                    // TODO: once we update the matrix-sdk dependency, we can use the new
-                                    //       `EditedContent::MediaCaption` variant to edit media messages captions only.
-                                    MessageType::Image(image) => {
-                                        let mut new_image_msg = image.clone();
-                                        if image.formatted.is_some() {
-                                            new_image_msg.formatted = FormattedBody::markdown(&edited_text);
-                                        }
-                                        new_image_msg.body = edited_text.clone();
-                                        EditedContent::RoomMessage(
-                                            RoomMessageEventContentWithoutRelation::new(
-                                                MessageType::Image(new_image_msg),
-                                            ),
-                                        )
-                                    },
-                                    MessageType::Audio(audio) => {
-                                        let mut new_audio_msg = audio.clone();
-                                        if audio.formatted.is_some() {
-                                            new_audio_msg.formatted = FormattedBody::markdown(&edited_text);
-                                        }
-                                        new_audio_msg.body = edited_text.clone();
-                                        EditedContent::RoomMessage(
-                                            RoomMessageEventContentWithoutRelation::new(
-                                                MessageType::Audio(new_audio_msg),
-                                            ),
-                                        )
-                                    },
-                                    MessageType::File(file) => {
-                                        let mut new_file_msg = file.clone();
-                                        if file.formatted.is_some() {
-                                            new_file_msg.formatted = FormattedBody::markdown(&edited_text);
-                                        }
-                                        new_file_msg.body = edited_text.clone();
-                                        EditedContent::RoomMessage(
-                                            RoomMessageEventContentWithoutRelation::new(MessageType::File(
-                                                new_file_msg,
-                                            )),
-                                        )
-                                    },
-                                    MessageType::Video(video) => {
-                                        let mut new_video_msg = video.clone();
-                                        if video.formatted.is_some() {
-                                            new_video_msg.formatted = FormattedBody::markdown(&edited_text);
-                                        }
-                                        new_video_msg.body = edited_text.clone();
-                                        EditedContent::RoomMessage(
-                                            RoomMessageEventContentWithoutRelation::new(
-                                                MessageType::Video(new_video_msg),
-                                            ),
-                                        )
-                                    },
-                                    _non_editable => {
-                                        enqueue_popup_notification(
-                                            "That message type cannot be edited.",
-                                            PopupKind::Error,
-                                            None,
-                                        );
-                                        self.hide(cx);
-                                        return;
-                                    },
-                                };
-
                                 // Re-add the original message's mentions, but only if they're still present in the edited text.
-                                if let EditedContent::RoomMessage(new_message_content) = &mut edited_content {
-                                    let mut mentions = mentionable_input.get_mentions_in(&edited_text);
-                                    if let Some(existing) = message.mentions() {
-                                        for user_id in &existing.user_ids {
-                                            if edited_text.contains(&format!("]({})", user_id.matrix_to_uri())) {
-                                                mentions.user_ids.insert(user_id.clone());
-                                            }
+                                let mut mentions = mentionable_input.get_mentions_in(&edited_text);
+                                if let Some(existing) = message.mentions() {
+                                    for user_id in &existing.user_ids {
+                                        if edited_text.contains(&format!("]({})", user_id.matrix_to_uri())) {
+                                            mentions.user_ids.insert(user_id.clone());
                                         }
                                     }
-                                    new_message_content.mentions = Some(mentions);
+                                    mentions.room |= existing.room && contains_room_mention(&edited_text);
                                 }
-                                // TODO: once we update the matrix-sdk dependency, also set the
-                                //       mentions on the EditedContent::MediaCaption variant.
-
-                                edited_content
+                                let Some(edit) = MessageEdit::new(message.msgtype(), edited_text, mentions) else {
+                                    enqueue_popup_notification(
+                                        "That message type cannot be edited.",
+                                        PopupKind::Error,
+                                        None,
+                                    );
+                                    self.hide(cx);
+                                    return;
+                                };
+                                edit
                             }
                             // Polls are edited in the poll editor modal, not here.
                             _ => {
@@ -383,7 +309,7 @@ impl Widget for EditingPane {
                 submit_async_request(MatrixRequest::EditMessage {
                     timeline_kind: info.timeline_kind.clone(),
                     timeline_event_item_id: info.event_tl_item.identifier(),
-                    edited_content,
+                    edit,
                 });
                 mentionable_input.clear_mentions();
 
@@ -549,7 +475,7 @@ impl EditingPane {
         let edit_text_input = self.mentionable_text_input(cx, ids!(editing_content.edit_text_input));
 
         if let Some(message) = event_tl_item.content().as_message() {
-            edit_text_input.set_text(cx, message.body());
+            edit_text_input.set_text(cx, &utils::markdown_from_message(message.msgtype()));
         } else {
             enqueue_popup_notification(
                 "That message cannot be edited.",
@@ -754,4 +680,76 @@ impl EditingPaneRef {
 pub struct EditingPaneState {
     event_tl_item: EventTimelineItem,
     mentionable_input_state: MentionableTextInputState,
+}
+
+/// An edit of a message's text, before it's built into the edited content to send.
+///
+/// Building that content means parsing Markdown, so the background task
+/// that sends the edit builds it with [`MessageEdit::into_content()`], not the UI thread.
+#[derive(Clone, Debug)]
+pub struct MessageEdit {
+    /// The message before this edit, which keeps everything but its text.
+    original: MessageType,
+    /// The edited text, in Markdown.
+    text: String,
+    mentions: Mentions,
+}
+
+impl MessageEdit {
+    /// Returns an edit of the given message's text, or `None` if that type of message can't be edited.
+    fn new(original: &MessageType, text: String, mentions: Mentions) -> Option<Self> {
+        matches!(
+            original,
+            MessageType::Text(_) | MessageType::Emote(_) | MessageType::Image(_)
+                | MessageType::Audio(_) | MessageType::File(_) | MessageType::Video(_)
+        ).then(|| Self { original: original.clone(), text, mentions })
+    }
+
+    /// Builds the edited content to send.
+    ///
+    /// This parses Markdown, so don't call it on the UI thread.
+    pub fn into_content(self) -> EditedContent {
+        /// Replaces a media message's caption with the given Markdown.
+        fn set_caption(body: &mut String, formatted: &mut Option<FormattedBody>, markdown: &str) {
+            *body = utils::plain_body_from_markdown(markdown);
+            *formatted = FormattedBody::markdown(markdown);
+        }
+
+        let text = self.text.as_str();
+        let msgtype = match self.original {
+            // TODO: try to distinguish between plaintext, markdown, and html messages,
+            //       For now, we just assume that all messages are markdown.
+            //       But this is a problem, since the body of the text/emote message might not be markdown.
+
+            // TODO: also handle "/html" or "/plain" prefixes, just like when sending new messages.
+            MessageType::Emote(_) => utils::with_plain_body(MessageType::emote_markdown(text)),
+            // TODO: support adding/removing attachments.
+            //       For now, we just support modifying the body/formatted body of the message.
+            // TODO: once we update the matrix-sdk dependency, we can use the new
+            //       `EditedContent::MediaCaption` variant to edit media messages captions only.
+            MessageType::Image(mut image) => {
+                set_caption(&mut image.body, &mut image.formatted, text);
+                MessageType::Image(image)
+            }
+            MessageType::Audio(mut audio) => {
+                set_caption(&mut audio.body, &mut audio.formatted, text);
+                MessageType::Audio(audio)
+            }
+            MessageType::File(mut file) => {
+                set_caption(&mut file.body, &mut file.formatted, text);
+                MessageType::File(file)
+            }
+            MessageType::Video(mut video) => {
+                set_caption(&mut video.body, &mut video.formatted, text);
+                MessageType::Video(video)
+            }
+            // `new()` allows only text messages besides the types above.
+            _ => utils::with_plain_body(MessageType::text_markdown(text)),
+        };
+        let mut content = RoomMessageEventContentWithoutRelation::new(msgtype);
+        // TODO: once we update the matrix-sdk dependency, also set the
+        //       mentions on the EditedContent::MediaCaption variant.
+        content.mentions = Some(self.mentions);
+        EditedContent::RoomMessage(content)
+    }
 }
