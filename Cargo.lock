@@ -5,7 +5,7 @@ version = 4
 [[package]]
 name = "ab_glyph_rasterizer"
 version = "0.1.8"
-source = "git+https://github.com/kevinaboos/makepad?branch=upstream_work_robrix#b096710ca58e2221e35438c295fee843d002be29"
+source = "git+https://github.com/kevinaboos/makepad?branch=upstream_work_robrix#9414f4ced8c96101846bd476448f20974cdbbbf4"
 
 [[package]]
 name = "accessory"
@@ -659,7 +659,7 @@ checksum = "2af50177e190e07a26ab74f8b1efbfe2ef87da2116221318cb1c2e82baf7de06"
 [[package]]
 name = "bitflags"
 version = "2.10.0"
-source = "git+https://github.com/kevinaboos/makepad?branch=upstream_work_robrix#b096710ca58e2221e35438c295fee843d002be29"
+source = "git+https://github.com/kevinaboos/makepad?branch=upstream_work_robrix#9414f4ced8c96101846bd476448f20974cdbbbf4"
 
 [[package]]
 name = "bitflags"
@@ -803,7 +803,7 @@ checksum = "46c5e41b57b8bba42a04676d81cb89e9ee8e859a1a66f80a5a72e1cb76b34d43"
 [[package]]
 name = "bytemuck"
 version = "1.25.0"
-source = "git+https://github.com/kevinaboos/makepad?branch=upstream_work_robrix#b096710ca58e2221e35438c295fee843d002be29"
+source = "git+https://github.com/kevinaboos/makepad?branch=upstream_work_robrix#9414f4ced8c96101846bd476448f20974cdbbbf4"
 
 [[package]]
 name = "bytemuck"
@@ -814,7 +814,7 @@ checksum = "95832e849adfb21180ccb6826a99da14e5d266ae5c2e668e1602cf234f153797"
 [[package]]
 name = "byteorder"
 version = "1.5.0"
-source = "git+https://github.com/kevinaboos/makepad?branch=upstream_work_robrix#b096710ca58e2221e35438c295fee843d002be29"
+source = "git+https://github.com/kevinaboos/makepad?branch=upstream_work_robrix#9414f4ced8c96101846bd476448f20974cdbbbf4"
 
 [[package]]
 name = "byteorder"
@@ -1639,7 +1639,7 @@ checksum = "1aaf95b3e5c8f23aa320147307562d361db0ae0d51242340f558153b4eb2439b"
 [[package]]
 name = "downcast-rs"
 version = "1.2.1"
-source = "git+https://github.com/kevinaboos/makepad?branch=upstream_work_robrix#b096710ca58e2221e35438c295fee843d002be29"
+source = "git+https://github.com/kevinaboos/makepad?branch=upstream_work_robrix#9414f4ced8c96101846bd476448f20974cdbbbf4"
 
 [[package]]
 name = "dunce"
@@ -1979,7 +1979,7 @@ checksum = "77ce24cb58228fbb8aa041425bb1050850ac19177686ea6e0f41a70416f56fdb"
 [[package]]
 name = "foldhash"
 version = "0.2.0"
-source = "git+https://github.com/kevinaboos/makepad?branch=upstream_work_robrix#b096710ca58e2221e35438c295fee843d002be29"
+source = "git+https://github.com/kevinaboos/makepad?branch=upstream_work_robrix#9414f4ced8c96101846bd476448f20974cdbbbf4"
 
 [[package]]
 name = "foreign-types"
@@ -2145,7 +2145,7 @@ dependencies = [
 [[package]]
 name = "fxhash"
 version = "0.2.1"
-source = "git+https://github.com/kevinaboos/makepad?branch=upstream_work_robrix#b096710ca58e2221e35438c295fee843d002be29"
+source = "git+https://github.com/kevinaboos/makepad?branch=upstream_work_robrix#9414f4ced8c96101846bd476448f20974cdbbbf4"
 dependencies = [
  "byteorder 1.5.0",
 ]
@@ -3165,22 +3165,22 @@ dependencies = [
 [[package]]
 name = "makepad-a11y"
 version = "0.1.0"
-source = "git+https://github.com/kevinaboos/makepad?branch=upstream_work_robrix#b096710ca58e2221e35438c295fee843d002be29"
+source = "git+https://github.com/kevinaboos/makepad?branch=upstream_work_robrix#9414f4ced8c96101846bd476448f20974cdbbbf4"
 
 [[package]]
 name = "makepad-alloc-epoch"
 version = "1.0.0"
-source = "git+https://github.com/kevinaboos/makepad?branch=upstream_work_robrix#b096710ca58e2221e35438c295fee843d002be29"
+source = "git+https://github.com/kevinaboos/makepad?branch=upstream_work_robrix#9414f4ced8c96101846bd476448f20974cdbbbf4"
 
 [[package]]
 name = "makepad-alloc-guard"
 version = "1.0.0"
-source = "git+https://github.com/kevinaboos/makepad?branch=upstream_work_robrix#b096710ca58e2221e35438c295fee843d002be29"
+source = "git+https://github.com/kevinaboos/makepad?branch=upstream_work_robrix#9414f4ced8c96101846bd476448f20974cdbbbf4"
 
 [[package]]
 name = "makepad-android-state"
 version = "0.1.1"
-source = "git+https://github.com/kevinaboos/makepad?branch=upstream_work_robrix#b096710ca58e2221e35438c295fee843d002be29"
+source = "git+https://github.com/kevinaboos/makepad?branch=upstream_work_robrix#9414f4ced8c96101846bd476448f20974cdbbbf4"
 dependencies = [
  "makepad-jni-sys",
 ]
@@ -3188,12 +3188,12 @@ dependencies = [
 [[package]]
 name = "makepad-app-icons"
 version = "0.1.0"
-source = "git+https://github.com/kevinaboos/makepad?branch=upstream_work_robrix#b096710ca58e2221e35438c295fee843d002be29"
+source = "git+https://github.com/kevinaboos/makepad?branch=upstream_work_robrix#9414f4ced8c96101846bd476448f20974cdbbbf4"
 
 [[package]]
 name = "makepad-apple-sys"
 version = "1.0.0"
-source = "git+https://github.com/kevinaboos/makepad?branch=upstream_work_robrix#b096710ca58e2221e35438c295fee843d002be29"
+source = "git+https://github.com/kevinaboos/makepad?branch=upstream_work_robrix#9414f4ced8c96101846bd476448f20974cdbbbf4"
 dependencies = [
  "makepad-objc-sys",
 ]
@@ -3201,7 +3201,7 @@ dependencies = [
 [[package]]
 name = "makepad-atspi"
 version = "0.1.0"
-source = "git+https://github.com/kevinaboos/makepad?branch=upstream_work_robrix#b096710ca58e2221e35438c295fee843d002be29"
+source = "git+https://github.com/kevinaboos/makepad?branch=upstream_work_robrix#9414f4ced8c96101846bd476448f20974cdbbbf4"
 dependencies = [
  "makepad-dbus-wire",
 ]
@@ -3209,27 +3209,27 @@ dependencies = [
 [[package]]
 name = "makepad-base64"
 version = "1.0.0"
-source = "git+https://github.com/kevinaboos/makepad?branch=upstream_work_robrix#b096710ca58e2221e35438c295fee843d002be29"
+source = "git+https://github.com/kevinaboos/makepad?branch=upstream_work_robrix#9414f4ced8c96101846bd476448f20974cdbbbf4"
 
 [[package]]
 name = "makepad-byteorder-lite"
 version = "0.1.0"
-source = "git+https://github.com/kevinaboos/makepad?branch=upstream_work_robrix#b096710ca58e2221e35438c295fee843d002be29"
+source = "git+https://github.com/kevinaboos/makepad?branch=upstream_work_robrix#9414f4ced8c96101846bd476448f20974cdbbbf4"
 
 [[package]]
 name = "makepad-cell-width"
 version = "0.1.0"
-source = "git+https://github.com/kevinaboos/makepad?branch=upstream_work_robrix#b096710ca58e2221e35438c295fee843d002be29"
+source = "git+https://github.com/kevinaboos/makepad?branch=upstream_work_robrix#9414f4ced8c96101846bd476448f20974cdbbbf4"
 
 [[package]]
 name = "makepad-civil-time"
 version = "0.1.0"
-source = "git+https://github.com/kevinaboos/makepad?branch=upstream_work_robrix#b096710ca58e2221e35438c295fee843d002be29"
+source = "git+https://github.com/kevinaboos/makepad?branch=upstream_work_robrix#9414f4ced8c96101846bd476448f20974cdbbbf4"
 
 [[package]]
 name = "makepad-code-editor"
 version = "2.0.0"
-source = "git+https://github.com/kevinaboos/makepad?branch=upstream_work_robrix#b096710ca58e2221e35438c295fee843d002be29"
+source = "git+https://github.com/kevinaboos/makepad?branch=upstream_work_robrix#9414f4ced8c96101846bd476448f20974cdbbbf4"
 dependencies = [
  "makepad-cell-width",
  "makepad-code-language",
@@ -3239,7 +3239,7 @@ dependencies = [
 [[package]]
 name = "makepad-code-language"
 version = "0.1.0"
-source = "git+https://github.com/kevinaboos/makepad?branch=upstream_work_robrix#b096710ca58e2221e35438c295fee843d002be29"
+source = "git+https://github.com/kevinaboos/makepad?branch=upstream_work_robrix#9414f4ced8c96101846bd476448f20974cdbbbf4"
 dependencies = [
  "pulldown-cmark 0.12.2",
 ]
@@ -3247,12 +3247,12 @@ dependencies = [
 [[package]]
 name = "makepad-core-util"
 version = "0.1.0"
-source = "git+https://github.com/kevinaboos/makepad?branch=upstream_work_robrix#b096710ca58e2221e35438c295fee843d002be29"
+source = "git+https://github.com/kevinaboos/makepad?branch=upstream_work_robrix#9414f4ced8c96101846bd476448f20974cdbbbf4"
 
 [[package]]
 name = "makepad-cpu-budget"
 version = "1.0.0"
-source = "git+https://github.com/kevinaboos/makepad?branch=upstream_work_robrix#b096710ca58e2221e35438c295fee843d002be29"
+source = "git+https://github.com/kevinaboos/makepad?branch=upstream_work_robrix#9414f4ced8c96101846bd476448f20974cdbbbf4"
 dependencies = [
  "makepad-thread-local",
  "relax-api",
@@ -3261,12 +3261,12 @@ dependencies = [
 [[package]]
 name = "makepad-dbus-wire"
 version = "0.1.0"
-source = "git+https://github.com/kevinaboos/makepad?branch=upstream_work_robrix#b096710ca58e2221e35438c295fee843d002be29"
+source = "git+https://github.com/kevinaboos/makepad?branch=upstream_work_robrix#9414f4ced8c96101846bd476448f20974cdbbbf4"
 
 [[package]]
 name = "makepad-derive-wasm-bridge"
 version = "1.0.0"
-source = "git+https://github.com/kevinaboos/makepad?branch=upstream_work_robrix#b096710ca58e2221e35438c295fee843d002be29"
+source = "git+https://github.com/kevinaboos/makepad?branch=upstream_work_robrix#9414f4ced8c96101846bd476448f20974cdbbbf4"
 dependencies = [
  "makepad-micro-proc-macro",
 ]
@@ -3274,7 +3274,7 @@ dependencies = [
 [[package]]
 name = "makepad-derive-widget"
 version = "2.0.0"
-source = "git+https://github.com/kevinaboos/makepad?branch=upstream_work_robrix#b096710ca58e2221e35438c295fee843d002be29"
+source = "git+https://github.com/kevinaboos/makepad?branch=upstream_work_robrix#9414f4ced8c96101846bd476448f20974cdbbbf4"
 dependencies = [
  "makepad-derive-widget-impl",
  "makepad-live-id",
@@ -3284,7 +3284,7 @@ dependencies = [
 [[package]]
 name = "makepad-derive-widget-impl"
 version = "1.0.0"
-source = "git+https://github.com/kevinaboos/makepad?branch=upstream_work_robrix#b096710ca58e2221e35438c295fee843d002be29"
+source = "git+https://github.com/kevinaboos/makepad?branch=upstream_work_robrix#9414f4ced8c96101846bd476448f20974cdbbbf4"
 dependencies = [
  "makepad-micro-proc-macro",
 ]
@@ -3292,7 +3292,7 @@ dependencies = [
 [[package]]
 name = "makepad-draw"
 version = "2.0.0"
-source = "git+https://github.com/kevinaboos/makepad?branch=upstream_work_robrix#b096710ca58e2221e35438c295fee843d002be29"
+source = "git+https://github.com/kevinaboos/makepad?branch=upstream_work_robrix#9414f4ced8c96101846bd476448f20974cdbbbf4"
 dependencies = [
  "fxhash",
  "makepad-font-core",
@@ -3313,7 +3313,7 @@ dependencies = [
 [[package]]
 name = "makepad-error-log"
 version = "1.0.0"
-source = "git+https://github.com/kevinaboos/makepad?branch=upstream_work_robrix#b096710ca58e2221e35438c295fee843d002be29"
+source = "git+https://github.com/kevinaboos/makepad?branch=upstream_work_robrix#9414f4ced8c96101846bd476448f20974cdbbbf4"
 dependencies = [
  "makepad-micro-serde",
 ]
@@ -3321,12 +3321,12 @@ dependencies = [
 [[package]]
 name = "makepad-fast-inflate"
 version = "0.1.0"
-source = "git+https://github.com/kevinaboos/makepad?branch=upstream_work_robrix#b096710ca58e2221e35438c295fee843d002be29"
+source = "git+https://github.com/kevinaboos/makepad?branch=upstream_work_robrix#9414f4ced8c96101846bd476448f20974cdbbbf4"
 
 [[package]]
 name = "makepad-filesystem-watcher"
 version = "0.1.0"
-source = "git+https://github.com/kevinaboos/makepad?branch=upstream_work_robrix#b096710ca58e2221e35438c295fee843d002be29"
+source = "git+https://github.com/kevinaboos/makepad?branch=upstream_work_robrix#9414f4ced8c96101846bd476448f20974cdbbbf4"
 dependencies = [
  "makepad-git-oid",
  "makepad-windows-sys",
@@ -3335,7 +3335,7 @@ dependencies = [
 [[package]]
 name = "makepad-font-core"
 version = "1.0.0"
-source = "git+https://github.com/kevinaboos/makepad?branch=upstream_work_robrix#b096710ca58e2221e35438c295fee843d002be29"
+source = "git+https://github.com/kevinaboos/makepad?branch=upstream_work_robrix#9414f4ced8c96101846bd476448f20974cdbbbf4"
 dependencies = [
  "ab_glyph_rasterizer",
  "fxhash",
@@ -3350,12 +3350,12 @@ dependencies = [
 [[package]]
 name = "makepad-futures"
 version = "1.0.0"
-source = "git+https://github.com/kevinaboos/makepad?branch=upstream_work_robrix#b096710ca58e2221e35438c295fee843d002be29"
+source = "git+https://github.com/kevinaboos/makepad?branch=upstream_work_robrix#9414f4ced8c96101846bd476448f20974cdbbbf4"
 
 [[package]]
 name = "makepad-gif"
 version = "0.1.0"
-source = "git+https://github.com/kevinaboos/makepad?branch=upstream_work_robrix#b096710ca58e2221e35438c295fee843d002be29"
+source = "git+https://github.com/kevinaboos/makepad?branch=upstream_work_robrix#9414f4ced8c96101846bd476448f20974cdbbbf4"
 dependencies = [
  "weezl",
 ]
@@ -3363,17 +3363,17 @@ dependencies = [
 [[package]]
 name = "makepad-git-oid"
 version = "0.1.0"
-source = "git+https://github.com/kevinaboos/makepad?branch=upstream_work_robrix#b096710ca58e2221e35438c295fee843d002be29"
+source = "git+https://github.com/kevinaboos/makepad?branch=upstream_work_robrix#9414f4ced8c96101846bd476448f20974cdbbbf4"
 
 [[package]]
 name = "makepad-gpu-trace"
 version = "1.0.0"
-source = "git+https://github.com/kevinaboos/makepad?branch=upstream_work_robrix#b096710ca58e2221e35438c295fee843d002be29"
+source = "git+https://github.com/kevinaboos/makepad?branch=upstream_work_robrix#9414f4ced8c96101846bd476448f20974cdbbbf4"
 
 [[package]]
 name = "makepad-hal"
 version = "1.0.0"
-source = "git+https://github.com/kevinaboos/makepad?branch=upstream_work_robrix#b096710ca58e2221e35438c295fee843d002be29"
+source = "git+https://github.com/kevinaboos/makepad?branch=upstream_work_robrix#9414f4ced8c96101846bd476448f20974cdbbbf4"
 dependencies = [
  "fxhash",
  "makepad-a11y",
@@ -3404,7 +3404,7 @@ dependencies = [
 [[package]]
 name = "makepad-html"
 version = "1.0.0"
-source = "git+https://github.com/kevinaboos/makepad?branch=upstream_work_robrix#b096710ca58e2221e35438c295fee843d002be29"
+source = "git+https://github.com/kevinaboos/makepad?branch=upstream_work_robrix#9414f4ced8c96101846bd476448f20974cdbbbf4"
 dependencies = [
  "makepad-live-id",
 ]
@@ -3412,7 +3412,7 @@ dependencies = [
 [[package]]
 name = "makepad-image-decode"
 version = "0.1.0"
-source = "git+https://github.com/kevinaboos/makepad?branch=upstream_work_robrix#b096710ca58e2221e35438c295fee843d002be29"
+source = "git+https://github.com/kevinaboos/makepad?branch=upstream_work_robrix#9414f4ced8c96101846bd476448f20974cdbbbf4"
 dependencies = [
  "makepad-gif",
  "makepad-webp",
@@ -3425,17 +3425,17 @@ dependencies = [
 [[package]]
 name = "makepad-jni-sys"
 version = "0.4.0"
-source = "git+https://github.com/kevinaboos/makepad?branch=upstream_work_robrix#b096710ca58e2221e35438c295fee843d002be29"
+source = "git+https://github.com/kevinaboos/makepad?branch=upstream_work_robrix#9414f4ced8c96101846bd476448f20974cdbbbf4"
 
 [[package]]
 name = "makepad-jobs"
 version = "1.0.0"
-source = "git+https://github.com/kevinaboos/makepad?branch=upstream_work_robrix#b096710ca58e2221e35438c295fee843d002be29"
+source = "git+https://github.com/kevinaboos/makepad?branch=upstream_work_robrix#9414f4ced8c96101846bd476448f20974cdbbbf4"
 
 [[package]]
 name = "makepad-key-code"
 version = "0.1.0"
-source = "git+https://github.com/kevinaboos/makepad?branch=upstream_work_robrix#b096710ca58e2221e35438c295fee843d002be29"
+source = "git+https://github.com/kevinaboos/makepad?branch=upstream_work_robrix#9414f4ced8c96101846bd476448f20974cdbbbf4"
 dependencies = [
  "makepad-micro-serde",
 ]
@@ -3443,7 +3443,7 @@ dependencies = [
 [[package]]
 name = "makepad-latex-math"
 version = "0.1.0"
-source = "git+https://github.com/kevinaboos/makepad?branch=upstream_work_robrix#b096710ca58e2221e35438c295fee843d002be29"
+source = "git+https://github.com/kevinaboos/makepad?branch=upstream_work_robrix#9414f4ced8c96101846bd476448f20974cdbbbf4"
 dependencies = [
  "ttf-parser",
 ]
@@ -3451,7 +3451,7 @@ dependencies = [
 [[package]]
 name = "makepad-live-id"
 version = "1.0.0"
-source = "git+https://github.com/kevinaboos/makepad?branch=upstream_work_robrix#b096710ca58e2221e35438c295fee843d002be29"
+source = "git+https://github.com/kevinaboos/makepad?branch=upstream_work_robrix#9414f4ced8c96101846bd476448f20974cdbbbf4"
 dependencies = [
  "makepad-live-id-macros",
  "makepad-thread-local",
@@ -3461,7 +3461,7 @@ dependencies = [
 [[package]]
 name = "makepad-live-id-macros"
 version = "1.0.0"
-source = "git+https://github.com/kevinaboos/makepad?branch=upstream_work_robrix#b096710ca58e2221e35438c295fee843d002be29"
+source = "git+https://github.com/kevinaboos/makepad?branch=upstream_work_robrix#9414f4ced8c96101846bd476448f20974cdbbbf4"
 dependencies = [
  "makepad-live-id-macros-impl",
 ]
@@ -3469,7 +3469,7 @@ dependencies = [
 [[package]]
 name = "makepad-live-id-macros-impl"
 version = "1.0.0"
-source = "git+https://github.com/kevinaboos/makepad?branch=upstream_work_robrix#b096710ca58e2221e35438c295fee843d002be29"
+source = "git+https://github.com/kevinaboos/makepad?branch=upstream_work_robrix#9414f4ced8c96101846bd476448f20974cdbbbf4"
 dependencies = [
  "makepad-micro-proc-macro",
 ]
@@ -3477,7 +3477,7 @@ dependencies = [
 [[package]]
 name = "makepad-live-reload-core"
 version = "0.1.0"
-source = "git+https://github.com/kevinaboos/makepad?branch=upstream_work_robrix#b096710ca58e2221e35438c295fee843d002be29"
+source = "git+https://github.com/kevinaboos/makepad?branch=upstream_work_robrix#9414f4ced8c96101846bd476448f20974cdbbbf4"
 dependencies = [
  "makepad-filesystem-watcher",
 ]
@@ -3485,12 +3485,12 @@ dependencies = [
 [[package]]
 name = "makepad-lock-free"
 version = "0.1.0"
-source = "git+https://github.com/kevinaboos/makepad?branch=upstream_work_robrix#b096710ca58e2221e35438c295fee843d002be29"
+source = "git+https://github.com/kevinaboos/makepad?branch=upstream_work_robrix#9414f4ced8c96101846bd476448f20974cdbbbf4"
 
 [[package]]
 name = "makepad-math"
 version = "1.0.0"
-source = "git+https://github.com/kevinaboos/makepad?branch=upstream_work_robrix#b096710ca58e2221e35438c295fee843d002be29"
+source = "git+https://github.com/kevinaboos/makepad?branch=upstream_work_robrix#9414f4ced8c96101846bd476448f20974cdbbbf4"
 dependencies = [
  "bytemuck 1.25.0",
  "makepad-micro-serde",
@@ -3499,12 +3499,12 @@ dependencies = [
 [[package]]
 name = "makepad-micro-proc-macro"
 version = "1.0.0"
-source = "git+https://github.com/kevinaboos/makepad?branch=upstream_work_robrix#b096710ca58e2221e35438c295fee843d002be29"
+source = "git+https://github.com/kevinaboos/makepad?branch=upstream_work_robrix#9414f4ced8c96101846bd476448f20974cdbbbf4"
 
 [[package]]
 name = "makepad-micro-serde"
 version = "1.0.0"
-source = "git+https://github.com/kevinaboos/makepad?branch=upstream_work_robrix#b096710ca58e2221e35438c295fee843d002be29"
+source = "git+https://github.com/kevinaboos/makepad?branch=upstream_work_robrix#9414f4ced8c96101846bd476448f20974cdbbbf4"
 dependencies = [
  "makepad-live-id",
  "makepad-micro-serde-derive",
@@ -3513,7 +3513,7 @@ dependencies = [
 [[package]]
 name = "makepad-micro-serde-derive"
 version = "1.0.0"
-source = "git+https://github.com/kevinaboos/makepad?branch=upstream_work_robrix#b096710ca58e2221e35438c295fee843d002be29"
+source = "git+https://github.com/kevinaboos/makepad?branch=upstream_work_robrix#9414f4ced8c96101846bd476448f20974cdbbbf4"
 dependencies = [
  "makepad-micro-proc-macro",
  "makepad-micro-serde-derive-impl",
@@ -3522,7 +3522,7 @@ dependencies = [
 [[package]]
 name = "makepad-micro-serde-derive-impl"
 version = "1.0.0"
-source = "git+https://github.com/kevinaboos/makepad?branch=upstream_work_robrix#b096710ca58e2221e35438c295fee843d002be29"
+source = "git+https://github.com/kevinaboos/makepad?branch=upstream_work_robrix#9414f4ced8c96101846bd476448f20974cdbbbf4"
 dependencies = [
  "makepad-micro-proc-macro",
 ]
@@ -3530,12 +3530,12 @@ dependencies = [
 [[package]]
 name = "makepad-mp4-index"
 version = "0.1.0"
-source = "git+https://github.com/kevinaboos/makepad?branch=upstream_work_robrix#b096710ca58e2221e35438c295fee843d002be29"
+source = "git+https://github.com/kevinaboos/makepad?branch=upstream_work_robrix#9414f4ced8c96101846bd476448f20974cdbbbf4"
 
 [[package]]
 name = "makepad-network"
 version = "1.0.0"
-source = "git+https://github.com/kevinaboos/makepad?branch=upstream_work_robrix#b096710ca58e2221e35438c295fee843d002be29"
+source = "git+https://github.com/kevinaboos/makepad?branch=upstream_work_robrix#9414f4ced8c96101846bd476448f20974cdbbbf4"
 dependencies = [
  "makepad-apple-sys",
  "makepad-base64",
@@ -3553,7 +3553,7 @@ dependencies = [
 [[package]]
 name = "makepad-network-api"
 version = "1.0.0"
-source = "git+https://github.com/kevinaboos/makepad?branch=upstream_work_robrix#b096710ca58e2221e35438c295fee843d002be29"
+source = "git+https://github.com/kevinaboos/makepad?branch=upstream_work_robrix#9414f4ced8c96101846bd476448f20974cdbbbf4"
 dependencies = [
  "makepad-error-log",
  "makepad-live-id",
@@ -3563,22 +3563,22 @@ dependencies = [
 [[package]]
 name = "makepad-objc-sys"
 version = "1.0.0"
-source = "git+https://github.com/kevinaboos/makepad?branch=upstream_work_robrix#b096710ca58e2221e35438c295fee843d002be29"
+source = "git+https://github.com/kevinaboos/makepad?branch=upstream_work_robrix#9414f4ced8c96101846bd476448f20974cdbbbf4"
 
 [[package]]
 name = "makepad-os-net"
 version = "0.1.0"
-source = "git+https://github.com/kevinaboos/makepad?branch=upstream_work_robrix#b096710ca58e2221e35438c295fee843d002be29"
+source = "git+https://github.com/kevinaboos/makepad?branch=upstream_work_robrix#9414f4ced8c96101846bd476448f20974cdbbbf4"
 
 [[package]]
 name = "makepad-os-video-codec"
 version = "0.1.0"
-source = "git+https://github.com/kevinaboos/makepad?branch=upstream_work_robrix#b096710ca58e2221e35438c295fee843d002be29"
+source = "git+https://github.com/kevinaboos/makepad?branch=upstream_work_robrix#9414f4ced8c96101846bd476448f20974cdbbbf4"
 
 [[package]]
 name = "makepad-platform"
 version = "2.0.0"
-source = "git+https://github.com/kevinaboos/makepad?branch=upstream_work_robrix#b096710ca58e2221e35438c295fee843d002be29"
+source = "git+https://github.com/kevinaboos/makepad?branch=upstream_work_robrix#9414f4ced8c96101846bd476448f20974cdbbbf4"
 dependencies = [
  "bitflags 2.10.0",
  "foldhash 0.2.0 (git+https://github.com/kevinaboos/makepad?branch=upstream_work_robrix)",
@@ -3623,7 +3623,7 @@ dependencies = [
 [[package]]
 name = "makepad-platform-video"
 version = "1.0.0"
-source = "git+https://github.com/kevinaboos/makepad?branch=upstream_work_robrix#b096710ca58e2221e35438c295fee843d002be29"
+source = "git+https://github.com/kevinaboos/makepad?branch=upstream_work_robrix#9414f4ced8c96101846bd476448f20974cdbbbf4"
 dependencies = [
  "makepad-apple-sys",
  "makepad-hal",
@@ -3636,7 +3636,7 @@ dependencies = [
 [[package]]
 name = "makepad-prof-stream"
 version = "1.0.0"
-source = "git+https://github.com/kevinaboos/makepad?branch=upstream_work_robrix#b096710ca58e2221e35438c295fee843d002be29"
+source = "git+https://github.com/kevinaboos/makepad?branch=upstream_work_robrix#9414f4ced8c96101846bd476448f20974cdbbbf4"
 dependencies = [
  "makepad-gpu-trace",
  "makepad-strict-json",
@@ -3645,12 +3645,12 @@ dependencies = [
 [[package]]
 name = "makepad-regex"
 version = "0.1.0"
-source = "git+https://github.com/kevinaboos/makepad?branch=upstream_work_robrix#b096710ca58e2221e35438c295fee843d002be29"
+source = "git+https://github.com/kevinaboos/makepad?branch=upstream_work_robrix#9414f4ced8c96101846bd476448f20974cdbbbf4"
 
 [[package]]
 name = "makepad-remote"
 version = "0.1.0"
-source = "git+https://github.com/kevinaboos/makepad?branch=upstream_work_robrix#b096710ca58e2221e35438c295fee843d002be29"
+source = "git+https://github.com/kevinaboos/makepad?branch=upstream_work_robrix#9414f4ced8c96101846bd476448f20974cdbbbf4"
 dependencies = [
  "makepad-base64",
  "makepad-core-util",
@@ -3665,7 +3665,7 @@ dependencies = [
 [[package]]
 name = "makepad-remote-core"
 version = "0.1.0"
-source = "git+https://github.com/kevinaboos/makepad?branch=upstream_work_robrix#b096710ca58e2221e35438c295fee843d002be29"
+source = "git+https://github.com/kevinaboos/makepad?branch=upstream_work_robrix#9414f4ced8c96101846bd476448f20974cdbbbf4"
 dependencies = [
  "makepad-core-util",
  "makepad-thread-local",
@@ -3675,7 +3675,7 @@ dependencies = [
 [[package]]
 name = "makepad-script"
 version = "1.0.0"
-source = "git+https://github.com/kevinaboos/makepad?branch=upstream_work_robrix#b096710ca58e2221e35438c295fee843d002be29"
+source = "git+https://github.com/kevinaboos/makepad?branch=upstream_work_robrix#9414f4ced8c96101846bd476448f20974cdbbbf4"
 dependencies = [
  "makepad-error-log",
  "makepad-html",
@@ -3694,7 +3694,7 @@ dependencies = [
 [[package]]
 name = "makepad-script-census"
 version = "1.0.0"
-source = "git+https://github.com/kevinaboos/makepad?branch=upstream_work_robrix#b096710ca58e2221e35438c295fee843d002be29"
+source = "git+https://github.com/kevinaboos/makepad?branch=upstream_work_robrix#9414f4ced8c96101846bd476448f20974cdbbbf4"
 dependencies = [
  "makepad-script",
  "relax-api",
@@ -3703,7 +3703,7 @@ dependencies = [
 [[package]]
 name = "makepad-script-derive"
 version = "1.0.0"
-source = "git+https://github.com/kevinaboos/makepad?branch=upstream_work_robrix#b096710ca58e2221e35438c295fee843d002be29"
+source = "git+https://github.com/kevinaboos/makepad?branch=upstream_work_robrix#9414f4ced8c96101846bd476448f20974cdbbbf4"
 dependencies = [
  "makepad-micro-proc-macro",
  "makepad-script-derive-impl",
@@ -3712,7 +3712,7 @@ dependencies = [
 [[package]]
 name = "makepad-script-derive-impl"
 version = "1.0.0"
-source = "git+https://github.com/kevinaboos/makepad?branch=upstream_work_robrix#b096710ca58e2221e35438c295fee843d002be29"
+source = "git+https://github.com/kevinaboos/makepad?branch=upstream_work_robrix#9414f4ced8c96101846bd476448f20974cdbbbf4"
 dependencies = [
  "makepad-micro-proc-macro",
 ]
@@ -3720,7 +3720,7 @@ dependencies = [
 [[package]]
 name = "makepad-script-std"
 version = "1.0.0"
-source = "git+https://github.com/kevinaboos/makepad?branch=upstream_work_robrix#b096710ca58e2221e35438c295fee843d002be29"
+source = "git+https://github.com/kevinaboos/makepad?branch=upstream_work_robrix#9414f4ced8c96101846bd476448f20974cdbbbf4"
 dependencies = [
  "makepad-live-id",
  "makepad-network-api",
@@ -3732,7 +3732,7 @@ dependencies = [
 [[package]]
 name = "makepad-shader"
 version = "1.0.0"
-source = "git+https://github.com/kevinaboos/makepad?branch=upstream_work_robrix#b096710ca58e2221e35438c295fee843d002be29"
+source = "git+https://github.com/kevinaboos/makepad?branch=upstream_work_robrix#9414f4ced8c96101846bd476448f20974cdbbbf4"
 dependencies = [
  "makepad-live-id",
  "relax-api",
@@ -3741,27 +3741,27 @@ dependencies = [
 [[package]]
 name = "makepad-shared-bytes"
 version = "1.0.0"
-source = "git+https://github.com/kevinaboos/makepad?branch=upstream_work_robrix#b096710ca58e2221e35438c295fee843d002be29"
+source = "git+https://github.com/kevinaboos/makepad?branch=upstream_work_robrix#9414f4ced8c96101846bd476448f20974cdbbbf4"
 
 [[package]]
 name = "makepad-stack"
 version = "1.0.0"
-source = "git+https://github.com/kevinaboos/makepad?branch=upstream_work_robrix#b096710ca58e2221e35438c295fee843d002be29"
+source = "git+https://github.com/kevinaboos/makepad?branch=upstream_work_robrix#9414f4ced8c96101846bd476448f20974cdbbbf4"
 
 [[package]]
 name = "makepad-stack-budget"
 version = "0.1.0"
-source = "git+https://github.com/kevinaboos/makepad?branch=upstream_work_robrix#b096710ca58e2221e35438c295fee843d002be29"
+source = "git+https://github.com/kevinaboos/makepad?branch=upstream_work_robrix#9414f4ced8c96101846bd476448f20974cdbbbf4"
 
 [[package]]
 name = "makepad-strict-json"
 version = "0.1.0"
-source = "git+https://github.com/kevinaboos/makepad?branch=upstream_work_robrix#b096710ca58e2221e35438c295fee843d002be29"
+source = "git+https://github.com/kevinaboos/makepad?branch=upstream_work_robrix#9414f4ced8c96101846bd476448f20974cdbbbf4"
 
 [[package]]
 name = "makepad-studio-protocol"
 version = "0.1.0"
-source = "git+https://github.com/kevinaboos/makepad?branch=upstream_work_robrix#b096710ca58e2221e35438c295fee843d002be29"
+source = "git+https://github.com/kevinaboos/makepad?branch=upstream_work_robrix#9414f4ced8c96101846bd476448f20974cdbbbf4"
 dependencies = [
  "bitflags 2.10.0",
  "makepad-error-log",
@@ -3773,22 +3773,22 @@ dependencies = [
 [[package]]
 name = "makepad-svg"
 version = "1.0.0"
-source = "git+https://github.com/kevinaboos/makepad?branch=upstream_work_robrix#b096710ca58e2221e35438c295fee843d002be29"
+source = "git+https://github.com/kevinaboos/makepad?branch=upstream_work_robrix#9414f4ced8c96101846bd476448f20974cdbbbf4"
 
 [[package]]
 name = "makepad-thread-local"
 version = "1.0.0"
-source = "git+https://github.com/kevinaboos/makepad?branch=upstream_work_robrix#b096710ca58e2221e35438c295fee843d002be29"
+source = "git+https://github.com/kevinaboos/makepad?branch=upstream_work_robrix#9414f4ced8c96101846bd476448f20974cdbbbf4"
 
 [[package]]
 name = "makepad-toml-parser"
 version = "1.0.0"
-source = "git+https://github.com/kevinaboos/makepad?branch=upstream_work_robrix#b096710ca58e2221e35438c295fee843d002be29"
+source = "git+https://github.com/kevinaboos/makepad?branch=upstream_work_robrix#9414f4ced8c96101846bd476448f20974cdbbbf4"
 
 [[package]]
 name = "makepad-tsdf"
 version = "0.1.0"
-source = "git+https://github.com/kevinaboos/makepad?branch=upstream_work_robrix#b096710ca58e2221e35438c295fee843d002be29"
+source = "git+https://github.com/kevinaboos/makepad?branch=upstream_work_robrix#9414f4ced8c96101846bd476448f20974cdbbbf4"
 dependencies = [
  "makepad-math",
  "makepad-micro-serde",
@@ -3797,17 +3797,17 @@ dependencies = [
 [[package]]
 name = "makepad-tween"
 version = "0.1.0"
-source = "git+https://github.com/kevinaboos/makepad?branch=upstream_work_robrix#b096710ca58e2221e35438c295fee843d002be29"
+source = "git+https://github.com/kevinaboos/makepad?branch=upstream_work_robrix#9414f4ced8c96101846bd476448f20974cdbbbf4"
 
 [[package]]
 name = "makepad-vulkan"
 version = "0.1.0"
-source = "git+https://github.com/kevinaboos/makepad?branch=upstream_work_robrix#b096710ca58e2221e35438c295fee843d002be29"
+source = "git+https://github.com/kevinaboos/makepad?branch=upstream_work_robrix#9414f4ced8c96101846bd476448f20974cdbbbf4"
 
 [[package]]
 name = "makepad-wasm-bridge"
 version = "1.0.0"
-source = "git+https://github.com/kevinaboos/makepad?branch=upstream_work_robrix#b096710ca58e2221e35438c295fee843d002be29"
+source = "git+https://github.com/kevinaboos/makepad?branch=upstream_work_robrix#9414f4ced8c96101846bd476448f20974cdbbbf4"
 dependencies = [
  "makepad-derive-wasm-bridge",
  "makepad-live-id",
@@ -3816,12 +3816,12 @@ dependencies = [
 [[package]]
 name = "makepad-web-manifest"
 version = "0.1.0"
-source = "git+https://github.com/kevinaboos/makepad?branch=upstream_work_robrix#b096710ca58e2221e35438c295fee843d002be29"
+source = "git+https://github.com/kevinaboos/makepad?branch=upstream_work_robrix#9414f4ced8c96101846bd476448f20974cdbbbf4"
 
 [[package]]
 name = "makepad-webp"
 version = "0.2.4"
-source = "git+https://github.com/kevinaboos/makepad?branch=upstream_work_robrix#b096710ca58e2221e35438c295fee843d002be29"
+source = "git+https://github.com/kevinaboos/makepad?branch=upstream_work_robrix#9414f4ced8c96101846bd476448f20974cdbbbf4"
 dependencies = [
  "makepad-byteorder-lite",
 ]
@@ -3829,7 +3829,7 @@ dependencies = [
 [[package]]
 name = "makepad-widgets"
 version = "2.0.0"
-source = "git+https://github.com/kevinaboos/makepad?branch=upstream_work_robrix#b096710ca58e2221e35438c295fee843d002be29"
+source = "git+https://github.com/kevinaboos/makepad?branch=upstream_work_robrix#9414f4ced8c96101846bd476448f20974cdbbbf4"
 dependencies = [
  "makepad-widgets-core",
  "makepad-widgets-data",
@@ -3840,7 +3840,7 @@ dependencies = [
 [[package]]
 name = "makepad-widgets-core"
 version = "2.0.0"
-source = "git+https://github.com/kevinaboos/makepad?branch=upstream_work_robrix#b096710ca58e2221e35438c295fee843d002be29"
+source = "git+https://github.com/kevinaboos/makepad?branch=upstream_work_robrix#9414f4ced8c96101846bd476448f20974cdbbbf4"
 dependencies = [
  "makepad-app-icons",
  "makepad-derive-widget",
@@ -3856,7 +3856,7 @@ dependencies = [
 [[package]]
 name = "makepad-widgets-data"
 version = "2.0.0"
-source = "git+https://github.com/kevinaboos/makepad?branch=upstream_work_robrix#b096710ca58e2221e35438c295fee843d002be29"
+source = "git+https://github.com/kevinaboos/makepad?branch=upstream_work_robrix#9414f4ced8c96101846bd476448f20974cdbbbf4"
 dependencies = [
  "makepad-widgets-core",
 ]
@@ -3864,7 +3864,7 @@ dependencies = [
 [[package]]
 name = "makepad-widgets-pickers"
 version = "2.0.0"
-source = "git+https://github.com/kevinaboos/makepad?branch=upstream_work_robrix#b096710ca58e2221e35438c295fee843d002be29"
+source = "git+https://github.com/kevinaboos/makepad?branch=upstream_work_robrix#9414f4ced8c96101846bd476448f20974cdbbbf4"
 dependencies = [
  "makepad-widgets-core",
 ]
@@ -3872,7 +3872,7 @@ dependencies = [
 [[package]]
 name = "makepad-widgets-rich-text"
 version = "2.0.0"
-source = "git+https://github.com/kevinaboos/makepad?branch=upstream_work_robrix#b096710ca58e2221e35438c295fee843d002be29"
+source = "git+https://github.com/kevinaboos/makepad?branch=upstream_work_robrix#9414f4ced8c96101846bd476448f20974cdbbbf4"
 dependencies = [
  "makepad-base64",
  "makepad-core-util",
@@ -3886,12 +3886,12 @@ dependencies = [
 [[package]]
 name = "makepad-windows-sys"
 version = "0.1.0"
-source = "git+https://github.com/kevinaboos/makepad?branch=upstream_work_robrix#b096710ca58e2221e35438c295fee843d002be29"
+source = "git+https://github.com/kevinaboos/makepad?branch=upstream_work_robrix#9414f4ced8c96101846bd476448f20974cdbbbf4"
 
 [[package]]
 name = "makepad-zune-bmp"
 version = "0.5.2"
-source = "git+https://github.com/kevinaboos/makepad?branch=upstream_work_robrix#b096710ca58e2221e35438c295fee843d002be29"
+source = "git+https://github.com/kevinaboos/makepad?branch=upstream_work_robrix#9414f4ced8c96101846bd476448f20974cdbbbf4"
 dependencies = [
  "makepad-error-log",
  "makepad-zune-core",
@@ -3900,12 +3900,12 @@ dependencies = [
 [[package]]
 name = "makepad-zune-core"
 version = "0.5.1"
-source = "git+https://github.com/kevinaboos/makepad?branch=upstream_work_robrix#b096710ca58e2221e35438c295fee843d002be29"
+source = "git+https://github.com/kevinaboos/makepad?branch=upstream_work_robrix#9414f4ced8c96101846bd476448f20974cdbbbf4"
 
 [[package]]
 name = "makepad-zune-inflate"
 version = "0.2.54"
-source = "git+https://github.com/kevinaboos/makepad?branch=upstream_work_robrix#b096710ca58e2221e35438c295fee843d002be29"
+source = "git+https://github.com/kevinaboos/makepad?branch=upstream_work_robrix#9414f4ced8c96101846bd476448f20974cdbbbf4"
 dependencies = [
  "simd-adler32",
 ]
@@ -3913,7 +3913,7 @@ dependencies = [
 [[package]]
 name = "makepad-zune-jpeg"
 version = "0.5.15"
-source = "git+https://github.com/kevinaboos/makepad?branch=upstream_work_robrix#b096710ca58e2221e35438c295fee843d002be29"
+source = "git+https://github.com/kevinaboos/makepad?branch=upstream_work_robrix#9414f4ced8c96101846bd476448f20974cdbbbf4"
 dependencies = [
  "makepad-zune-core",
 ]
@@ -3921,7 +3921,7 @@ dependencies = [
 [[package]]
 name = "makepad-zune-png"
 version = "0.5.2"
-source = "git+https://github.com/kevinaboos/makepad?branch=upstream_work_robrix#b096710ca58e2221e35438c295fee843d002be29"
+source = "git+https://github.com/kevinaboos/makepad?branch=upstream_work_robrix#9414f4ced8c96101846bd476448f20974cdbbbf4"
 dependencies = [
  "makepad-fast-inflate",
  "makepad-zune-core",
@@ -3931,7 +3931,7 @@ dependencies = [
 [[package]]
 name = "makepad-zune-qoi"
 version = "0.5.2"
-source = "git+https://github.com/kevinaboos/makepad?branch=upstream_work_robrix#b096710ca58e2221e35438c295fee843d002be29"
+source = "git+https://github.com/kevinaboos/makepad?branch=upstream_work_robrix#9414f4ced8c96101846bd476448f20974cdbbbf4"
 dependencies = [
  "makepad-zune-core",
 ]
@@ -4314,7 +4314,7 @@ checksum = "f52b00d39961fc5b2736ea853c9cc86238e165017a493d1d5c8eac6bdc4cc273"
 [[package]]
 name = "memchr"
 version = "2.7.6"
-source = "git+https://github.com/kevinaboos/makepad?branch=upstream_work_robrix#b096710ca58e2221e35438c295fee843d002be29"
+source = "git+https://github.com/kevinaboos/makepad?branch=upstream_work_robrix#9414f4ced8c96101846bd476448f20974cdbbbf4"
 
 [[package]]
 name = "memoffset"
@@ -4956,7 +4956,7 @@ checksum = "7edddbd0b52d732b21ad9a5fab5c704c14cd949e5e9a1ec5929a24fded1b904c"
 [[package]]
 name = "pkg-config"
 version = "0.3.32"
-source = "git+https://github.com/kevinaboos/makepad?branch=upstream_work_robrix#b096710ca58e2221e35438c295fee843d002be29"
+source = "git+https://github.com/kevinaboos/makepad?branch=upstream_work_robrix#9414f4ced8c96101846bd476448f20974cdbbbf4"
 
 [[package]]
 name = "polling"
@@ -5109,7 +5109,7 @@ dependencies = [
 [[package]]
 name = "pulldown-cmark"
 version = "0.12.2"
-source = "git+https://github.com/kevinaboos/makepad?branch=upstream_work_robrix#b096710ca58e2221e35438c295fee843d002be29"
+source = "git+https://github.com/kevinaboos/makepad?branch=upstream_work_robrix#9414f4ced8c96101846bd476448f20974cdbbbf4"
 dependencies = [
  "bitflags 2.10.0",
  "memchr 2.7.6 (git+https://github.com/kevinaboos/makepad?branch=upstream_work_robrix)",
@@ -5395,7 +5395,7 @@ checksum = "d902046e6a28a1e4c3cab97258a0ce11e994903f01c2d97a9447a0b3df85f4f6"
 [[package]]
 name = "relax-api"
 version = "1.0.0"
-source = "git+https://github.com/kevinaboos/makepad?branch=upstream_work_robrix#b096710ca58e2221e35438c295fee843d002be29"
+source = "git+https://github.com/kevinaboos/makepad?branch=upstream_work_robrix#9414f4ced8c96101846bd476448f20974cdbbbf4"
 dependencies = [
  "makepad-thread-local",
  "relax-api-macro",
@@ -5405,7 +5405,7 @@ dependencies = [
 [[package]]
 name = "relax-api-macro"
 version = "1.0.0"
-source = "git+https://github.com/kevinaboos/makepad?branch=upstream_work_robrix#b096710ca58e2221e35438c295fee843d002be29"
+source = "git+https://github.com/kevinaboos/makepad?branch=upstream_work_robrix#9414f4ced8c96101846bd476448f20974cdbbbf4"
 dependencies = [
  "relax-api-macro-impl",
 ]
@@ -5413,7 +5413,7 @@ dependencies = [
 [[package]]
 name = "relax-api-macro-impl"
 version = "1.0.0"
-source = "git+https://github.com/kevinaboos/makepad?branch=upstream_work_robrix#b096710ca58e2221e35438c295fee843d002be29"
+source = "git+https://github.com/kevinaboos/makepad?branch=upstream_work_robrix#9414f4ced8c96101846bd476448f20974cdbbbf4"
 dependencies = [
  "makepad-micro-proc-macro",
 ]
@@ -5421,7 +5421,7 @@ dependencies = [
 [[package]]
 name = "relax-api-phase"
 version = "1.0.0"
-source = "git+https://github.com/kevinaboos/makepad?branch=upstream_work_robrix#b096710ca58e2221e35438c295fee843d002be29"
+source = "git+https://github.com/kevinaboos/makepad?branch=upstream_work_robrix#9414f4ced8c96101846bd476448f20974cdbbbf4"
 dependencies = [
  "makepad-thread-local",
 ]
@@ -5429,7 +5429,7 @@ dependencies = [
 [[package]]
 name = "relax-attr"
 version = "1.0.0"
-source = "git+https://github.com/kevinaboos/makepad?branch=upstream_work_robrix#b096710ca58e2221e35438c295fee843d002be29"
+source = "git+https://github.com/kevinaboos/makepad?branch=upstream_work_robrix#9414f4ced8c96101846bd476448f20974cdbbbf4"
 
 [[package]]
 name = "reqwest"
@@ -6168,7 +6168,7 @@ checksum = "b39cdef0fa800fc44525c84ccb54a029961a8215f9619753635a9c0d2538d46d"
 [[package]]
 name = "rustybuzz"
 version = "0.18.0"
-source = "git+https://github.com/kevinaboos/makepad?branch=upstream_work_robrix#b096710ca58e2221e35438c295fee843d002be29"
+source = "git+https://github.com/kevinaboos/makepad?branch=upstream_work_robrix#9414f4ced8c96101846bd476448f20974cdbbbf4"
 dependencies = [
  "bitflags 2.10.0",
  "bytemuck 1.25.0",
@@ -6271,7 +6271,7 @@ checksum = "e1cf6437eb19a8f4a6cc0f7dca544973b0b78843adbfeb3683d1a94a0024a294"
 [[package]]
 name = "scoped-tls"
 version = "1.0.1"
-source = "git+https://github.com/kevinaboos/makepad?branch=upstream_work_robrix#b096710ca58e2221e35438c295fee843d002be29"
+source = "git+https://github.com/kevinaboos/makepad?branch=upstream_work_robrix#9414f4ced8c96101846bd476448f20974cdbbbf4"
 
 [[package]]
 name = "scopeguard"
@@ -6282,7 +6282,7 @@ checksum = "94143f37725109f92c262ed2cf5e59bce7498c01bcc1502d7b9afe439a4e9f49"
 [[package]]
 name = "sdfer"
 version = "0.2.1"
-source = "git+https://github.com/kevinaboos/makepad?branch=upstream_work_robrix#b096710ca58e2221e35438c295fee843d002be29"
+source = "git+https://github.com/kevinaboos/makepad?branch=upstream_work_robrix#9414f4ced8c96101846bd476448f20974cdbbbf4"
 
 [[package]]
 name = "sealed"
@@ -6618,7 +6618,7 @@ dependencies = [
 [[package]]
 name = "simd-adler32"
 version = "0.3.9"
-source = "git+https://github.com/kevinaboos/makepad?branch=upstream_work_robrix#b096710ca58e2221e35438c295fee843d002be29"
+source = "git+https://github.com/kevinaboos/makepad?branch=upstream_work_robrix#9414f4ced8c96101846bd476448f20974cdbbbf4"
 
 [[package]]
 name = "siphasher"
@@ -6644,7 +6644,7 @@ dependencies = [
 [[package]]
 name = "smallvec"
 version = "1.15.1"
-source = "git+https://github.com/kevinaboos/makepad?branch=upstream_work_robrix#b096710ca58e2221e35438c295fee843d002be29"
+source = "git+https://github.com/kevinaboos/makepad?branch=upstream_work_robrix#9414f4ced8c96101846bd476448f20974cdbbbf4"
 
 [[package]]
 name = "socket2"
@@ -7434,7 +7434,7 @@ dependencies = [
 [[package]]
 name = "ttf-parser"
 version = "0.24.1"
-source = "git+https://github.com/kevinaboos/makepad?branch=upstream_work_robrix#b096710ca58e2221e35438c295fee843d002be29"
+source = "git+https://github.com/kevinaboos/makepad?branch=upstream_work_robrix#9414f4ced8c96101846bd476448f20974cdbbbf4"
 
 [[package]]
 name = "tungstenite"
@@ -7497,7 +7497,7 @@ checksum = "75b844d17643ee918803943289730bec8aac480150456169e647ed0b576ba539"
 [[package]]
 name = "unicase"
 version = "2.9.0"
-source = "git+https://github.com/kevinaboos/makepad?branch=upstream_work_robrix#b096710ca58e2221e35438c295fee843d002be29"
+source = "git+https://github.com/kevinaboos/makepad?branch=upstream_work_robrix#9414f4ced8c96101846bd476448f20974cdbbbf4"
 
 [[package]]
 name = "unicode-bidi"
@@ -7508,17 +7508,17 @@ checksum = "5c1cb5db39152898a79168971543b1cb5020dff7fe43c8dc468b0885f5e29df5"
 [[package]]
 name = "unicode-bidi"
 version = "0.3.18"
-source = "git+https://github.com/kevinaboos/makepad?branch=upstream_work_robrix#b096710ca58e2221e35438c295fee843d002be29"
+source = "git+https://github.com/kevinaboos/makepad?branch=upstream_work_robrix#9414f4ced8c96101846bd476448f20974cdbbbf4"
 
 [[package]]
 name = "unicode-bidi-mirroring"
 version = "0.3.0"
-source = "git+https://github.com/kevinaboos/makepad?branch=upstream_work_robrix#b096710ca58e2221e35438c295fee843d002be29"
+source = "git+https://github.com/kevinaboos/makepad?branch=upstream_work_robrix#9414f4ced8c96101846bd476448f20974cdbbbf4"
 
 [[package]]
 name = "unicode-ccc"
 version = "0.3.0"
-source = "git+https://github.com/kevinaboos/makepad?branch=upstream_work_robrix#b096710ca58e2221e35438c295fee843d002be29"
+source = "git+https://github.com/kevinaboos/makepad?branch=upstream_work_robrix#9414f4ced8c96101846bd476448f20974cdbbbf4"
 
 [[package]]
 name = "unicode-ident"
@@ -7544,17 +7544,17 @@ checksum = "e70f2a8b45122e719eb623c01822704c4e0907e7e426a05927e1a1cfff5b75d0"
 [[package]]
 name = "unicode-properties"
 version = "0.1.4"
-source = "git+https://github.com/kevinaboos/makepad?branch=upstream_work_robrix#b096710ca58e2221e35438c295fee843d002be29"
+source = "git+https://github.com/kevinaboos/makepad?branch=upstream_work_robrix#9414f4ced8c96101846bd476448f20974cdbbbf4"
 
 [[package]]
 name = "unicode-script"
 version = "0.5.8"
-source = "git+https://github.com/kevinaboos/makepad?branch=upstream_work_robrix#b096710ca58e2221e35438c295fee843d002be29"
+source = "git+https://github.com/kevinaboos/makepad?branch=upstream_work_robrix#9414f4ced8c96101846bd476448f20974cdbbbf4"
 
 [[package]]
 name = "unicode-segmentation"
 version = "1.12.0"
-source = "git+https://github.com/kevinaboos/makepad?branch=upstream_work_robrix#b096710ca58e2221e35438c295fee843d002be29"
+source = "git+https://github.com/kevinaboos/makepad?branch=upstream_work_robrix#9414f4ced8c96101846bd476448f20974cdbbbf4"
 
 [[package]]
 name = "unicode-segmentation"
@@ -7851,7 +7851,7 @@ dependencies = [
 [[package]]
 name = "wayland-backend"
 version = "0.3.12"
-source = "git+https://github.com/kevinaboos/makepad?branch=upstream_work_robrix#b096710ca58e2221e35438c295fee843d002be29"
+source = "git+https://github.com/kevinaboos/makepad?branch=upstream_work_robrix#9414f4ced8c96101846bd476448f20974cdbbbf4"
 dependencies = [
  "downcast-rs",
  "scoped-tls 1.0.1 (git+https://github.com/kevinaboos/makepad?branch=upstream_work_robrix)",
@@ -7862,7 +7862,7 @@ dependencies = [
 [[package]]
 name = "wayland-client"
 version = "0.31.12"
-source = "git+https://github.com/kevinaboos/makepad?branch=upstream_work_robrix#b096710ca58e2221e35438c295fee843d002be29"
+source = "git+https://github.com/kevinaboos/makepad?branch=upstream_work_robrix#9414f4ced8c96101846bd476448f20974cdbbbf4"
 dependencies = [
  "bitflags 2.10.0",
  "wayland-backend",
@@ -7872,7 +7872,7 @@ dependencies = [
 [[package]]
 name = "wayland-protocols"
 version = "0.32.10"
-source = "git+https://github.com/kevinaboos/makepad?branch=upstream_work_robrix#b096710ca58e2221e35438c295fee843d002be29"
+source = "git+https://github.com/kevinaboos/makepad?branch=upstream_work_robrix#9414f4ced8c96101846bd476448f20974cdbbbf4"
 dependencies = [
  "bitflags 2.10.0",
  "wayland-backend",
@@ -7882,7 +7882,7 @@ dependencies = [
 [[package]]
 name = "wayland-sys"
 version = "0.31.8"
-source = "git+https://github.com/kevinaboos/makepad?branch=upstream_work_robrix#b096710ca58e2221e35438c295fee843d002be29"
+source = "git+https://github.com/kevinaboos/makepad?branch=upstream_work_robrix#9414f4ced8c96101846bd476448f20974cdbbbf4"
 dependencies = [
  "makepad-error-log",
  "pkg-config 0.3.32 (git+https://github.com/kevinaboos/makepad?branch=upstream_work_robrix)",
@@ -7933,7 +7933,7 @@ dependencies = [
 [[package]]
 name = "weezl"
 version = "0.1.12"
-source = "git+https://github.com/kevinaboos/makepad?branch=upstream_work_robrix#b096710ca58e2221e35438c295fee843d002be29"
+source = "git+https://github.com/kevinaboos/makepad?branch=upstream_work_robrix#9414f4ced8c96101846bd476448f20974cdbbbf4"
 
 [[package]]
 name = "whoami"
