@@ -788,7 +788,7 @@ struct ActiveTrigger {
 }
 
 /// Returns true if `text` contains a standalone `@room` word.
-fn contains_room_mention(text: &str) -> bool {
+pub(crate) fn contains_room_mention(text: &str) -> bool {
     const ROOM_MENTION: &str = "@room";
     text.match_indices(ROOM_MENTION).any(|(i, _)| {
         let has_whitespace_before = text[..i].chars().next_back().is_none_or(|c| c.is_whitespace());

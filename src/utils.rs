@@ -1,11 +1,11 @@
-use std::{borrow::Cow, ops::{Deref, DerefMut, Range}, sync::{Arc, atomic::{AtomicU8, Ordering}}};
+use std::{borrow::Cow, iter, mem, ops::{Deref, DerefMut, Range}, sync::{Arc, atomic::{AtomicU8, Ordering}}};
 use serde::{Deserialize, Serialize};
 use url::Url;
 
 use unicode_segmentation::UnicodeSegmentation;
 use chrono::{DateTime, Duration, Local, TimeZone};
 use makepad_widgets::{error, log, Align, Cx, DrawText, Event, ImageRef, image_cache::{looks_like_svg, ImageError}};
-use matrix_sdk::{media::{MediaFormat, MediaThumbnailSettings}, ruma::{api::client::media::get_content_thumbnail::v3::Method, events::room::message::{MessageFormat, MessageType}, html::{Html, NodeRef}, matrix_uri::MatrixId, MatrixToUri, MatrixUri, MilliSecondsSinceUnixEpoch, OwnedRoomAliasId, OwnedRoomId, OwnedServerName, RoomAliasId, RoomId}, RoomDisplayName};
+use matrix_sdk::{media::{MediaFormat, MediaThumbnailSettings}, ruma::{api::client::media::get_content_thumbnail::v3::Method, events::room::message::{MessageFormat, MessageType}, html::{ElementData, Html, NodeRef, SanitizerConfig}, matrix_uri::MatrixId, MatrixToUri, MatrixUri, MilliSecondsSinceUnixEpoch, OwnedRoomAliasId, OwnedRoomId, OwnedServerName, RoomAliasId, RoomId}, RoomDisplayName};
 use matrix_sdk_ui::{spaces::SpaceRoom, timeline::{EventTimelineItem, PaginationError, TimelineDetails}};
 
 use crate::{
@@ -229,10 +229,7 @@ fn collect_html_text(node: &NodeRef, pieces: &mut Vec<HtmlText>) {
         match &*element.name.local {
             "code" | "pre" => return,
             "a" => {
-                let href = element.attrs.borrow().iter()
-                    .find(|attribute| &*attribute.name.local == "href")
-                    .map(|attribute| attribute.value.to_string());
-                if let Some(href) = href {
+                if let Some(href) = get_attribute(element, "href") {
                     if is_mention_link(&href) {
                         let mut text = String::new();
                         collect_text(node, &mut text);
@@ -257,6 +254,154 @@ fn collect_text(node: &NodeRef, text: &mut String) {
     for child in node.children() {
         collect_text(&child, text);
     }
+}
+
+/// Returns the plain-text body of a message with the given HTML body.
+///
+/// That's the text that the HTML shows, with each mention as just its name like in [`plain_body_from_markdown()`],
+/// or else the HTML itself if it shows no text, like a lone image, so that the body isn't empty.
+pub fn plain_body_from_html(html: &str) -> String {
+    let html = parse_html_body(html);
+    let text = get_text(&html, false);
+    if text.trim().is_empty() { html.to_string() } else { text }
+}
+
+/// Returns the text that the given HTML body of a message shows, without its formatting.
+///
+/// A link shows only its text, and with `marks_mentions`, a user mention shows `@` and a name.
+pub fn get_html_text(html: &str, marks_mentions: bool) -> String {
+    get_text(&parse_html_body(html), marks_mentions)
+}
+
+/// Parses the given HTML body of a message without what isn't shown as text.
+///
+/// Like the timeline, that leaves out a reply fallback and deeply nested elements,
+/// along with scripts and styles, since those hold code.
+fn parse_html_body(html: &str) -> Html {
+    let html = Html::parse(html);
+    html.sanitize_with(&SanitizerConfig::compat().remove_reply_fallback().remove_elements(["script", "style"]));
+    html
+}
+
+fn get_text(html: &Html, marks_mentions: bool) -> String {
+    let mut text = HtmlTextBuilder { marks_mentions, ..Default::default() };
+    for node in html.children() {
+        text.push_node(&node, false);
+    }
+    text.text
+}
+
+/// Builds the plain text of some HTML, on the lines that the HTML shows it on.
+#[derive(Default)]
+struct HtmlTextBuilder {
+    text: String,
+    /// Whether a user mention gets an `@` before its name.
+    marks_mentions: bool,
+    /// What goes between the text so far and the next text.
+    separator: Separator,
+    /// The marker of the list item whose text comes next.
+    list_marker: Option<String>,
+    /// Whether the next text is a user mention's, which gets an `@` before it unless it has one.
+    is_mention_next: bool,
+}
+
+#[derive(Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord)]
+enum Separator {
+    #[default]
+    None,
+    Space,
+    LineBreak,
+}
+
+impl HtmlTextBuilder {
+    /// Adds the text that the given node shows, keeping its whitespace if it's `preformatted`.
+    fn push_node(&mut self, node: &NodeRef, is_preformatted: bool) {
+        if let Some(text) = node.as_text() {
+            let text = text.borrow();
+            if is_preformatted {
+                for (i, line) in text.split('\n').enumerate() {
+                    if i > 0 { self.separate(Separator::LineBreak) }
+                    self.push_str(line);
+                }
+            } else {
+                // HTML shows each run of whitespace as one space.
+                for (i, word) in text.split(|c: char| c.is_ascii_whitespace()).enumerate() {
+                    if i > 0 { self.separate(Separator::Space) }
+                    self.push_str(word);
+                }
+            }
+            return;
+        }
+        let Some(element) = node.as_element() else { return };
+        let name = &*element.name.local;
+        match name {
+            "br" => return self.separate(Separator::LineBreak),
+            // A custom emoji is an image whose alt text is its shortcode.
+            "img" => return self.push_str(&get_attribute(element, "alt").unwrap_or_default()),
+            _ => {}
+        }
+        let is_block = matches!(name,
+            "p" | "div" | "pre" | "blockquote" | "h1" | "h2" | "h3" | "h4" | "h5" | "h6" | "ul" | "ol" | "li"
+            | "hr" | "table" | "caption" | "tr" | "details" | "summary"
+        );
+        let is_mention = self.marks_mentions && name == "a" && get_attribute(element, "href")
+            .and_then(|href| parse_matrix_link(&href))
+            .is_some_and(|(id, _)| matches!(id, MatrixId::User(_)));
+        if is_block { self.separate(Separator::LineBreak) }
+        if name == "li" { self.list_marker = Some(get_list_marker(node)) }
+        if is_mention { self.is_mention_next = true }
+        for child in node.children() {
+            self.push_node(&child, is_preformatted || name == "pre");
+        }
+        if name == "li" { self.list_marker = None }
+        if is_mention { self.is_mention_next = false }
+        if is_block {
+            self.separate(Separator::LineBreak);
+        } else if matches!(name, "td" | "th") {
+            self.separate(Separator::Space);
+        }
+    }
+
+    /// Puts at least the given separator before the next text.
+    fn separate(&mut self, separator: Separator) {
+        self.separator = self.separator.max(separator);
+    }
+
+    fn push_str(&mut self, s: &str) {
+        if s.is_empty() { return }
+        match mem::take(&mut self.separator) {
+            _ if self.text.is_empty() => {}
+            Separator::None => {}
+            Separator::Space => self.text.push(' '),
+            Separator::LineBreak => self.text.push('\n'),
+        }
+        if let Some(marker) = self.list_marker.take() {
+            self.text.push_str(&marker);
+        }
+        if mem::take(&mut self.is_mention_next) && !s.starts_with('@') {
+            self.text.push('@');
+        }
+        self.text.push_str(s);
+    }
+}
+
+/// Returns what goes before a list item's text: its number in an ordered list, or else a bullet.
+fn get_list_marker(item: &NodeRef) -> String {
+    let parent = item.parent();
+    let Some(list) = parent.as_ref().and_then(NodeRef::as_element).filter(|list| &*list.name.local == "ol") else {
+        return "• ".to_owned();
+    };
+    let start = get_attribute(list, "start").and_then(|start| start.trim().parse::<i64>().ok()).unwrap_or(1);
+    let num_items_before = iter::successors(item.prev_sibling(), NodeRef::prev_sibling)
+        .filter(|node| node.as_element().is_some_and(|element| &*element.name.local == "li"))
+        .count();
+    format!("{}. ", start.saturating_add(num_items_before as i64))
+}
+
+fn get_attribute(element: &ElementData, name: &str) -> Option<String> {
+    element.attrs.borrow().iter()
+        .find(|attribute| &*attribute.name.local == name)
+        .map(|attribute| attribute.value.to_string())
 }
 
 
@@ -1107,6 +1252,11 @@ pub fn escape_text_and_line_breaks(text: &str) -> Cow<'_, str> {
     } else {
         escaped
     }
+}
+
+/// Returns whether the given `text` has a link that [`linkify_get_urls()`] would find.
+pub fn has_link(text: &str) -> bool {
+    linkify::LinkFinder::new().links(text).next().is_some()
 }
 
 /// Looks for bare links in the given `text` and converts them into proper HTML links.

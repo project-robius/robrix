@@ -245,7 +245,7 @@ impl NewMessage {
             TextFormat::MarkdownEmote => markdown_message(MessageType::emote_markdown(text)),
             TextFormat::MarkdownNotice => markdown_message(MessageType::notice_markdown(text)),
             TextFormat::Plain => RoomMessageEventContent::text_plain(text),
-            TextFormat::Html => RoomMessageEventContent::text_html(html_to_plaintext(text), text),
+            TextFormat::Html => RoomMessageEventContent::text_html(utils::plain_body_from_html(text), text),
             TextFormat::Spoiler => RoomMessageEventContent::text_html(
                 text,
                 format!("<span data-mx-spoiler>{}</span>", htmlize::escape_text(text)),
@@ -445,111 +445,6 @@ fn split_command(text: &str) -> Option<(&str, &str)> {
         Some((name, arg)) => (name, arg),
         None => (rest, ""),
     })
-}
-
-/// Builds a plaintext fallback from HTML for non-HTML clients: drops tags and
-/// decodes entities (so `&amp;` shows as `&`).
-///
-/// This is what notifications and room previews show, so tags that break a line
-/// become newlines, and markup that becomes nothing just uses the raw HTML as fallback.
-fn html_to_plaintext(html: &str) -> String {
-    /// Tags we turn into a line break, so "a<br/>b" doesn't come out as "ab".
-    const BREAKING_TAGS: &[&str] = &["br", "p", "li", "div", "tr", "blockquote", "h1", "h2", "h3"];
-
-    /// Advances the iterator through the corresponding closing tag.
-    fn skip_raw_text(chars: &mut impl Iterator<Item = char>, tag_name: &str) {
-        let close: Vec<char> = format!("</{tag_name}").chars().collect();
-        let mut matched = 0;
-        for ch in chars.by_ref() {
-            let ch = ch.to_ascii_lowercase();
-            if ch == close[matched] {
-                matched += 1;
-                if matched == close.len() {
-                    break;
-                }
-            } else {
-                matched = usize::from(ch == close[0]);
-            }
-        }
-        for ch in chars {
-            if ch == '>' {
-                break;
-            }
-        }
-    }
-
-    let mut out = String::with_capacity(html.len());
-    let mut tag_name = String::new();
-    let mut in_tag = false;
-    let mut in_name = false;
-    let mut is_close_tag = false;
-    // Set once the name reads as `<!--`, since a bare '>' doesn't end a comment.
-    let mut in_comment = false;
-    let mut removed_hidden_content = false;
-    let mut prev = ['\0', '\0'];
-    // Set while we're inside a quoted attribute value, where a '>' doesn't end the tag.
-    let mut quote: Option<char> = None;
-    let mut chars = html.chars().peekable();
-
-    while let Some(c) = chars.next() {
-        if !in_tag {
-            // Only start a tag if a tag name follows, so "i <3 you" keeps its bracket.
-            let starts_tag = c == '<' && chars.peek()
-                .is_some_and(|&n| n.is_ascii_alphabetic() || matches!(n, '/' | '!' | '?'));
-            if starts_tag {
-                in_tag = true;
-                in_name = true;
-                is_close_tag = chars.peek() == Some(&'/');
-                in_comment = false;
-                prev = ['\0', '\0'];
-                tag_name.clear();
-            } else {
-                out.push(c);
-            }
-            continue;
-        }
-        // A comment runs all the way to "-->".
-        if in_comment {
-            if c == '>' && prev == ['-', '-'] {
-                in_tag = false;
-            }
-            prev = [prev[1], c];
-            continue;
-        }
-        match c {
-            '"' | '\'' if quote.is_none() => quote = Some(c),
-            _ if quote == Some(c) => quote = None,
-            '>' if quote.is_none() => {
-                in_tag = false;
-                if BREAKING_TAGS.contains(&tag_name.as_str()) && !out.ends_with('\n') {
-                    out.push('\n');
-                }
-                // Exclude javascript or CSS content, which is code, not text
-                if !is_close_tag && matches!(tag_name.as_str(), "script" | "style") {
-                    removed_hidden_content = true;
-                    skip_raw_text(&mut chars, &tag_name);
-                }
-            }
-            // The name runs from just after the '<' (or '</') up to the first space.
-            _ if quote.is_none() && in_name => {
-                if c.is_whitespace() {
-                    in_name = false;
-                } else if c != '/' {
-                    tag_name.push(c.to_ascii_lowercase());
-                    in_comment = tag_name == "!--";
-                    removed_hidden_content |= in_comment;
-                }
-            }
-            _ => {}
-        }
-    }
-
-    let text = htmlize::unescape(out.trim()).into_owned();
-    // All markup and no text (e.g. a lone <img>) would leave nothing at all to show.
-    match (text.is_empty(), removed_hidden_content) {
-        (true, false) => html.to_owned(),
-        _ => text,
-    }
 }
 
 /// A worst-case JSON-escaped character costs 51 bytes across the plain and formatted bodies.
@@ -936,7 +831,7 @@ mod tests_slash_commands {
         // Line-breaking tags become newlines instead of running words together.
         assert_eq!(message("/html a<br/>b").body(), "a\nb");
         assert_eq!(message("/html <p>one</p><p>two</p>").body(), "one\ntwo");
-        // Markup with no text at all falls back to the raw HTML, never an empty body.
+        // Markup with no text at all falls back to the HTML, never an empty body.
         assert_eq!(
             message(r#"/html <img src="mxc://s/i">"#).body(),
             r#"<img src="mxc://s/i">"#,
