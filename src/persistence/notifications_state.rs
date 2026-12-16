@@ -42,6 +42,9 @@ pub struct SavedMessage {
     pub is_noisy: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub read_targets: Option<ReadTargets>,
+    /// The name of the image file the notification showed with it, which we keep while the OS may still show it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub image_file: Option<String>,
 }
 
 /// Loads the given account's saved notification state, or `None` if there isn't a valid one.

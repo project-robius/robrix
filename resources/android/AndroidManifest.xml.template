@@ -71,17 +71,19 @@
         <!-- Lets robius-share share files by serving its copies of them in the app's cache,
              which it later deletes, to apps that are granted access to them. Without this,
              robius-share would leave a copy of each shared file in the user's Downloads folder,
-             and couldn't share most files on Android 8 and 9. The class comes with
-             cargo-makepad, so build with the cargo-makepad from the Makepad version that
-             Robrix depends on: without the class, the app crashes at launch. -->
+             and couldn't share most files on Android 8 and 9. It also serves robius-notifications'
+             copies of the images in message notifications, which only show from Android 9 on and
+             only with this provider. The class comes with cargo-makepad, so build with the
+             cargo-makepad from the Makepad version that Robrix depends on: without the class, the
+             app crashes at launch. -->
         <provider
             android:name="dev.makepad.android.MakepadFileProvider"
-            android:authorities="{package_id}.robius.share"
+            android:authorities="{package_id}.robius.share;{package_id}.robius.notifications"
             android:exported="false"
             android:grantUriPermissions="true">
             <meta-data
                 android:name="dev.makepad.android.MakepadFileProvider.cacheDirs"
-                android:value="robius-share" />
+                android:value="robius-share,robius-notifications" />
         </provider>
     </application>
 

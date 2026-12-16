@@ -141,10 +141,14 @@ pub fn handle_action(cx: &mut Cx, action: &Action, app_state: &AppState, ui: &Wi
             AppPreferencesAction::ShowSystemNotificationsChanged(_)
             | AppPreferencesAction::ShowNotificationContentChanged(_)
             | AppPreferencesAction::HideAvatarsChanged
+            | AppPreferencesAction::AutoShowMediaChanged(_)
             | AppPreferencesAction::ReadReceiptsPrivacyChanged(_)
         )
     ) {
-        let prefs = NotificationPrefs::from(&cx.global::<AppPreferencesGlobal>().0);
+        let prefs = NotificationPrefs {
+            is_auto_show_media_unsaved: app_state.unsaved_media_preview_config.media_previews.is_some(),
+            ..NotificationPrefs::from(&cx.global::<AppPreferencesGlobal>().0)
+        };
         cx.global::<NotificationsUiState>().send_request(NotificationsRequest::SetPrefs(prefs));
         return false;
     }

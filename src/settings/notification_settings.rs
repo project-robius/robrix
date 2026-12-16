@@ -22,8 +22,8 @@ const SHOW_SYSTEM_NOTIFICATIONS_DESC: (&str, &str) = (
     "<ul><li>Currently: Robrix won't show notifications.</li></ul>",
 );
 const SHOW_NOTIFICATION_CONTENT_DESC: (&str, &str) = (
-    "<ul><li>Currently: notifications show what each message says.</li></ul>",
-    "<ul><li>Currently: notifications only say who sent a new message.</li></ul>",
+    "<ul><li>Currently: notifications show the sender and content of a new message.</li></ul>",
+    "<ul><li>Currently: notifications only show who sent a new message.</li></ul>",
 );
 const NOTIFY_ROOM_MENTIONS_DESC: (&str, &str) = (
     "<ul><li>Currently: a message that mentions @room notifies you.</li></ul>",

@@ -14,6 +14,7 @@ use ruma::{
     EventId, MilliSecondsSinceUnixEpoch, OwnedEventId, OwnedRoomId, OwnedUserId, RoomId,
     events::{
         AnyStrippedStateEvent, AnySyncMessageLikeEvent, AnySyncTimelineEvent, SyncMessageLikeEvent,
+        media_preview_config::MediaPreviewConfigEventContent,
         relation::RelationType,
         room::{encrypted::EncryptedEventScheme, message::{MessageType, Relation}},
     },
@@ -21,11 +22,15 @@ use ruma::{
     serde::Raw,
 };
 use rustc_hash::{FxHashMap, FxHashSet};
-use crate::sliding_sync::{TimelineKind, get_room_event_cache, is_listed_joined_room, is_outdated_room};
+use crate::{
+    settings::{app_preferences::AutoShowMedia, media_preview_config::get_room_media_rules},
+    sliding_sync::{TimelineKind, get_room_event_cache, is_listed_joined_room, is_outdated_room},
+};
 use super::{
     NotificationKey, NotificationPrefs, OwnReceipt, PendingAction, ReadTargets, VisibleScreens,
+    images::{MessageImage, get_strictness},
     read_state::{ReadCheck, get_read_events},
-    render::{MessageBody, ShownMessage, get_message_body, get_message_type_text, get_sender_profile},
+    render::{MessageBody, ShownMessage, get_message_content, get_message_type_text, get_sender_profile},
     task::{NotificationsTaskState, RoomNotification, RoomNotificationKind},
 };
 
@@ -242,7 +247,7 @@ impl NotificationsTaskState {
                         }
                         continue;
                     }
-                    // Its text replaces "Encrypted message" quietly, or it goes if it turns out not to notify.
+                    // Its text and image replace "Encrypted message" quietly, or it goes if it turns out not to notify.
                     let decrypted = match event.raw().deserialize() {
                         Ok(AnySyncTimelineEvent::MessageLike(decrypted))
                             if actions.iter().any(Action::should_notify)
@@ -253,7 +258,7 @@ impl NotificationsTaskState {
                     let is_updated = self.rooms.get_mut(&room_id)
                         .and_then(|state| state.messages.iter_mut().find(|message| message.event_id == event_id))
                         .and_then(|message| {
-                            message.body = get_message_body(decrypted.as_ref()?, edit.as_ref(), &message.sender_name)?;
+                            (message.body, message.image) = get_message_content(decrypted.as_ref()?, edit.as_ref(), &message.sender_name)?;
                             message.is_mention = actions.iter().any(Action::is_highlight);
                             message.is_noisy = actions.iter().any(|action| action.sound().is_some());
                             Some(())
@@ -320,6 +325,59 @@ impl NotificationsTaskState {
                 // A replied or leftover notification has no messages to re-render, so hiding content takes it down.
                 room.needs_render |= is_hiding_content || (has_look_changed && !room.messages.is_empty());
             }
+            self.on_auto_show_media_changed(self.get_auto_show_media(&old_prefs));
+        }
+    }
+
+    /// Follows the account's media preview config, which a UI only puts in the prefs once it loads it.
+    pub(crate) fn on_media_preview_config_changed(&mut self, config: MediaPreviewConfigEventContent) {
+        let old_auto_show_media = self.prefs.as_ref().map(|prefs| self.get_auto_show_media(prefs));
+        self.account_auto_show_media = Some(config.media_previews.unwrap_or_default().into());
+        if let Some(old_auto_show_media) = old_auto_show_media {
+            self.on_auto_show_media_changed(old_auto_show_media);
+        }
+    }
+
+    /// Re-renders the notifications whose images show or hide now that others' images show right away
+    /// somewhere else than `old_auto_show_media` said.
+    fn on_auto_show_media_changed(&mut self, old_auto_show_media: AutoShowMedia) {
+        let Some(prefs) = &self.prefs else { return };
+        let auto_show_media = self.get_auto_show_media(prefs);
+        // While notifications hide what messages say, they show no images either way.
+        if auto_show_media == old_auto_show_media || !prefs.is_content_shown { return }
+        let is_hiding_images = get_strictness(auto_show_media) > get_strictness(old_auto_show_media);
+        for (room_id, room) in &mut self.rooms {
+            room.needs_render |= if room.messages.is_empty() {
+                // A replied or leftover notification has no messages to re-render, so hiding its images takes it down.
+                is_hiding_images && self.posted_messages.get(room_id).is_some_and(|posted|
+                    posted.iter().any(|message| message.image_file.is_some())
+                )
+            } else {
+                room.messages.iter().any(|message| message.image.is_some())
+            };
+        }
+    }
+
+    /// Re-renders the room's notification if its images may show or hide now, after a sync brought
+    /// the room's join rule or the user's media preview config for it.
+    pub(crate) async fn on_room_media_rules_changed(&mut self, room_id: &RoomId) {
+        // While notifications hide what messages say, they show no images either way.
+        let Some(prefs) = self.prefs.as_ref().filter(|prefs| prefs.is_content_shown) else { return };
+        let Some(state) = self.rooms.get(room_id) else { return };
+        let has_posted_images = self.posted_messages.get(room_id).is_some_and(|posted|
+            posted.iter().any(|message| message.image_file.is_some())
+        );
+        let needs_render = if !state.messages.is_empty() {
+            state.messages.iter().any(|message| message.image.is_some())
+        } else if has_posted_images && let Some(room) = self.client.get_room(room_id) {
+            // A replied or leftover notification has no messages to re-render, so hiding its images takes it down.
+            // A sync can also bring rules that didn't change, so it only goes if they hide others' images now.
+            !get_room_media_rules(&room).await.should_show_others_media_with(self.get_auto_show_media(prefs))
+        } else {
+            false
+        };
+        if needs_render {
+            self.mark_room_for_render(room_id);
         }
     }
 
@@ -474,7 +532,7 @@ impl NotificationsTaskState {
             if self.client.is_user_ignored(message.sender()).await { continue }
             let (sender_name, sender_avatar_uri) = get_sender_profile(room, message.sender()).await;
             // One that was redacted since stays gone.
-            let Some(body) = get_message_body(&message, get_newest_edit(&event, &edits).as_ref(), &sender_name) else { continue };
+            let Some((body, image)) = get_message_content(&message, get_newest_edit(&event, &edits).as_ref(), &sender_name) else { continue };
             if let Some(session_id) = get_session_id(&message) {
                 let thread_root_event_id = saved.thread_root_event_id.clone();
                 undecrypted_events.insert(saved.event_id.clone(), UndecryptedEvent { session_id, thread_root_event_id, is_shown: true });
@@ -487,6 +545,7 @@ impl NotificationsTaskState {
                 sender_name,
                 sender_avatar_uri,
                 body,
+                image,
                 timestamp: message.origin_server_ts().min(MilliSecondsSinceUnixEpoch::now()),
                 is_mention: actions.map_or(saved.is_mention, |actions| actions.iter().any(Action::is_highlight)),
                 is_noisy: actions.map_or(saved.is_noisy, |actions| actions.iter().any(|action| action.sound().is_some())),
@@ -658,7 +717,7 @@ impl NotificationsTaskState {
         if self.is_app_active && self.visible.timelines.contains(&timeline) { return None }
 
         let (sender_name, sender_avatar_uri) = get_sender_profile(room, event.sender()).await;
-        let body = get_message_body(&event, edit, &sender_name)?;
+        let (body, image) = get_message_content(&event, edit, &sender_name)?;
         let session_id = get_session_id(&event);
         let message = ShownMessage {
             event_id: event.event_id().to_owned(),
@@ -667,6 +726,7 @@ impl NotificationsTaskState {
             sender_name,
             sender_avatar_uri,
             body,
+            image,
             timestamp,
             is_mention: actions.iter().any(Action::is_highlight),
             is_noisy: actions.iter().any(|action| action.sound().is_some()),
@@ -842,29 +902,31 @@ impl NotificationsTaskState {
         self.remove_shown_messages(room_id, |message| read_events.contains(&message.event_id));
     }
 
-    /// Removes the room's shown messages that were redacted, and updates the text of edited ones.
+    /// Removes the room's shown messages that were redacted, and updates the text and image of edited ones.
     async fn apply_redactions_and_edits(&mut self, room: &Room) {
         let room_id = room.room_id();
         let Some((event_cache, _drop_handles)) = get_room_event_cache(&self.client, room_id).await else { return };
         let Some(room_state) = self.rooms.get(room_id) else { return };
         let mut redacted_event_ids = FxHashSet::default();
-        // The key is an edited message's event ID, and the value is its new body.
-        let mut edited_bodies = FxHashMap::default();
+        // The key is an edited message's event ID, and the value is its new body and image.
+        let mut edited_contents = FxHashMap::default();
         for message in &room_state.messages {
             let Ok(Some((event, edits))) = event_cache.find_event_with_relations(&message.event_id, Some(vec![RelationType::Replacement])).await else { continue };
             if event.raw().deserialize().is_ok_and(|event| event.is_redacted()) {
                 redacted_event_ids.insert(message.event_id.clone());
                 continue;
             }
-            let new_body = get_newest_edit(&event, &edits).map(|edit| MessageBody::Text(get_message_type_text(&edit, &message.sender_name)));
-            if let Some(new_body) = new_body && new_body != message.body {
-                edited_bodies.insert(message.event_id.clone(), new_body);
+            let new_content = get_newest_edit(&event, &edits)
+                .map(|edit| (MessageBody::Text(get_message_type_text(&edit, &message.sender_name)), MessageImage::from_message_type(&edit)));
+            if let Some((body, image)) = new_content && (body != message.body || image != message.image) {
+                edited_contents.insert(message.event_id.clone(), (body, image));
             }
         }
-        if !edited_bodies.is_empty() && let Some(room_state) = self.rooms.get_mut(room_id) {
+        if !edited_contents.is_empty() && let Some(room_state) = self.rooms.get_mut(room_id) {
             for message in &mut room_state.messages {
-                if let Some(body) = edited_bodies.remove(&message.event_id) {
+                if let Some((body, image)) = edited_contents.remove(&message.event_id) {
                     message.body = body;
+                    message.image = image;
                 }
             }
             self.mark_room_for_render(room_id);
@@ -885,7 +947,7 @@ impl NotificationsTaskState {
             if self.rooms.get(room_id).is_some_and(|state| state.kind == RoomNotificationKind::Replied) {
                 self.remove_room_notification(room_id);
             }
-            // A new message that hasn't alerted yet, like one waiting for avatars, goes like it would if it came in now.
+            // A new message that hasn't alerted yet, like one waiting for avatars or images, goes like it would if it came in now.
             self.remove_shown_messages(room_id, |message|
                 message.is_new && message.thread_root_event_id.as_ref() == timeline.thread_root_event_id()
             );

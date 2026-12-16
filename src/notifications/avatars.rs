@@ -1,6 +1,6 @@
 //! The avatar files that notifications show, saved once per mxc URI and kept until logout.
 
-use std::{io::ErrorKind, path::PathBuf, sync::Mutex, time::Duration};
+use std::{io::ErrorKind, path::PathBuf, sync::Mutex};
 use makepad_widgets::warning;
 use matrix_sdk::{Client, media::MediaRequestParameters};
 use ruma::{MxcUri, OwnedMxcUri, OwnedRoomId, RoomId, events::room::MediaSource};
@@ -10,8 +10,6 @@ use uuid::Uuid;
 use crate::{cache_dir, persistence::write_file_atomically, utils::AVATAR_THUMBNAIL_FORMAT};
 
 const AVATARS_DIR_NAME: &str = "notification_avatars";
-/// How long a room's notification waits for the avatars it needs that aren't saved yet.
-pub(crate) const AVATAR_WAIT_TIMEOUT: Duration = Duration::from_secs(3);
 
 pub(crate) struct AvatarCache {
     // The key is an avatar's mxc URI, and the value is how far along its file is.

@@ -262,7 +262,13 @@ impl RoomMediaRules {
 
     /// Returns whether the images that others sent in this room are shown right away.
     pub fn should_show_others_media(self, cx: &mut Cx) -> bool {
-        match self.auto_show_media.unwrap_or(cx.global::<AppPreferencesGlobal>().0.auto_show_media) {
+        self.should_show_others_media_with(cx.global::<AppPreferencesGlobal>().0.auto_show_media)
+    }
+
+    /// Like [`Self::should_show_others_media`], but with the given preference instead of the user's,
+    /// for code that runs without a `Cx`.
+    pub fn should_show_others_media_with(self, auto_show_media: AutoShowMedia) -> bool {
+        match self.auto_show_media.unwrap_or(auto_show_media) {
             AutoShowMedia::Always => true,
             AutoShowMedia::InPrivateRooms => self.is_private,
             AutoShowMedia::Never => false,
