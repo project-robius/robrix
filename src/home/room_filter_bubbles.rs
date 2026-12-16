@@ -17,6 +17,7 @@ use crate::{
     settings::app_preferences::{AppPreferencesAction, AppPreferencesGlobal},
     shared::styles::apply_lavender_button_style,
     sliding_sync::UserPowerLevels,
+    utils,
 };
 
 script_mod! {
@@ -335,7 +336,11 @@ impl Widget for RoomFilterBubbles {
                     } else {
                         selection.included.toggle(filter);
                     }
-                } else if bubble.long_pressed(&bubble_actions) || long_held_filter == Some(filter) {
+                } else if bubble.long_pressed(&bubble_actions) {
+                    utils::long_press_feedback(cx);
+                    selection.toggle_excluded(filter);
+                } else if long_held_filter == Some(filter) {
+                    // Unlike a touch's long press, a held mouse button gets no feedback.
                     selection.toggle_excluded(filter);
                 } else if right_or_middle_clicked_area == Some(bubble.area()) {
                     // It can slide out from under the pointer before the release, which would leave it looking hovered.

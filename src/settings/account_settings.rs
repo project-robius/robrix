@@ -380,7 +380,10 @@ impl Widget for AccountSettings {
         let copy_user_id_button = self.view.button(cx, ids!(copy_user_id_button));
         let copy_user_id_button_area = copy_user_id_button.area();
         match event.hits(cx, copy_user_id_button_area) {
-            Hit::FingerHoverIn(_) | Hit::FingerLongPress(_) => {
+            hit @ (Hit::FingerHoverIn(_) | Hit::FingerLongPress(_)) => {
+                if let Hit::FingerLongPress(_) = hit {
+                    utils::long_press_feedback(cx);
+                }
                 cx.widget_action(
                     copy_user_id_button.widget_uid(), 
                     TooltipAction::HoverIn {

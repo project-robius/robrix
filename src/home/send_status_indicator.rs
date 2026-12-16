@@ -7,7 +7,7 @@ use matrix_sdk::{QueueWedgeError, media::MediaError, ruma::{api::error::ErrorKin
 use matrix_sdk_base::crypto::{OlmError, SessionRecipientCollectionError};
 use matrix_sdk_ui::timeline::{EventSendState, EventTimelineItem};
 
-use crate::{LivePtr, sliding_sync::is_offline, utils::{SERVER_REJECTED_TEXT, UNKNOWN_ERROR_TEXT, format_decimal_file_size, stringify_matrix_error}, widget_ref_from_live_ptr};
+use crate::{LivePtr, sliding_sync::is_offline, utils::{self, SERVER_REJECTED_TEXT, UNKNOWN_ERROR_TEXT, format_decimal_file_size, stringify_matrix_error}, widget_ref_from_live_ptr};
 
 script_mod! {
     use mod.prelude.widgets.*
@@ -269,7 +269,10 @@ impl Widget for SendStatusIndicator {
         if self.info.is_none() { return }
         let uid = self.widget_uid();
         match event.hits_with_options(cx, self.area, HitOptions::new().with_margin(HIT_MARGIN)) {
-            Hit::FingerHoverIn(..) | Hit::FingerLongPress(_) if !self.tooltip_text.is_empty() => {
+            hit @ (Hit::FingerHoverIn(..) | Hit::FingerLongPress(_)) if !self.tooltip_text.is_empty() => {
+                if let Hit::FingerLongPress(_) = hit {
+                    utils::long_press_feedback(cx);
+                }
                 let options = CalloutTooltipOptions {
                     position: TooltipPosition::Left,
                     bg_color: self.has_failed.then_some(self.tooltip_bg_color_failed),

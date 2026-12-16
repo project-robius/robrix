@@ -10,6 +10,7 @@ use crate::{
     home::{event_reaction_list::get_typed_reaction, poll::is_editable, reaction_strip::ReactionStripWidgetExt, send_status_indicator::is_send_error_retryable},
     shared::context_menu::{BUTTON_HEIGHT, ContextMenuClosed, expected_menu_size, is_context_menu_cancelled, is_tap_outside, menu_position_margin},
     sliding_sync::{TimelineKind, UserPowerLevels},
+    utils,
 };
 
 use super::room_screen::MessageAction;
@@ -381,6 +382,7 @@ impl ContextMenuTrigger {
                 // A long press can't be a scroll, so we take the key focus now,
                 // and closing the menu gives it back to us instead of to the message input.
                 cx.set_key_focus(area);
+                utils::long_press_feedback(cx);
                 Some(lpe.abs)
             }
             _ => None,
