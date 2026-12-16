@@ -32,7 +32,7 @@
 
 use makepad_widgets::*;
 
-use crate::home::home_screen::effective_is_desktop;
+use crate::{home::home_screen::effective_is_desktop, utils};
 
 script_mod! {
     use mod.prelude.widgets.*
@@ -214,6 +214,8 @@ impl Widget for NavigationBarButton {
             }
             Hit::FingerLongPress(_) => {
                 self.animator_play(cx, ids!(hover.down));
+                // This shows a tooltip, or a menu (e.g., for a space).
+                utils::long_press_feedback(cx);
                 emit_hover_in(self, cx);
                 cx.widget_action(widget_uid, NavigationBarButtonAction::SecondaryClicked);
             }

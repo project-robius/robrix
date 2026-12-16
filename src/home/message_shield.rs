@@ -4,7 +4,7 @@
 use makepad_widgets::*;
 use matrix_sdk_ui::timeline::{EventTimelineItem, TimelineEventShieldState, TimelineEventShieldStateCode};
 
-use crate::{settings::app_preferences::AppPreferencesGlobal, shared::lazy_view::{LazyViewRef, LazyViewWidgetExt}};
+use crate::{settings::app_preferences::AppPreferencesGlobal, shared::lazy_view::{LazyViewRef, LazyViewWidgetExt}, utils};
 
 script_mod! {
     use mod.prelude.widgets.*
@@ -55,8 +55,11 @@ impl Widget for MessageShield {
 
         let area = self.view.area();
         let should_hover_in = match event.hits(cx, area) {
-            Hit::FingerLongPress(_)
-            | Hit::FingerHoverIn(..) => true,
+            Hit::FingerLongPress(_) => {
+                utils::long_press_feedback(cx);
+                true
+            }
+            Hit::FingerHoverIn(..) => true,
             Hit::FingerHoverOut(_) => {
                 cx.widget_action(self.widget_uid(), TooltipAction::HoverOut);
                 false

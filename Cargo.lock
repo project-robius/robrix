@@ -4614,6 +4614,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "objc2-io-kit"
+version = "0.3.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "33fafba39597d6dc1fb709123dfa8289d39406734be322956a69f0931c73bb15"
+dependencies = [
+ "libc",
+ "objc2-core-foundation",
+]
+
+[[package]]
 name = "objc2-photos-ui"
 version = "0.3.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -5589,7 +5599,7 @@ dependencies = [
 [[package]]
 name = "robius-common"
 version = "0.3.1"
-source = "git+https://github.com/project-robius/robius#137a43202772dd3cf51d476748ada9a87cd707b9"
+source = "git+https://github.com/project-robius/robius#92b194320cffcb5c5485ed3ce206f713f2232c5d"
 dependencies = [
  "windows 0.56.0",
 ]
@@ -5597,7 +5607,7 @@ dependencies = [
 [[package]]
 name = "robius-directories"
 version = "6.0.2"
-source = "git+https://github.com/project-robius/robius#137a43202772dd3cf51d476748ada9a87cd707b9"
+source = "git+https://github.com/project-robius/robius#92b194320cffcb5c5485ed3ce206f713f2232c5d"
 dependencies = [
  "dirs-sys",
  "jni",
@@ -5607,7 +5617,7 @@ dependencies = [
 [[package]]
 name = "robius-file-picker"
 version = "0.3.1"
-source = "git+https://github.com/project-robius/robius#137a43202772dd3cf51d476748ada9a87cd707b9"
+source = "git+https://github.com/project-robius/robius#92b194320cffcb5c5485ed3ce206f713f2232c5d"
 dependencies = [
  "android-build",
  "block2",
@@ -5627,9 +5637,29 @@ dependencies = [
 ]
 
 [[package]]
+name = "robius-haptics"
+version = "0.3.1"
+source = "git+https://github.com/project-robius/robius#92b194320cffcb5c5485ed3ce206f713f2232c5d"
+dependencies = [
+ "dispatch2",
+ "jni",
+ "objc2",
+ "objc2-app-kit",
+ "objc2-core-foundation",
+ "objc2-foundation",
+ "objc2-io-kit",
+ "objc2-ui-kit",
+ "robius-android-env",
+ "robius-common",
+ "windows 0.56.0",
+ "windows-core 0.56.0",
+ "zbus",
+]
+
+[[package]]
 name = "robius-location"
 version = "0.3.1"
-source = "git+https://github.com/project-robius/robius#137a43202772dd3cf51d476748ada9a87cd707b9"
+source = "git+https://github.com/project-robius/robius#92b194320cffcb5c5485ed3ce206f713f2232c5d"
 dependencies = [
  "android-build",
  "cfg-if",
@@ -5647,7 +5677,7 @@ dependencies = [
 [[package]]
 name = "robius-notifications"
 version = "0.3.1"
-source = "git+https://github.com/project-robius/robius#137a43202772dd3cf51d476748ada9a87cd707b9"
+source = "git+https://github.com/project-robius/robius#92b194320cffcb5c5485ed3ce206f713f2232c5d"
 dependencies = [
  "android-build",
  "block2",
@@ -5672,7 +5702,7 @@ dependencies = [
 [[package]]
 name = "robius-open"
 version = "0.3.1"
-source = "git+https://github.com/project-robius/robius#137a43202772dd3cf51d476748ada9a87cd707b9"
+source = "git+https://github.com/project-robius/robius#92b194320cffcb5c5485ed3ce206f713f2232c5d"
 dependencies = [
  "block2",
  "cfg-if",
@@ -5690,7 +5720,7 @@ dependencies = [
 [[package]]
 name = "robius-share"
 version = "0.3.1"
-source = "git+https://github.com/project-robius/robius#137a43202772dd3cf51d476748ada9a87cd707b9"
+source = "git+https://github.com/project-robius/robius#92b194320cffcb5c5485ed3ce206f713f2232c5d"
 dependencies = [
  "android-build",
  "cfg-if",
@@ -5709,7 +5739,7 @@ dependencies = [
 [[package]]
 name = "robius-speech"
 version = "0.3.1"
-source = "git+https://github.com/project-robius/robius#137a43202772dd3cf51d476748ada9a87cd707b9"
+source = "git+https://github.com/project-robius/robius#92b194320cffcb5c5485ed3ce206f713f2232c5d"
 dependencies = [
  "jni",
  "robius-android-env",
@@ -5719,7 +5749,7 @@ dependencies = [
 [[package]]
 name = "robius-theme"
 version = "0.3.1"
-source = "git+https://github.com/project-robius/robius#137a43202772dd3cf51d476748ada9a87cd707b9"
+source = "git+https://github.com/project-robius/robius#92b194320cffcb5c5485ed3ce206f713f2232c5d"
 dependencies = [
  "dispatch2",
  "jni",
@@ -5742,7 +5772,7 @@ dependencies = [
 [[package]]
 name = "robius-web-auth-session"
 version = "0.3.1"
-source = "git+https://github.com/project-robius/robius#137a43202772dd3cf51d476748ada9a87cd707b9"
+source = "git+https://github.com/project-robius/robius#92b194320cffcb5c5485ed3ce206f713f2232c5d"
 dependencies = [
  "block2",
  "cfg-if",
@@ -5755,7 +5785,7 @@ dependencies = [
 
 [[package]]
 name = "robrix"
-version = "1.0.0-beta.7"
+version = "1.0.0-beta.8"
 dependencies = [
  "anyhow",
  "aws-lc-rs",
@@ -5791,6 +5821,7 @@ dependencies = [
  "reqwest 0.12.28",
  "robius-directories",
  "robius-file-picker",
+ "robius-haptics",
  "robius-location",
  "robius-notifications",
  "robius-open",

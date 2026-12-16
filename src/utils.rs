@@ -1492,3 +1492,21 @@ pub fn room_name_first_letter(room_name: &str) -> Option<&str> {
 pub fn has_only_soft_keyboard(cx: &Cx) -> bool {
     cfg!(any(target_os = "ios", target_os = "android")) && !cx.keyboard.has_physical_keyboard()
 }
+
+/// Plays the haptic feedback for a long press that just did something, like showing a tooltip or opening a menu.
+///
+/// A long press that does nothing gives no feedback, so only call this once the long press has done something.
+/// Several things can respond to the same long press (e.g., a button's tooltip and its menu), but it only plays once.
+pub fn long_press_feedback(cx: &mut Cx) {
+    /// When it last played. Holding a long press takes half a second, so two long presses are never closer than that.
+    #[derive(Default)]
+    struct LastLongPressFeedback(Option<std::time::Instant>);
+    let last = &mut cx.global::<LastLongPressFeedback>().0;
+    let now = std::time::Instant::now();
+    if last.is_some_and(|last| now.duration_since(last) < std::time::Duration::from_millis(400)) {
+        return;
+    }
+    *last = Some(now);
+    // Haptics are a nicety, and many devices don't have them.
+    let _ = robius_haptics::perform(robius_haptics::Feedback::LongPress);
+}

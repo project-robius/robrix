@@ -182,7 +182,10 @@ script_mod! {
                 padding: 8
                 room_info_button := RoomActionTextButton {draw_icon.svg: ICON_INFO}
                 // room_settings_button := RoomActionTextButton {draw_icon.svg: ICON_SETTINGS}
-                room_threads_button := RoomActionTextButton {draw_icon.svg: ICON_REPLY_IN_THREAD}
+                room_threads_button := RoomActionTextButton {
+                    draw_icon.svg: ICON_REPLY_IN_THREAD
+                    icon_walk +: { margin: Inset{top: 1.375, bottom: -1.375} }
+                }
                 room_members_button := RoomActionTextButton {draw_icon.svg: ICON_MEMBERS}
                 room_pinned_messages_button := RoomActionTextButton {draw_icon.svg: ICON_PIN}
                 // Invite isn't a toggle, so it's always green like our other invite buttons.
@@ -406,6 +409,7 @@ impl Widget for RoomActionBar {
                         }
                     }
                     Some(ViewAction::FingerLongPress(fe)) if is_on_tombstone_icon(fe.abs) => {
+                        utils::long_press_feedback(cx);
                         self.tombstone_tooltip.show_tombstone_icon_tooltip(cx, &tombstone_icon, self.tooltip_bg_color_tombstoned);
                     }
                     _ => {}
@@ -791,6 +795,8 @@ impl RoomActionTooltip {
                     .then_some((button.widget_uid(), text, rect))
                 });
                 if target.is_none() { return self.hovered.is_some(); }
+                // A long press shows the tooltip.
+                utils::long_press_feedback(cx);
                 target
             }
             Event::MouseMove(mouse) if event.pointer_claimed_area().is_empty()

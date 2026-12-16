@@ -10,6 +10,7 @@ use crate::{
     home::{event_reaction_list::get_typed_reaction, poll::is_editable, reaction_strip::ReactionStripWidgetExt, send_status_indicator::is_send_error_retryable},
     shared::context_menu::{BUTTON_HEIGHT, ContextMenuClosed, expected_menu_size, is_context_menu_cancelled, is_tap_outside, menu_position_margin},
     sliding_sync::{TimelineKind, UserPowerLevels},
+    utils,
 };
 
 use super::room_screen::MessageAction;
@@ -91,7 +92,7 @@ script_mod! {
 
             reply_in_thread_button := mod.widgets.ContextMenuButton {
                 draw_icon +: { svg: (ICON_REPLY_IN_THREAD) }
-                icon_walk +: { margin: Inset{top: 1} }
+                icon_walk +: { margin: Inset{top: 1.875, bottom: -0.875} }
                 text: "Reply In Thread"
             }
 
@@ -381,6 +382,7 @@ impl ContextMenuTrigger {
                 // A long press can't be a scroll, so we take the key focus now,
                 // and closing the menu gives it back to us instead of to the message input.
                 cx.set_key_focus(area);
+                utils::long_press_feedback(cx);
                 Some(lpe.abs)
             }
             _ => None,
@@ -393,6 +395,11 @@ impl ContextMenuTrigger {
             details.room_screen_widget_uid,
             MessageAction::OpenMessageContextMenu { details, abs_pos, own_reactions },
         );
+    }
+
+    /// Forgets the press that a long press would have to be part of, e.g., once that press turned into a swipe.
+    pub fn forget_press(&mut self) {
+        self.pressed_touch_uid = None;
     }
 
     /// Returns whether the given action closed the context menu that we opened.

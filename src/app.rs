@@ -22,7 +22,7 @@ use crate::{
         create_room_modal::{CreateRoomModalAction, CreateRoomModalWidgetRefExt}, poll_editor_modal::{PollEditorModalAction, PollEditorModalWidgetRefExt}, event_source_modal::{EventSourceModalAction, EventSourceModalWidgetRefExt}, home_screen::{MainViewVariantChangedAction, ScreenRestoredAction}, invite_modal::{InviteModalAction, InviteModalWidgetRefExt}, leave_space_modal::{LeaveSpaceModalAction, LeaveSpaceModalWidgetRefExt}, main_desktop_ui::MainDesktopUiAction, nav_history::{GoForwardAction, NavHistory, can_navigate_history}, nav_history_menu::{ShowNavHistoryMenuAction, show_nav_history_menu}, read_receipts_popup::{ShowReadReceiptsAction, show_read_receipts_popup}, navigation_tab_bar::{NavigationBarAction, SelectedTab}, new_message_context_menu::NewMessageContextMenuWidgetRefExt, room_context_menu::RoomContextMenuWidgetRefExt, room_screen::{DropDecodedImagesAction, InviteAction, MessageAction, clear_timeline_states, invalidate_single_timeline_state, drop_docked_pane_data}, rooms_list::{RoomsListAction, RoomsListRef, clear_all_invited_rooms}, rooms_list_header::{RoomsListHeaderAction, SyncStatusGlobal, get_last_synced_at}, space_lobby::clear_space_lobby_states, title_bar_buttons::enable_title_bar_buttons
     }, join_leave_room_modal::{
         JoinLeaveRoomModalAction, JoinLeaveRoomModalWidgetRefExt
-    }, login::login_screen::LoginAction, logout::logout_confirm_modal::{LogoutAction, LogoutConfirmModalAction, LogoutConfirmModalWidgetRefExt}, persistence::{self, WindowGeomTracker}, profile::{user_profile_cache::{clear_user_profile_cache, process_user_profile_updates}, user_verification_cache::{clear_user_verification_cache, process_user_verification_updates}}, room::{BasicRoomDetails, membership::{clear_room_membership_cache, process_room_membership_updates}, room_pane::{self, PaneLayout, RoomPaneKind}}, settings::{app_preferences::{AppPreferences, AppPreferencesGlobal, AppearanceGlobal, UiZoom, set_img_msg_fit_max_height}, encryption_settings::{EncryptionModalAction, EncryptionModalWidgetRefExt}, media_preview_config::{MediaPreviewConfigAction, handle_media_preview_config_action, save_unsaved_changes}, system_theme::{self, SystemThemeAction}, text_rendering::apply_simpler_text_rendering}, shared::{confirmation_modal::{ConfirmationModalContent, ConfirmationModalWidgetRefExt}, context_menu::{ContextMenuClosed, close_context_menus, get_keyboard_height, is_context_menu_shown, menu_position_margin}, downloaded_files::{AttachmentSavedAction, DownloadedFiles}, image_viewer::{ImageViewerAction, LoadState}, inline_image::{self, clear_inline_image_cache}, popup_list::{PopupKind, enqueue_popup_notification}, recent_emojis::{RecentEmojis, RecentEmojisAction, clear_recent_emojis, handle_recent_emojis_action, restore_recent_emojis, save_recent_emojis}, speech_text_input::cancel_all_dictation}, sliding_sync::{DirectMessageRoomAction, MatrixRequest, RecoveryAction, TimelineKind, current_user_id, submit_async_request}, utils::RoomNameId, verification::{UserVerificationRequestAction, VerificationAction}, verification_modal::{
+    }, login::login_screen::LoginAction, logout::logout_confirm_modal::{LogoutAction, LogoutConfirmModalAction, LogoutConfirmModalWidgetRefExt}, persistence::{self, WindowGeomTracker}, profile::{user_devices::{UserDevicesAction, clear_user_devices_cache, handle_user_devices_action}, user_profile_cache::{clear_user_profile_cache, process_user_profile_updates}, user_verification_cache::{clear_user_verification_cache, process_user_verification_updates}}, room::{BasicRoomDetails, membership::{clear_room_membership_cache, process_room_membership_updates}, room_pane::{self, PaneLayout, RoomPaneKind}}, settings::{app_preferences::{AppPreferences, AppPreferencesGlobal, AppearanceGlobal, UiZoom, set_img_msg_fit_max_height}, encryption_settings::{EncryptionModalAction, EncryptionModalWidgetRefExt}, media_preview_config::{MediaPreviewConfigAction, handle_media_preview_config_action, save_unsaved_changes}, system_theme::{self, SystemThemeAction}, text_rendering::apply_simpler_text_rendering}, shared::{confirmation_modal::{ConfirmationModalContent, ConfirmationModalWidgetRefExt}, context_menu::{ContextMenuClosed, close_context_menus, get_keyboard_height, is_context_menu_shown, menu_position_margin}, downloaded_files::{AttachmentSavedAction, DownloadedFiles}, image_viewer::{ImageViewerAction, LoadState}, inline_image::{self, clear_inline_image_cache}, popup_list::{PopupKind, enqueue_popup_notification}, recent_emojis::{RecentEmojis, RecentEmojisAction, clear_recent_emojis, handle_recent_emojis_action, restore_recent_emojis, save_recent_emojis}, speech_text_input::cancel_all_dictation}, sliding_sync::{DirectMessageRoomAction, MatrixRequest, RecoveryAction, TimelineKind, current_user_id, submit_async_request}, utils::{self, RoomNameId}, verification::{UserVerificationRequestAction, VerificationAction}, verification_modal::{
         VerificationModalAction,
         VerificationModalWidgetRefExt,
         show_dm_room_creation_confirmation,
@@ -465,6 +465,12 @@ impl MatchEvent for App {
 
             if let Some(recent_emojis_action) = action.downcast_ref::<RecentEmojisAction>() {
                 handle_recent_emojis_action(cx, recent_emojis_action);
+                continue;
+            }
+
+            // Widgets showing a user's devices also handle this action, after we've handled it here.
+            if let Some(user_devices_action) = action.downcast_ref::<UserDevicesAction>() {
+                handle_user_devices_action(cx, user_devices_action);
                 continue;
             }
 
@@ -917,6 +923,7 @@ fn clear_all_app_state(cx: &mut Cx) {
     room_pane::clear_all();
     clear_user_profile_cache(cx);
     clear_user_verification_cache(cx);
+    clear_user_devices_cache(cx);
     clear_all_invited_rooms(cx);
     clear_timeline_states(cx);
     clear_space_lobby_states(cx);
@@ -1080,8 +1087,16 @@ impl AppMain for App {
 
         // Forward events to the MatchEvent trait implementation.
         self.match_event(cx, event);
+        // A widget that takes a touch's drag on a long press, like a text input selecting a word, responds to that long press.
+        let unclaimed_long_press = match event {
+            Event::LongPress(lp) if !cx.fingers.is_touch_drag_claimed(lp.uid) => Some(lp.uid),
+            _ => None,
+        };
         let scope = &mut Scope::with_data(&mut self.app_state);
         self.ui.handle_event(cx, event, scope);
+        if unclaimed_long_press.is_some_and(|uid| cx.fingers.is_touch_drag_claimed(uid)) {
+            utils::long_press_feedback(cx);
+        }
         self.handle_lifecycle_event(cx, event);
 
         // Clicking the window caption bar should also close overlays like context menus.

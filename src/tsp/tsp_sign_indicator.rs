@@ -2,6 +2,8 @@
 
 use makepad_widgets::*;
 
+use crate::utils;
+
 script_mod! {
     link tsp_enabled
 
@@ -84,8 +86,11 @@ impl Widget for TspSignIndicator {
 
         let area = self.view.area();
         let should_hover_in = match event.hits(cx, area) {
-            Hit::FingerLongPress(_)
-            | Hit::FingerHoverIn(..) => true,
+            Hit::FingerLongPress(_) => {
+                utils::long_press_feedback(cx);
+                true
+            }
+            Hit::FingerHoverIn(..) => true,
             // TODO: show user profile and TSP info on click
             // Hit::FingerUp(fue) if fue.is_over && fue.is_primary_hit() => {
             //     log!("todo: show user profile and TSP info.");

@@ -12,7 +12,7 @@ crate are in [THIRD-PARTY-NOTICES.html](THIRD-PARTY-NOTICES.html).
 
 | Crates | License | SPDX |
 |-------:|---------|------|
-| 555 | MIT License | `MIT` |
+| 567 | MIT License | `MIT` |
 | 23 | Apache License 2.0 | `Apache-2.0` |
 | 22 | Unicode License v3 | `Unicode-3.0` |
 | 11 | Mozilla Public License 2.0 | `MPL-2.0` |
@@ -354,6 +354,8 @@ crate are in [THIRD-PARTY-NOTICES.html](THIRD-PARTY-NOTICES.html).
 | `objc2-encode` | 4.1.0 | MIT |
 | `objc2-exception-helper` | 0.1.1 | Zlib OR Apache-2.0 OR MIT |
 | `objc2-foundation` | 0.3.2 | MIT |
+| `objc2-intents` | 0.3.2 | Zlib OR Apache-2.0 OR MIT |
+| `objc2-io-kit` | 0.3.2 | Zlib OR Apache-2.0 OR MIT |
 | `objc2-photos-ui` | 0.3.2 | Zlib OR Apache-2.0 OR MIT |
 | `objc2-ui-kit` | 0.3.2 | Zlib OR Apache-2.0 OR MIT |
 | `objc2-uniform-type-identifiers` | 0.3.2 | Zlib OR Apache-2.0 OR MIT |
@@ -424,6 +426,7 @@ crate are in [THIRD-PARTY-NOTICES.html](THIRD-PARTY-NOTICES.html).
 | `robius-common` | 0.3.1 | MIT |
 | `robius-directories` | 6.0.2 | MIT OR Apache-2.0 |
 | `robius-file-picker` | 0.3.1 | MIT |
+| `robius-haptics` | 0.3.1 | MIT |
 | `robius-location` | 0.3.1 | MIT |
 | `robius-notifications` | 0.3.1 | MIT |
 | `robius-open` | 0.3.1 | MIT |
@@ -432,7 +435,7 @@ crate are in [THIRD-PARTY-NOTICES.html](THIRD-PARTY-NOTICES.html).
 | `robius-theme` | 0.3.1 | MIT |
 | `robius-use-makepad` | 0.1.1 | MIT |
 | `robius-web-auth-session` | 0.3.1 | MIT |
-| `robrix` | 1.0.0-beta.7 | MIT |
+| `robrix` | 1.0.0-beta.8 | MIT |
 | `ruma` | 0.18.0 | MIT |
 | `ruma-client-api` | 0.26.0 | MIT |
 | `ruma-common` | 0.21.0 | MIT |
@@ -610,26 +613,35 @@ crate are in [THIRD-PARTY-NOTICES.html](THIRD-PARTY-NOTICES.html).
 | `windows-strings` | 0.4.2 | MIT OR Apache-2.0 |
 | `windows-strings` | 0.5.1 | MIT OR Apache-2.0 |
 | `windows-sys` | 0.45.0 | MIT OR Apache-2.0 |
+| `windows-sys` | 0.48.0 | MIT OR Apache-2.0 |
 | `windows-sys` | 0.52.0 | MIT OR Apache-2.0 |
 | `windows-sys` | 0.61.1 | MIT OR Apache-2.0 |
 | `windows-sys` | 0.101.0 | MIT OR Apache-2.0 |
 | `windows-targets` | 0.42.2 | MIT OR Apache-2.0 |
+| `windows-targets` | 0.48.5 | MIT OR Apache-2.0 |
 | `windows-targets` | 0.52.6 | MIT OR Apache-2.0 |
 | `windows-threading` | 0.1.0 | MIT OR Apache-2.0 |
 | `windows_aarch64_gnullvm` | 0.42.2 | MIT OR Apache-2.0 |
+| `windows_aarch64_gnullvm` | 0.48.5 | MIT OR Apache-2.0 |
 | `windows_aarch64_gnullvm` | 0.52.6 | MIT OR Apache-2.0 |
 | `windows_aarch64_msvc` | 0.42.2 | MIT OR Apache-2.0 |
+| `windows_aarch64_msvc` | 0.48.5 | MIT OR Apache-2.0 |
 | `windows_aarch64_msvc` | 0.52.6 | MIT OR Apache-2.0 |
 | `windows_i686_gnu` | 0.42.2 | MIT OR Apache-2.0 |
+| `windows_i686_gnu` | 0.48.5 | MIT OR Apache-2.0 |
 | `windows_i686_gnu` | 0.52.6 | MIT OR Apache-2.0 |
 | `windows_i686_gnullvm` | 0.52.6 | MIT OR Apache-2.0 |
 | `windows_i686_msvc` | 0.42.2 | MIT OR Apache-2.0 |
+| `windows_i686_msvc` | 0.48.5 | MIT OR Apache-2.0 |
 | `windows_i686_msvc` | 0.52.6 | MIT OR Apache-2.0 |
 | `windows_x86_64_gnu` | 0.42.2 | MIT OR Apache-2.0 |
+| `windows_x86_64_gnu` | 0.48.5 | MIT OR Apache-2.0 |
 | `windows_x86_64_gnu` | 0.52.6 | MIT OR Apache-2.0 |
 | `windows_x86_64_gnullvm` | 0.42.2 | MIT OR Apache-2.0 |
+| `windows_x86_64_gnullvm` | 0.48.5 | MIT OR Apache-2.0 |
 | `windows_x86_64_gnullvm` | 0.52.6 | MIT OR Apache-2.0 |
 | `windows_x86_64_msvc` | 0.42.2 | MIT OR Apache-2.0 |
+| `windows_x86_64_msvc` | 0.48.5 | MIT OR Apache-2.0 |
 | `windows_x86_64_msvc` | 0.52.6 | MIT OR Apache-2.0 |
 | `winnow` | 1.0.1 | MIT |
 | `winresource` | 0.1.31 | MIT |

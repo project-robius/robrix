@@ -398,6 +398,10 @@ pub fn show_nav_history_menu(cx: &mut Cx, ui: &WidgetRef, app_state: &AppState, 
     ui.callout_tooltip(cx, ids!(app_tooltip)).hide(cx);
     let container_rect = ui.view(cx, ids!(overlay_container)).area().rect(cx);
     if let Some(mut menu) = ui.nav_history_menu(cx, ids!(nav_history_menu)).borrow_mut() {
+        // A touch's long press opens this menu, and so does a held mouse button, which gets no feedback.
+        if let HeldPointer::Touch(_) = action.held_pointer {
+            utils::long_press_feedback(cx);
+        }
         menu.show(cx, action, current.cloned(), places, container_rect);
     }
 }

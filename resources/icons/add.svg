@@ -1,7 +1,5 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-  <!-- Rounded-cap "+" (Feather/Lucide style). Renders crisp now that the stroke AA fringe is
-       device-aware; round caps give the rounded stroke ends the toolbar/nav icons share. -->
-  <path d="M12 5 V19"/>
-  <path d="M5 12 H19"/>
-<path d="M3.98 3.98M20.02 20.02" fill="none" stroke="none"/>
+<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="#000000" stroke-width="2.494" stroke-linecap="round" stroke-linejoin="round">
+  <path d="M12 3.272V20.728"/>
+  <path d="M3.272 12H20.728"/>
+  <path d="M2 2M22 22" fill="none" stroke="none"/>
 </svg>

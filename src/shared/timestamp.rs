@@ -4,6 +4,8 @@
 use chrono::{DateTime, Local};
 use makepad_widgets::*;
 
+use crate::utils;
+
 
 script_mod! {
     use mod.prelude.widgets.*
@@ -43,8 +45,11 @@ impl Widget for Timestamp {
 
         let area = self.view.area();
         let should_hover_in = match event.hits(cx, area) {
-            Hit::FingerLongPress(_)
-            | Hit::FingerHoverIn(..) => true,
+            Hit::FingerLongPress(_) => {
+                utils::long_press_feedback(cx);
+                true
+            }
+            Hit::FingerHoverIn(..) => true,
             Hit::FingerUp(fue) if fue.is_over && fue.is_primary_hit() => true,
             Hit::FingerHoverOut(_) => {
                 cx.widget_action(self.widget_uid(),  TooltipAction::HoverOut);

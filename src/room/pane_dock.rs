@@ -480,6 +480,8 @@ pub fn set_pane_header(cx: &mut Cx, pane: &WidgetRef, kind: &RoomPaneKind) {
         RoomPaneKind::Threads => script_apply_eval!(cx, icon, { draw_icon +: { svg: (mod.widgets.ICON_REPLY_IN_THREAD) } }),
         RoomPaneKind::RoomInfo => script_apply_eval!(cx, icon, { draw_icon +: { svg: (mod.widgets.ICON_INFO) } }),
     }
+    let lowered = if matches!(kind, RoomPaneKind::Threads) { 0.75 } else { 0.0 };
+    script_apply_eval!(cx, icon, { icon_walk +: { margin +: { top: #(lowered), bottom: #(-lowered) } } });
     let label = pane.label(cx, ids!(pane_title));
     label.set_text(cx, &kind.title());
     let line_height = label.borrow()

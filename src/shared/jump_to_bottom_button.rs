@@ -1,8 +1,12 @@
 use makepad_widgets::*;
 
-use crate::shared::unread_badge::{UnreadBadgeRef, UnreadBadgeWidgetExt as _};
+use crate::{shared::unread_badge::{UnreadBadgeRef, UnreadBadgeWidgetExt as _}, utils};
 
 pub const SCROLL_TO_BOTTOM_SPEED: f64 = 90.0;
+/// The width of the space that the jump to bottom button takes up in the bottom right corner of the timeline.
+pub const JUMP_TO_BOTTOM_BUTTON_WIDTH: f64 = 65.0;
+/// The height of the space that the jump to bottom button takes up in the bottom right corner of the timeline.
+pub const JUMP_TO_BOTTOM_BUTTON_HEIGHT: f64 = 75.0;
 
 script_mod! {
     use mod.prelude.widgets.*
@@ -19,7 +23,7 @@ script_mod! {
         align: Align{x: 1.0, y: 1.0},
         visible: false,
         View {
-            width: 65, height: 75,
+            width: #(JUMP_TO_BOTTOM_BUTTON_WIDTH), height: #(JUMP_TO_BOTTOM_BUTTON_HEIGHT),
             align: Align{x: 0.5, y: 1.0},
             flow: Overlay,
             inner_button := RobrixIconButton {
@@ -87,7 +91,10 @@ impl Widget for JumpToBottomButton {
     fn handle_event(&mut self, cx: &mut Cx, event: &Event, scope: &mut Scope) {
         let button_area = self.child_refs(cx).inner_button.area();
         match event.hits(cx, button_area) {
-            Hit::FingerHoverIn(_) | Hit::FingerLongPress(_) => {
+            hit @ (Hit::FingerHoverIn(_) | Hit::FingerLongPress(_)) => {
+                if let Hit::FingerLongPress(_) = hit {
+                    utils::long_press_feedback(cx);
+                }
                 cx.widget_action(
                     self.widget_uid(), 
                     TooltipAction::HoverIn {

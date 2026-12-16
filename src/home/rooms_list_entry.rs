@@ -400,6 +400,7 @@ impl Widget for RoomsListEntryContent {
                     // and closing the menu gives it back to us instead of to the rooms filter.
                     cx.set_key_focus(area);
                     self.is_context_menu_open = true;
+                    utils::long_press_feedback(cx);
                     cx.widget_action(
                         uid,
                         RoomsListEntryAction::SecondaryClicked(room_id, fe.abs),

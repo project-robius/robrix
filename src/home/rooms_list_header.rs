@@ -21,7 +21,7 @@ use crate::{
         inline_image,
         popup_list::{PopupKind, enqueue_popup_notification},
     },
-    utils::time_ago,
+    utils::{self, time_ago},
 };
 
 /// We stack the title above the sync status at or below this width, where "Rooms" wouldn't fit beside it.
@@ -195,7 +195,11 @@ impl Widget for RoomsListHeader {
 
         // Show tooltips for the sync status icons.
         match event.hits(cx, self.sync_status_area) {
-            Hit::FingerLongPress(_) | Hit::FingerHoverIn(_) => self.show_sync_status_tooltip(cx, scope, false),
+            Hit::FingerLongPress(_) => {
+                utils::long_press_feedback(cx);
+                self.show_sync_status_tooltip(cx, scope, false);
+            }
+            Hit::FingerHoverIn(_) => self.show_sync_status_tooltip(cx, scope, false),
             Hit::FingerUp(fe) if fe.is_over && fe.is_primary_hit() => self.show_sync_status_tooltip(cx, scope, false),
             Hit::FingerHoverOut(_) => {
                 self.shown_tooltip = None;

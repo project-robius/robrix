@@ -179,7 +179,10 @@ impl Widget for AvatarRow {
                 cx.set_cursor(MouseCursor::Hand);
                 true
             }
-            Hit::FingerLongPress(_) => true,
+            Hit::FingerLongPress(_) => {
+                utils::long_press_feedback(cx);
+                true
+            }
             // A click/tap shows everyone who has seen the event.
             Hit::FingerUp(fue) if fue.is_over && fue.is_primary_hit() && fue.was_tap() => {
                 cx.widget_action(uid, AvatarRowAction::Clicked {

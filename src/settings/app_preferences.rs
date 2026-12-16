@@ -22,11 +22,16 @@ pub struct AppPreferences {
     ///   virtual/soft keyboards always insert a newline upon Enter.
     #[serde(default = "default_true", deserialize_with = "deserialize_or_true")]
     pub send_on_enter: bool,
-    /// Whether double-tapping (or double-clicking) a message toggles our `quick_reaction` on it.
-    #[serde(default = "default_true", deserialize_with = "deserialize_or_true")]
-    pub double_tap_to_react: bool,
+    /// What double-tapping (or double-clicking) a message does.
+    ///
+    /// This used to be the `double_tap_to_react` bool, which we still read from older saved preferences.
+    #[serde(default, alias = "double_tap_to_react", deserialize_with = "deserialize_double_tap_action")]
+    pub double_tap_action: DoubleTapAction,
     #[serde(default, deserialize_with = "crate::utils::deserialize_or_default")]
     pub quick_reaction: QuickReaction,
+    /// Whether swiping a message to the left with a finger replies to it, or edits it if it's the user's own.
+    #[serde(default = "default_true", deserialize_with = "deserialize_or_true")]
+    pub swipe_gestures_on_messages: bool,
     /// Whether the user's recent emoji are shared with their other Matrix clients through their account data.
     #[serde(default = "default_true", deserialize_with = "deserialize_or_true")]
     pub sync_recent_emojis: bool,
@@ -113,8 +118,9 @@ impl Default for AppPreferences {
         Self {
             view_mode: ViewModeOverride::default(),
             send_on_enter: true,
-            double_tap_to_react: true,
+            double_tap_action: DoubleTapAction::default(),
             quick_reaction: QuickReaction::default(),
+            swipe_gestures_on_messages: true,
             sync_recent_emojis: true,
             enlarge_emoji_only_messages: true,
             mouse_drag_scrolling: true,
@@ -177,14 +183,19 @@ impl AppPreferences {
         cx.action(AppPreferencesAction::SendOnEnterChanged(self.send_on_enter));
     }
 
-    /// Applies the current `double_tap_to_react` value.
-    pub fn on_double_tap_to_react_changed(&self, cx: &mut Cx) {
-        cx.global::<AppPreferencesGlobal>().0.double_tap_to_react = self.double_tap_to_react;
+    /// Applies the current `double_tap_action` value.
+    pub fn on_double_tap_action_changed(&self, cx: &mut Cx) {
+        cx.global::<AppPreferencesGlobal>().0.double_tap_action = self.double_tap_action;
     }
 
     /// Applies the current `quick_reaction` value.
     pub fn on_quick_reaction_changed(&self, cx: &mut Cx) {
         cx.global::<AppPreferencesGlobal>().0.quick_reaction = self.quick_reaction.clone();
+    }
+
+    /// Applies the current `swipe_gestures_on_messages` value.
+    pub fn on_swipe_gestures_on_messages_changed(&self, cx: &mut Cx) {
+        cx.global::<AppPreferencesGlobal>().0.swipe_gestures_on_messages = self.swipe_gestures_on_messages;
     }
 
     /// Applies the current `sync_recent_emojis` value.
@@ -385,8 +396,9 @@ impl AppPreferences {
     pub fn broadcast_all(&self, cx: &mut Cx) {
         self.on_view_mode_changed(cx);
         self.on_send_on_enter_changed(cx);
-        self.on_double_tap_to_react_changed(cx);
+        self.on_double_tap_action_changed(cx);
         self.on_quick_reaction_changed(cx);
+        self.on_swipe_gestures_on_messages_changed(cx);
         self.on_sync_recent_emojis_changed(cx);
         self.on_enlarge_emoji_only_messages_changed(cx);
         self.on_mouse_drag_scrolling_changed(cx);
@@ -460,6 +472,45 @@ impl ViewModeOverride {
             Self::ForceNarrow => live_id!(Mobile),
         }
     }
+}
+
+/// What double-tapping (or double-clicking) a message does.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum DoubleTapAction {
+    /// Toggles the user's `quick_reaction` on the message.
+    #[default]
+    React,
+    /// Replies to the message, or edits it if it's the user's own.
+    ReplyOrEdit,
+    Nothing,
+}
+impl DoubleTapAction {
+    pub fn from_index(index: usize) -> Self {
+        match index {
+            1 => Self::ReplyOrEdit,
+            2 => Self::Nothing,
+            _ => Self::React,
+        }
+    }
+    pub fn to_index(self) -> usize {
+        match self {
+            Self::React => 0,
+            Self::ReplyOrEdit => 1,
+            Self::Nothing => 2,
+        }
+    }
+}
+
+/// Like `deserialize_or_default`, but also reads the old `double_tap_to_react` bool, which was off for `Nothing`.
+fn deserialize_double_tap_action<'de, D>(deserializer: D) -> Result<DoubleTapAction, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    let value = serde_json::Value::deserialize(deserializer)?;
+    Ok(match value {
+        serde_json::Value::Bool(false) => DoubleTapAction::Nothing,
+        value => serde_json::from_value(value).unwrap_or_default(),
+    })
 }
 
 /// Where images in messages are shown right away, including stickers, custom emoji, and the images in link previews.

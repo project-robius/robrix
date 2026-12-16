@@ -4,7 +4,7 @@ use crate::shared::{emoji_catalog::{get_emoji_catalog, get_shortcode}, inline_im
 use crate::sliding_sync::{current_user_id, submit_async_request, MatrixRequest, TimelineKind};
 use indexmap::IndexMap;
 use makepad_widgets::*;
-use crate::{LivePtr, scan_live_ptrs, widget_ref_from_live_ptr};
+use crate::{LivePtr, scan_live_ptrs, utils, widget_ref_from_live_ptr};
 use matrix_sdk::ruma::{MxcUri, OwnedRoomId, OwnedUserId};
 use matrix_sdk_ui::timeline::{ReactionInfo, ReactionsByKeyBySender, TimelineEventItemId};
 use unicode_segmentation::UnicodeSegmentation;
@@ -213,6 +213,7 @@ impl Widget for ReactionList {
                 }
                 // A long press is treated as a hover-in.
                 Hit::FingerLongPress(_) => {
+                    utils::long_press_feedback(cx);
                     self.do_hover_in(cx, scope, button_ref, reaction_data.clone());
                     break;
                 }

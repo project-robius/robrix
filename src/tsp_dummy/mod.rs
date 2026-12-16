@@ -37,8 +37,7 @@ script_mod! {
     }
 
     mod.widgets.TspVerifyUser = View {
-        height: 50
-        width: Fill,
+        visible: false
     }
 
     mod.widgets.TspVerificationModal = View {
