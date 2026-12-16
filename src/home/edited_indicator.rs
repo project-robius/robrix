@@ -11,7 +11,7 @@ use chrono::{DateTime, Local};
 use makepad_widgets::*;
 use matrix_sdk_ui::timeline::EventTimelineItem;
 
-use crate::utils::unix_time_millis_to_datetime;
+use crate::utils::{self, unix_time_millis_to_datetime};
 
 script_mod! {
     use mod.prelude.widgets.*
@@ -56,8 +56,11 @@ impl Widget for EditedIndicator {
 
         let area = self.view.area();
         let should_hover_in = match event.hits(cx, area) {
-            Hit::FingerLongPress(_)
-            | Hit::FingerHoverIn(..) => true,
+            Hit::FingerLongPress(_) => {
+                utils::long_press_feedback(cx);
+                true
+            }
+            Hit::FingerHoverIn(..) => true,
             // TODO: show edit history modal on click
             // Hit::FingerUp(fue) if fue.is_over && fue.is_primary_hit() => {
             //     log!("todo: show edit history.");

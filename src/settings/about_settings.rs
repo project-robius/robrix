@@ -3,7 +3,7 @@
 //! Shows the app version and a set of external links (e.g., privacy policy).
 
 use makepad_widgets::*;
-use crate::{app::PositiveConfirmationModalAction, settings::is_settings_screen_shown, shared::{confirmation_modal::ConfirmationModalContent, popup_list::{enqueue_popup_notification, PopupKind}}, sliding_sync::{MatrixRequest, submit_async_request}, utils::open_url};
+use crate::{app::PositiveConfirmationModalAction, settings::is_settings_screen_shown, shared::{confirmation_modal::ConfirmationModalContent, popup_list::{enqueue_popup_notification, PopupKind}}, sliding_sync::{MatrixRequest, submit_async_request}, utils::{self, open_url}};
 
 const HOMEPAGE_URL: &str = "https://robrix.app";
 const PRIVACY_POLICY_URL: &str = "https://robrix.app/privacy/";
@@ -304,7 +304,10 @@ impl AboutSettings {
     fn handle_copy_tooltip(cx: &mut Cx, event: &Event, button: &ButtonRef, tooltip_text: &str) {
         let area = button.area();
         match event.hits(cx, area) {
-            Hit::FingerHoverIn(_) | Hit::FingerLongPress(_) => {
+            hit @ (Hit::FingerHoverIn(_) | Hit::FingerLongPress(_)) => {
+                if let Hit::FingerLongPress(_) = hit {
+                    utils::long_press_feedback(cx);
+                }
                 cx.widget_action(
                     button.widget_uid(),
                     TooltipAction::HoverIn {

@@ -409,6 +409,7 @@ impl Widget for RoomActionBar {
                         }
                     }
                     Some(ViewAction::FingerLongPress(fe)) if is_on_tombstone_icon(fe.abs) => {
+                        utils::long_press_feedback(cx);
                         self.tombstone_tooltip.show_tombstone_icon_tooltip(cx, &tombstone_icon, self.tooltip_bg_color_tombstoned);
                     }
                     _ => {}
@@ -794,6 +795,8 @@ impl RoomActionTooltip {
                     .then_some((button.widget_uid(), text, rect))
                 });
                 if target.is_none() { return self.hovered.is_some(); }
+                // A long press shows the tooltip.
+                utils::long_press_feedback(cx);
                 target
             }
             Event::MouseMove(mouse) if event.pointer_claimed_area().is_empty()
