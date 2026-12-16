@@ -45,7 +45,7 @@ script_mod! {
 
             notifications_button := mod.widgets.ContextMenuButton {
                 draw_icon +: { svg: (ICON_NOTIFICATIONS) }
-                text: "Notifications"
+                text: "Settings/Notifications"
             }
 
             invite_button := mod.widgets.ContextMenuButton {

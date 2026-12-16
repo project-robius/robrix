@@ -77,6 +77,7 @@ matrix-sdk-ui = { git = "https://github.com/matrix-org/matrix-rust-sdk", default
 ruma = { version = "0.18.0", features = [
     "compat-optional",
     "compat-unset-avatar",
+    "html",
     "unstable-compat-lax-syncv5-deser",
 ] }
 num_cpus = "1.17.0"
