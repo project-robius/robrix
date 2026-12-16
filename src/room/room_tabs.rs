@@ -108,6 +108,16 @@ impl RoomTabs {
             view.handle_event(cx, event, scope);
         });
         self.interaction.process_tab_button_actions(cx, event, &dock, &tab_buttons, actions);
+        // A long press lets the touch drag the tab it's on, but the dock doesn't tell anybody,
+        // so we ask each tab whether it got that long press, just like the tab itself does.
+        if matches!(event, Event::LongPress(_))
+            && dock.clone_state().is_some_and(|items| items.iter().any(|(tab_id, item)|
+                matches!(item, DockItem::Tab { .. })
+                    && matches!(event.hits(cx, dock.tab_widget(*tab_id).area()), Hit::FingerLongPress(_))
+            ))
+        {
+            utils::long_press_feedback(cx);
+        }
         // The tombstone icon's tooltip would overlap the hover card, so we only show one of them.
         if is_tombstone_tooltip_shown {
             hover_card.hide_for_tooltip(cx);
