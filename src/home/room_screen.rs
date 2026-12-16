@@ -33,9 +33,9 @@ use crate::{
         user_profile_cache,
         user_verification_cache::{UserVerificationStatesUpdated, get_or_fetch_user_verification_state},
     },
-    room::{reply_preview::{CollapsiblePreviewRef, CollapsiblePreviewWidgetRefExt}, room_input_bar::{RoomInputBarState, RoomInputBarWidgetRefExt}, typing_notice::TypingNoticeWidgetExt},
+    room::{reply_preview::{CollapsiblePreviewRef, CollapsiblePreviewWidgetRefExt}, room_input_bar::{RoomInputBarRef, RoomInputBarState, RoomInputBarWidgetRefExt}, typing_notice::TypingNoticeWidgetExt},
     shared::{
-        attachment_download::{enqueue_already_downloading_notification, download_display_state, DownloadDisplayState, DownloadKind, DownloadStatus, DownloadableAttachment, PendingDownload, PendingDownloadState, TimelineUpdateSenderOption, TransferKind, media_source_mxc, start_attachment_download, start_attachment_download_and_open, start_attachment_share}, avatar::{AvatarState, AvatarWidgetRefExt}, confirmation_modal::ConfirmationModalContent, downloaded_files::DownloadedFiles, emoji_picker_popup::get_emoji_picker_popup, file_upload_modal::FileUploadAttemptId, hover_highlight::handle_hover_hit, html_or_plaintext::{HtmlOrPlaintextRef, HtmlOrPlaintextWidgetRefExt, RobrixHtmlLinkAction}, image_viewer::{ImageViewerAction, ImageViewerMetaData, LoadState}, inline_image::hide_inline_images, jump_to_bottom_button::{JumpToBottomButtonRef, JumpToBottomButtonWidgetExt, UnreadMessageCount, JUMP_TO_BOTTOM_BUTTON_HEIGHT, JUMP_TO_BOTTOM_BUTTON_WIDTH, SCROLL_TO_BOTTOM_SPEED}, lazy_view::{LazyViewRef, LazyViewWidgetExt, LazyViewWidgetRefExt}, popup_list::{PopupKind, enqueue_popup_notification}, restore_status_view::RestoreStatusViewWidgetExt, room_input_popup_menu::{RoomInputPopupMenuAction, RoomInputPopupMenuRef, RoomInputPopupMenuWidgetExt}, styles::set_view_bg_color, text_or_image::{TextOrImageAction, TextOrImageRef, TextOrImageWidgetRefExt}, timestamp::TimestampWidgetRefExt, verification_badge::UserVerificationBadgeWidgetRefExt
+        attachment_download::{enqueue_already_downloading_notification, download_display_state, DownloadDisplayState, DownloadKind, DownloadStatus, DownloadableAttachment, PendingDownload, PendingDownloadState, TimelineUpdateSenderOption, TransferKind, media_source_mxc, start_attachment_download, start_attachment_download_and_open, start_attachment_share}, avatar::{AvatarState, AvatarWidgetRefExt}, confirmation_modal::ConfirmationModalContent, downloaded_files::DownloadedFiles, emoji_picker_popup::get_emoji_picker_popup, file_upload_modal::FileUploadAttemptId, hover_highlight::handle_hover_hit, html_or_plaintext::{HtmlOrPlaintextRef, HtmlOrPlaintextWidgetRefExt, RobrixHtmlLinkAction}, image_viewer::{ImageViewerAction, ImageViewerMetaData, LoadState}, inline_image::hide_inline_images, jump_to_bottom_button::{JumpToBottomButtonRef, JumpToBottomButtonWidgetExt, UnreadMessageCount, JUMP_TO_BOTTOM_BUTTON_HEIGHT, JUMP_TO_BOTTOM_BUTTON_WIDTH, SCROLL_TO_BOTTOM_SPEED}, lazy_view::{LazyViewRef, LazyViewWidgetExt, LazyViewWidgetRefExt}, popup_list::{PopupKind, enqueue_popup_notification}, restore_status_view::RestoreStatusViewWidgetExt, room_input_popup_menu::{RoomInputPopupMenuAction, RoomInputPopupMenuRef, RoomInputPopupMenuWidgetExt}, styles::set_view_bg_color, text_or_image::{TextOrImageAction, TextOrImageRef, TextOrImageWidgetRefExt}, timestamp::TimestampWidgetRefExt, username_label::{UsernameLabelRef, UsernameLabelWidgetExt, UsernameLabelWidgetRefExt}, verification_badge::UserVerificationBadgeWidgetRefExt
     },
     sliding_sync::{BackwardsPaginateUntilEventRequest, MatrixRequest, MessageToSend, PaginationDirection, TimelineEndpoints, TimelineKind, TimelineRequestSender, UserPowerLevels, current_user_id, submit_async_request, take_timeline_endpoints, TimelineEndpointsRecreated}, utils::{self, ANIMATED_MEDIA_THUMBNAIL_FORMAT, MEDIA_THUMBNAIL_FORMAT, RoomNameId, unix_time_millis_to_datetime}
 };
@@ -442,17 +442,8 @@ script_mod! {
                 avatar := Avatar { width: 42, height: 42 }
                 verification_badge := UserVerificationBadge { }
             }
-            username := Label {
-                width: Fill,
-                flow: Flow.Right { wrap: false },
-                padding: 0,
+            username := UsernameLabel {
                 margin: Inset{top: 20.0, right: 10.0} // centers it on the avatar
-                max_lines: 1
-                text_overflow: Ellipsis
-                draw_text +: {
-                    text_style: USERNAME_TEXT_STYLE {},
-                    color: (USERNAME_TEXT_COLOR)
-                }
                 text: "<Username not available>"
             }
         }
@@ -984,6 +975,7 @@ struct RoomScreenWidgetRefs {
     room_input_popup_menu: RoomInputPopupMenuRef,
     top_space: ViewRef,
     jump_to_bottom_button: JumpToBottomButtonRef,
+    room_input_bar: RoomInputBarRef,
 }
 
 impl Drop for RoomScreen {
@@ -1626,11 +1618,14 @@ impl Widget for RoomScreen {
         }
 
         self.update_top_space_visibility(cx);
-        let RoomScreenWidgetRefs { portal_list, top_space, jump_to_bottom_button, .. } = self.cached_widget_refs(cx);
+        let RoomScreenWidgetRefs { portal_list, top_space, jump_to_bottom_button, room_input_bar, .. } = self.cached_widget_refs(cx);
         // Without a timeline, there's no bottom to jump to.
         if self.tl_state.is_none() {
             jump_to_bottom_button.hide(cx);
         }
+        // Clicking a sender's name mentions them in the message that the user is writing,
+        // so it can't be clicked if the user can't write messages here.
+        let can_mention_senders = room_input_bar.can_send_messages(cx);
 
         let room_screen_widget_uid = self.widget_uid();
         let mut is_list_drawn = false;
@@ -1762,6 +1757,7 @@ impl Widget for RoomScreen {
                                 is_newest_sent,
                                 is_blocked_by_failed_send,
                                 tl_state.is_encrypted,
+                                can_mention_senders,
                                 item_drawn_status,
                                 room_screen_widget_uid,
                             )
@@ -2926,6 +2922,9 @@ impl RoomScreen {
                             self.room_id(),
                         );
                     }
+                }
+                MessageAction::MentionSender { user_id, name } => {
+                    self.view.room_input_bar(cx, ids!(room_input_bar)).insert_mention(cx, user_id, name);
                 }
                 MessageAction::EditLatest => {
                     let Some(tl) = self.tl_state.as_ref() else { return };
@@ -4195,6 +4194,7 @@ impl RoomScreen {
             room_input_popup_menu: self.room_input_popup_menu(cx, ids!(room_input_popup_menu)),
             top_space: self.view.view(cx, ids!(top_space)),
             jump_to_bottom_button: self.jump_to_bottom_button(cx, ids!(jump_to_bottom_button)),
+            room_input_bar: self.view.room_input_bar(cx, ids!(room_input_bar)),
         };
         self.cached_refs = Some(refs.clone());
         refs
@@ -5185,6 +5185,7 @@ fn populate_message_view(
     is_newest_sent: bool,
     is_blocked_by_failed_send: bool,
     is_room_encrypted: bool,
+    can_mention_sender: bool,
     item_drawn_status: ItemDrawnStatus,
     room_screen_widget_uid: WidgetUid,
 ) -> (WidgetRef, ItemDrawnStatus) {
@@ -5316,7 +5317,7 @@ fn populate_message_view(
                         (item, true)
                     } else {
                         // Draw the profile up front here because we need the username for the emote body.
-                        let (username, profile_drawn) = item.avatar(cx, ids!(header.avatar)).set_avatar_and_get_username(
+                        let (sender_name, profile_drawn) = item.avatar(cx, ids!(header.avatar)).set_avatar_and_get_name(
                             cx,
                             timeline_kind,
                             event_tl_item.sender(),
@@ -5331,11 +5332,11 @@ fn populate_message_view(
                                 Cow::from(&fb.body),
                                 Some(FormattedBody {
                                     format: fb.format.clone(),
-                                    body: format!("* {} {}", username, fb.body),
+                                    body: format!("* {} {}", sender_name.name, fb.body),
                                 })
                             )
                         } else {
-                            (Cow::from(format!("* {} {}", username, body)), None)
+                            (Cow::from(format!("* {} {}", sender_name.name, body)), None)
                         };
                         let html_or_plaintext_ref =
                             item.html_or_plaintext(cx, ids!(content.message));
@@ -5352,7 +5353,7 @@ fn populate_message_view(
                             Some(link_preview_cache),
                             should_show_media,
                         );
-                        set_username_and_get_avatar_retval = Some((username, profile_drawn));
+                        set_username_and_get_avatar_retval = Some((sender_name, profile_drawn));
                         new_drawn_status.content_drawn = link_previews_drawn;
                         (item, false)
                     }
@@ -5732,6 +5733,7 @@ fn populate_message_view(
         is_newest_sent,
         is_blocked_by_failed_send,
         is_room_encrypted,
+        can_mention_sender,
     );
 
 
@@ -5744,8 +5746,8 @@ fn populate_message_view(
         new_drawn_status.profile_drawn = true;
     } else {
         // log!("\t --> populate_message_view(): DRAWING  profile draw for item_id: {item_id}");
-        let (username, profile_drawn) = set_username_and_get_avatar_retval.unwrap_or_else(||
-            item.avatar(cx, ids!(header.avatar)).set_avatar_and_get_username(
+        let (sender_name, profile_drawn) = set_username_and_get_avatar_retval.unwrap_or_else(||
+            item.avatar(cx, ids!(header.avatar)).set_avatar_and_get_name(
                 cx,
                 timeline_kind,
                 event_tl_item.sender(),
@@ -5754,7 +5756,8 @@ fn populate_message_view(
                 true,
             )
         );
-        item.label(cx, ids!(header.username)).set_text(cx, &username);
+        item.username_label(cx, ids!(header.username))
+            .set_user(cx, event_tl_item.sender(), &sender_name.name, sender_name.is_ambiguous);
         // Verification can't vouch for unencrypted messages, and our own avatar doesn't need a badge.
         let verification_state = (is_room_encrypted && !event_tl_item.is_own())
             .then(|| get_or_fetch_user_verification_state(cx, event_tl_item.sender()))
@@ -6416,10 +6419,10 @@ fn draw_replied_to_message(
     if let Some(in_reply_to_details) = in_reply_to {
         match &in_reply_to_details.event {
             TimelineDetails::Ready(replied_to_event) => {
-                let (in_reply_to_username, is_avatar_fully_drawn) =
+                let (in_reply_to_sender_name, is_avatar_fully_drawn) =
                     replied_to_message_view
                         .avatar(cx, ids!(preview_content.reply_preview_avatar))
-                        .set_avatar_and_get_username(
+                        .set_avatar_and_get_name(
                             cx,
                             timeline_kind,
                             &replied_to_event.sender,
@@ -6431,8 +6434,8 @@ fn draw_replied_to_message(
                 fully_drawn = is_avatar_fully_drawn;
 
                 replied_to_message_view
-                    .label(cx, ids!(preview_content.reply_preview_username))
-                    .set_text(cx, in_reply_to_username.as_str());
+                    .username_label(cx, ids!(preview_content.reply_preview_username))
+                    .set_user(cx, &replied_to_event.sender, &in_reply_to_sender_name.name, in_reply_to_sender_name.is_ambiguous);
                 let msg_body = replied_to_message_view.html_or_plaintext(cx, ids!(reply_preview_body));
                 let should_show_media = media_rules.should_show_media_from(cx, &replied_to_event.sender);
                 populate_preview_of_timeline_item(
@@ -6440,14 +6443,14 @@ fn draw_replied_to_message(
                     &msg_body,
                     &replied_to_event.content,
                     &replied_to_event.sender,
-                    &in_reply_to_username,
+                    &in_reply_to_sender_name.name,
                     should_show_media,
                 );
             }
             TimelineDetails::Error(_e) => {
                 fully_drawn = true;
                 replied_to_message_view
-                    .label(cx, ids!(preview_content.reply_preview_username))
+                    .username_label(cx, ids!(preview_content.reply_preview_username))
                     .set_text(cx, "[Error fetching username]");
                 replied_to_message_view
                     .avatar(cx, ids!(preview_content.reply_preview_avatar))
@@ -6460,7 +6463,7 @@ fn draw_replied_to_message(
                 // We don't have the replied-to message yet, so we can't fully draw the preview.
                 fully_drawn = false;
                 replied_to_message_view
-                    .label(cx, ids!(preview_content.reply_preview_username))
+                    .username_label(cx, ids!(preview_content.reply_preview_username))
                     .set_text(cx, "[Loading username...]");
                 replied_to_message_view
                     .avatar(cx, ids!(preview_content.reply_preview_avatar))
@@ -6785,6 +6788,12 @@ pub enum MessageAction {
     ToggleReplyPreviewExpanded(MessageDetails),
     /// The user clicked the thread summary on a thread-root message.
     OpenThread { thread_root_event_id: OwnedEventId, is_touch: bool },
+    /// The user clicked the name of a message's sender, to mention that sender in the message they're writing.
+    MentionSender {
+        user_id: OwnedUserId,
+        /// The sender's name as shown, which becomes the text of the mention.
+        name: String,
+    },
     /// The user requested to jump to a specific event in this room.
     JumpToEvent(OwnedEventId),
     /// The user clicked the "delete" button on a message.
@@ -6869,6 +6878,7 @@ pub struct Message {
     #[rust] download_section: Option<LazyViewRef>,
     #[rust] footer: Option<MessageFooterRef>,
     #[rust] poll_view: Option<PollViewRef>,
+    #[rust] sender_name_label: Option<UsernameLabelRef>,
 }
 
 impl ScriptHook for Message {
@@ -7100,6 +7110,11 @@ impl Widget for Message {
                     }
                     _ => {}
                 }
+            }
+
+            // Clicking the sender's name mentions them in the message that the user is writing.
+            if let Some((user_id, name)) = self.sender_name_label(cx).clicked(actions) {
+                cx.widget_action(room_screen_widget_uid, MessageAction::MentionSender { user_id, name });
             }
 
             // Handle clicks on the reply preview's "show more" or "show less" buttons,
@@ -7418,6 +7433,15 @@ impl Message {
         indicator
     }
 
+    fn sender_name_label(&mut self, cx: &mut Cx) -> UsernameLabelRef {
+        if let Some(label) = &self.sender_name_label {
+            return label.clone();
+        }
+        let label = self.view.username_label(cx, ids!(header.username));
+        self.sender_name_label = Some(label.clone());
+        label
+    }
+
     /// Called every time `populate_message_view` runs, including on cached
     /// items, so all states must be re-set unconditionally.
     fn set_data(
@@ -7432,6 +7456,7 @@ impl Message {
         is_newest_sent: bool,
         is_blocked_by_failed_send: bool,
         is_room_encrypted: bool,
+        can_mention_sender: bool,
     ) {
         let prev_section_visible = self.is_download_section_shown;
         let prev_state = self.download_state;
@@ -7450,6 +7475,7 @@ impl Message {
         self.download_info = download_info;
         self.send_status_indicator(cx).set_from_event(cx, event_tl_item, is_newest_sent, is_blocked_by_failed_send, is_room_encrypted);
         self.footer.get_or_insert_with(|| link_footer_to_text(cx, &self.view));
+        self.sender_name_label(cx).set_clickable(can_mention_sender);
 
         // Re-apply this every time to ensure a re-used portallist item is still correctly expanded.
         self.replied_to_message_view(cx).set_expanded(is_reply_expanded);
@@ -7603,9 +7629,10 @@ impl MessageRef {
         is_newest_sent: bool,
         is_blocked_by_failed_send: bool,
         is_room_encrypted: bool,
+        can_mention_sender: bool,
     ) {
         let Some(mut inner) = self.borrow_mut() else { return };
-        inner.set_data(cx, details, event_tl_item, download_info, shows_download_section, download_state, is_reply_expanded, is_newest_sent, is_blocked_by_failed_send, is_room_encrypted);
+        inner.set_data(cx, details, event_tl_item, download_info, shows_download_section, download_state, is_reply_expanded, is_newest_sent, is_blocked_by_failed_send, is_room_encrypted, can_mention_sender);
     }
 }
 

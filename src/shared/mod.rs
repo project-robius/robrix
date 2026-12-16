@@ -42,6 +42,7 @@ pub mod text_or_image;
 pub mod timestamp;
 pub mod bouncing_dots;
 pub mod unread_badge;
+pub mod username_label;
 pub mod verification_badge;
 pub mod restore_status_view;
 pub mod image_viewer;
@@ -68,6 +69,7 @@ pub fn script_mod(vm: &mut ScriptVm, theme: Theme) {
     room_filter_input_bar::script_mod(vm);
     room_input_popup_menu::script_mod(vm);
     avatar::script_mod(vm);
+    username_label::script_mod(vm);
     text_or_image::script_mod(vm);
     inline_image::script_mod(vm);
     html_or_plaintext::script_mod(vm);

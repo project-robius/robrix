@@ -444,10 +444,10 @@ impl Avatar {
     ///
     /// ## Return
     /// Returns a tuple of:
-    /// 1. The displayable username that should be used to populate the username field.
+    /// 1. The displayable name that should be used to populate the username field.
     /// 2. A boolean indicating whether the user's profile is known, such that
     ///    this function doesn't need to be called again for the same profile.
-    pub fn set_avatar_and_get_username(
+    pub fn set_avatar_and_get_name(
         &mut self,
         cx: &mut Cx,
         timeline_kind: &TimelineKind,
@@ -455,7 +455,7 @@ impl Avatar {
         avatar_profile_opt: Option<&TimelineDetails<Profile>>,
         event_id: Option<&EventId>,
         is_clickable: bool,
-    ) -> (String, bool) {
+    ) -> (RoomMemberName, bool) {
         // A closure to get the user's displayable name and avatar from the cache.
         // This is only used if those timeline details are not `Ready`.
         let try_get_cached_username_avatar = || {
@@ -468,10 +468,12 @@ impl Avatar {
                     rooms.get(timeline_kind.room_id()).and_then(|entry| entry.loaded()).map(|rm| {
                         (
                             rm.display_name().map(|n| n.to_owned()),
+                            rm.name_ambiguous(),
                             AvatarState::Known(rm.avatar_url().map(|u| u.to_owned())),
                         )
                     })
-                    .unwrap_or_else(|| (profile.username.clone(), profile.avatar_state.clone()))
+                    // A user's global profile doesn't tell whether their name is ambiguous within this room.
+                    .unwrap_or_else(|| (profile.username.clone(), false, profile.avatar_state.clone()))
                 }
             )
         };
@@ -481,6 +483,7 @@ impl Avatar {
         let timeline_details = match avatar_profile_opt {
             Some(TimelineDetails::Ready(profile)) => Some((
                 profile.display_name.clone(),
+                profile.display_name_ambiguous,
                 AvatarState::Known(profile.avatar_url.clone()),
             )),
             Some(TimelineDetails::Unavailable) => {
@@ -494,9 +497,11 @@ impl Avatar {
             }
             _ => None,
         };
-        let (username_opt, avatar_state) = timeline_details
+        let (username_opt, is_ambiguous, avatar_state) = timeline_details
             .or_else(try_get_cached_username_avatar)
-            .unwrap_or((None, AvatarState::Unknown));
+            .unwrap_or((None, false, AvatarState::Unknown));
+        // A user ID is never ambiguous.
+        let is_ambiguous = is_ambiguous && username_opt.is_some();
 
         // Set sender to the display name if available, otherwise the user id.
         let username = username_opt
@@ -513,8 +518,20 @@ impl Avatar {
             Some(uri) => self.show_image(cx, None, info, &username, &AvatarImage::of_user(avatar_user_id, uri.clone())),
             None => self.show_text(cx, None, info, &username),
         }
-        (username, !matches!(avatar_state, AvatarState::Unknown))
+        (
+            RoomMemberName { name: username, is_ambiguous },
+            !matches!(avatar_state, AvatarState::Unknown),
+        )
     }
+}
+
+/// The name to show for a user in a room.
+#[derive(Clone, Debug)]
+pub struct RoomMemberName {
+    /// The user's display name, or their user ID if they don't have one.
+    pub name: String,
+    /// Whether another member of the room has the same display name.
+    pub is_ambiguous: bool,
 }
 
 impl AvatarRef {
@@ -586,7 +603,7 @@ impl AvatarRef {
         }
     }
 
-    /// See [`Avatar::set_avatar_and_get_username()`].
+    /// Like [`Avatar::set_avatar_and_get_name()`], but only returns the user's name.
     pub fn set_avatar_and_get_username(
         &self,
         cx: &mut Cx,
@@ -596,8 +613,31 @@ impl AvatarRef {
         event_id: Option<&EventId>,
         is_clickable: bool,
     ) -> (String, bool) {
+        let (name, is_drawn) = self.set_avatar_and_get_name(
+            cx,
+            timeline_kind,
+            avatar_user_id,
+            avatar_profile_opt,
+            event_id,
+            is_clickable,
+        );
+        (name.name, is_drawn)
+    }
+
+    /// Like [`AvatarRef::set_avatar_and_get_username()`], but also returns whether the user's name is ambiguous.
+    ///
+    /// See [`Avatar::set_avatar_and_get_name()`].
+    pub fn set_avatar_and_get_name(
+        &self,
+        cx: &mut Cx,
+        timeline_kind: &TimelineKind,
+        avatar_user_id: &UserId,
+        avatar_profile_opt: Option<&TimelineDetails<Profile>>,
+        event_id: Option<&EventId>,
+        is_clickable: bool,
+    ) -> (RoomMemberName, bool) {
         if let Some(mut inner) = self.borrow_mut() {
-            inner.set_avatar_and_get_username(
+            inner.set_avatar_and_get_name(
                 cx,
                 timeline_kind,
                 avatar_user_id,
@@ -606,7 +646,7 @@ impl AvatarRef {
                 is_clickable,
             )
         } else {
-            (avatar_user_id.to_string(), false)
+            (RoomMemberName { name: avatar_user_id.to_string(), is_ambiguous: false }, false)
         }
     }
 }
