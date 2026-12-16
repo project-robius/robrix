@@ -70,6 +70,7 @@ matrix-sdk-ui = { git = "https://github.com/matrix-org/matrix-rust-sdk", default
 ## Enable a few extra features:
 ## * "compat-optional" feature to allow missing body field in m.room.tombstone event.
 ## * "compat-unset-avatar" feature to allow deleting the user's avatar to work properly.
+## * "html" feature to read the HTML body of messages, e.g., for the text that notifications show.
 ## * "unstable-compat-lax-syncv5-deser" feature to tolerate deserialization failures, which we added.
 ## * Note: we need a feature like "compat-unset-display-name" to unset display names, but that doesn't exist yet.
 ##
@@ -81,6 +82,8 @@ ruma = { version = "0.18.0", features = [
     "unstable-compat-lax-syncv5-deser",
 ] }
 num_cpus = "1.17.0"
+## The same Markdown parser that ruma makes the HTML body of messages with.
+pulldown-cmark = { version = "0.13.0", default-features = false }
 rand = "0.8.5"
 rangemap = "1.5.0"
 rustc-hash = "2.1.1"
