@@ -7,7 +7,7 @@ use matrix_sdk::{
 };
 use matrix_sdk_ui::timeline::{EventTimelineItem, MsgLikeKind, TimelineEventItemId, TimelineItemContent};
 
-use crate::shared::mentionable_text_input::{MentionableTextInputWidgetExt, MentionableTextInputWidgetRefExt, MentionableTextInputState};
+use crate::shared::mentionable_text_input::{contains_room_mention, MentionableTextInputWidgetExt, MentionableTextInputWidgetRefExt, MentionableTextInputState};
 use crate::{
     settings::app_preferences::{AppPreferencesGlobal, AppPreferencesAction},
     shared::popup_list::{enqueue_popup_notification, PopupKind},
@@ -272,6 +272,7 @@ impl Widget for EditingPane {
                                             mentions.user_ids.insert(user_id.clone());
                                         }
                                     }
+                                    mentions.room |= existing.room && contains_room_mention(&edited_text);
                                 }
                                 let Some(edit) = MessageEdit::new(message.msgtype(), edited_text, mentions) else {
                                     enqueue_popup_notification(
