@@ -6,7 +6,7 @@ use ruma::{OwnedEventId, OwnedRoomId, OwnedUserId, UserId, api::client::receipt:
 use serde::{Deserialize, Serialize};
 use tokio::{sync::{mpsc::UnboundedSender, oneshot}, task::JoinHandle};
 use uuid::Uuid;
-use crate::sliding_sync::TimelineKind;
+use crate::{settings::app_preferences::AutoShowMedia, sliding_sync::TimelineKind};
 use self::journal::JournalEntry;
 
 mod actions;
@@ -14,6 +14,7 @@ mod avatars;
 mod executor;
 mod handled;
 mod ids;
+mod images;
 mod interaction;
 mod journal;
 mod pipeline;
@@ -41,6 +42,11 @@ pub(crate) struct NotificationPrefs {
     pub is_content_shown: bool,
     pub are_user_avatars_hidden: bool,
     pub are_room_avatars_hidden: bool,
+    /// Where others' images show right away, which each room's media rules can override.
+    pub auto_show_media: AutoShowMedia,
+    /// Whether `auto_show_media` is a choice the user made here that isn't saved to their account yet,
+    /// which then wins over the account's media preview config, like it does in the timeline.
+    pub is_auto_show_media_unsaved: bool,
     pub receipt_type: ReceiptType,
 }
 

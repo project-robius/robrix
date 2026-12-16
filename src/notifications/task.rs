@@ -3,12 +3,13 @@
 //! One runs per session from its first UI on, and each later UI in the same process takes it over.
 
 use std::{fmt::Display, mem, pin::pin, sync::Arc};
-use futures_util::StreamExt;
+use futures_util::{StreamExt, stream};
 use makepad_widgets::{Cx, error, log, warning};
 use matrix_sdk::{
     Client, Room, RoomState,
     deserialized_responses::RawAnySyncOrStrippedTimelineEvent,
     event_cache::{RedecryptorReport, RoomEventCacheGenericUpdate},
+    event_handler::{EventHandlerDropGuard, SyncEvent},
     serde_helpers::extract_timestamp,
     sync::Notification as SyncNotification,
 };
@@ -17,9 +18,18 @@ use matrix_sdk_ui::{RoomListService, room_list_service::State as RoomListState};
 use robius_notifications::{Error as NotificationsError, NotificationSettings, PermissionOptions, SettingsScope};
 use ruma::{
     MilliSecondsSinceUnixEpoch, OwnedEventId, OwnedRoomId, OwnedUserId, RoomId,
-    events::{receipt::{ReceiptType, SyncReceiptEvent}, room::encrypted::{EncryptedEventScheme, OriginalSyncRoomEncryptedEvent, Relation as EncryptedRelation}},
+    events::{
+        RoomAccountDataEvent,
+        media_preview_config::{MediaPreviewConfigEventContent, UnstableMediaPreviewConfigEventContent},
+        receipt::{ReceiptType, SyncReceiptEvent},
+        room::{
+            encrypted::{EncryptedEventScheme, OriginalSyncRoomEncryptedEvent, Relation as EncryptedRelation},
+            join_rules::SyncRoomJoinRulesEvent,
+        },
+    },
 };
 use rustc_hash::{FxHashMap, FxHashSet};
+use serde::de::DeserializeOwned;
 use tokio::{
     sync::{broadcast::{self, error::{RecvError, TryRecvError}}, mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel}, oneshot},
     task::JoinHandle,
@@ -29,6 +39,7 @@ use crate::{
     app::AppStateAction,
     persistence::{self, SavedMessage, SavedNotificationsState, delete_notifications_state, load_notifications_state},
     room::BasicRoomDetails,
+    settings::app_preferences::AutoShowMedia,
     sliding_sync::{TimelineKind, is_listed_joined_room},
     utils::RoomNameId,
 };
@@ -37,6 +48,7 @@ use super::{
     NotificationsRequestSender, NotificationsTask, PermissionState, ReadTargets, SessionEnd, VisibleScreens,
     avatars::{AvatarCache, delete_avatar_files, get_avatars_dir},
     handled::HandledEvents,
+    images::{ImageCache, delete_image_files},
     pipeline::{Candidate, Invites, UndecryptedEvent},
     read_state::ThreadWatchers,
     render::ShownMessage,
@@ -74,6 +86,8 @@ pub(crate) struct NotificationsTaskState {
     /// Where crate callbacks send their answers back into the loop.
     pub crate_answers: UnboundedSender<CrateAnswer>,
     pub prefs: Option<NotificationPrefs>,
+    /// Where the account's media preview config shows others' images right away, if it has that setting.
+    pub account_auto_show_media: Option<AutoShowMedia>,
     /// Whether a UI is attached and has told us what it shows.
     pub is_ui_attached: bool,
     pub is_app_active: bool,
@@ -92,6 +106,9 @@ pub(crate) struct NotificationsTaskState {
     pub handled: HandledEvents,
     pub badge: BadgeCount,
     pub avatars: AvatarCache,
+    pub images: ImageCache,
+    /// How many of our shows the crate hasn't answered yet, which may still read the image files they name.
+    pub num_pending_shows: usize,
     pub thread_watchers: ThreadWatchers,
     pub status_notices: FxHashMap<OwnedRoomId, Vec<NotificationKey>>,
     /// The rooms we've had an update for, since a room's first update can be the user joining it.
@@ -132,9 +149,9 @@ pub(crate) struct RoomNotification {
     pub needs_render: bool,
     /// Whether its next render shows it again even if it's gone, like after an action took it down.
     pub needs_repost: bool,
-    /// When its next render stops waiting for the avatars it needs that aren't saved yet.
-    pub avatar_deadline: Option<Instant>,
-    /// Whether a message its notification showed went away since, so its next render doesn't wait for avatars.
+    /// When its next render stops waiting for the avatars and images it needs that aren't saved yet.
+    pub media_deadline: Option<Instant>,
+    /// Whether a message its notification showed went away since, so its next render doesn't wait for avatars or images.
     pub has_removed_posted_messages: bool,
 }
 
@@ -145,7 +162,7 @@ impl RoomNotification {
             kind,
             needs_render: false,
             needs_repost: false,
-            avatar_deadline: None,
+            media_deadline: None,
             has_removed_posted_messages: false,
         }
     }
@@ -248,6 +265,13 @@ async fn run_notifications_task(
         std::future::ready(())
     });
     let _own_receipt_handler_guard = client.event_handler_drop_guard(own_receipt_handler);
+    // A room's join rule and the user's media preview config for it decide whether its notification shows others' images.
+    let (media_rules_sender, mut media_rules_rooms) = unbounded_channel();
+    let _media_rules_handler_guards = [
+        send_room_ids_of::<SyncRoomJoinRulesEvent>(&client, &media_rules_sender),
+        send_room_ids_of::<RoomAccountDataEvent<MediaPreviewConfigEventContent>>(&client, &media_rules_sender),
+        send_room_ids_of::<RoomAccountDataEvent<UnstableMediaPreviewConfigEventContent>>(&client, &media_rules_sender),
+    ];
 
     let mut notable_updates = client.room_info_notable_update_receiver();
     let Some(event_cache) = client.event_cache() else {
@@ -258,6 +282,15 @@ async fn run_notifications_task(
     let mut decryption_reports = pin!(event_cache.subscribe_to_decryption_reports());
     let mut ignored_users = client.subscribe_to_ignore_user_list_changes();
     let mut room_list_state = room_list_service.state();
+    // A UI puts the account's media preview config in the prefs only once it loads it, so until then
+    // the saved prefs could show images that the user hid on another device.
+    let (account_auto_show_media, mut media_preview_configs) = match client.account().observe_media_preview_config().await {
+        Ok((config, configs)) => (config.map(|config| config.media_previews.unwrap_or_default().into()), configs.boxed()),
+        Err(e) => {
+            error!("Couldn't observe the media preview config of {own_user_id}, so notifications show no images: {e}");
+            (Some(AutoShowMedia::Never), stream::pending().boxed())
+        }
+    };
 
     let (saved_events, badge, invites, posted_events, posted_messages) = match load_notifications_state(&own_user_id).await {
         Some(SavedNotificationsState { handled_events, badge_rooms, invites, posted_events, posted_messages }) => (
@@ -276,6 +309,7 @@ async fn run_notifications_task(
         executor,
         crate_answers: crate_answer_sender,
         prefs: None,
+        account_auto_show_media,
         is_ui_attached: false,
         is_app_active: false,
         visible: VisibleScreens::default(),
@@ -289,6 +323,8 @@ async fn run_notifications_task(
         handled: HandledEvents::new(&client, saved_events, is_fresh_login),
         badge,
         avatars: AvatarCache::default(),
+        images: ImageCache::default(),
+        num_pending_shows: 0,
         thread_watchers: ThreadWatchers::default(),
         status_notices: FxHashMap::default(),
         updated_rooms: FxHashSet::default(),
@@ -310,10 +346,14 @@ async fn run_notifications_task(
         state.invites.add_known_invites(&client);
     }
     if is_account_switch {
+        // The old account's notifications are still up if its token expired before its notifications task started.
+        state.handle_crate_result(robius_notifications::cancel_all());
         state.handle_crate_result(robius_notifications::remove_all_conversations());
         delete_avatar_files().await;
+        delete_image_files().await;
     }
     persistence::remove_leftover_temp_files(&get_avatars_dir()).await;
+    state.keep_posted_image_files().await;
     let crate_answers_sender = state.crate_answers.clone();
     let result = robius_notifications::get_active_notification_ids(move |result| {
         let _ = crate_answers_sender.send(CrateAnswer::ActiveIds(result));
@@ -328,12 +368,13 @@ async fn run_notifications_task(
     let _ = ready.send(());
 
     loop {
-        let avatar_deadline = state.rooms.values().filter_map(|room| room.avatar_deadline).min();
+        let media_deadline = state.rooms.values().filter_map(|room| room.media_deadline).min();
         let state_write = &mut state.state_write;
         tokio::select! {
             Some(request) = request_receiver.recv() => state.handle_request(request).await,
             Some(candidate) = candidates.recv() => state.judge_candidate(candidate).await,
             Some(room_id) = own_receipt_rooms.recv() => state.on_own_receipt_received(&room_id).await,
+            Some(room_id) = media_rules_rooms.recv() => state.on_room_media_rules_changed(&room_id).await,
             update = notable_updates.recv() => {
                 if matches!(update, Err(RecvError::Closed)) { break }
                 state.handle_notable_update(update).await;
@@ -377,8 +418,12 @@ async fn run_notifications_task(
                     }
                 }
             }
-            // A room that waited long enough for its avatars shows without the ones that aren't saved yet.
-            _ = async { if let Some(deadline) = avatar_deadline { sleep_until(deadline).await } }, if avatar_deadline.is_some() => {}
+            // Saves the image if a notification still shows it, then re-renders the notifications that can show it now.
+            Some(fetched_image) = state.images.next_fetched_image() => state.on_image_fetched(fetched_image).await,
+            // The user may have hidden or shown images on another device.
+            Some(config) = media_preview_configs.next() => state.on_media_preview_config_changed(config),
+            // A room that waited long enough for its avatars and images shows without the ones that aren't saved yet.
+            _ = async { if let Some(deadline) = media_deadline { sleep_until(deadline).await } }, if media_deadline.is_some() => {}
             _ = async { if let Some(write) = state_write { let _ = write.await; } }, if state_write.is_some() => {
                 state.state_write = None;
             }
@@ -402,11 +447,15 @@ async fn run_notifications_task(
         while let Ok(room_id) = own_receipt_rooms.try_recv() {
             state.on_own_receipt_received(&room_id).await;
         }
+        while let Ok(room_id) = media_rules_rooms.try_recv() {
+            state.on_room_media_rules_changed(&room_id).await;
+        }
 
         if mem::take(&mut state.should_judge_waiting_candidates) {
             state.judge_waiting_candidates().await;
         }
         state.render_pending_notifications(true).await;
+        state.delete_unused_images().await;
         state.apply_badge();
         // A UI tells us when to save, but without one the OS can stop us at any time.
         if !state.is_ui_attached {
@@ -545,6 +594,8 @@ impl NotificationsTaskState {
         // Crate calls take effect in order, so these also remove whatever we posted before them.
         self.handle_crate_result(robius_notifications::cancel_all());
         self.handle_crate_result(robius_notifications::set_app_badge(0));
+        // Nothing shows these images anymore, and a show that's still on its way just goes without them.
+        delete_image_files().await;
         match end {
             SessionEnd::Logout => {
                 self.handle_crate_result(robius_notifications::remove_all_conversations());
@@ -733,6 +784,9 @@ impl NotificationsTaskState {
         if matches!(answer, CrateAnswer::Permission(_)) {
             self.has_permission_answer = true;
         }
+        if matches!(answer, CrateAnswer::Shown { .. }) {
+            self.num_pending_shows = self.num_pending_shows.saturating_sub(1);
+        }
         match answer {
             CrateAnswer::Shown { render: RenderKind::Alert | RenderKind::Repost, result: Ok(()), .. } => {
                 self.set_permission(PermissionState::Granted);
@@ -795,6 +849,19 @@ impl NotificationsTaskState {
             Cx::post_action(NotificationsAction::PermissionChanged(self.permission));
         }
     }
+}
+
+/// Sends the room ID of every `Ev` event that a sync brings into `sender`, until the returned guard drops.
+fn send_room_ids_of<Ev>(client: &Client, sender: &UnboundedSender<OwnedRoomId>) -> EventHandlerDropGuard
+where
+    Ev: SyncEvent + DeserializeOwned + Send + 'static,
+{
+    let sender = sender.clone();
+    let handler = client.add_event_handler(move |_: Ev, room: Room| {
+        let _ = sender.send(room.room_id().to_owned());
+        std::future::ready(())
+    });
+    client.event_handler_drop_guard(handler)
 }
 
 /// Takes the next update that already arrived on `receiver`, without waiting for one.

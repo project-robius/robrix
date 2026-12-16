@@ -6280,7 +6280,10 @@ fn handle_load_app_state(user_id: OwnedUserId, notifications_sender: Notificatio
         match load_app_state(&user_id).await {
             Ok(Some(app_state)) => {
                 log!("Loaded app state from persistent storage. Restoring now...");
-                notifications_sender.set_prefs(NotificationPrefs::from(&app_state.app_prefs));
+                notifications_sender.set_prefs(NotificationPrefs {
+                    is_auto_show_media_unsaved: app_state.unsaved_media_preview_config.media_previews.is_some(),
+                    ..NotificationPrefs::from(&app_state.app_prefs)
+                });
                 Cx::post_action(AppStateAction::RestoreAppStateFromPersistentState(Box::new(app_state)));
             }
             Ok(None) => {

@@ -1,6 +1,6 @@
 //! Turning a room's shown messages, or the pending invites, into a `Notification`.
 
-use std::{mem, time::SystemTime};
+use std::{mem, time::{Duration, SystemTime}};
 use matrix_sdk::{Room, RoomState};
 use robius_notifications::{Action, Conversation, Message, MessageLayout, Notification, Person, SemanticAction, Sound, Urgency};
 use ruma::{
@@ -8,14 +8,20 @@ use ruma::{
     events::{AnySyncMessageLikeEvent, SyncMessageLikeEvent, room::message::{MessageType, sanitize::remove_plain_reply_fallback}},
 };
 use tokio::time::Instant;
-use crate::{persistence::SavedMessage, room::RoomAvatar, shared::avatar::AvatarKind, utils::RoomNameId};
+use crate::{
+    persistence::SavedMessage, room::RoomAvatar, settings::media_preview_config::get_room_media_rules,
+    shared::avatar::AvatarKind, utils::RoomNameId,
+};
 use super::{
     INVITES_CHANNEL, MARK_AS_READ_ACTION_ID, MENTIONS_CHANNEL, MESSAGES_CHANNEL, META_READ_TARGETS, META_ROOM_ID, META_THREAD_ROOT_EVENT_ID,
     NotificationKey, NotificationPrefs, REPLY_ACTION_ID, ReadTargets,
     actions::get_quick_reply_power_levels,
-    avatars::AVATAR_WAIT_TIMEOUT,
+    images::MessageImage,
     task::{CrateAnswer, NotificationsTaskState, RenderKind, RoomNotification},
 };
+
+/// How long a room's notification waits for the avatars and images it needs that aren't saved yet.
+const MEDIA_WAIT_TIMEOUT: Duration = Duration::from_secs(3);
 
 /// A message a room's notification shows.
 pub(crate) struct ShownMessage {
@@ -25,6 +31,9 @@ pub(crate) struct ShownMessage {
     pub sender_name: String,
     pub sender_avatar_uri: Option<OwnedMxcUri>,
     pub body: MessageBody,
+    /// The image it carries, like an image message's photo or a sticker, which shows unless the prefs or the room's
+    /// media rules hide it.
+    pub image: Option<MessageImage>,
     /// When it was sent, capped at the time we got it.
     pub timestamp: MilliSecondsSinceUnixEpoch,
     pub is_mention: bool,
@@ -50,9 +59,9 @@ impl NotificationsTaskState {
 
     /// Posts or cancels every notification that changed since the last call, each one once.
     ///
-    /// A room's notification can wait a few seconds for avatars that aren't saved yet, but not when the OS may stop us next,
-    /// or when it takes down a message it showed.
-    pub(crate) async fn render_pending_notifications(&mut self, can_wait_for_avatars: bool) {
+    /// A room's notification can wait a few seconds for avatars and images that aren't saved yet,
+    /// but not when the OS may stop us next, or when it takes down a message it showed.
+    pub(crate) async fn render_pending_notifications(&mut self, can_wait_for_media: bool) {
         if !self.can_render() { return }
 
         let room_ids: Vec<OwnedRoomId> = self.rooms.iter()
@@ -61,18 +70,24 @@ impl NotificationsTaskState {
             .collect();
         let now = Instant::now();
         for room_id in &room_ids {
-            if can_wait_for_avatars
+            if can_wait_for_media
                 && let Some(prefs) = &self.prefs
                 && let Some(room) = self.client.get_room(room_id)
                 && let Some(state) = self.rooms.get(room_id).filter(|state| !state.messages.is_empty() && !state.has_removed_posted_messages)
             {
                 let (_, avatar_uris) = get_avatar_uris(&room, state, prefs).await;
+                let shown_images = self.get_shown_images(&room, state, prefs).await;
+                let images: Vec<&MessageImage> = shown_images.iter().flatten().collect();
                 self.avatars.fetch_avatars(&self.client, &avatar_uris, room_id).await;
-                if self.avatars.should_wait_for_any(&avatar_uris) && let Some(state) = self.rooms.get_mut(room_id) {
+                self.images.fetch_images(&self.client, &images, room_id);
+                if (self.avatars.should_wait_for_any(&avatar_uris) || self.images.should_wait_for_any(&images))
+                    && let Some(state) = self.rooms.get_mut(room_id)
+                {
                     // Rooms that start waiting in one pass share a deadline, which later passes never push back,
-                    // and once it's up, no notification waits for those avatars again.
-                    if *state.avatar_deadline.get_or_insert(now + AVATAR_WAIT_TIMEOUT) > now { continue }
+                    // and once it's up, no notification waits for those avatars and images again.
+                    if *state.media_deadline.get_or_insert(now + MEDIA_WAIT_TIMEOUT) > now { continue }
                     self.avatars.stop_waiting_for(&avatar_uris);
+                    self.images.stop_waiting_for(&images);
                 }
             }
             self.render_room_notification(room_id).await;
@@ -98,7 +113,7 @@ impl NotificationsTaskState {
     pub(crate) async fn render_room_notification(&mut self, room_id: &RoomId) {
         let Some(state) = self.rooms.get_mut(room_id) else { return };
         state.needs_render = false;
-        state.avatar_deadline = None;
+        state.media_deadline = None;
         state.has_removed_posted_messages = false;
         let needs_repost = mem::take(&mut state.needs_repost);
         let render = if state.messages.iter().any(|message| message.is_new) {
@@ -113,7 +128,7 @@ impl NotificationsTaskState {
             (Some(room), Some(state)) => self.render_room(&room, state, render).await,
             _ => None,
         };
-        if let Some((notification, read_targets)) = rendered {
+        if let Some((notification, read_targets, image_files)) = rendered {
             self.show_notification(key, notification, render);
             if render == RenderKind::Alert && let Some(state) = self.rooms.get_mut(room_id) {
                 state.messages.iter_mut().for_each(|message| message.is_new = false);
@@ -124,12 +139,14 @@ impl NotificationsTaskState {
             }
             let posted_messages: Vec<SavedMessage> = self.rooms.get(room_id).into_iter()
                 .flat_map(|state| &state.messages)
-                .map(|message| SavedMessage {
+                .zip(image_files)
+                .map(|(message, image_file)| SavedMessage {
                     event_id: message.event_id.clone(),
                     thread_root_event_id: message.thread_root_event_id.clone(),
                     is_mention: message.is_mention,
                     is_noisy: message.is_noisy,
                     read_targets: Some(message.read_targets.clone()),
+                    image_file,
                 })
                 .collect();
             if self.posted_messages.get(room_id) != Some(&posted_messages) {
@@ -146,14 +163,14 @@ impl NotificationsTaskState {
         self.update_badge_for_room(room_id);
     }
 
-    /// Builds a room's notification from its shown messages, along with the read targets it carries,
-    /// or returns `None` if it should go away.
+    /// Builds a room's notification from its shown messages, along with the read targets it carries
+    /// and the name of the image file it shows with each message, or returns `None` if it should go away.
     pub(crate) async fn render_room(
         &self,
         room: &Room,
         state: &RoomNotification,
         render: RenderKind,
-    ) -> Option<(Notification, ReadTargets)> {
+    ) -> Option<(Notification, ReadTargets, Vec<Option<String>>)> {
         let prefs = self.prefs.as_ref().filter(|prefs| prefs.is_enabled && self.is_available)?;
         let newest_message = state.messages.last()?;
         let room_id = room.room_id();
@@ -168,6 +185,9 @@ impl NotificationsTaskState {
         if let Some(path) = room_avatar_uri.as_ref().and_then(|uri| avatar_files.get(uri)) {
             conversation = conversation.set_icon(path);
         }
+        let shown_images = self.get_shown_images(room, state, prefs).await;
+        let images: Vec<&MessageImage> = shown_images.iter().flatten().collect();
+        let image_files = self.images.get_image_files(&self.client, &images, room_id);
 
         // The crate can't take an event ID with a NUL or U+001F as a message's ID, and only a hostile server
         // sends those, so then the room gets one notification for all its messages instead.
@@ -181,7 +201,8 @@ impl NotificationsTaskState {
             .set_channel(channel.into())
             .set_timestamp(newest_message.timestamp.to_system_time().unwrap_or_else(SystemTime::now))
             .set_reports_dismissal(true);
-        for message in &state.messages {
+        let mut shown_image_files = Vec::with_capacity(state.messages.len());
+        for (message, image) in state.messages.iter().zip(&shown_images) {
             let mut sender = Person::new(message.sender_id.as_str(), message.sender_name.as_str());
             if !prefs.are_user_avatars_hidden
                 && let Some(path) = message.sender_avatar_uri.as_deref().and_then(|uri| avatar_files.get(uri))
@@ -204,6 +225,12 @@ impl NotificationsTaskState {
             if let Some(root) = thread_root_event_id {
                 notification_message = notification_message.add_metadata(META_THREAD_ROOT_EVENT_ID, root.as_str());
             }
+            // The OS shows its image along with its text where it can.
+            let image_file = image.as_ref().and_then(|image| image_files.get(&image.file_stem));
+            if let Some(path) = image_file {
+                notification_message = notification_message.set_image(path);
+            }
+            shown_image_files.push(image_file.and_then(|path| path.file_name()?.to_str()).map(ToOwned::to_owned));
             notification = notification.add_message(notification_message);
         }
 
@@ -225,7 +252,7 @@ impl NotificationsTaskState {
             RenderKind::Quiet => notification.set_only_alert_once(true).set_replace_only(true),
             RenderKind::Repost => notification.set_only_alert_once(true).set_sound(Sound::Silent),
         };
-        Some((notification, newest_message.read_targets.clone()))
+        Some((notification, newest_message.read_targets.clone(), shown_image_files))
     }
 
     /// Builds the notification that lists the invites the user hasn't seen, or returns `None` if there are none.
@@ -275,7 +302,9 @@ impl NotificationsTaskState {
     }
 
     /// Shows a notification, and sends the OS's answer back into the task's loop.
-    fn show_notification(&self, key: NotificationKey, notification: Notification, render: RenderKind) {
+    fn show_notification(&mut self, key: NotificationKey, notification: Notification, render: RenderKind) {
+        // Each show gets exactly one answer, which says the crate is done with the images it named.
+        self.num_pending_shows += 1;
         let crate_answers = self.crate_answers.clone();
         let shown_key = key.clone();
         let result = notification.show_then(move |result| {
@@ -284,6 +313,22 @@ impl NotificationsTaskState {
         if let Err(error) = result {
             let _ = self.crate_answers.send(CrateAnswer::Shown { key, render, result: Err(error) });
         }
+    }
+
+    /// Returns the image that each of the room's shown messages shows, if any, in the order of its messages.
+    ///
+    /// It leaves out every image while notifications hide what messages say, along with the images
+    /// that the room's timeline wouldn't show right away, so we never fetch those.
+    pub(crate) async fn get_shown_images(&self, room: &Room, state: &RoomNotification, prefs: &NotificationPrefs) -> Vec<Option<MessageImage>> {
+        let has_images = prefs.is_content_shown && state.messages.iter().any(|message| message.image.is_some());
+        let are_others_images_shown = has_images
+            && get_room_media_rules(room).await.should_show_others_media_with(self.get_auto_show_media(prefs));
+        state.messages.iter()
+            .map(|message| message.image.clone().filter(|_|
+                // Our own images are never hidden, since we already know what's in them.
+                has_images && (are_others_images_shown || message.sender_id == self.own_user_id)
+            ))
+            .collect()
     }
 }
 
@@ -328,10 +373,22 @@ pub(crate) async fn get_sender_profile(room: &Room, sender: &UserId) -> (String,
     (name, member.avatar_url().map(ToOwned::to_owned))
 }
 
+/// Returns what a notification says and shows for this message, or `None` if it was redacted.
+///
+/// The `edit` is the new content of the message's newest valid edit, if it has one.
+pub(crate) fn get_message_content(
+    event: &AnySyncMessageLikeEvent,
+    edit: Option<&MessageType>,
+    sender_name: &str,
+) -> Option<(MessageBody, Option<MessageImage>)> {
+    let body = get_message_body(event, edit, sender_name)?;
+    Some((body, MessageImage::from_message(event, edit)))
+}
+
 /// Returns what a notification says for this message, or `None` if it was redacted.
 ///
 /// The `edit` is the new content of the message's newest valid edit, if it has one.
-pub(crate) fn get_message_body(event: &AnySyncMessageLikeEvent, edit: Option<&MessageType>, sender_name: &str) -> Option<MessageBody> {
+fn get_message_body(event: &AnySyncMessageLikeEvent, edit: Option<&MessageType>, sender_name: &str) -> Option<MessageBody> {
     if event.is_redacted() { return None }
     if let Some(edit) = edit {
         return Some(MessageBody::Text(get_message_type_text(edit, sender_name)));

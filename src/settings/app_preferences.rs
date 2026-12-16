@@ -155,6 +155,9 @@ impl From<&AppPreferences> for NotificationPrefs {
             is_content_shown: prefs.show_notification_content,
             are_user_avatars_hidden: prefs.hide_user_avatars,
             are_room_avatars_hidden: prefs.hide_room_avatars,
+            auto_show_media: prefs.auto_show_media,
+            // The app state says this, not the prefs.
+            is_auto_show_media_unsaved: false,
             receipt_type: prefs.read_receipts_privacy.to_receipt_type(),
         }
     }
@@ -231,6 +234,7 @@ impl AppPreferences {
         cx.global::<AppPreferencesGlobal>().0.auto_show_media = self.auto_show_media;
         // This makes every timeline re-populate its messages, which shows or hides their images.
         cx.request_script_reapply();
+        cx.action(AppPreferencesAction::AutoShowMediaChanged(self.auto_show_media));
     }
 
     /// Applies the current `hide_user_avatars`, `hide_room_avatars`, and `hide_space_avatars` values.
@@ -758,6 +762,7 @@ impl Default for UiZoom {
 pub enum AppPreferencesAction {
     ViewModeChanged(ViewModeOverride),
     SendOnEnterChanged(bool),
+    AutoShowMediaChanged(AutoShowMedia),
     /// See [`AppPreferencesGlobal`] for which avatars are hidden now.
     HideAvatarsChanged,
     UiZoomChanged(UiZoom),
