@@ -4,7 +4,7 @@
 //! When the finger turns back, the message follows it exactly again, so its action is soon canceled.
 //! Moving away, it uncovers an icon in a circle near the right edge, which shows what letting go will do.
 //! The circle then moves along with the middle of the space that the message left behind.
-//! At the action point, the circle fills in and springs a bit bigger.
+//! At the action point, the circle fills in and springs a bit bigger, and the device taps.
 //! Letting go then takes that action, and the message slides back into place either way.
 //!
 //! Only a touch can swipe a message: a mouse drag selects text instead.
@@ -13,6 +13,7 @@
 use std::f64::consts::PI;
 
 use makepad_widgets::{makepad_platform::event::{DigitId, finger::{TAP_COUNT_DISTANCE, TouchState}}, *};
+use robius_haptics::Feedback;
 
 use super::{new_message_context_menu::{MessageAbilities, MessageDetails}, room_screen::MessageAction};
 
@@ -266,6 +267,7 @@ impl MessageSwipe {
                 // which then doesn't take it as a tap. It also locks the press to going sideways,
                 // so the timeline doesn't scroll along with it, even when it started out a bit diagonally.
                 cx.take_over_press(fe.digit_id, Vec2Index::X, self.area, dvec2(travel.x, 0.0));
+                robius_haptics::prepare(Feedback::GestureThresholdActivate);
                 self.state = SwipeState::Swiping { digit_id, action, is_armed: false, peak: -travel.x };
                 self.icon = Some(action);
                 self.is_icon_active = false;
@@ -280,6 +282,9 @@ impl MessageSwipe {
                 self.state = SwipeState::Swiping { digit_id, action, is_armed: now_armed, peak };
                 if now_armed != is_armed {
                     self.set_icon_active(cx, now_armed);
+                    let feedback = if now_armed { Feedback::GestureThresholdActivate } else { Feedback::GestureThresholdDeactivate };
+                    // Haptics are a nicety, and many devices don't have them.
+                    let _ = robius_haptics::perform(feedback);
                 }
                 SwipeUpdate::Moved
             }
