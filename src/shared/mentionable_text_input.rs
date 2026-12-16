@@ -16,7 +16,7 @@ use matrix_sdk::{
     room::RoomMember,
     ruma::{
         events::{Mentions, room::member::MembershipState},
-        OwnedRoomId, OwnedUserId,
+        OwnedRoomId, OwnedUserId, UserId,
     },
 };
 use crate::{
@@ -453,7 +453,7 @@ impl MentionableTextInput {
         let text_to_insert = match &item {
             MentionItem::User { user_id, display_name, .. } => {
                 self.possible_mentions.user_ids.insert(user_id.clone());
-                format!("[{}]({}) ", display_name, user_id.matrix_to_uri())
+                format!("{} ", user_mention_link(user_id, display_name))
             }
             MentionItem::NotifyRoom { .. } => {
                 self.possible_mentions.room = true;
@@ -634,6 +634,30 @@ impl MentionableTextInputRef {
         inner.mentioned_room_links = state.mentioned_room_links;
     }
 
+    /// Inserts a mention of the given user in place of the selected text, or at the cursor if there's none,
+    /// then focuses this input so that the user can keep typing after it.
+    pub fn insert_mention(&self, cx: &mut Cx, user_id: &UserId, name: &str) {
+        let Some(mut inner) = self.borrow_mut() else { return };
+        inner.close_popup(cx);
+        let text_input = inner.text_input_ref();
+        // `replace_range` refuses to replace text that a soft keyboard is still composing, and setting the selection ends that.
+        let selection = text_input.selection();
+        text_input.set_selection(cx, selection);
+        let (start, end) = (selection.start().index, selection.end().index);
+        let text = text_input.text();
+        // Keep the mention apart from the words around it.
+        let space_before = if text[..start].chars().next_back().is_some_and(|c| !c.is_whitespace()) { " " } else { "" };
+        let space_after = if text[end..].chars().next().is_some_and(char::is_whitespace) { "" } else { " " };
+        let mention = format!("{space_before}{}{space_after}", user_mention_link(user_id, name));
+        match text_input.replace_range(cx, start..end, &mention, UndoGroup::New) {
+            Ok(()) => {
+                inner.possible_mentions.user_ids.insert(user_id.to_owned());
+            }
+            Err(e) => error!("Failed to insert a mention of {user_id} into the message input: {e:?}"),
+        }
+        text_input.set_key_focus(cx);
+    }
+
     /// Clears the possible mentions, e.g., after we've sent the edit.
     pub fn clear_mentions(&self) {
         if let Some(mut inner) = self.borrow_mut() {
@@ -776,6 +800,11 @@ struct ActiveTrigger {
     kind: TriggerKind,
     /// The byte-wise index of the trigger character within the text.
     start_byte: usize,
+}
+
+/// Returns the Markdown link that mentions the given user, with `name` as its text.
+fn user_mention_link(user_id: &UserId, name: &str) -> String {
+    format!("[{name}]({})", user_id.matrix_to_uri())
 }
 
 /// Returns true if `text` contains a standalone `@room` word.
