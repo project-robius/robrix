@@ -27,8 +27,8 @@ use matrix_sdk::room::RoomMember;
 use matrix_sdk::room::reply::{EnforceThread, Reply};
 use ruma::events::room::message::AddMentions;
 use matrix_sdk_ui::timeline::{EmbeddedEvent, EventTimelineItem, TimelineEventItemId};
-use ruma::{events::room::message::{LocationMessageEventContent, MessageType, ReplyWithinThread, RoomMessageEventContent}, OwnedEventId, OwnedRoomId, OwnedTransactionId};
-use crate::{block_user_modal::{BlockUserModalAction, BlockUserRequest}, home::{editing_pane::{EditingPaneRef, EditingPaneState, EditingPaneWidgetExt, EditingPaneWidgetRefExt}, location_preview::{LocationPreviewWidgetExt, LocationPreviewWidgetRefExt}, room_screen::{MessageAction, display_name_or_user_id, populate_preview_of_timeline_item}, rooms_list::RoomsListRef, tombstone_footer::{SuccessorRoomDetails, TombstoneFooterWidgetExt}, upload_progress::{UploadProgressViewWidgetRefExt, UploadState}}, join_leave_room_modal::{JoinLeaveModalKind, JoinLeaveRoomModalAction}, location::init_location_subscriber, moderation::MemberModeration, moderation_modal::{ModerationModalAction, ModerationRequest}, profile::user_profile::{ShowUserProfileAction, UserProfile, UserProfileAndRoomId}, room::{BasicRoomDetails, attachment_buttons::{AttachmentButtonsRef, AttachmentButtonsWidgetExt}}, settings::{app_preferences::{AppPreferencesAction, AppPreferencesGlobal}, media_preview_config::RoomMediaRules}, shared::{avatar::{AvatarState, AvatarWidgetRefExt}, file_upload_modal::{AttachmentUpload, FileUploadAttemptId, PendingUpload, handle_picked_file, handle_picker_launch_errors}, html_or_plaintext::HtmlOrPlaintextWidgetRefExt, mentionable_text_input::{MentionableTextInputRef, MentionableTextInputWidgetExt, MentionableTextInputWidgetRefExt, MentionableTextInputState}, popup_list::{PopupKind, enqueue_popup_notification}, room_input_popup_menu::RoomInputPopupMenuAction, slash_commands::{SlashCommandAction, SlashCommandOutcome}, styles::{apply_positive_button_style, apply_primary_button_style}}, sliding_sync::{MatrixRequest, TimelineKind, UserPowerLevels, submit_async_request}, utils};
+use ruma::{events::room::message::ReplyWithinThread, OwnedEventId, OwnedRoomId, OwnedTransactionId};
+use crate::{block_user_modal::{BlockUserModalAction, BlockUserRequest}, home::{editing_pane::{EditingPaneRef, EditingPaneState, EditingPaneWidgetExt, EditingPaneWidgetRefExt}, location_preview::{LocationPreviewWidgetExt, LocationPreviewWidgetRefExt}, room_screen::{MessageAction, display_name_or_user_id, populate_preview_of_timeline_item}, rooms_list::RoomsListRef, tombstone_footer::{SuccessorRoomDetails, TombstoneFooterWidgetExt}, upload_progress::{UploadProgressViewWidgetRefExt, UploadState}}, join_leave_room_modal::{JoinLeaveModalKind, JoinLeaveRoomModalAction}, location::init_location_subscriber, moderation::MemberModeration, moderation_modal::{ModerationModalAction, ModerationRequest}, profile::user_profile::{ShowUserProfileAction, UserProfile, UserProfileAndRoomId}, room::{BasicRoomDetails, attachment_buttons::{AttachmentButtonsRef, AttachmentButtonsWidgetExt}}, settings::{app_preferences::{AppPreferencesAction, AppPreferencesGlobal}, media_preview_config::RoomMediaRules}, shared::{avatar::{AvatarState, AvatarWidgetRefExt}, file_upload_modal::{AttachmentUpload, FileUploadAttemptId, PendingUpload, handle_picked_file, handle_picker_launch_errors}, html_or_plaintext::HtmlOrPlaintextWidgetRefExt, mentionable_text_input::{MentionableTextInputRef, MentionableTextInputWidgetExt, MentionableTextInputWidgetRefExt, MentionableTextInputState}, popup_list::{PopupKind, enqueue_popup_notification}, room_input_popup_menu::RoomInputPopupMenuAction, slash_commands::{SlashCommandAction, SlashCommandOutcome}, styles::{apply_positive_button_style, apply_primary_button_style}}, sliding_sync::{MatrixRequest, MessageToSend, TimelineKind, UserPowerLevels, submit_async_request}, utils};
 use crate::room::{membership::RoomMembership, room_membership_footer::RoomMembershipFooterWidgetExt};
 use crate::room::reply_preview::CollapsiblePreviewWidgetRefExt;
 
@@ -522,11 +522,7 @@ impl RoomInputBar {
             let location_preview = self.location_preview(cx, ids!(location_preview));
             if let Some((coords, _system_time_opt)) = location_preview.get_current_data() {
                 let geo_uri = format!("{}{},{}", utils::GEO_URI_SCHEME, coords.latitude, coords.longitude);
-                let message = RoomMessageEventContent::new(
-                    MessageType::Location(
-                        LocationMessageEventContent::new(geo_uri.clone(), geo_uri)
-                    )
-                );
+                let message = MessageToSend::Location(geo_uri);
                 let replied_to = self.replying_to.take().and_then(|(event_tl_item, _emb)|
                     event_tl_item.event_id().map(|event_id| {
                         let enforce_thread = if timeline_kind.thread_root_event_id().is_some() {
@@ -602,7 +598,7 @@ impl RoomInputBar {
                         );
                         submit_async_request(MatrixRequest::SendMessage {
                             timeline_kind: timeline_kind.clone(),
-                            message,
+                            message: MessageToSend::Entered(message),
                             replied_to,
                             #[cfg(feature = "tsp")]
                             sign_with_tsp: self.is_tsp_signing_enabled(cx),
@@ -885,31 +881,28 @@ impl RoomInputBar {
     fn restore_unsent_message(
         &mut self,
         cx: &mut Cx,
-        message: &RoomMessageEventContent,
+        message: &MessageToSend,
         replied_to: Option<(EventTimelineItem, EmbeddedEvent)>,
         timeline_kind: &TimelineKind,
     ) {
         self.cancel_dictation(cx);
-        match &message.msgtype {
+        match message {
             // don't do this for locations, which might already be outdates
-            MessageType::Location(_) => { }
-            msgtype => {
-                let restored = match msgtype {
-                    MessageType::Emote(emote) => format!("/me {}", emote.body),
-                    MessageType::Notice(notice) => format!("/notice {}", notice.body),
-                    // Escape a leading slash so it isn't treated as a command
-                    MessageType::Text(text) if text.body.starts_with('/') => format!("/{}", text.body),
-                    other => other.body().to_owned(),
-                };
+            MessageToSend::Location(_) => { }
+            MessageToSend::Entered(message) => {
                 let mentionable_text_input = self.mentionable_text_input(cx, ids!(mentionable_text_input));
                 let existing = mentionable_text_input.text();
                 let was_draft_blank = existing.trim().is_empty();
                 let new_text = if was_draft_blank {
-                    restored
+                    message.entered_text.clone()
                 } else {
-                    format!("{existing}\n{restored}")
+                    format!("{existing}\n{}", message.entered_text)
                 };
                 mentionable_text_input.set_text(cx, &new_text);
+                // Keep the mentions, which the input forgot when it was cleared after sending.
+                if let Some(mentions) = message.mentions() {
+                    mentionable_text_input.add_possible_mentions(mentions);
+                }
                 // A blank draft leaves the caret at the start, so move it after the restored message.
                 if was_draft_blank {
                     mentionable_text_input.text_input_ref().set_cursor(
@@ -1225,7 +1218,7 @@ impl RoomInputBarRef {
     pub fn restore_unsent_message(
         &self,
         cx: &mut Cx,
-        message: &RoomMessageEventContent,
+        message: &MessageToSend,
         replied_to: Option<(EventTimelineItem, EmbeddedEvent)>,
         timeline_kind: &TimelineKind,
     ) {

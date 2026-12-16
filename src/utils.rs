@@ -1,11 +1,11 @@
-use std::{borrow::Cow, ops::{Deref, DerefMut}, sync::{Arc, atomic::{AtomicU8, Ordering}}};
+use std::{borrow::Cow, ops::{Deref, DerefMut, Range}, sync::{Arc, atomic::{AtomicU8, Ordering}}};
 use serde::{Deserialize, Serialize};
 use url::Url;
 
 use unicode_segmentation::UnicodeSegmentation;
 use chrono::{DateTime, Duration, Local, TimeZone};
 use makepad_widgets::{error, log, Align, Cx, DrawText, Event, ImageRef, image_cache::{looks_like_svg, ImageError}};
-use matrix_sdk::{media::{MediaFormat, MediaThumbnailSettings}, ruma::{api::client::media::get_content_thumbnail::v3::Method, matrix_uri::MatrixId, MatrixToUri, MatrixUri, MilliSecondsSinceUnixEpoch, OwnedRoomAliasId, OwnedRoomId, OwnedServerName, RoomAliasId, RoomId}, RoomDisplayName};
+use matrix_sdk::{media::{MediaFormat, MediaThumbnailSettings}, ruma::{api::client::media::get_content_thumbnail::v3::Method, events::room::message::{MessageFormat, MessageType}, html::{Html, NodeRef}, matrix_uri::MatrixId, MatrixToUri, MatrixUri, MilliSecondsSinceUnixEpoch, OwnedRoomAliasId, OwnedRoomId, OwnedServerName, RoomAliasId, RoomId}, RoomDisplayName};
 use matrix_sdk_ui::{spaces::SpaceRoom, timeline::{EventTimelineItem, PaginationError, TimelineDetails}};
 
 use crate::{
@@ -78,6 +78,185 @@ pub fn parse_matrix_link(url: &str) -> Option<(MatrixId, Vec<OwnedServerName>)> 
         .map(|uri| (uri.id().clone(), uri.via().to_owned()))
         .or_else(|_| MatrixUri::parse(url).map(|uri| (uri.id().clone(), uri.via().to_owned())))
         .ok()
+}
+
+/// Returns whether the given link is a mention, i.e., a link to a user or a room rather than to an event.
+fn is_mention_link(url: &str) -> bool {
+    parse_matrix_link(url).is_some_and(|(id, _)| matches!(id, MatrixId::User(_) | MatrixId::Room(_) | MatrixId::RoomAlias(_)))
+}
+
+/// The Markdown options that ruma makes a message's HTML body with.
+const MARKDOWN_OPTIONS: pulldown_cmark::Options = pulldown_cmark::Options::ENABLE_TABLES
+    .union(pulldown_cmark::Options::ENABLE_STRIKETHROUGH);
+
+/// Returns the plain-text body of a message written in the given Markdown.
+///
+/// That's the Markdown with each mention's link replaced by the link's text,
+/// since the spec asks for only a mention's name in a message's body.
+pub fn plain_body_from_markdown(markdown: &str) -> String {
+    use pulldown_cmark::{Event, Parser, Tag, TagEnd};
+
+    let mut body = String::with_capacity(markdown.len());
+    let mut copied_until = 0;
+    // The mention link we're in, along with the part of it that its text spans so far.
+    let mut mention: Option<(Range<usize>, Option<Range<usize>>)> = None;
+    for (event, range) in Parser::new_ext(markdown, MARKDOWN_OPTIONS).into_offset_iter() {
+        match mention.take() {
+            Some((link, text)) => match event {
+                Event::End(TagEnd::Link) => {
+                    body.push_str(&markdown[copied_until..link.start]);
+                    body.push_str(text.map_or("", |text| &markdown[text]));
+                    copied_until = link.end;
+                }
+                _ => {
+                    let text = text.map_or(range.clone(), |text| text.start.min(range.start)..text.end.max(range.end));
+                    mention = Some((link, Some(text)));
+                }
+            },
+            None => if let Event::Start(Tag::Link { dest_url, .. }) = &event && is_mention_link(dest_url) {
+                mention = Some((range, None));
+            },
+        }
+    }
+    body.push_str(&markdown[copied_until..]);
+    body
+}
+
+/// Returns the given message, which ruma made from Markdown, with the plain-text body that the spec asks for.
+///
+/// See [`plain_body_from_markdown()`].
+pub fn with_plain_body(mut msgtype: MessageType) -> MessageType {
+    match &mut msgtype {
+        MessageType::Text(content) => content.body = plain_body_from_markdown(&content.body),
+        MessageType::Emote(content) => content.body = plain_body_from_markdown(&content.body),
+        MessageType::Notice(content) => content.body = plain_body_from_markdown(&content.body),
+        _ => {}
+    }
+    msgtype
+}
+
+/// Returns the Markdown to edit or resend the given message with.
+///
+/// That's its plain-text body with a Markdown link put back around each mention that its HTML body has,
+/// since a body has only a mention's name (see [`plain_body_from_markdown()`]).
+pub fn markdown_from_message(msgtype: &MessageType) -> String {
+    use pulldown_cmark::{Event, Parser, Tag, TagEnd};
+
+    let (body, formatted) = match msgtype {
+        MessageType::Text(content) => (&content.body, &content.formatted),
+        MessageType::Emote(content) => (&content.body, &content.formatted),
+        MessageType::Notice(content) => (&content.body, &content.formatted),
+        MessageType::Image(content) => (&content.body, &content.formatted),
+        MessageType::Audio(content) => (&content.body, &content.formatted),
+        MessageType::File(content) => (&content.body, &content.formatted),
+        MessageType::Video(content) => (&content.body, &content.formatted),
+        other => return other.body().to_owned(),
+    };
+    let mut markdown = body.clone();
+    let Some(formatted) = formatted.as_ref().filter(|formatted| formatted.format == MessageFormat::Html) else {
+        return markdown;
+    };
+    let html = Html::parse(&formatted.body);
+    html.sanitize();
+    let mut pieces = Vec::new();
+    for node in html.children() {
+        collect_html_text(&node, &mut pieces);
+    }
+
+    // A mention's name is in the body's text, outside of links and code.
+    let mut text_runs: Vec<Range<usize>> = Vec::new();
+    let mut link_or_code_depth = 0;
+    for (event, range) in Parser::new_ext(&markdown, MARKDOWN_OPTIONS).into_offset_iter() {
+        match event {
+            // Robrix used to send the Markdown as the body, so a body with a mention's link needs nothing put back.
+            Event::Start(Tag::Link { dest_url, .. }) if is_mention_link(&dest_url) => return markdown,
+            Event::Start(Tag::Link { .. } | Tag::CodeBlock(_)) => link_or_code_depth += 1,
+            Event::End(TagEnd::Link | TagEnd::CodeBlock) => link_or_code_depth -= 1,
+            Event::Text(_) if link_or_code_depth == 0 => match text_runs.last_mut() {
+                Some(run) if run.end == range.start => run.end = range.end,
+                _ => text_runs.push(range),
+            },
+            _ => {}
+        }
+    }
+    // Each mention's link goes around the same match of its name in the body as in the HTML,
+    // e.g., the second one in "Alice, meet Alice" if only that one is a mention.
+    let mut links = Vec::new();
+    for (i, piece) in pieces.iter().enumerate() {
+        let HtmlText::Mention { text: name, href } = piece else { continue };
+        if name.is_empty() {
+            continue;
+        }
+        let matches_before: usize = pieces[..i].iter()
+            .map(|piece| match piece {
+                HtmlText::Plain(text) | HtmlText::Mention { text, .. } => text.matches(name.as_str()).count(),
+            })
+            .sum();
+        let start = text_runs.iter()
+            .flat_map(|run| markdown[run.clone()].match_indices(name.as_str()).map(|(i, _)| run.start + i))
+            .nth(matches_before);
+        if let Some(start) = start {
+            links.push((start..start + name.len(), format!("[{name}]({href})")));
+        }
+    }
+    links.sort_by_key(|(range, _)| range.start);
+    let mut next_start = markdown.len();
+    for (range, link) in links.into_iter().rev() {
+        if range.end <= next_start {
+            next_start = range.start;
+            markdown.replace_range(range, &link);
+        }
+    }
+    markdown
+}
+
+/// A piece of the text of a message's HTML body.
+enum HtmlText {
+    /// Text outside of code and links.
+    Plain(String),
+    /// The text and link of a mention.
+    Mention { text: String, href: String },
+}
+
+/// Adds the text of the given HTML to `pieces`, without code or links that aren't mentions,
+/// which the body doesn't have as text either.
+fn collect_html_text(node: &NodeRef, pieces: &mut Vec<HtmlText>) {
+    if let Some(text) = node.as_text() {
+        pieces.push(HtmlText::Plain(text.borrow().to_string()));
+        return;
+    }
+    if let Some(element) = node.as_element() {
+        match &*element.name.local {
+            "code" | "pre" => return,
+            "a" => {
+                let href = element.attrs.borrow().iter()
+                    .find(|attribute| &*attribute.name.local == "href")
+                    .map(|attribute| attribute.value.to_string());
+                if let Some(href) = href {
+                    if is_mention_link(&href) {
+                        let mut text = String::new();
+                        collect_text(node, &mut text);
+                        pieces.push(HtmlText::Mention { text, href });
+                    }
+                    return;
+                }
+            }
+            _ => {}
+        }
+    }
+    for child in node.children() {
+        collect_html_text(&child, pieces);
+    }
+}
+
+/// Adds all of the text in the given HTML to `text`.
+fn collect_text(node: &NodeRef, text: &mut String) {
+    if let Some(node_text) = node.as_text() {
+        text.push_str(&node_text.borrow());
+    }
+    for child in node.children() {
+        collect_text(&child, text);
+    }
 }
 
 

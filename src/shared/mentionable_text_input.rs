@@ -634,6 +634,15 @@ impl MentionableTextInputRef {
         inner.mentioned_room_links = state.mentioned_room_links;
     }
 
+    /// Adds the given mentions to the ones that this input's text might have,
+    /// e.g., when a message that failed to send is put back into this input.
+    pub fn add_possible_mentions(&self, mentions: &Mentions) {
+        if let Some(mut inner) = self.borrow_mut() {
+            inner.possible_mentions.user_ids.extend(mentions.user_ids.iter().cloned());
+            inner.possible_mentions.room |= mentions.room;
+        }
+    }
+
     /// Clears the possible mentions, e.g., after we've sent the edit.
     pub fn clear_mentions(&self) {
         if let Some(mut inner) = self.borrow_mut() {
@@ -653,7 +662,7 @@ impl MentionableTextInputRef {
         let entered_text = inner.add_via_to_room_links(entered_text);
         match slash_commands::parse_input(&entered_text, inner.user_power_levels) {
             SlashCommandOutcome::Message(message) => SlashCommandOutcome::Message(
-                message.add_mentions(inner.real_mentions_in_markdown(&entered_text))
+                message.with_mentions(inner.real_mentions_in_markdown(&entered_text))
             ),
             other => other,
         }

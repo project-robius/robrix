@@ -15,7 +15,7 @@ use matrix_sdk::{
             receipt::{ReceiptThread, ReceiptType as ReceiptEventType},
             relation::RelationType,
             room::{
-                encrypted::Relation as EncryptedRelation, member::MembershipState, message::{MessageType, Relation, RoomMessageEventContent, TextMessageEventContent}, pinned_events::RoomPinnedEventsEventContent, power_levels::{RoomPowerLevels, SyncRoomPowerLevelsEvent}, redaction::SyncRoomRedactionEvent, tombstone::RoomTombstoneEventContent, MediaSource
+                encrypted::Relation as EncryptedRelation, member::MembershipState, message::{LocationMessageEventContent, MessageType, Relation, RoomMessageEventContent, TextMessageEventContent}, pinned_events::RoomPinnedEventsEventContent, power_levels::{RoomPowerLevels, SyncRoomPowerLevelsEvent}, redaction::SyncRoomRedactionEvent, tombstone::RoomTombstoneEventContent, MediaSource
             }, poll::{unstable_end::UnstablePollEndEventContent, unstable_response::UnstablePollResponseEventContent, unstable_start::{NewUnstablePollStartEventContent, UnstablePollStartContentBlock, UnstablePollStartEventContent}}, AnyMessageLikeEventContent, AnySyncMessageLikeEvent, AnySyncTimelineEvent, MessageLikeEventType, StateEventType
         }, MilliSecondsSinceUnixEpoch, OwnedEventId, OwnedMxcUri, OwnedRoomId, OwnedTransactionId, OwnedUserId, RoomOrAliasId, TransactionId, UserId, serde::Raw
     }, notification_settings::RoomNotificationMode, send_queue::{LocalEcho, LocalEchoContent, RoomSendQueueUpdate, SendQueueUpdate}, sliding_sync::VersionBuilder, store::SerializableEventContent, Client, ClientBuildError, HttpError, OwnedServerName, Room, RoomDisplayName, RoomMemberships, RoomState, SessionChange, SuccessorRoom
@@ -41,13 +41,13 @@ use std::io;
 use hashbrown::{HashMap, HashSet};
 use crate::{
     app::AppStateAction, app_data_dir, cache_dir, avatar_cache::AvatarUpdate, event_preview::{BeforeText, TextPreview, text_preview_of_poll_with_votes, text_preview_of_raw_timeline_event, text_preview_of_timeline_item}, home::{
-        add_room::KnockResultAction, create_room_modal::{CreateRoomAction, NewRoomDetails, create_room}, invite_screen::{JoinRoomResultAction, LeaveRoomResultAction}, link_preview::LinkPreviewData, main_desktop_ui::MainDesktopUiAction, navigation_tab_bar::NavigationBarAction, poll::{ChosenPollVote, PollData, PollVoteStatus, poll_end_fallback_text}, poll_editor_modal::{PollEditError, PollEditorModalAction, PollVoters}, room_screen::{InviteResultAction, RoomLink, RoomLinkDestination, RoomLinkResolved, TimelineUpdate}, rooms_list::{self, InvitedRoomInfo, InviterInfo, JoinedRoomInfo, LatestEventPreview, RoomsListUpdate, enqueue_rooms_list_update}, rooms_list_header::{RoomListSyncStatus, RoomsListHeaderAction}, send_status_indicator::{stringify_send_error, stringify_timeline_send_error, upload_percent}, timeline_items::index_of_event, tombstone_footer::SuccessorRoomDetails
+        add_room::KnockResultAction, create_room_modal::{CreateRoomAction, NewRoomDetails, create_room}, editing_pane::MessageEdit, invite_screen::{JoinRoomResultAction, LeaveRoomResultAction}, link_preview::LinkPreviewData, main_desktop_ui::MainDesktopUiAction, navigation_tab_bar::NavigationBarAction, poll::{ChosenPollVote, PollData, PollVoteStatus, poll_end_fallback_text}, poll_editor_modal::{PollEditError, PollEditorModalAction, PollVoters}, room_screen::{InviteResultAction, RoomLink, RoomLinkDestination, RoomLinkResolved, TimelineUpdate}, rooms_list::{self, InvitedRoomInfo, InviterInfo, JoinedRoomInfo, LatestEventPreview, RoomsListUpdate, enqueue_rooms_list_update}, rooms_list_header::{RoomListSyncStatus, RoomsListHeaderAction}, send_status_indicator::{stringify_send_error, stringify_timeline_send_error, upload_percent}, timeline_items::index_of_event, tombstone_footer::SuccessorRoomDetails
     }, login::login_screen::LoginAction, logout::{logout_confirm_modal::LogoutAction, logout_state_machine::{LogoutConfig, is_logout_in_progress, is_logout_past_point_of_no_return, logout_with_state_machine}}, media_cache::{MediaCacheEntry, MediaCacheEntryRef}, moderation::{self, MemberModeration, ReportTarget, UserMessage}, notifications::{self, ExecutorRequest, ExecutorSender, NotificationKey, NotificationPrefs, NotificationsRequestSender, NotificationsTask, OwnReceipt, PendingAction, SessionEnd, SessionState}, persistence::{self, ClientSessionPersisted, load_app_state}, profile::{
         user_profile::UserProfile,
         user_profile_cache::{UserProfileUpdate, enqueue_user_profile_update},
         user_verification_cache::{UserVerificationState, UserVerificationUpdate, enqueue_user_verification_update},
     }, room::{FetchedRoomPreview, RoomAvatar, RoomPreviewAction, membership::{JoinMethod, RemovedBy, RoomMembership, RoomMembershipUpdate, enqueue_room_membership_update}, pinned_messages_list::PinnedMessagesAction, room_members_list::{LISTED_MEMBERSHIPS, RoomMembersChanged, RoomMembersFetchAction}}, room_info_sync::{room_info_subscriber_handler, set_room_notification_mode}, room_preview_cache::{RoomPreviewUpdate, enqueue_room_preview_update}, settings::{account_settings::AccountManagementUrl, media_preview_config::{RoomMediaRules, get_room_media_rules, handle_media_preview_config_subscriber, observe_room_media_rules, spawn_media_preview_config_writer}, notification_settings::{AccountNotificationRulesChange, spawn_account_notification_rules_handler}}, shared::{
-        attachment_download::{MediaDownloadResult, media_source_mxc}, avatar::AvatarState, file_upload_modal::{AttachmentUpload, FileUploadAttemptId, FileUploadMetadata}, jump_to_bottom_button::UnreadMessageCount, mention_popup::{MentionItem, RoomMentionCandidate}, mentionable_text_input::MentionMatches, popup_list::{PopupKind, enqueue_popup_notification}, recent_emojis::{handle_recent_emojis_subscriber, spawn_recent_emoji_writer}
+        attachment_download::{MediaDownloadResult, media_source_mxc}, avatar::AvatarState, file_upload_modal::{AttachmentUpload, FileUploadAttemptId, FileUploadMetadata}, jump_to_bottom_button::UnreadMessageCount, mention_popup::{MentionItem, RoomMentionCandidate}, mentionable_text_input::MentionMatches, popup_list::{PopupKind, enqueue_popup_notification}, recent_emojis::{handle_recent_emojis_subscriber, spawn_recent_emoji_writer}, slash_commands::NewMessage
     }, space_service_sync::space_service_loop, threads_list_sync::{get_bundled_thread_summary, threads_list_subscriber_handler}, utils::{self, AVATAR_THUMBNAIL_FORMAT, MatchQuality, RoomNameId, VecDiff, alias_localpart, get_name_or_alias}, verification::{add_verification_event_handlers_and_sync_client, handle_user_devices_subscriber, handle_user_identities_subscriber}
 };
 
@@ -549,7 +549,7 @@ pub enum MatrixRequest {
     EditMessage {
         timeline_kind: TimelineKind,
         timeline_event_item_id: TimelineEventItemId,
-        edited_content: EditedContent,
+        edit: MessageEdit,
     },
     /// Request to fetch the full details of the given event in the given room's timeline.
     FetchDetailsForEvent {
@@ -841,7 +841,7 @@ pub enum MatrixRequest {
     /// Request to send a message to the given room.
     SendMessage {
         timeline_kind: TimelineKind,
-        message: RoomMessageEventContent,
+        message: MessageToSend,
         replied_to: Option<Reply>,
         #[cfg(feature = "tsp")]
         sign_with_tsp: bool,
@@ -1153,6 +1153,29 @@ pub enum MatrixRequest {
     },
 }
 
+/// A message that [`MatrixRequest::SendMessage`] sends.
+#[derive(Clone, Debug)]
+pub enum MessageToSend {
+    /// A message that the user entered in the message input.
+    Entered(NewMessage),
+    /// The user's location, as a `geo:` URI.
+    Location(String),
+}
+
+impl MessageToSend {
+    /// Builds the content to send for this message.
+    ///
+    /// This can parse Markdown or HTML, so don't call it on the UI thread.
+    fn to_content(&self) -> RoomMessageEventContent {
+        match self {
+            Self::Entered(message) => message.to_content(),
+            Self::Location(geo_uri) => RoomMessageEventContent::new(MessageType::Location(
+                LocationMessageEventContent::new(geo_uri.clone(), geo_uri.clone())
+            )),
+        }
+    }
+}
+
 /// Submits a request to the worker thread to be executed asynchronously.
 pub fn submit_async_request(req: MatrixRequest) {
     if let Some(sender) = REQUEST_SENDER.lock().unwrap().as_ref() {
@@ -1307,7 +1330,7 @@ async fn matrix_worker_task(
                 });
             }
 
-            MatrixRequest::EditMessage { timeline_kind, timeline_event_item_id, edited_content } => {
+            MatrixRequest::EditMessage { timeline_kind, timeline_event_item_id, edit } => {
                 let Some((timeline, sender)) = get_timeline_and_sender(&timeline_kind) else {
                     log!("BUG: {timeline_kind} not found for edit request");
                     // The editing pane still has the user's text, so they just need to know it wasn't sent.
@@ -1318,7 +1341,8 @@ async fn matrix_worker_task(
                 // Spawn a new async task that will make the actual edit request.
                 let _edit_task = Handle::current().spawn(async move {
                     log!("Sending request to edit message {timeline_event_item_id:?} in {timeline_kind}...");
-                    let result = timeline.edit(&timeline_event_item_id, edited_content).await;
+                    // Building the edit parses Markdown, so we do it here rather than on the UI thread.
+                    let result = timeline.edit(&timeline_event_item_id, edit.into_content()).await;
                     match result {
                         Ok(_) => {
                             log!("Successfully edited message {timeline_event_item_id:?} in {timeline_kind}.");
@@ -2984,24 +3008,27 @@ async fn matrix_worker_task(
 
                 // Spawn a new async task that will send the actual message.
                 let _send_message_task = Handle::current().spawn(async move {
-                    log!("Sending message to {timeline_kind}: {message:?}...");
-                    let message = {
+                    // Building the content parses Markdown or HTML, so we do it here rather than on the UI thread.
+                    // If sending fails, we give the UI back the original `message` to restore.
+                    let content = message.to_content();
+                    log!("Sending message to {timeline_kind}: {content:?}...");
+                    let content = {
                         #[cfg(not(feature = "tsp"))] {
-                            message
+                            content
                         }
 
                         #[cfg(feature = "tsp")] {
-                            let mut message = message;
+                            let mut content = content;
                             if sign_with_tsp {
                                 log!("Signing message with TSP...");
-                                match serde_json::to_vec(&message) {
+                                match serde_json::to_vec(&content) {
                                     Ok(message_bytes) => {
                                         log!("Serialized message to bytes, length {}", message_bytes.len());
                                         match crate::tsp::sign_anycast_with_default_vid(&message_bytes) {
                                             Ok(signed_msg) => {
                                                 log!("Successfully signed message with TSP, length {}", signed_msg.len());
                                                 use matrix_sdk::ruma::serde::Base64;
-                                                message.tsp_signature = Some(Base64::new(signed_msg));
+                                                content.tsp_signature = Some(Base64::new(signed_msg));
                                             }
                                             Err(e) => {
                                                 error!("Failed to sign message with TSP: {e:?}");
@@ -3029,7 +3056,7 @@ async fn matrix_worker_task(
                                     }
                                 }
                             }
-                            message
+                            content
                         }
                     };
 
@@ -3040,7 +3067,7 @@ async fn matrix_worker_task(
                             enforce_thread: reply.enforce_thread,
                             add_mentions: reply.add_mentions,
                         };
-                        match timeline.room().make_reply_event(message.clone().into(), reply).await {
+                        match timeline.room().make_reply_event(content.into(), reply).await {
                             Ok(content) => content.into(),
                             Err(e) => {
                                 error!("Failed to build reply content to send to {timeline_kind}: {e:?}");
@@ -3056,7 +3083,7 @@ async fn matrix_worker_task(
                             }
                         }
                     } else {
-                        message.clone().into()
+                        content.into()
                     };
                     match timeline.send(content).await {
                         Ok(_send_handle) => log!("Sent {r_or_m} to {timeline_kind}."),
@@ -6593,7 +6620,7 @@ fn edit_in_local_echo(echo: &LocalEcho) -> Option<(OwnedEventId, String)> {
     let LocalEchoContent::Event { serialized_event, .. } = &echo.content else { return None };
     let Ok(AnyMessageLikeEventContent::RoomMessage(msg)) = serialized_event.deserialize() else { return None };
     let Some(Relation::Replacement(replacement)) = msg.relates_to else { return None };
-    Some((replacement.event_id, replacement.new_content.msgtype.body().to_owned()))
+    Some((replacement.event_id, utils::markdown_from_message(&replacement.new_content.msgtype)))
 }
 
 /// Sends the text of an edit that failed to send to the first of the room's timelines that has
