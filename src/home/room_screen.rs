@@ -42,6 +42,7 @@ use crate::{
 use crate::home::event_reaction_list::ReactionListWidgetRefExt;
 use crate::home::poll::{ChosenPollVote, PollData, PollViewAction, PollViewRef, PollViewWidgetExt, PollViewWidgetRefExt, PollVoteStatus, is_editable};
 use crate::home::poll_editor_modal::{EditablePoll, PollEditorModalAction};
+use crate::home::keyword_highlights::{KeywordRules, get_keywords_to_highlight, highlight_keywords, highlight_keywords_in_plaintext};
 use crate::home::edit_history_modal::{EditHistoryModalAction, EditHistoryRequest};
 use crate::home::backwards_pagination::BackwardsPaginationState;
 use crate::home::scroll_anchors::ScrollAnchors;
@@ -1773,6 +1774,7 @@ impl Widget for RoomScreen {
                                 &tl_state.expanded_reply_previews,
                                 &tl_state.expanded_link_previews,
                                 tl_state.media_rules,
+                                &tl_state.keyword_rules,
                                 &tl_state.shown_media,
                                 &tl_state.poll_votes,
                                 is_newest_sent,
@@ -2389,6 +2391,14 @@ impl RoomScreen {
                     self.view.room_input_bar(cx, ids!(room_input_bar)).set_media_rules(media_rules);
                     // Re-populate every message, which shows or hides its images.
                     tl.content_drawn_since_last_update.clear();
+                }
+                TimelineUpdate::KeywordRules(keyword_rules) => {
+                    // Other changes to the push rules (e.g., a room's notification setting) don't change these.
+                    if tl.keyword_rules != keyword_rules {
+                        tl.keyword_rules = keyword_rules;
+                        // Re-populate every message, which highlights the keywords that highlighted it.
+                        tl.content_drawn_since_last_update.clear();
+                    }
                 }
                 TimelineUpdate::ReadReceiptSendFailed { receipt_type, event_id } => {
                     let last_sent = if matches!(receipt_type, ReceiptType::FullyRead) {
@@ -3536,6 +3546,7 @@ impl RoomScreen {
                     user_power: UserPowerLevels::assumed_until_fetched(),
                     is_encrypted,
                     media_rules: RoomMediaRules::default(),
+                    keyword_rules: KeywordRules::default(),
                     // Room members start as None and get populated when fetched from the server
                     room_members: None,
                     backwards_pagination: BackwardsPaginationState::default(),
@@ -4494,6 +4505,8 @@ pub enum TimelineUpdate {
     RoomEncrypted,
     /// The rules for showing images in this room, sent before its first items and again after they change.
     MediaRules(RoomMediaRules),
+    /// The account's notification keywords, sent before this timeline's first items and again after they change.
+    KeywordRules(KeywordRules),
     /// A read receipt failed to send, so the UI should allow retrying it.
     ReadReceiptSendFailed {
         receipt_type: ReceiptType,
@@ -4796,6 +4809,9 @@ struct TimelineUiState {
 
     /// The rules for showing images in this room.
     media_rules: RoomMediaRules,
+
+    /// The account's notification keywords, which we highlight in the messages they highlighted.
+    keyword_rules: KeywordRules,
 
     /// The list of room members for this room.
     room_members: Option<Arc<Vec<RoomMember>>>,
@@ -5196,6 +5212,7 @@ fn populate_message_view(
     expanded_reply_previews: &HashSet<TimelineEventItemId>,
     expanded_link_previews: &HashSet<TimelineEventItemId>,
     media_rules: RoomMediaRules,
+    keyword_rules: &KeywordRules,
     shown_media: &HashSet<TimelineEventItemId>,
     poll_votes: &HashMap<OwnedEventId, ChosenPollVote>,
     is_newest_sent: bool,
@@ -5232,6 +5249,8 @@ fn populate_message_view(
             } else {
                 None
             };
+            // This looks for keywords in the message's body, so we only call it to populate its content.
+            let get_keywords = || get_keywords_to_highlight(keyword_rules, event_tl_item, msg);
             match msg.msgtype() {
                 // A notice message is just a message sent by an automated bot,
                 // so we treat it just like a message but use a different font color.
@@ -5272,6 +5291,7 @@ fn populate_message_view(
                             body,
                             formatted.as_ref(),
                             room_mention_room_id,
+                            get_keywords(),
                             Some(&mut link_preview_ref),
                             Some(media_cache),
                             Some(link_preview_cache),
@@ -5310,6 +5330,7 @@ fn populate_message_view(
                                 body: formatted,
                             }),
                             room_mention_room_id,
+                            None,
                             Some(&mut link_preview_ref),
                             Some(media_cache),
                             Some(link_preview_cache),
@@ -5363,6 +5384,7 @@ fn populate_message_view(
                             &body,
                             formatted.as_ref(),
                             room_mention_room_id,
+                            get_keywords(),
                             Some(&mut link_preview_ref),
                             Some(media_cache),
                             Some(link_preview_cache),
@@ -5394,7 +5416,7 @@ fn populate_message_view(
                             media_cache,
                             should_show_media,
                         );
-                        populate_media_caption(cx, &item, image.formatted_caption(), image.caption(), should_show_media);
+                        populate_media_caption(cx, &item, image.formatted_caption(), image.caption(), get_keywords(), should_show_media);
                     }
                     (download_info, shows_download_section) = image_download_info(&text_or_image_ref, DownloadableAttachment {
                         media_source: image.source.clone(),
@@ -5451,6 +5473,7 @@ fn populate_message_view(
                             cx,
                             &html_or_plaintext_ref,
                             file_content,
+                            get_keywords(),
                             should_show_media,
                         );
                         (item, false)
@@ -5480,6 +5503,7 @@ fn populate_message_view(
                             cx,
                             &html_or_plaintext_ref,
                             audio,
+                            get_keywords(),
                             should_show_media,
                         );
                         (item, false)
@@ -5509,6 +5533,7 @@ fn populate_message_view(
                             cx,
                             &html_or_plaintext_ref,
                             video,
+                            get_keywords(),
                             should_show_media,
                         );
                         (item, false)
@@ -5546,6 +5571,7 @@ fn populate_message_view(
                             &verification.body,
                             Some(&formatted),
                             room_mention_room_id,
+                            None,
                             Some(&mut link_preview_ref),
                             Some(media_cache),
                             Some(link_preview_cache),
@@ -5596,7 +5622,7 @@ fn populate_message_view(
                     media_cache,
                     should_show_media,
                 );
-                populate_media_caption(cx, &item, None, None, should_show_media);
+                populate_media_caption(cx, &item, None, None, None, should_show_media);
             }
             (download_info, shows_download_section) = image_download_info(&text_or_image_ref, DownloadableAttachment {
                 media_source,
@@ -5848,7 +5874,8 @@ fn populate_message_view(
 /// Draws the Html or plaintext body of the given Text or Notice message into the `message_content_widget`.
 /// Also populates link previews if a link_preview_ref is provided.
 ///
-/// Any images in its Html and its link previews are hidden unless `should_show_media` is true.
+/// Any images in its Html and its link previews are hidden unless `should_show_media` is true,
+/// and any of the given `keywords` in its text are highlighted.
 ///
 /// Returns whether the text items were fully drawn.
 pub fn populate_text_message_content(
@@ -5857,6 +5884,7 @@ pub fn populate_text_message_content(
     body: &str,
     formatted_body: Option<&FormattedBody>,
     room_mention_room_id: Option<&OwnedRoomId>,
+    keywords: Option<&KeywordRules>,
     link_preview_ref: Option<&mut LinkPreviewRef>,
     media_cache: Option<&mut MediaCache>,
     link_preview_cache: Option<&mut LinkPreviewCache>,
@@ -5888,17 +5916,17 @@ pub fn populate_text_message_content(
             true,
             Some(&mut links),
         );
-        let html = apply_room_mention(linkified_html, room_mention_room_id);
+        let html = highlight_keywords(apply_room_mention(linkified_html, room_mention_room_id), keywords);
         message_content_widget.show_message_html(cx, &html, should_show_media);
     }
     // The message was non-HTML plaintext.
     else {
         let html = match utils::linkify_get_urls(body, false, Some(&mut links)) {
-            // `apply_room_mention()` may turn this plaintext into HTML, so we escape it first.
-            Cow::Borrowed(plaintext) if room_mention_room_id.is_some() => htmlize::escape_text(plaintext),
+            // `apply_room_mention()` and `highlight_keywords()` may turn this plaintext into HTML, so we escape it first.
+            Cow::Borrowed(plaintext) if room_mention_room_id.is_some() || keywords.is_some() => htmlize::escape_text(plaintext),
             linkified_html => linkified_html,
         };
-        match apply_room_mention(html, room_mention_room_id) {
+        match highlight_keywords(apply_room_mention(html, room_mention_room_id), keywords) {
             Cow::Owned(html) => message_content_widget.show_html(cx, html.replace('\n', "<br>")),
             Cow::Borrowed(plaintext) => message_content_widget.show_plaintext(cx, plaintext),
         }
@@ -5925,12 +5953,14 @@ pub fn populate_text_message_content(
 /// Populates the caption (and makes its view visible) for the given message `item`.
 ///
 /// Prefers the formatted caption (HTML), with an optional plaintext caption as fallback.
-/// Any images in the formatted caption are hidden unless `should_show_media` is true.
+/// Any images in the formatted caption are hidden unless `should_show_media` is true,
+/// and any of the given `keywords` in the caption are highlighted.
 fn populate_media_caption(
     cx: &mut Cx,
     item: &WidgetRef,
     formatted_caption: Option<&FormattedBody>,
     backup_caption: Option<&str>,
+    keywords: Option<&KeywordRules>,
     should_show_media: bool,
 ) {
     let caption_view = item.view(cx, ids!(content.message.caption_view));
@@ -5938,10 +5968,13 @@ fn populate_media_caption(
     let should_show = if let Some(fb) = formatted_caption
         .filter(|fb| fb.format == MessageFormat::Html && !fb.body.trim().is_empty())
     {
-        caption_ref.show_message_html(cx, &fb.body, should_show_media);
+        caption_ref.show_message_html(cx, &highlight_keywords(Cow::Borrowed(&fb.body), keywords), should_show_media);
         true
     } else if let Some(text) = backup_caption.filter(|c| !c.trim().is_empty()) {
-        caption_ref.show_plaintext(cx, text);
+        match highlight_keywords_in_plaintext(text, keywords) {
+            Some(html) => caption_ref.show_html(cx, html),
+            None => caption_ref.show_plaintext(cx, text),
+        }
         true
     } else {
         false
@@ -6186,6 +6219,7 @@ fn populate_file_message_content(
     cx: &mut Cx,
     message_content_widget: &HtmlOrPlaintextRef,
     file_content: &FileMessageEventContent,
+    keywords: Option<&KeywordRules>,
     should_show_media: bool,
 ) -> bool {
     let filename = htmlize::escape_text(file_content.filename());
@@ -6200,6 +6234,7 @@ fn populate_file_message_content(
         .map(|fb| format!("{}<br>", fb.body))
         .or_else(|| file_content.caption().map(|c| format!("{}<br>", utils::escape_text_and_line_breaks(c))))
         .unwrap_or_default();
+    let caption = highlight_keywords(Cow::Owned(caption), keywords);
 
     message_content_widget.show_message_html(
         cx,
@@ -6216,6 +6251,7 @@ fn populate_audio_message_content(
     cx: &mut Cx,
     message_content_widget: &HtmlOrPlaintextRef,
     audio: &AudioMessageEventContent,
+    keywords: Option<&KeywordRules>,
     should_show_media: bool,
 ) -> bool {
     let filename = htmlize::escape_text(audio.filename());
@@ -6240,6 +6276,7 @@ fn populate_audio_message_content(
         .map(|fb| format!("{}<br>", fb.body))
         .or_else(|| audio.caption().map(|c| format!("{}<br>", utils::escape_text_and_line_breaks(c))))
         .unwrap_or_default();
+    let caption = highlight_keywords(Cow::Owned(caption), keywords);
 
     // TODO: add an audio to play the audio file
 
@@ -6259,6 +6296,7 @@ fn populate_video_message_content(
     cx: &mut Cx,
     message_content_widget: &HtmlOrPlaintextRef,
     video: &VideoMessageEventContent,
+    keywords: Option<&KeywordRules>,
     should_show_media: bool,
 ) -> bool {
     let filename = htmlize::escape_text(video.filename());
@@ -6286,6 +6324,7 @@ fn populate_video_message_content(
         .map(|fb| format!("{}<br>", fb.body))
         .or_else(|| video.caption().map(|c| format!("{}<br>", utils::escape_text_and_line_breaks(c))))
         .unwrap_or_default();
+    let caption = highlight_keywords(Cow::Owned(caption), keywords);
 
     // TODO: populate a video widget here, once makepad supports that
 
@@ -6647,7 +6686,7 @@ pub fn populate_preview_of_timeline_item(
         match m.msgtype() {
             MessageType::Text(TextMessageEventContent { body, formatted, .. })
             | MessageType::Notice(NoticeMessageEventContent { body, formatted, .. }) => {
-                let _ = populate_text_message_content(cx, widget_out, body, formatted.as_ref(), None, None, None, None, should_show_media);
+                let _ = populate_text_message_content(cx, widget_out, body, formatted.as_ref(), None, None, None, None, None, should_show_media);
                 return;
             }
             _ => { } // fall through to the general case for all timeline items below.

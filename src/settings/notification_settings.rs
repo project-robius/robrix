@@ -5,7 +5,7 @@ use std::{borrow::Cow, cell::RefCell, collections::VecDeque};
 
 use indexmap::IndexSet;
 use makepad_widgets::*;
-use matrix_sdk::{NotificationSettingsError, notification_settings::{IsEncrypted, IsOneToOne, RoomNotificationMode}, ruma::{events::push_rules::PushRulesEventContent, push::{PredefinedOverrideRuleId, RuleKind}}};
+use matrix_sdk::{Client, NotificationSettingsError, config::RequestConfig, notification_settings::{IsEncrypted, IsOneToOne, RoomNotificationMode}, ruma::{api::client::push::set_pushrule_actions, events::push_rules::PushRulesEventContent, push::{Action, HighlightTweakValue, PredefinedOverrideRuleId, RuleKind, SoundTweakValue, Tweak}}};
 use tokio::{runtime::Handle, sync::{broadcast::{self, error::RecvError}, mpsc::UnboundedSender, watch}};
 
 use crate::{
@@ -637,7 +637,7 @@ pub(crate) fn spawn_account_notification_rules_handler(mut session_state: watch:
     Handle::current().spawn(async move {
         // We keep the session's notification settings and make every change with them, since they see
         // each change right away, whereas new ones only see it once the server sends it back.
-        let mut session_settings: Option<(matrix_sdk::notification_settings::NotificationSettings, broadcast::Receiver<()>)> = None;
+        let mut session_settings: Option<(Client, matrix_sdk::notification_settings::NotificationSettings, broadcast::Receiver<()>)> = None;
         // A new login's settings only have the SDK's defaults until its first sync brings the account's own rules.
         let mut has_account_rules = false;
         // Only keywords' own rules store whether keywords notify, so we remember it while there are none.
@@ -651,7 +651,7 @@ pub(crate) fn spawn_account_notification_rules_handler(mut session_state: watch:
                     Cx::post_action(AccountNotificationRulesAction::SessionChanged);
                     continue;
                 }
-                Some(Ok(()) | Err(RecvError::Lagged(_))) = async { Some(session_settings.as_mut()?.1.recv().await) } => {
+                Some(Ok(()) | Err(RecvError::Lagged(_))) = async { Some(session_settings.as_mut()?.2.recv().await) } => {
                     has_account_rules = true;
                     None
                 }
@@ -660,7 +660,7 @@ pub(crate) fn spawn_account_notification_rules_handler(mut session_state: watch:
                     None => break,
                 },
             };
-            let (notification_settings, _) = match &mut session_settings {
+            let (client, notification_settings, _) = match &mut session_settings {
                 Some(session_settings) => session_settings,
                 None => {
                     // This marks the session as seen, so only a later session makes `changed()` drop these settings.
@@ -683,7 +683,7 @@ pub(crate) fn spawn_account_notification_rules_handler(mut session_state: watch:
                             false
                         }
                     };
-                    session_settings.insert((notification_settings, rules_changes))
+                    session_settings.insert((client, notification_settings, rules_changes))
                 }
             };
             let Some(change) = change else {
@@ -715,11 +715,15 @@ pub(crate) fn spawn_account_notification_rules_handler(mut session_state: watch:
                     notify_keywords = *is_enabled;
                     set_keyword_rules_enabled(notification_settings, None, *is_enabled).await
                 }
-                AccountNotificationRulesChange::AddKeyword(keyword) => match notification_settings.add_keyword(keyword.clone()).await {
+                AccountNotificationRulesChange::AddKeyword(keyword) => async {
+                    notification_settings.add_keyword(keyword.clone()).await?;
+                    highlight_keyword(client, notification_settings, keyword).await?;
                     // A keyword's rule starts out on, so we turn it off while keywords don't notify.
-                    Ok(()) if !notify_keywords => set_keyword_rules_enabled(notification_settings, Some(keyword.as_str()), false).await,
-                    result => result,
-                },
+                    if !notify_keywords {
+                        set_keyword_rules_enabled(notification_settings, Some(keyword.as_str()), false).await?;
+                    }
+                    Ok::<_, NotificationSettingsError>(())
+                }.await,
                 AccountNotificationRulesChange::RemoveKeyword(keyword) => notification_settings.remove_keyword(keyword).await,
             };
             let (past_verb, verb, what): (_, _, Cow<str>) = match &change {
@@ -774,6 +778,26 @@ async fn get_account_notification_rules(notification_settings: &matrix_sdk::noti
         notify_keywords: *notify_keywords,
         keywords: keyword_rules.iter().map(|rule| rule.pattern.clone()).collect(),
     }
+}
+
+/// Makes the rules of the given keyword highlight the messages they apply to, as a mention's rule does.
+///
+/// The SDK makes a keyword's rule only notify with a sound.
+async fn highlight_keyword(client: &Client, notification_settings: &matrix_sdk::notification_settings::NotificationSettings, keyword: &str) -> Result<(), NotificationSettingsError> {
+    let ruleset = notification_settings.ruleset().await;
+    for rule in ruleset.content.iter().filter(|rule| !rule.default && rule.pattern == keyword && !rule.actions.iter().any(Action::is_highlight)) {
+        let actions = vec![
+            Action::Notify,
+            Action::SetTweak(Tweak::Sound(SoundTweakValue::Default)),
+            Action::SetTweak(Tweak::Highlight(HighlightTweakValue::Yes)),
+        ];
+        let request = set_pushrule_actions::v3::Request::new(RuleKind::Content, rule.rule_id.clone(), actions);
+        client.send(request).with_request_config(RequestConfig::short_retry()).await.map_err(|error| {
+            error!("Failed to make the rule for keyword \"{keyword}\" highlight messages: {error}");
+            NotificationSettingsError::UnableToUpdatePushRule
+        })?;
+    }
+    Ok(())
 }
 
 /// Turns the rules of the given keyword on or off, or of every keyword if it's `None`.

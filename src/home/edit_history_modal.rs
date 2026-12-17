@@ -503,7 +503,7 @@ fn populate_version_content(
                 MessageType::Text(TextMessageEventContent { body, formatted, .. })
                 | MessageType::Notice(NoticeMessageEventContent { body, formatted, .. }) => {
                     populate_text_message_content(
-                        cx, widget, body, formatted.as_ref(), room_mention_room_id, None, None, None, should_show_media,
+                        cx, widget, body, formatted.as_ref(), room_mention_room_id, None, None, None, None, should_show_media,
                     );
                 }
                 // An emote begins with its sender's name.
@@ -514,7 +514,7 @@ fn populate_version_content(
                         body: format!("* {} {}", htmlize::escape_text(&request.sender_name), formatted.body),
                     });
                     populate_text_message_content(
-                        cx, widget, &body, formatted.as_ref(), room_mention_room_id, None, None, None, should_show_media,
+                        cx, widget, &body, formatted.as_ref(), room_mention_room_id, None, None, None, None, should_show_media,
                     );
                 }
                 // We don't show any media here, only its caption or file name.
