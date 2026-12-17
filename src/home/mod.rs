@@ -3,6 +3,7 @@ use makepad_widgets::ScriptVm;
 pub mod add_room;
 mod backwards_pagination;
 pub mod create_room_modal;
+pub mod edit_history_modal;
 pub mod edited_indicator;
 pub mod editing_pane;
 pub mod event_source_modal;
@@ -90,6 +91,7 @@ pub fn script_mod(vm: &mut ScriptVm) {
     message_action_bar::script_mod(vm);
     message_swipe::script_mod(vm);
     event_source_modal::script_mod(vm);
+    edit_history_modal::script_mod(vm);
     room_context_menu::script_mod(vm);
     nav_history_menu::script_mod(vm);
     read_receipts_popup::script_mod(vm);
