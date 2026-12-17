@@ -1063,6 +1063,14 @@ pub enum MatrixRequest {
         fetch_id: u64,
         stop: oneshot::Receiver<()>,
     },
+    /// Requests the edit history of the given message: its original content and each edit of it.
+    ///
+    /// See [`edit_history_modal::fetch_edit_history()`](crate::home::edit_history_modal::fetch_edit_history).
+    GetEditHistory {
+        room_id: OwnedRoomId,
+        event_id: OwnedEventId,
+        fetch_id: u64,
+    },
     /// Removes the given messages from the given room.
     ///
     /// See [`moderation::remove_user_messages()`].
@@ -3610,6 +3618,13 @@ async fn matrix_worker_task(
             MatrixRequest::GetUserMessages { room_id, user_id, fetch_id, stop } => {
                 let Some(client) = get_client() else { continue };
                 let _fetch_task = Handle::current().spawn(moderation::fetch_user_messages(client, room_id, user_id, fetch_id, stop));
+            },
+
+            MatrixRequest::GetEditHistory { room_id, event_id, fetch_id } => {
+                let Some(client) = get_client() else { continue };
+                let _fetch_task = Handle::current().spawn(
+                    crate::home::edit_history_modal::fetch_edit_history(client, room_id, event_id, fetch_id)
+                );
             },
 
             MatrixRequest::RemoveUserMessages { room_id, messages, reason, stop } => {

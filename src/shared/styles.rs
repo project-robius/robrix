@@ -211,6 +211,12 @@ script_mod! {
     mod.widgets.COLOR_BG_FLOATING = #xFFFFFF
     mod.widgets.COLOR_FLOATING_ITEM_BG_HOVER = #xEFF3F8
     mod.widgets.COLOR_FLOATING_ITEM_BG_SELECTED = #xF0F5FF
+    // A card within a floating surface, e.g., each version of a message in its edit history.
+    mod.widgets.COLOR_FLOATING_CARD_BG = #xF0F5FF
+    // A gray button on such a card, e.g., the button to copy one version of a message.
+    mod.widgets.COLOR_FLOATING_CARD_BUTTON_BG = #xD3D3D3
+    mod.widgets.COLOR_FLOATING_CARD_BUTTON_BG_HOVER = #xC4C4C4
+    mod.widgets.COLOR_FLOATING_CARD_BUTTON_BG_DOWN = #xB5B5B5
 
     // What a list item, e.g., a room, message, or menu item, darkens to on hover or press.
     mod.widgets.COLOR_LIST_ITEM_BG_HOVER = #xEFF3F8

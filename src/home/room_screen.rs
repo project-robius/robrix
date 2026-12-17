@@ -42,6 +42,7 @@ use crate::{
 use crate::home::event_reaction_list::ReactionListWidgetRefExt;
 use crate::home::poll::{ChosenPollVote, PollData, PollViewAction, PollViewRef, PollViewWidgetExt, PollViewWidgetRefExt, PollVoteStatus, is_editable};
 use crate::home::poll_editor_modal::{EditablePoll, PollEditorModalAction};
+use crate::home::edit_history_modal::{EditHistoryModalAction, EditHistoryRequest};
 use crate::home::backwards_pagination::BackwardsPaginationState;
 use crate::home::scroll_anchors::ScrollAnchors;
 use crate::home::read_marker::{ReadMarkerState, is_read_marker};
@@ -1113,7 +1114,9 @@ impl Widget for RoomScreen {
                 self.handle_room_input_popup_menu_action(cx, action);
             }
 
+            // An item is listed once for each of its actions, so these keep us from handling a click twice.
             let mut toggled_group_index = None;
+            let mut edit_history_index = None;
             for (index, wr) in portal_list.items_with_actions(actions) {
                 // Handle a hover-in action on the reaction list: show a reaction summary.
                 let reaction_list = wr.reaction_list(cx, ids!(reaction_list));
@@ -1197,6 +1200,19 @@ impl Widget for RoomScreen {
                             anchor,
                             read_receipts,
                         });
+                    }
+                    continue;
+                }
+
+                // Handle a click on the "edited" indicator: show the message's edit history.
+                if edit_history_index != Some(index)
+                    && wr.lazy_view(cx, ids!(profile.edited_indicator)).content().as_edited_indicator().clicked(actions)
+                {
+                    edit_history_index = Some(index);
+                    if let Some(tl) = self.tl_state.as_ref()
+                        && let Some(event_tl_item) = tl.items.get(index).and_then(|item| item.as_event())
+                    {
+                        show_edit_history(cx, tl, event_tl_item);
                     }
                     continue;
                 }
@@ -5835,7 +5851,7 @@ fn populate_message_view(
 /// Any images in its Html and its link previews are hidden unless `should_show_media` is true.
 ///
 /// Returns whether the text items were fully drawn.
-fn populate_text_message_content(
+pub fn populate_text_message_content(
     cx: &mut Cx,
     message_content_widget: &HtmlOrPlaintextRef,
     body: &str,
@@ -7664,6 +7680,22 @@ fn start_editing(cx: &mut Cx, view: &View, event_tl_item: EventTimelineItem, tim
     } else {
         view.room_input_bar(cx, ids!(room_input_bar)).show_editing_pane(cx, event_tl_item, timeline_kind);
     }
+}
+
+/// Opens the modal that shows the edit history of the given message.
+fn show_edit_history(cx: &mut Cx, tl: &TimelineUiState, event_tl_item: &EventTimelineItem) {
+    let Some(event_id) = event_tl_item.event_id() else {
+        enqueue_popup_notification("This message hasn't been sent yet, so it has no edit history.", PopupKind::Info, Some(4.0));
+        return;
+    };
+    let should_show_media = tl.media_rules.should_show_media_from(cx, event_tl_item.sender())
+        || tl.shown_media.contains(&event_tl_item.identifier());
+    cx.action(EditHistoryModalAction::Open(EditHistoryRequest {
+        room_id: tl.kind.room_id().clone(),
+        event_id: event_id.to_owned(),
+        sender_name: utils::get_or_fetch_event_sender(event_tl_item, None),
+        should_show_media,
+    }));
 }
 
 /// Clears all UI-related timeline states for all known rooms.

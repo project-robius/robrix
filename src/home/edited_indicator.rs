@@ -5,7 +5,8 @@
 //! Upon hover, it shows a tooltip with the date and time when the message was edited.
 //!
 //! On click, this widget opens a scrollable modal dialog that shows the full edit history
-//! of the message, including all previous content versions and their timestamps.
+//! of the message, including all previous content versions and their timestamps
+//! (see [`EditHistoryModal`](super::edit_history_modal::EditHistoryModal)).
 
 use chrono::{DateTime, Local};
 use makepad_widgets::*;
@@ -27,8 +28,7 @@ script_mod! {
         padding: 0,
         margin: Inset{ top: 5 }
 
-        // TODO: re-enable this once we have implemented the edit history modal
-        // cursor: MouseCursor.Hand,
+        cursor: MouseCursor.Hand,
 
         edit_html := Html {
             width: Fit, height: Fit
@@ -61,11 +61,12 @@ impl Widget for EditedIndicator {
                 true
             }
             Hit::FingerHoverIn(..) => true,
-            // TODO: show edit history modal on click
-            // Hit::FingerUp(fue) if fue.is_over && fue.is_primary_hit() => {
-            //     log!("todo: show edit history.");
-            //     false
-            // },
+            Hit::FingerUp(fue) if fue.is_over && fue.is_primary_hit() && fue.was_tap() => {
+                // The edit history modal covers this indicator, so its tooltip would only be in the way.
+                cx.widget_action(self.widget_uid(), TooltipAction::HoverOut);
+                cx.widget_action(self.widget_uid(), EditedIndicatorAction::ShowEditHistory);
+                false
+            }
             Hit::FingerHoverOut(_) => {
                 cx.widget_action(self.widget_uid(),  TooltipAction::HoverOut);
                 false
@@ -73,10 +74,8 @@ impl Widget for EditedIndicator {
             _ => false,
         };
         if should_hover_in {
-            // TODO: use pure_rust_locales crate to format the time based on the chosen Locale.
-            let locale_extended_fmt_en_us= "%a %b %-d, %Y, %r";
-            let text = if let Some(ts) = self.latest_edit_ts {
-                format!("Last edited {}", ts.format(locale_extended_fmt_en_us))
+            let text = if let Some(ts) = self.latest_edit_ts.as_ref() {
+                format!("Last edited {}", format_edit_time(ts))
             } else {
                 "Last edit time unknown".to_string()
             };
@@ -102,12 +101,11 @@ impl Widget for EditedIndicator {
 impl EditedIndicator {
     /// Sets this indicator to show the timestamp of the latest edit of the given `EventTimelineItem`.
     pub fn set_latest_edit(&mut self, cx: &mut Cx, event_tl_item: &EventTimelineItem) {
-        if let Some(aste) = event_tl_item
+        // Always replace the old time, since this indicator may have shown a different message before.
+        self.latest_edit_ts = event_tl_item
             .latest_edit_json()
             .and_then(|json| json.deserialize().ok())
-        {
-            self.latest_edit_ts = unix_time_millis_to_datetime(aste.origin_server_ts());
-        }
+            .and_then(|aste| unix_time_millis_to_datetime(aste.origin_server_ts()));
         self.visible = true;
         self.redraw(cx);
     }
@@ -120,6 +118,20 @@ impl EditedIndicatorRef {
             inner.set_latest_edit(cx, event_tl_item);
         }
     }
+
+    /// Returns whether this indicator was clicked, meaning that its message's edit history should be shown.
+    pub fn clicked(&self, actions: &Actions) -> bool {
+        // A click also hides our tooltip, so this isn't the only action we emit for it.
+        !self.is_empty() && actions.filter_widget_actions(self.widget_uid())
+            .any(|action| matches!(action.cast(), EditedIndicatorAction::ShowEditHistory))
+    }
+}
+
+/// Formats the time of a message's edit (or of the original message),
+/// e.g., "Tue Dec 15, 2026, 03:04:12 PM".
+pub fn format_edit_time(time: &DateTime<Local>) -> String {
+    // TODO: use pure_rust_locales crate to format the time based on the chosen Locale.
+    time.format("%a %b %-d, %Y, %r").to_string()
 }
 
 
