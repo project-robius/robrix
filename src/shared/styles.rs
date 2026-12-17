@@ -300,6 +300,10 @@ script_mod! {
     // A notification keyword in a message that it highlighted, marked as if with a highlighter.
     mod.widgets.COLOR_KEYWORD_HIGHLIGHT = #xFFD94D
     mod.widgets.COLOR_KEYWORD_HIGHLIGHT_TEXT = #x333
+    // A link on that mark, which is light in both themes.
+    mod.widgets.COLOR_KEYWORD_HIGHLIGHT_LINK = #x0000EE
+    mod.widgets.COLOR_KEYWORD_HIGHLIGHT_LINK_HOVER = #x0F744A
+    mod.widgets.COLOR_KEYWORD_HIGHLIGHT_LINK_PRESSED = #xCC0000
 
     mod.widgets.COLOR_REACTION_BG = #xF7F9FA
     mod.widgets.COLOR_REACTION_BORDER = #xB6BABF

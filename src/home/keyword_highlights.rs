@@ -9,35 +9,42 @@ use matrix_sdk_ui::timeline::{EventTimelineItem, Message};
 
 use crate::sliding_sync::current_user_id;
 
-/// The tag around a keyword in a message's HTML, which `MessageHtml` marks as if with a highlighter.
-const KEYWORD_TAG: &str = "keyword";
+/// The tags around a keyword in a message's HTML, which `MessageHtml` draws as a highlighter's mark.
+const MARK_START_TAG: &str = "<mark>";
+const MARK_END_TAG: &str = "</mark>";
 
-/// The elements that a keyword's mark can't go inside of: those that draw all of their text as one piece,
-/// and code, as a mark draws its text in the message's regular font.
-const ELEMENTS_WITHOUT_MARKS: [&str; 5] = ["a", "span", "font", "code", "pre"];
+/// The elements that a keyword's mark doesn't go inside of: code, which a mark would split into separate boxes.
+const ELEMENTS_WITHOUT_MARKS: [&str; 2] = ["code", "pre"];
 
 /// The account's notification keywords: its enabled content push rules that aren't server defaults,
 /// in the order that they apply.
+///
+/// This is empty when none of them highlight, since then no keyword can be why a message is highlighted.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct KeywordRules(Arc<[KeywordRule]>);
 
 #[derive(Debug, PartialEq)]
 struct KeywordRule {
     /// The glob that this rule looks for in a message's body.
-    pattern: Vec<char>,
+    pattern: Box<[char]>,
     /// Whether this rule highlights the messages that it applies to.
     highlights: bool,
 }
 
 impl KeywordRules {
     fn new(ruleset: &Ruleset) -> Self {
-        Self(ruleset.content.iter()
+        let rules: Arc<[KeywordRule]> = ruleset.content.iter()
             .filter(|rule| !rule.default && rule.enabled)
             .map(|rule| KeywordRule {
                 pattern: rule.pattern.chars().collect(),
                 highlights: rule.actions.iter().any(Action::is_highlight),
             })
-            .collect())
+            .collect();
+        if rules.iter().any(|rule| rule.highlights) {
+            Self(rules)
+        } else {
+            Self::default()
+        }
     }
 }
 
@@ -48,10 +55,17 @@ pub async fn observe_keyword_rules(client: &Client) -> (KeywordRules, BoxStream<
     let keyword_rules = client.account().push_rules().await
         .map(|ruleset| KeywordRules::new(&ruleset))
         .unwrap_or_default();
-    let new_keyword_rules = changes.map(move |(push_rules, ())| {
+    let mut last_keyword_rules = keyword_rules.clone();
+    let new_keyword_rules = changes.filter_map(move |(push_rules, ())| {
         // The stream ends once its observer is dropped, so we keep that here.
         let _observer = &observer;
-        KeywordRules::new(&push_rules.content.global)
+        // Most changes to the push rules are to other rules, like muting a room, which leave ours as they were.
+        let keyword_rules = KeywordRules::new(&push_rules.content.global);
+        let is_changed = keyword_rules != last_keyword_rules;
+        if is_changed {
+            last_keyword_rules = keyword_rules.clone();
+        }
+        std::future::ready(is_changed.then_some(keyword_rules))
     });
     (keyword_rules, new_keyword_rules.boxed())
 }
@@ -68,7 +82,8 @@ pub fn get_keywords_to_highlight<'k>(
     // The rules for mentions apply before any keyword's rule, so a message that mentions
     // the current user or the room was highlighted for that mention.
     let is_mention = message.mentions().is_some_and(|mentions| mentions.room
-        || current_user_id().is_some_and(|user_id| mentions.user_ids.contains(&user_id))
+        || (!mentions.user_ids.is_empty()
+            && current_user_id().is_some_and(|user_id| mentions.user_ids.contains(&user_id)))
     );
     if is_mention {
         return None;
@@ -82,7 +97,7 @@ pub fn get_keywords_to_highlight<'k>(
 }
 
 /// Puts each of the given keywords in the given HTML in a tag that `MessageHtml` marks as if with a highlighter,
-/// except in links, code and other elements that a mark can't go inside of.
+/// except in code.
 pub fn highlight_keywords<'a>(html: Cow<'a, str>, keywords: Option<&KeywordRules>) -> Cow<'a, str> {
     match keywords.and_then(|keywords| tag_keywords(&html, keywords)) {
         Some(tagged_html) => Cow::Owned(tagged_html),
@@ -137,7 +152,9 @@ fn tag_keywords(html: &str, keywords: &KeywordRules) -> Option<String> {
                     continue;
                 }
                 tagged_html.push_str(&html[copied_until..start]);
-                tagged_html.push_str(&format!("<{KEYWORD_TAG}>{}</{KEYWORD_TAG}>", &html[start..end]));
+                tagged_html.push_str(MARK_START_TAG);
+                tagged_html.push_str(&html[start..end]);
+                tagged_html.push_str(MARK_END_TAG);
                 copied_until = end;
             }
         }
@@ -249,7 +266,7 @@ fn find_keyword(text: &[char], pattern: &[char], from: usize) -> Option<Range<us
             let next = match p {
                 '*' if c != '\n' => j,
                 '?' if c != '\n' => j + 1,
-                _ if p == c || p.to_lowercase().eq(c.to_lowercase()) => j + 1,
+                _ if eq_ignoring_case(p, c) => j + 1,
                 _ => continue,
             };
             next_starts[next] = Some(next_starts[next].map_or(start, |s: usize| s.min(start)));
@@ -261,6 +278,15 @@ fn find_keyword(text: &[char], pattern: &[char], from: usize) -> Option<Range<us
         }
     }
     None
+}
+
+/// Returns whether two characters are the same when case is ignored.
+fn eq_ignoring_case(a: char, b: char) -> bool {
+    a == b || if a.is_ascii() && b.is_ascii() {
+        a.eq_ignore_ascii_case(&b)
+    } else {
+        a.to_lowercase().eq(b.to_lowercase())
+    }
 }
 
 /// Returns whether there's a word boundary before `text[i]`, as the spec defines it for push rules:
