@@ -441,7 +441,7 @@ pub(super) fn populate_room_creation_item(
     }
     item.state_event_group_header(cx, ids!(header)).set_shown(group.is_some());
     if let Some(group) = group {
-        return populate_group_summary(cx, item, existed, timeline, group, create_event, create_event_content, create_event_details, item_drawn_status);
+        return populate_group_summary(cx, item, existed, timeline, group, create_event, Some(create_event_content), create_event_details, item_drawn_status);
     }
     let first_event = item.small_state_event(cx, ids!(first_event));
     first_event.set_details(cx, create_event_details);

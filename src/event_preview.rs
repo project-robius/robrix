@@ -386,26 +386,7 @@ pub fn text_preview_of_redacted_message(
     sender_user_id: &UserId,
     original_sender_username: &str,
 ) -> TextPreview {
-    let mut redactor_and_reason = None;
-    if let Some(redacted_msg) = latest_json {
-        if let Ok(AnySyncTimelineEvent::MessageLike(
-            AnySyncMessageLikeEvent::RoomMessage(
-                SyncMessageLikeEvent::Redacted(redaction)
-            )
-        )) = redacted_msg.deserialize() {
-            if let Ok(redacted_because) = redaction.unsigned.redacted_because.deserialize() {
-                let reason = match &redacted_because {
-                    AnyRedactionEvent::RoomRedaction(e) => e.content.reason.clone(),
-                    _ => None,
-                };
-                redactor_and_reason = Some((
-                    redacted_because.sender().to_owned(),
-                    reason,
-                ));
-            }
-        }
-    }
-    let text = match redactor_and_reason {
+    let text = match latest_json.and_then(redactor_and_reason) {
         Some((redactor, Some(reason))) => {
             if redactor == sender_user_id {
                 format!("{} deleted their own message: \"{}\".", original_sender_username, reason)
@@ -425,6 +406,21 @@ pub fn text_preview_of_redacted_message(
         }
     };
     TextPreview::from((text, BeforeText::Nothing))
+}
+
+/// Returns who deleted the given redacted message and the reason they gave, if its JSON says.
+pub fn redactor_and_reason(redacted_msg: &Raw<AnySyncTimelineEvent>) -> Option<(OwnedUserId, Option<String>)> {
+    let Ok(AnySyncTimelineEvent::MessageLike(
+        AnySyncMessageLikeEvent::RoomMessage(SyncMessageLikeEvent::Redacted(redaction))
+    )) = redacted_msg.deserialize() else {
+        return None;
+    };
+    let redacted_because = redaction.unsigned.redacted_because.deserialize().ok()?;
+    let reason = match &redacted_because {
+        AnyRedactionEvent::RoomRedaction(e) => e.content.reason.clone(),
+        _ => None,
+    };
+    Some((redacted_because.sender().to_owned(), reason))
 }
 
 
