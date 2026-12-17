@@ -24,11 +24,11 @@ use matrix_sdk::{
 use matrix_sdk_ui::timeline::{
     self, EmbeddedEvent, EventSendState, EventTimelineItem, InReplyToDetails, MsgLikeContent, MsgLikeKind, TimelineDetails, TimelineEventItemId, TimelineItem, TimelineItemContent
 };
-use ruma::{OwnedUserId, api::client::receipt::create_receipt::v3::ReceiptType, events::{AnyRedactionEvent, AnySyncMessageLikeEvent, AnySyncTimelineEvent, SyncMessageLikeEvent}};
+use ruma::{OwnedUserId, api::client::receipt::create_receipt::v3::ReceiptType};
 
 use matrix_sdk_ui::sync_service::State;
 use crate::{
-    app::{AppState, AppStateAction, PositiveConfirmationModalAction, SelectedRoom}, event_preview::{plaintext_body_of_timeline_item, text_preview_of_thread_reply, text_preview_of_timeline_item}, home::{edited_indicator::EditedIndicatorWidgetRefExt, invite_modal::InviteModalAction, link_preview::{LinkPreviewCache, LinkPreviewRef, LinkPreviewWidgetRefExt}, loading_pane::LoadingPaneWidgetExt, message_shield::MessageShieldWidgetRefExt, navigation_tab_bar::NavigationBarAction, read_receipts_popup::ShowReadReceiptsAction, room_image_viewer::{fetch_full_image_for_viewer, get_image_file_details, open_mxc_media}, rooms_list::{RoomsListAction, RoomsListRef, RoomsListUpdate, enqueue_rooms_list_update}, rooms_list_header::RoomsListHeaderAction, tombstone_footer::SuccessorRoomDetails}, media_cache::{get_image_cache_key, MediaCache, MediaCacheEntry}, moderation::ReportTarget, moderation_modal::{ModerationModalAction, ModerationRequest}, notifications::TappedTimelineShown, profile::{
+    app::{AppState, AppStateAction, PositiveConfirmationModalAction, SelectedRoom}, event_preview::{plaintext_body_of_timeline_item, redactor_and_reason, text_preview_of_thread_reply, text_preview_of_timeline_item}, home::{edited_indicator::EditedIndicatorWidgetRefExt, invite_modal::InviteModalAction, link_preview::{LinkPreviewCache, LinkPreviewRef, LinkPreviewWidgetRefExt}, loading_pane::LoadingPaneWidgetExt, message_shield::MessageShieldWidgetRefExt, navigation_tab_bar::NavigationBarAction, read_receipts_popup::ShowReadReceiptsAction, room_image_viewer::{fetch_full_image_for_viewer, get_image_file_details, open_mxc_media}, rooms_list::{RoomsListAction, RoomsListRef, RoomsListUpdate, enqueue_rooms_list_update}, rooms_list_header::RoomsListHeaderAction, tombstone_footer::SuccessorRoomDetails}, media_cache::{get_image_cache_key, MediaCache, MediaCacheEntry}, moderation::ReportTarget, moderation_modal::{ModerationModalAction, ModerationRequest}, notifications::TappedTimelineShown, profile::{
         user_profile::{RoomMembershipInfo, ShowUserProfileAction, UserProfile, UserProfileAndRoomId, UserProfilePaneAction, UserProfilePaneInfo, UserProfileSlidingPaneRef, UserProfileSlidingPaneWidgetExt},
         user_profile_cache,
         user_verification_cache::{UserVerificationStatesUpdated, get_or_fetch_user_verification_state},
@@ -45,10 +45,10 @@ use crate::home::poll_editor_modal::{EditablePoll, PollEditorModalAction};
 use crate::home::backwards_pagination::BackwardsPaginationState;
 use crate::home::scroll_anchors::ScrollAnchors;
 use crate::home::read_marker::{ReadMarkerState, is_read_marker};
-use crate::home::state_event_group::{self, StateEventGroups};
+use crate::home::state_event_group::{self, StateEventGroupHeaderWidgetRefExt, StateEventGroups};
 use crate::home::small_state_event::{populate_small_state_event, populate_group_summary_item};
 use crate::home::room_creation_item::{get_creation_item_to_redraw, populate_room_creation_item};
-use crate::home::timeline_items::{ChangedItems, ItemDraw, PendingKnocks, TimelineInfo, date_divider_text, divider_span_end, index_of_event, item_draw, uses_compact_view};
+use crate::home::timeline_items::{ChangedItems, GroupEdge, ItemDraw, PendingKnocks, TimelineInfo, date_divider_text, divider_span_end, index_of_event, item_draw, uses_compact_view};
 use crate::room::{
     membership::{RoomMembership, RoomMembershipChanged, get_or_fetch_room_membership, get_room_membership},
     pane_dock::{RoomPaneDockAction, RoomPaneDockWidgetExt, RoomPaneDockWidgetRefExt, SavedRoomPane},
@@ -649,6 +649,33 @@ script_mod! {
         } } } } }
     }
 
+    // A deleted message that's the first item of an expanded group, under that group's header.
+    mod.widgets.GroupStartRedactedMessage = View {
+        width: Fill,
+        height: Fit,
+        flow: Down,
+
+        group_header := mod.widgets.StateEventGroupHeader {}
+        first_event := mod.widgets.RedactedMessage {}
+    }
+
+    // A deleted message that's the last item of an expanded group,
+    // above the line with a button to collapse that group.
+    mod.widgets.GroupEndRedactedMessage = View {
+        width: Fill,
+        height: Fit,
+        flow: Down,
+        margin: Inset{bottom: 4.0}
+
+        last_event := mod.widgets.RedactedMessage {}
+        collapse_line := mod.widgets.GroupToggleLine {}
+    }
+
+    // The condensed version of `GroupEndRedactedMessage`.
+    mod.widgets.GroupEndCondensedRedactedMessage = mod.widgets.GroupEndRedactedMessage {
+        last_event := mod.widgets.CondensedRedactedMessage {}
+    }
+
     // The text of a message that only contains a few emoji, in a larger font.
     // `EMOJI_TEXT` draws every emoji in color, even the few that the regular font has in black.
     mod.widgets.LargeEmojiText = HtmlOrPlaintext {
@@ -744,6 +771,9 @@ script_mod! {
             ServerNoticeMessage := mod.widgets.ServerNoticeMessage {}
             RedactedMessage := mod.widgets.RedactedMessage {}
             CondensedRedactedMessage := mod.widgets.CondensedRedactedMessage {}
+            GroupStartRedactedMessage := mod.widgets.GroupStartRedactedMessage {}
+            GroupEndRedactedMessage := mod.widgets.GroupEndRedactedMessage {}
+            GroupEndCondensedRedactedMessage := mod.widgets.GroupEndCondensedRedactedMessage {}
             SmallStateEventItem := mod.widgets.SmallStateEventItem {}
             GroupSummaryItem := mod.widgets.GroupSummaryItem {}
             RoomCreationItem := mod.widgets.RoomCreationItem {}
@@ -1714,7 +1744,7 @@ impl Widget for RoomScreen {
                             timeline,
                             group,
                             event,
-                            &content,
+                            content.as_ref(),
                             small_event_details(event),
                             item_drawn_status,
                         ),
@@ -1730,7 +1760,7 @@ impl Widget for RoomScreen {
                             self.room_name_id.as_ref(),
                             item_drawn_status,
                         ),
-                        ItemDraw::Message(event_tl_item, msg_like_content) => {
+                        ItemDraw::Message { event: event_tl_item, content: msg_like_content, group_edge } => {
                             let is_newest_sent = tl_state.index_of_last_own_sent == Some(tl_idx);
                             let is_blocked_by_failed_send = tl_state.index_of_first_own_failed.is_some_and(|i| i < tl_idx);
                             populate_message_view(
@@ -1740,7 +1770,9 @@ impl Widget for RoomScreen {
                                 &tl_state.kind,
                                 event_tl_item,
                                 msg_like_content,
+                                group_edge,
                                 tl_items,
+                                &tl_state.state_event_groups,
                                 &mut tl_state.media_cache,
                                 &mut tl_state.link_preview_cache,
                                 &tl_state.fetched_thread_summaries,
@@ -5161,6 +5193,9 @@ fn own_send_indices(
 ///
 /// The content of the returned `Message` widget is populated with data from a message
 /// or sticker and its containing `EventTimelineItem`.
+///
+/// If `group_edge` is `Some`, the message is a deleted one at that end of an expanded group,
+/// and the returned item also contains that group's header or collapse line.
 fn populate_message_view(
     cx: &mut Cx2d,
     list: &mut PortalList,
@@ -5168,7 +5203,9 @@ fn populate_message_view(
     timeline_kind: &TimelineKind,
     event_tl_item: &EventTimelineItem,
     msg_like_content: &MsgLikeContent,
+    group_edge: Option<GroupEdge>,
     tl_items: &Vector<Arc<TimelineItem>>,
+    state_event_groups: &StateEventGroups,
     media_cache: &mut MediaCache,
     link_preview_cache: &mut LinkPreviewCache,
     fetched_thread_summaries: &HashMap<OwnedEventId, FetchedThreadSummary>,
@@ -5195,7 +5232,7 @@ fn populate_message_view(
     let mut is_server_notice = false; // whether this message is a Server Notice
 
     // Certain kinds of messages might set this to false anyway (to use the full Message) that.
-    let mut use_compact_view = uses_compact_view(tl_items, item_id, event_tl_item);
+    let mut use_compact_view = uses_compact_view(tl_items, state_event_groups, item_id, event_tl_item);
 
     let has_html_body: bool;
 
@@ -5208,6 +5245,8 @@ fn populate_message_view(
     let mut shows_download_section = true;
     let should_show_media = media_rules.should_show_media_from(cx, event_tl_item.sender())
         || shown_media.contains(&event_tl_item.identifier());
+    // The list item that the message is drawn in, if that also contains a group's header or collapse line.
+    let mut group_edge_item = None;
 
     let (item, used_cached_item) = match &msg_like_content.kind {
         MsgLikeKind::Message(msg) => {
@@ -5621,12 +5660,23 @@ fn populate_message_view(
         // Handle messages that have been redacted (deleted).
         MsgLikeKind::Redacted => {
             has_html_body = false;
-            let template = if use_compact_view {
-                id!(CondensedRedactedMessage)
-            } else {
-                id!(RedactedMessage)
+            let template = match (group_edge, use_compact_view) {
+                // A group's first item never uses the compact view.
+                (Some(GroupEdge::Start), _) => id!(GroupStartRedactedMessage),
+                (Some(GroupEdge::End), false) => id!(GroupEndRedactedMessage),
+                (Some(GroupEdge::End), true) => id!(GroupEndCondensedRedactedMessage),
+                (None, false) => id!(RedactedMessage),
+                (None, true) => id!(CondensedRedactedMessage),
             };
-            let (item, existed) = list.item_with_existed(cx, item_id, template);
+            let (list_item, existed) = list.item_with_existed(cx, item_id, template);
+            let item = message_in_list_item(cx, template, &list_item);
+            if group_edge.is_some() {
+                // The group is expanded, so its header only shows the button to collapse it.
+                if !existed {
+                    list_item.state_event_group_header(cx, ids!(group_header)).set_expanded(cx, true);
+                }
+                group_edge_item = Some(list_item);
+            }
             if existed && item_drawn_status.content_drawn {
                 (item, true)
             } else {
@@ -5768,7 +5818,7 @@ fn populate_message_view(
 
     // If we've previously drawn the item content, skip all other steps.
     if used_cached_item && item_drawn_status.content_drawn && item_drawn_status.profile_drawn {
-        return (item, new_drawn_status);
+        return (group_edge_item.unwrap_or(item), new_drawn_status);
     }
 
     // Set the timestamp.
@@ -5829,7 +5879,20 @@ fn populate_message_view(
         }
     }
 
-    (item, new_drawn_status)
+    (group_edge_item.unwrap_or(item), new_drawn_status)
+}
+
+/// Returns the message in a timeline list item that was created from the given `template`.
+///
+/// That's the item itself, unless it's a deleted message drawn along with a group's header or collapse line.
+fn message_in_list_item(cx: &Cx, template: LiveId, list_item: &WidgetRef) -> WidgetRef {
+    if template == id!(GroupStartRedactedMessage) {
+        list_item.widget(cx, ids!(first_event))
+    } else if template == id!(GroupEndRedactedMessage) || template == id!(GroupEndCondensedRedactedMessage) {
+        list_item.widget(cx, ids!(last_event))
+    } else {
+        list_item.clone()
+    }
 }
 
 /// Draws the Html or plaintext body of the given Text or Notice message into the `message_content_widget`.
@@ -6336,27 +6399,7 @@ fn populate_redacted_message_content(
     room_id: &OwnedRoomId,
 ) -> bool {
     let fully_drawn: bool;
-    let mut redactor_id_and_reason = None;
-    if let Some(redacted_msg) = event_tl_item.latest_json() {
-        if let Ok(AnySyncTimelineEvent::MessageLike(
-            AnySyncMessageLikeEvent::RoomMessage(
-                SyncMessageLikeEvent::Redacted(redaction)
-            )
-        )) = redacted_msg.deserialize() {
-            if let Ok(redacted_because) = redaction.unsigned.redacted_because.deserialize() {
-                let reason = match &redacted_because {
-                    AnyRedactionEvent::RoomRedaction(e) => e.content.reason.clone(),
-                    _ => None,
-                };
-                redactor_id_and_reason = Some((
-                    redacted_because.sender().to_owned(),
-                    reason,
-                ));
-            }
-        }
-    }
-
-    let html = if let Some((redactor, reason)) = redactor_id_and_reason {
+    let html = if let Some((redactor, reason)) = event_tl_item.latest_json().and_then(redactor_and_reason) {
         if redactor == event_tl_item.sender() {
             fully_drawn = true;
             match reason {
@@ -7657,7 +7700,10 @@ fn draw_message_action_bars(
         size: dvec2(JUMP_TO_BOTTOM_BUTTON_WIDTH, JUMP_TO_BOTTOM_BUTTON_HEIGHT),
     });
     list.items().values()
-        .filter_map(|item| item.widget.borrow_mut::<Message>()?.draw_action_bar(cx, scope, viewport, jump_to_bottom_rect))
+        .filter_map(|item| message_in_list_item(cx, item.template, &item.widget)
+            .borrow_mut::<Message>()?
+            .draw_action_bar(cx, scope, viewport, jump_to_bottom_rect)
+        )
         .collect()
 }
 
@@ -7668,7 +7714,7 @@ fn draw_message_swipe_icons(cx: &mut Cx2d, portal_list: &PortalListRef) {
     let Some(list) = portal_list.borrow() else { return };
     let viewport = list.area().rect(cx);
     for item in list.items().values() {
-        if let Some(mut message) = item.widget.borrow_mut::<Message>() {
+        if let Some(mut message) = message_in_list_item(cx, item.template, &item.widget).borrow_mut::<Message>() {
             message.draw_swipe_icon(cx, viewport);
         }
     }

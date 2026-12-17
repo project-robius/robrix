@@ -2,6 +2,8 @@
 //!
 //! Example: "Alice and Bob joined. Carol joined and left twice. Dave changed the room name and topic."
 //!
+//! A group can also have deleted messages, e.g., "Mallory joined, had 3 messages deleted, then was kicked and banned."
+//!
 //! Each event becomes a [`SummaryEntry`], which contains who it's about and what happened.
 //! We combine similar verbs/actions together, e.g., "Alice, Bob, Carol, and 37 others joined."
 
@@ -20,7 +22,7 @@ const MAX_SETTINGS_PER_PHRASE: usize = 3;
 /// so that we don't get a ton of repetitive sentences.
 const MAX_CHRONOLOGICAL_SENTENCES: usize = 4;
 
-/// One state event, reduced to who it's about and what happened.
+/// One state event (or deleted message), reduced to who it's about and what happened.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SummaryEntry {
     pub who: Who,
@@ -38,12 +40,16 @@ pub enum Who {
     EmailInvitee(String),
 }
 
-/// What a single small state event did.
+/// What a single small state event (or deleted message) did.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum StateChange {
     Membership(MembershipTransition),
     Profile(ProfileChange),
     Room(RoomChange),
+    /// Someone's message got deleted.
+    ///
+    /// `by_sender` is false if someone else deleted it, or if we don't know who did.
+    DeletedMessage { by_sender: bool },
 }
 
 /// A membership state, as far as telling membership changes apart goes.
@@ -286,6 +292,15 @@ fn room_action_phrase(change: RoomChange, count: usize) -> String {
     }
 }
 
+fn deleted_messages_phrase(by_sender: bool, count: usize) -> String {
+    match (by_sender, count) {
+        (true, 1) => String::from("deleted their own message"),
+        (true, n) => format!("deleted {n} of their own messages"),
+        (false, 1) => String::from("had a message deleted"),
+        (false, n) => format!("had {n} messages deleted"),
+    }
+}
+
 fn settings_list(settings: &[RoomSetting]) -> String {
     let shown = settings.len().min(MAX_SETTINGS_PER_PHRASE);
     let mut items: Vec<String> = settings[..shown].iter().map(|setting| setting.noun().to_string()).collect();
@@ -328,6 +343,15 @@ impl PersonChanges {
             }
             (Some((Activity::One(StateChange::Membership(MT::Invited)), _)), StateChange::Membership(MT::Unchanged(Membership::Invite))) => {
                 StateChange::Membership(MT::Invited)
+            }
+            (_, change) => change,
+        };
+        // Deleted messages in a row all count together, even if only some of them were deleted by their sender,
+        // e.g. "had 3 messages deleted" rather than "deleted their own message, then had 2 messages deleted".
+        let change = match (self.activities.last_mut(), change) {
+            (Some((Activity::One(StateChange::DeletedMessage { by_sender: last_by_sender }), _)), StateChange::DeletedMessage { by_sender }) => {
+                *last_by_sender &= by_sender;
+                StateChange::DeletedMessage { by_sender: *last_by_sender }
             }
             (_, change) => change,
         };
@@ -399,6 +423,7 @@ impl PersonChanges {
                 Activity::One(StateChange::Membership(transition)) => format!("{}{}", membership_phrase(transition, plural), times(count)),
                 Activity::One(StateChange::Profile(change)) => format!("{}{}", profile_phrase(change, plural), times(count)),
                 Activity::One(StateChange::Room(change)) => format!("{each}{}", room_action_phrase(change, count)),
+                Activity::One(StateChange::DeletedMessage { by_sender }) => format!("{each}{}", deleted_messages_phrase(by_sender, count)),
             });
         }
         flush_settings(&mut settings, &mut num_setting_changes, &mut phrases);
