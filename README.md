@@ -224,9 +224,9 @@ The following table shows which host systems can currently be used to build Robr
 
 1. Follow all steps in the previous section about desktop builds.
 
-2. Install the `cargo-makepad` build tool:
+2. Install the `cargo-makepad` build tool from the same Makepad version that Robrix depends on (the `makepad-widgets` line in `Cargo.toml`), since an app built with a different one won't start:
    ```sh
-   cargo install --force --git https://github.com/makepad/makepad.git --branch dev cargo-makepad
+   cargo install --force --git https://github.com/kevinaboos/makepad.git --branch upstream_work_robrix cargo-makepad
    ```
 
 ### Android
@@ -401,6 +401,11 @@ There are some additional considerations when packaging Robrix for macOS:
 
 > [!IMPORTANT]
 > You will see a .dmg window pop up — please leave it alone, it will auto-close once the packaging procedure has completed.
+
+> [!TIP]
+> macOS packages ship Robrix's Metal shaders precompiled, so its first launch doesn't spend seconds compiling them.
+> That needs `robius-packaging-commands` 0.5 or newer (rerun step 2 above to update it) and Xcode's Metal toolchain (`xcodebuild -downloadComponent MetalToolchain`).
+> Without either one, the package still builds, just without the precompiled shaders.
 
 > [!TIP]
 > If you receive the following error:

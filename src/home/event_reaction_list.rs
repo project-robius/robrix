@@ -4,7 +4,7 @@ use crate::shared::{emoji_catalog::{get_emoji_catalog, get_shortcode}, inline_im
 use crate::sliding_sync::{current_user_id, submit_async_request, MatrixRequest, TimelineKind};
 use indexmap::IndexMap;
 use makepad_widgets::*;
-use crate::{LivePtr, utils, widget_ref_from_live_ptr};
+use crate::{LivePtr, scan_live_ptrs, utils, widget_ref_from_live_ptr};
 use matrix_sdk::ruma::{MxcUri, OwnedRoomId, OwnedUserId};
 use matrix_sdk_ui::timeline::{ReactionInfo, ReactionsByKeyBySender, TimelineEventItemId};
 use unicode_segmentation::UnicodeSegmentation;
@@ -171,6 +171,10 @@ impl ScriptHook for ReactionList {
 }
 
 impl Widget for ReactionList {
+    fn scan(&mut self, cx: &mut Cx, scan: &ScanEvent, scope: &mut Scope) {
+        scan_live_ptrs(cx, scan, scope, &[self.item]);
+    }
+
     fn draw_walk(&mut self, cx: &mut Cx2d, scope: &mut Scope, walk: Walk) -> DrawStep {
         if self.children.is_empty() {
             self.area = Area::Empty;

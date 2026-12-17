@@ -527,6 +527,12 @@ jobs:
           cargo install cargo-packager --locked
           cargo install robius-packaging-commands --locked
 
+      # Precompiling our Metal shaders needs Xcode's Metal toolchain, a separate download since
+      # Xcode 26. Without it the DMG only lacks them, so a failed download doesn't fail the release.
+      - name: Install Xcode's Metal toolchain
+        continue-on-error: true
+        run: xcrun -sdk macosx metal --version || xcodebuild -downloadComponent MetalToolchain
+
       - name: Import Apple certificate
         uses: ./.github/actions/import-apple-cert
         with:

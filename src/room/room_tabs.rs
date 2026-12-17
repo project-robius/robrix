@@ -230,18 +230,13 @@ impl RoomTabs {
     ) {
         let previously_visible_tabs = std::mem::take(&mut self.visible_tabs);
         self.controls.retain(|tab_id, _| rooms.contains_key(tab_id));
-        let Some(geometry) = dock.borrow().map(|dock| dock.compact_dump(cx)) else { return };
-        let tab_bar_rects: FxHashMap<_, _> = geometry.tab_headers.iter().filter_map(|tab| {
-            geometry.tabs.iter().find(|bar| bar.tabs_id == tab.tabs_id)
-                .map(|bar| (tab.tab_id, bar.rect))
-        }).collect();
         for (tab_id, room) in rooms {
             if !matches!(room, SelectedRoom::JoinedRoom { .. } | SelectedRoom::Thread { .. }) {
                 continue;
             }
             let tab_widget = dock.tab_widget(*tab_id);
             let Some(tab) = tab_widget.borrow::<Tab>() else { continue };
-            let Some(bar_rect) = tab_bar_rects.get(tab_id) else { continue };
+            let Some(bar_rect) = dock.tab_bar_rect(cx, *tab_id) else { continue };
             let rect = tab.area().rect(cx);
             let clip = rect.clip((bar_rect.pos, bar_rect.pos + bar_rect.size));
             if clip.size.x <= 0.0 || clip.size.y <= 0.0 {

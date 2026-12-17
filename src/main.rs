@@ -10,5 +10,5 @@
 )]
 
 fn main() {
-    robrix::app::app_main()
+    makepad_widgets::run_app(robrix::app::app_main)
 }

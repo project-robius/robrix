@@ -101,7 +101,8 @@ impl ReplyOrEdit {
 pub enum SwipeUpdate {
     /// Nothing that the message needs to know about.
     None,
-    /// The finger swiping the message moved it, or changed its icon, so it must be drawn again.
+    /// The finger swiping the message moved it, changed its icon, or took its press from something within it,
+    /// so it must be drawn again.
     Moved,
     /// The message or its icon moved along with an animation, so it must be drawn again.
     Animated,
@@ -205,6 +206,16 @@ impl MessageSwipe {
                 }
             };
         }
+        // A press that's taken from us (e.g., by the timeline, once it's a scroll) ends with a canceled FingerUp.
+        // When we take the press for a swipe, it's canceled for whatever in the message held it, like the message itself,
+        // which lets go of its highlight then, so the message must highlight itself again.
+        if let Event::FingerCancel(cancel) = event {
+            return match event.hits(cx, self.area) {
+                Hit::FingerUp(fe) => self.handle_finger_up(cx, &fe),
+                _ if matches!(self.state, SwipeState::Swiping { digit_id, .. } if digit_id == cancel.digit_id) => SwipeUpdate::Moved,
+                _ => SwipeUpdate::None,
+            };
+        }
         let Event::TouchUpdate(e) = event else { return SwipeUpdate::None };
         // Like a scroller, we join a press that something in the message holds (e.g., a link, or the message itself),
         // and take it from that once it's a swipe. A press that something in front of the message took isn't ours.
@@ -263,10 +274,13 @@ impl MessageSwipe {
                     self.state = SwipeState::Idle;
                     return SwipeUpdate::None;
                 }
-                // Like a scroll, a swipe takes the press from whatever in the message holds it (e.g., a link),
-                // which then doesn't take it as a tap. It also locks the press to going sideways,
-                // so the timeline doesn't scroll along with it, even when it started out a bit diagonally.
-                cx.take_over_press(fe.digit_id, Vec2Index::X, self.area, dvec2(travel.x, 0.0));
+                // Like a scroll, a swipe takes the press from everything else that holds it: whatever in the message has it
+                // (e.g., a link) then doesn't take it as a tap, and the timeline doesn't scroll along with it,
+                // even when it started out a bit diagonally. It's not a swipe if something else already took the press.
+                if !cx.claim_finger_gesture(fe.digit_id, self.area) {
+                    self.state = SwipeState::Idle;
+                    return SwipeUpdate::None;
+                }
                 robius_haptics::prepare(Feedback::GestureThresholdActivate);
                 self.state = SwipeState::Swiping { digit_id, action, is_armed: false, peak: -travel.x };
                 self.icon = Some(action);

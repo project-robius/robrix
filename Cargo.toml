@@ -14,8 +14,8 @@ version = "1.0.0-beta.8"
 metadata.makepad-auto-version = "zqpv-Yj-K7WNVK2I8h5Okhho46Q="
 
 [dependencies]
-makepad-widgets = { git = "https://github.com/kevinaboos/makepad", branch = "long_press_feedback_robrix", features = ["serde"] }
-makepad-code-editor = { git = "https://github.com/kevinaboos/makepad", branch = "long_press_feedback_robrix" }
+makepad-widgets = { git = "https://github.com/kevinaboos/makepad", branch = "upstream_work_robrix", default-features = false, features = ["dock", "rich_text", "pickers"] }
+makepad-code-editor = { git = "https://github.com/kevinaboos/makepad", branch = "upstream_work_robrix" }
 
 
 robius-directories = { git = "https://github.com/project-robius/robius" }
@@ -175,7 +175,7 @@ askar-storage = { git = "https://github.com/openwallet-foundation/askar.git" }
 
 ## makepad-android-state 0.1.1 and robius-android-env 0.2.1 aren't on crates.io yet.
 ## Patching both here gives makepad and every robius crate the same single copy of each.
-makepad-android-state = { git = "https://github.com/kevinaboos/makepad", branch = "long_press_feedback_robrix" }
+makepad-android-state = { git = "https://github.com/kevinaboos/makepad", branch = "upstream_work_robrix" }
 robius-android-env = { git = "https://github.com/project-robius/robius-android-env" }
 
 
@@ -251,6 +251,8 @@ debug-assertions = false
 [package.metadata.makepad.android]
 ## Specifying "auto" will set it to a format like 'YYYYMMDDHH'.
 version_code = "auto"
+## Draw with GLES on every Android phone, as we always have: some older Vulkan drivers fail on our shaders.
+hal_backend = "gl"
 
 
 ## Robrix has some plist keys that need to be merged into Makepad's generated iOS Info.plist.
@@ -305,6 +307,8 @@ resources = [
     { src = "./dist/resources/makepad_widgets", target = "makepad_widgets" },
     # Robrix resources
     { src = "./dist/resources/robrix", target = "robrix" },
+    ## Our Metal shaders, precompiled for macOS packages (`--precompile-metal-shaders` below).
+    { src = "./dist/resources/makepad_metal_shaders", target = "makepad_metal_shaders" },
 ]
 
 ## We use the `robius-packaging-commands` tool to build the entire Robrix app project,
@@ -315,6 +319,7 @@ resources = [
 before-each-package-command = """
 robius-packaging-commands before-each-package \
     --force-makepad \
+    --precompile-metal-shaders \
     --binary-name robrix \
     --path-to-binary ./target/release/robrix \
     --add-deb-dep geoclue-2.0

@@ -693,9 +693,8 @@ impl Widget for PollEditorModal {
             self.view.text_input(cx, ids!(question_input)).set_key_focus(cx);
         }
         if std::mem::take(&mut self.is_error_scroll_pending) {
-            let max_scroll_pos = self.view.max_scroll_pos();
-            if self.view.scroll_pos() != max_scroll_pos {
-                self.view.set_scroll_pos(cx, max_scroll_pos);
+            if let Some(extent) = self.view.scroll_extent() && extent.pos != extent.max() {
+                self.view.set_scroll_pos(cx, extent.max());
                 cx.redraw_area_in_draw(self.view.area());
             }
         }
@@ -941,7 +940,7 @@ impl PollEditorModal {
     fn show_confirmation(&mut self, cx: &mut Cx) {
         let Some(confirmation) = self.editing.as_ref().and_then(|editing| editing.confirmation.clone()) else { return };
         if self.view.view(cx, ids!(form_view)).visible() {
-            self.form_scroll_pos = self.view.scroll_pos();
+            self.form_scroll_pos = self.view.scroll_extent().map_or(Vec2d::default(), |extent| extent.pos);
         }
         self.view.label(cx, ids!(confirm_label)).set_text(cx, &confirmation);
         self.hide_error(cx);
@@ -957,7 +956,7 @@ impl PollEditorModal {
         }
         self.show_page(cx, false);
         // The form wasn't drawn while it was hidden, so its scroll position can't be limited to what was drawn.
-        self.view.set_scroll_pos_no_clip(cx, self.form_scroll_pos);
+        self.view.set_scroll_pos_unclipped(cx, self.form_scroll_pos);
     }
 
     /// Shows the form, or in its place, what saving the user's changes would do to other people's votes,

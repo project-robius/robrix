@@ -447,7 +447,7 @@ impl WidgetNode for LinkPreview {
         }
     }
     /// Returns true, so searches from outside this widget don't find what's in it, like a card's title.
-    fn skip_widget_tree_search(&self) -> bool { true }
+    fn search_scope(&self) -> bool { true }
 
     fn cancel_children_impl(&self, visit: &mut dyn FnMut(LiveId, WidgetRef)) -> bool {
         self.visible() && self.view.visit_cancel(visit)

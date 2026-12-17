@@ -58,7 +58,7 @@ script_mod! {
 }
 
 /// Animated expand/collapse triangle arrow.
-#[derive(Script, ScriptHook, Widget, Animator)]
+#[derive(Script, Widget, Animator)]
 pub struct ExpandArrow {
     #[uid] uid: WidgetUid,
     #[source] source: ScriptObjectRef,
@@ -68,6 +68,14 @@ pub struct ExpandArrow {
     /// Tracks the desired opened state set from outside.
     /// Applied to draw_bg.opened during draw_walk.
     #[rust] opened_value: f32,
+    /// The color `set_color()` last gave the arrow, which a reapply resets.
+    #[rust] color: Option<Vec4>,
+}
+
+impl ScriptHook for ExpandArrow {
+    fn on_after_apply(&mut self, _vm: &mut ScriptVm, _apply: &Apply, _scope: &mut Scope, _value: ScriptValue) {
+        self.color = None;
+    }
 }
 
 impl ExpandArrow {
@@ -91,6 +99,10 @@ impl ExpandArrow {
     }
 
     pub fn set_color(&mut self, cx: &mut Cx, color: Vec4) {
+        if self.color == Some(color) {
+            return;
+        }
+        self.color = Some(color);
         self.draw_bg.set_dyn_instance(cx, id!(color), &[color.x, color.y, color.z, color.w]);
         self.draw_bg.redraw(cx);
     }

@@ -349,6 +349,8 @@ script_mod! {
         margin: Inset{left: 0.5, top: 13.5, bottom: 8.5}
         // The toggle is taller than a line of text, so this keeps it from getting cut off.
         padding: Inset{left: 15, top: 1.5, bottom: 1.5}
+        // Our shader below only draws the knob at either end, so it isn't draggable.
+        draggable: false
         draw_bg +: {
             size: 21
             // An enabled toggle is Robrix purple with a white knob.
@@ -1617,9 +1619,6 @@ impl AppSettings {
         // A mouse on iOS/Android acts like a touch, which can always drag to scroll.
         view.widget(cx, ids!(mouse_drag_scrolling_section))
             .set_visible(cx, !cfg!(any(target_os = "ios", target_os = "android")));
-        // Linux and Windows already draw small text from the atlas, so there's nothing simpler to switch to.
-        view.widget(cx, ids!(text_rendering_section))
-            .set_visible(cx, !cfg!(any(target_os = "linux", target_os = "windows")));
 
         let custom_active = matches!(prefs.thumbnail_max_height, ThumbnailMaxHeight::Custom(_));
         set_input_enabled(cx, view, ids!(thumb_custom_input), custom_active, Animate::No);

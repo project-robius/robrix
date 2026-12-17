@@ -1356,7 +1356,7 @@ impl AddRoomScreen {
         let were_results_shown = self.are_room_results_shown();
         self.state = state;
         if were_results_shown && !self.are_room_results_shown() {
-            self.results_scroll_pos = self.view.child_by_path(ids!(content)).as_view().scroll_pos();
+            self.results_scroll_pos = self.view.child_by_path(ids!(content)).as_view().scroll_extent().map_or(Vec2d::default(), |extent| extent.pos);
         }
         let shows_room_preview = matches!(
             self.state,
@@ -1380,7 +1380,9 @@ impl AddRoomScreen {
         }
         self.set_state(cx, AddRoomState::WaitingOnUserInput);
         // We go back to where the user was in the results, which are taller than the preview was.
-        self.view.child_by_path(ids!(content)).as_view().set_scroll_pos_no_clip(cx, self.results_scroll_pos);
+        if let Some(mut content) = self.view.child_by_path(ids!(content)).as_view().borrow_mut() {
+            content.set_scroll_pos_unclipped(cx, self.results_scroll_pos);
+        }
         self.redraw(cx);
     }
 

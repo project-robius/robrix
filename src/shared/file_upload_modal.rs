@@ -833,7 +833,10 @@ impl PreviewSource {
         if crate::image_utils::is_displayable_image(&self.mime_type) {
             match std::fs::read(path) {
                 Ok(data) => match decode_image_from_data(&data) {
-                    Ok(buffer) => return FilePreview::Image(buffer),
+                    Ok(mut buffer) => {
+                        buffer.prepare_for_texture();
+                        return FilePreview::Image(buffer);
+                    }
                     Err(e) => {
                         makepad_widgets::warning!("Unable to decode image preview for {path:?}: {e:?}");
                         return FilePreview::None;

@@ -140,10 +140,10 @@ script_mod! {
                 let h = self.bicubic_h(uv, size)
                 let g0 = self.bicubic_g0(uv, size)
                 let g1 = 1.0 - g0
-                return self.blur_texture.sample_as_bgra(vec2(h.x, h.y)) * (g0.x * g0.y)
-                    + self.blur_texture.sample_as_bgra(vec2(h.z, h.y)) * (g1.x * g0.y)
-                    + self.blur_texture.sample_as_bgra(vec2(h.x, h.w)) * (g0.x * g1.y)
-                    + self.blur_texture.sample_as_bgra(vec2(h.z, h.w)) * (g1.x * g1.y)
+                return self.blur_texture.sample(vec2(h.x, h.y)) * (g0.x * g0.y)
+                    + self.blur_texture.sample(vec2(h.z, h.y)) * (g1.x * g0.y)
+                    + self.blur_texture.sample(vec2(h.x, h.w)) * (g0.x * g1.y)
+                    + self.blur_texture.sample(vec2(h.z, h.w)) * (g1.x * g1.y)
             }
 
             pixel: fn() {
@@ -589,8 +589,6 @@ impl Widget for ImageViewer {
     fn handle_event(&mut self, cx: &mut Cx, event: &Event, scope: &mut Scope) {
         let content_rect = self.pinch_zoom.get_content_rect();
         let had_pointers_down = self.pinch_zoom.has_pointers_down();
-        // Block all scrolling, as the image viewer modal is full-screen.
-        cx.block_scrolling_except_within(Area::Empty);
         self.view.handle_event(cx, event, scope);
         self.match_event(cx, event);
 
@@ -1133,7 +1131,11 @@ impl ImageViewer {
         self.receiver = Some((self.background_task_id, receiver));
         let image_bytes2 = Arc::clone(image_bytes);
         let spawned = cx.spawn_worker(move || {
-            let _ = sender.send(decode_image_from_data(&image_bytes2));
+            let decoded = decode_image_from_data(&image_bytes2).map(|mut image_buffer| {
+                image_buffer.prepare_for_texture();
+                image_buffer
+            });
+            let _ = sender.send(decoded);
             SignalToUI::set_ui_signal();
         });
         if let Err(e) = spawned {
