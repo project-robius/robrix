@@ -6911,7 +6911,7 @@ async fn resolve_room_link(
                     return Err(format!(
                         "Couldn't open the link to {alias}: {}",
                         match e.client_api_error_kind() {
-                            Some(ErrorKind::NotFound) => "no room or space has that alias.",
+                            Some(ErrorKind::NotFound) => "no room or space has that address.",
                             _ => utils::stringify_matrix_error(&e),
                         },
                     ));

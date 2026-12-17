@@ -666,7 +666,9 @@ impl SmallStateContent<'_> {
     }
 
     /// Returns the text describing this event, where `username` is the sender's name.
-    pub(super) fn text(&self, event_tl_item: &EventTimelineItem, username: &str) -> String {
+    ///
+    /// `name_of` returns the display name of another user that the event is about, if known.
+    pub(super) fn text(&self, event_tl_item: &EventTimelineItem, username: &str, name_of: impl FnMut(&UserId) -> Option<String>) -> String {
         match self {
             Self::UnableToDecrypt(encrypted) => text_preview_of_encrypted_message(encrypted).format_with(username, false),
             Self::LiveLocation => format!("{username} shared a live location."),
@@ -677,7 +679,7 @@ impl SmallStateContent<'_> {
                 text_preview_of_membership_transition(change, sender, transition, false).format_with(username, false)
             }
             Self::Profile(change) => text_preview_of_member_profile_change(change, username, false).format_with(username, false),
-            Self::OtherState(other) => text_preview_of_other_state(other, false).format_with(username, false),
+            Self::OtherState(other) => text_preview_of_other_state(other, event_tl_item.sender(), name_of, false).format_with(username, false),
             Self::Unhandled => plaintext_body_of_timeline_item(event_tl_item),
         }
     }

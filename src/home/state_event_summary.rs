@@ -146,8 +146,8 @@ impl RoomSetting {
         match self {
             RoomSetting::Name              => "room name",
             RoomSetting::Topic             => "topic",
-            RoomSetting::Avatar            => "room picture",
-            RoomSetting::Address           => "room address",
+            RoomSetting::Avatar            => "room avatar",
+            RoomSetting::Address           => "room addresses",
             RoomSetting::GuestAccess       => "guest access",
             RoomSetting::HistoryVisibility => "history visibility",
             RoomSetting::JoinRules         => "join rules",
@@ -896,9 +896,9 @@ mod tests {
     fn many_settings_get_truncated() {
         let settings = [RoomSetting::Name, RoomSetting::Topic, RoomSetting::Avatar, RoomSetting::PowerLevels, RoomSetting::JoinRules];
         let four: Vec<_> = settings[..4].iter().map(|&s| setting("Alice", s)).collect();
-        assert_eq!(text(&four), "Alice changed the room name, topic, room picture, and 1 other setting.");
+        assert_eq!(text(&four), "Alice changed the room name, topic, room avatar, and 1 other setting.");
         let five: Vec<_> = settings.iter().map(|&s| setting("Alice", s)).collect();
-        assert_eq!(text(&five), "Alice changed the room name, topic, room picture, and 2 other settings.");
+        assert_eq!(text(&five), "Alice changed the room name, topic, room avatar, and 2 other settings.");
     }
 
     #[test]
