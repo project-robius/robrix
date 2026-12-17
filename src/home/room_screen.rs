@@ -296,6 +296,26 @@ script_mod! {
         }
     }
 
+    // A small purple pill beneath a pinned message's timestamp.
+    let PinnedBadge = RoundedView {
+        visible: false
+        width: Fit, height: Fit
+        margin: Inset{top: 5.5, bottom: -1.5}
+        padding: Inset{top: 3, bottom: 3, left: 7, right: 7}
+        draw_bg +: {
+            color: (COLOR_BG_LAVENDER_SELECTED)
+            border_radius: 7.0
+        }
+        Label {
+            padding: 0
+            draw_text +: {
+                text_style: REGULAR_TEXT {font_size: 7.5}
+                color: (COLOR_TEXT_ON_ACCENT)
+            }
+            text: "Pinned"
+        }
+    }
+
     // The view used for each text-based message event in a room's timeline.
     mod.widgets.Message = set_type_default() do #(Message::register_widget(vm)) {
 
@@ -461,7 +481,10 @@ script_mod! {
                 height: Fit,
                 margin: Inset{right: 8}
                 flow: Down,
+                // The pinned badge hangs a little below this column.
+                clip_y: false
                 timestamp := Timestamp { }
+                pinned_badge := PinnedBadge { }
                 edited_indicator := LazyView { template: EditedIndicator { visible: true } }
                 message_shield := MessageShield { }
                 tsp_sign_indicator := TspSignIndicator { }
@@ -5825,6 +5848,8 @@ fn populate_message_view(
     if let Some(dt) = unix_time_millis_to_datetime(ts_millis) {
         item.timestamp(cx, ids!(profile.timestamp)).set_date_time(cx, dt);
     }
+    let is_pinned = event_tl_item.event_id().is_some_and(|event_id| pinned_events.iter().any(|ev| ev == event_id));
+    item.view(cx, ids!(profile.pinned_badge)).set_visible(cx, is_pinned);
 
     // Set the "edited" indicator if this message was edited, otherwise hide it
     // (this widget may be reused for a non-edited message at the same row).
