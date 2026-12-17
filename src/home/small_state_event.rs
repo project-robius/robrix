@@ -375,8 +375,17 @@ pub(super) fn populate_small_state_event_widget(
     // Only a knock still waiting on an answer should show the invite button.
     // See the `PendingKnocks` struct for more details on how that gets updated.
     item.button(cx, ids!(invite_user_button)).set_visible(cx, show_invite_button);
-    item.set_text(cx, &event_content.text(event_tl_item, &username));
-    new_drawn_status.content_drawn = true;
+    // The text may name other users, e.g., whose power levels changed,
+    // so keep updating it on later draws until all of their names have loaded.
+    let room_id = timeline_kind.room_id();
+    let mut names_pending = false;
+    let text = event_content.text(event_tl_item, &username, |user_id| {
+        let (name, pending) = known_display_name(cx, room_id, user_id);
+        names_pending |= pending;
+        name
+    });
+    item.set_text(cx, &text);
+    new_drawn_status.content_drawn = !names_pending;
     (item, new_drawn_status)
 }
 
