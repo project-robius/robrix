@@ -1019,6 +1019,8 @@ pub struct RoomScreen {
     #[rust] pending_read_receipt_jump: Option<OwnedUserId>,
     /// A jump that's waiting for the timeline to be drawn with its latest items.
     #[rust] deferred_jump: Option<DeferredJump>,
+    /// The reaction that the user just sent, which we scroll into view once the timeline shows it.
+    #[rust] reaction_to_reveal: Option<ReactionToReveal>,
 }
 
 /// Cached references to RoomScreen child widgets used in every event handler.
@@ -1148,6 +1150,11 @@ impl Widget for RoomScreen {
                     _ => {}
                 }
             }
+        }
+
+        // Scroll the reaction that the user just sent into view, once the timeline has been drawn with it.
+        if self.reaction_to_reveal.as_ref().is_some_and(|reveal| reveal.frame.is_event(event).is_some()) {
+            self.reveal_sent_reaction(cx, &portal_list, &jump_to_bottom_button);
         }
 
         // Handle actions here before processing timeline updates.
@@ -1935,6 +1942,15 @@ impl Widget for RoomScreen {
         {
             jump.num_items = tl.items.len();
             jump.frame = cx.new_next_frame();
+        }
+
+        // Now that the timeline has been drawn, we can see whether it shows the reaction that the user just sent.
+        if is_list_drawn
+            && let Some(reveal) = self.reaction_to_reveal.as_mut()
+            && let Some(tl) = self.tl_state.as_ref()
+        {
+            reveal.num_items = tl.items.len();
+            reveal.frame = cx.new_next_frame();
         }
 
         DrawStep::done()
@@ -2922,7 +2938,9 @@ impl RoomScreen {
                 MessageAction::React { details, reaction } => {
                     let Some(tl) = self.tl_state.as_ref() else { return };
                     let reactions = Self::find_event_in_timeline(&tl.items, details).map(|event_tl_item| event_tl_item.reactions());
-                    toggle_reaction(cx, &tl.kind, &details.timeline_event_id, reactions, reaction);
+                    let is_adding = toggle_reaction(cx, &tl.kind, &details.timeline_event_id, reactions, reaction);
+                    // Make sure that the user sees the reaction they added, so they know it went through.
+                    self.reaction_to_reveal = is_adding.then(|| ReactionToReveal::new(details, reaction));
                 }
                 MessageAction::OpenReactionPicker { details, anchor_rect } => {
                     let Some(tl) = self.tl_state.as_ref() else { return };
@@ -3427,6 +3445,72 @@ impl RoomScreen {
         tl.message_highlight_animation_state = MessageHighlightAnimationState::Pending { item_id: index, event_id };
     }
 
+    /// If the timeline has been drawn with the reaction that the user just sent, but it's (partly) below
+    /// what's visible of the timeline, this smoothly scrolls down to show the bottom of its message.
+    ///
+    /// The reaction's message must still be on screen, since the user may have scrolled away from it.
+    fn reveal_sent_reaction(&mut self, cx: &mut Cx, portal_list: &PortalListRef, jump_to_bottom_button: &JumpToBottomButtonRef) {
+        let Some(reveal) = self.reaction_to_reveal.as_mut() else { return };
+        let Some(tl) = self.tl_state.as_ref() else { return };
+        if reveal.sent_at.elapsed() > REACTION_TO_REVEAL_TIMEOUT {
+            self.reaction_to_reveal = None;
+            return;
+        }
+        // If the timeline changed after it was drawn, wait for it to be drawn again.
+        if tl.items.len() != reveal.num_items {
+            return;
+        }
+        // Let another scroll (like a jump to a message) finish first.
+        if portal_list.is_smooth_scrolling().is_some() {
+            reveal.frame = cx.new_next_frame();
+            return;
+        }
+        let Some((index, slot)) = reveal.find_message(&tl.items)
+            .and_then(|index| Some((index, portal_list.drawn_slot(index)?)))
+        else {
+            self.reaction_to_reveal = None;
+            return;
+        };
+        let Some(reaction_rect) = portal_list.get_item(index).and_then(|(template, item)|
+            message_in_list_item(cx, template, &item)
+                .reaction_list(cx, ids!(content.reaction_list))
+                .own_reaction_rect(cx, &reveal.reaction)
+        ) else {
+            // The timeline doesn't show the reaction yet, so we wait for it to be drawn with it.
+            return;
+        };
+        self.reaction_to_reveal = None;
+
+        let viewport = portal_list.area().rect(cx);
+        // The jump to bottom button floats over the bottom right corner of the timeline.
+        let is_under_jump_to_bottom_button = jump_to_bottom_button.visible()
+            && reaction_rect.pos.x + reaction_rect.size.x > viewport.pos.x + viewport.size.x - JUMP_TO_BOTTOM_BUTTON_WIDTH;
+        let visible_height = viewport.size.y - if is_under_jump_to_bottom_button { JUMP_TO_BOTTOM_BUTTON_HEIGHT } else { 0.0 };
+        if reaction_rect.pos.y + reaction_rect.size.y - viewport.pos.y <= visible_height + 0.5 {
+            return;
+        }
+        // Positions along the list go from the top of the viewport.
+        let message_bottom = slot.start + slot.size;
+        let distance = message_bottom - visible_height;
+        let speed = (distance / REVEAL_REACTION_SCROLL_FRAMES).max(1.0);
+
+        // A smooth scroll to an item doesn't move the list if that item already starts within the viewport,
+        // so we move the first item after the message that starts below the viewport up by `distance`.
+        let mut target = tl.next_drawn_index(index);
+        let mut target_top = message_bottom;
+        while target_top < viewport.size.y
+            && let Some(target_slot) = portal_list.drawn_slot(target)
+        {
+            target_top = target_slot.start + target_slot.size;
+            target = tl.next_drawn_index(target);
+        }
+        if target >= tl.items.len() {
+            portal_list.smooth_scroll_to_end(cx, speed, None);
+        } else if target_top >= viewport.size.y {
+            portal_list.smooth_scroll_to(cx, target, speed, Some(usize::MAX), target_top - distance);
+        }
+    }
+
     /// Jumps to the target event ID in this timeline by smooth scrolling to it.
     ///
     /// This function searches backwards from the given `max_tl_idx` in the timeline
@@ -3446,6 +3530,7 @@ impl RoomScreen {
         // This jump replaces any jump that was waiting to happen until the timeline is drawn,
         // or that's still scrolling toward its target.
         self.deferred_jump = None;
+        self.reaction_to_reveal = None;
         let Some(tl) = self.tl_state.as_mut() else { return };
         tl.message_highlight_animation_state = MessageHighlightAnimationState::Off;
         let max_tl_idx = max_tl_idx.unwrap_or_else(|| tl.items.len());
@@ -3851,6 +3936,7 @@ impl RoomScreen {
         // Closing/hiding the room should cancel any pending jump/search.
         self.pending_read_receipt_jump = None;
         self.deferred_jump = None;
+        self.reaction_to_reveal = None;
 
         // Tell the background subscriber that this timeline is now closed.
         if let Some(tl) = self.tl_state.as_ref() {
@@ -4077,6 +4163,7 @@ impl RoomScreen {
 
         if self.timeline_kind.as_ref() != Some(&timeline_kind) {
             self.deferred_jump = None;
+            self.reaction_to_reveal = None;
             self.focus_input_bar_on_show = false;
             self.start_read_receipt_timer_on_draw = false;
             self.rejoin_input_bar_state = None;
@@ -4140,6 +4227,7 @@ impl RoomScreen {
         self.not_joined = None;
         self.rejoin_input_bar_state = None;
         self.deferred_jump = None;
+        self.reaction_to_reveal = None;
         self.focus_input_bar_on_show = false;
         self.start_read_receipt_timer_on_draw = false;
         self.pinned_events.clear();
@@ -5144,6 +5232,53 @@ enum DeferredJumpKind {
     ScrollTo {
         event_id: OwnedEventId,
     },
+}
+
+/// How long we wait for the timeline to show a reaction that the user sent before we give up on revealing it.
+const REACTION_TO_REVEAL_TIMEOUT: Duration = Duration::from_secs(5);
+/// How many frames it takes to scroll a reaction that the user sent into view.
+const REVEAL_REACTION_SCROLL_FRAMES: f64 = 15.0;
+
+/// A reaction that the user just sent, which we scroll into view once the timeline shows it
+/// (see `RoomScreen::reveal_sent_reaction()`), so they can see that it went through.
+struct ReactionToReveal {
+    /// The message that the user reacted to.
+    timeline_event_id: TimelineEventItemId,
+    /// Where the message was in the timeline when the user reacted to it, which is where we look for it first.
+    index: usize,
+    reaction: String,
+    /// When the user sent the reaction, so that we stop waiting for it to show up at some point.
+    sent_at: Instant,
+    /// This next frame gets triggered after the timeline was drawn, which is when we look for the reaction.
+    frame: NextFrame,
+    /// How many items the timeline had when it was drawn.
+    num_items: usize,
+}
+
+impl ReactionToReveal {
+    fn new(details: &MessageDetails, reaction: &str) -> Self {
+        Self {
+            timeline_event_id: details.timeline_event_id.clone(),
+            index: details.item_id,
+            reaction: reaction.to_owned(),
+            sent_at: Instant::now(),
+            frame: NextFrame::default(),
+            num_items: 0,
+        }
+    }
+
+    /// Returns the current index of the message that the user reacted to.
+    fn find_message(&self, items: &Vector<Arc<TimelineItem>>) -> Option<usize> {
+        let is_message = |item: &Arc<TimelineItem>| item.as_event().is_some_and(|event| match &self.timeline_event_id {
+            TimelineEventItemId::EventId(event_id) => event.event_id() == Some(&**event_id),
+            TimelineEventItemId::TransactionId(transaction_id) => event.transaction_id() == Some(&**transaction_id),
+        });
+        if items.get(self.index).is_some_and(is_message) {
+            Some(self.index)
+        } else {
+            items.iter().position(is_message)
+        }
+    }
 }
 
 /// States that are necessary to save in order to maintain a consistent UI display for a timeline.

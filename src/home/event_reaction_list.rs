@@ -407,6 +407,16 @@ impl ReactionListRef {
         ).unwrap_or_default()
     }
 
+    /// Returns where the button for the user's own `reaction` was in the last draw,
+    /// or `None` if this list doesn't show that the user sent it.
+    pub fn own_reaction_rect(&self, cx: &Cx, reaction: &str) -> Option<Rect> {
+        let inner = self.borrow()?;
+        let (button, _) = inner.children.iter()
+            .find(|(_, reaction_data)| reaction_data.includes_user && reaction_data.reaction == reaction)?;
+        // A button that wasn't drawn has no rect.
+        Some(button.area().rect(cx)).filter(|rect| rect.size.y > 0.0)
+    }
+
     /// Returns `true` if the `abs` coord is within one of the reaction buttons.
     pub fn contains_button(&self, cx: &Cx, abs: DVec2) -> bool {
         let Some(inner) = self.borrow() else { return false };
@@ -477,24 +487,28 @@ pub fn get_typed_reaction(text: &str) -> Option<String> {
 
 /// Toggles `reaction` on a message: if the user already sent it or an emoji that looks the same (like ❤ for ❤️),
 /// we remove those, or else we add it, which counts as a recent pick for an emoji.
+///
+/// Returns whether this adds the reaction.
 pub fn toggle_reaction(
     cx: &mut Cx,
     timeline_kind: &TimelineKind,
     timeline_event_id: &TimelineEventItemId,
     reactions: Option<&ReactionsByKeyBySender>,
     reaction: &str,
-) {
+) -> bool {
     let emoji = emojis::get(reaction);
-    let own_equivalents: Vec<String> = emoji
-        .zip(reactions)
+    let own_equivalents: Vec<String> = reactions
         .zip(current_user_id())
-        .map(|((emoji, reactions), user_id)| reactions.iter()
-            .filter(|(key, senders)| senders.contains_key(&user_id) && emojis::get(key) == Some(emoji))
+        .map(|(reactions, user_id)| reactions.iter()
+            .filter(|(key, senders)| senders.contains_key(&user_id)
+                && (key.as_str() == reaction || (emoji.is_some() && emojis::get(key) == emoji))
+            )
             .map(|(key, _)| key.clone())
             .collect()
         )
         .unwrap_or_default();
-    let toggled = if own_equivalents.is_empty() {
+    let is_adding = own_equivalents.is_empty();
+    let toggled = if is_adding {
         if emoji.is_some() {
             record_emoji_pick(cx, reaction);
         }
@@ -509,6 +523,7 @@ pub fn toggle_reaction(
             reaction,
         });
     }
+    is_adding
 }
 
 /// What we tell the user when they try to react in a room where they aren't allowed to.
