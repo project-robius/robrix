@@ -6863,6 +6863,9 @@ pub struct Message {
     /// transitioned into visibility, not on every redraw.
     #[rust] download_state: DownloadDisplayState,
     #[rust] double_tap: MessageDoubleTap,
+    /// A tap on the sender's name, which mentions that user (by the name shown) once its timer fires,
+    /// unless another press comes first, which could make it the first tap of a double tap.
+    #[rust] pending_mention: Option<(Timer, OwnedUserId, String)>,
     /// Whether our action bar is shown, which it is while the mouse hovers over this message.
     #[rust] is_action_bar_shown: bool,
     /// The action bar, which we only build from its template once it's first shown.
@@ -6893,6 +6896,7 @@ impl ScriptHook for Message {
         self.download_section = None;
         self.footer = None;
         self.poll_view = None;
+        self.sender_name_label = None;
         // A reload never reaches the action bar that we built from its template, so we build it again.
         self.action_bar_ref = None;
         self.is_action_bar_shown = false;
@@ -6916,6 +6920,11 @@ impl Widget for Message {
         let room_screen_widget_uid = d.room_screen_widget_uid;
         let thread_root_event_id = d.thread_root_event_id.clone();
         let abilities = d.abilities;
+
+        // No press came after a tap on the sender's name in time, so it was a single tap.
+        if let Some((_, user_id, name)) = self.pending_mention.take_if(|(timer, ..)| timer.is_event(event).is_some()) {
+            cx.widget_action(room_screen_widget_uid, MessageAction::MentionSender { user_id, name });
+        }
 
         // determine if any other ancestor widget has already claimed this pointer event.
         let claim_before = event.pointer_claimed_area();
@@ -7040,13 +7049,25 @@ impl Widget for Message {
         let keep_hovered = self.context_menu_trigger.is_menu_open || is_over_action_bar;
         let body_hit = handle_hover_hit(self, cx, event, message_view_area, claim_before, keep_hovered);
         match body_hit {
-            // On touch, taking the key focus would hide the keyboard
-            // even when the user is just scrolling the timeline.
-            Hit::FingerDown(fe) if !fe.device.is_touch() => {
-                cx.set_key_focus(message_view_area);
+            Hit::FingerDown(fe) => {
+                // This press could make the last tap on the sender's name the first tap of a double tap.
+                self.cancel_pending_mention(cx);
+                // On touch, taking the key focus would hide the keyboard
+                // even when the user is just scrolling the timeline.
+                if !fe.device.is_touch() {
+                    cx.set_key_focus(message_view_area);
+                }
             }
-            Hit::FingerUp(fe) => if let Some(details) = &self.details {
-                self.double_tap.handle_finger_up(cx, &fe, details);
+            Hit::FingerUp(fe) => {
+                let double_tap_wait = self.details.as_ref()
+                    .and_then(|details| self.double_tap.handle_finger_up(cx, &fe, details));
+                // A tap on the sender's name mentions them in the message that the user is writing,
+                // but a double tap there counts as a double tap on this message, so we wait to see which it is.
+                if let Some(wait) = double_tap_wait
+                    && let Some((user_id, name)) = self.sender_name_label(cx).clickable_user_at(cx, fe.abs_start)
+                {
+                    self.pending_mention = Some((cx.start_timeout(wait), user_id, name));
+                }
             }
             _ => { }
         }
@@ -7110,11 +7131,6 @@ impl Widget for Message {
                     }
                     _ => {}
                 }
-            }
-
-            // Clicking the sender's name mentions them in the message that the user is writing.
-            if let Some((user_id, name)) = self.sender_name_label(cx).clicked(actions) {
-                cx.widget_action(room_screen_widget_uid, MessageAction::MentionSender { user_id, name });
             }
 
             // Handle clicks on the reply preview's "show more" or "show less" buttons,
@@ -7433,6 +7449,13 @@ impl Message {
         indicator
     }
 
+    /// Forgets a tap on the sender's name that hasn't mentioned them yet.
+    fn cancel_pending_mention(&mut self, cx: &mut Cx) {
+        if let Some((timer, ..)) = self.pending_mention.take() {
+            cx.stop_timer(timer);
+        }
+    }
+
     fn sender_name_label(&mut self, cx: &mut Cx) -> UsernameLabelRef {
         if let Some(label) = &self.sender_name_label {
             return label.clone();
@@ -7465,6 +7488,7 @@ impl Message {
         if self.details.as_ref().is_none_or(|d| d.timeline_event_id != details.timeline_event_id) {
             self.context_menu_trigger = ContextMenuTrigger::default();
             self.double_tap = MessageDoubleTap::default();
+            self.cancel_pending_mention(cx);
             self.animator_cut(cx, ids!(bg_hover.off));
             self.animator_cut(cx, ids!(highlight.off));
             self.set_action_bar_shown(cx, false);
