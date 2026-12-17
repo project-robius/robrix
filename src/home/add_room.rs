@@ -132,7 +132,7 @@ script_mod! {
                 body: "<ul>
                       <li> A room or space name like <code>Robrix</code>.</li>
                       <li> Keywords in a public room or space topic/description.</li>
-                      <li> An <i>alias</i>, starting with <code>#</code>, like <code>#robrix:matrix.org</code>.</li>
+                      <li> An <i>address</i>, starting with <code>#</code>, like <code>#robrix:matrix.org</code>.</li>
                       <li> An <i>ID</i>, starting with <code>!</code>, like <code>!room_id:matrix.org</code>.</li>
                       <li> A Matrix link, like <code>matrix:...</code> or <code>https://matrix.to/...</code>.</li>
                     </ul>
@@ -143,7 +143,7 @@ script_mod! {
         join_room_view := SearchInputRow {
             room_search_box := SearchInputBox {
                 room_alias_id_input := SearchInput {
-                    empty_text: "Enter a name, alias, ID, or Matrix link..."
+                    empty_text: "Enter a name, address, ID, or Matrix link..."
                 }
                 clear_room_search_button := SearchClearButton {}
             }
@@ -1134,10 +1134,10 @@ impl Widget for AddRoomScreen {
                 let show_alias = alias != Some(&*room_name);
                 fetched_room_summary.label(cx, ids!(subsection_alias_id)).set_text(
                     cx,
-                    &if show_alias { format!("Main {room_or_space_uc} Alias and ID") } else { format!("{room_or_space_uc} ID") },
+                    &if show_alias { format!("Main {room_or_space_uc} Address and ID") } else { format!("{room_or_space_uc} ID") },
                 );
                 let room_alias = fetched_room_summary.label(cx, ids!(room_alias));
-                room_alias.set_text(cx, &format!("Alias: {}", alias.unwrap_or("not set")));
+                room_alias.set_text(cx, &format!("Address: {}", alias.unwrap_or("not set")));
                 room_alias.set_visible(cx, show_alias);
                 fetched_room_summary.label(cx, ids!(room_id)).set_text(
                     cx,

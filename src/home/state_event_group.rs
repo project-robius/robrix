@@ -1,5 +1,6 @@
 //! Handles grouping a contiguous series of small state events into a collapsible/expandable group
 //! with a summary of what happened across those state events (like joins, leaves, profile changes, etc).
+//! Deleted messages can go in a group too, though they still look like regular messages once it's expanded.
 //!
 //! The timeline's PortalList always maintains the invariant that `item id == timeline index`,
 //! so a group's first item contains its summary (and an expand button) when collapsed.
@@ -399,7 +400,7 @@ script_mod! {
 /// The kind of grouping that a timeline item can be a part of.
 #[derive(Clone, Copy, Debug)]
 pub enum GroupingKind<'a> {
-    /// A visible state event that can be part of a group.
+    /// A visible state event (or deleted message) that can be part of a group.
     Groupable(GroupableEvent<'a>),
     /// A hidden (zero-height) item: it sits inside a group without splitting it, but isn't counted.
     Hidden,
@@ -425,6 +426,9 @@ pub struct GroupableEvent<'a> {
     pub is_room_create: bool,
     /// Whether this only goes in a group as part of the room's setup, and is shown on its own anywhere else.
     pub only_grouped_in_room_setup: bool,
+    /// Whether this is a deleted message rather than a state event.
+    /// A deleted message is never part of the room's setup.
+    pub is_deleted_message: bool,
 }
 
 /// The timeline items that groups get computed over.
@@ -438,14 +442,14 @@ pub trait GroupItems {
     fn iter_from(&self, start: usize) -> impl Iterator<Item = &Self::Item>;
 }
 
-/// A contiguous group of 2+ state events, shown as one collapsible summary item.
+/// A contiguous group of 2+ state events or deleted messages, shown as one collapsible summary item.
 ///
 /// All of its positions (`range` and the dividers) are timeline item indices.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct StateEventGroup {
     /// The timeline indices in the group; `start` is its summary item.
     pub range: Range<usize>,
-    /// How many visible state events the group holds (hidden items in its range aren't counted).
+    /// How many visible events the group holds (hidden items in its range aren't counted).
     pub num_events: usize,
     pub is_expanded: bool,
     /// The last day divider inside the group, if it spans multiple days.
@@ -469,7 +473,7 @@ struct PendingGroup<'a> {
     start: usize,
     /// The last grouped item so far. The group ends right after it.
     last_grouped_item: usize,
-    /// How many state events are in this group so far (hidden items and day dividers don't count).
+    /// How many events are in this group so far (hidden items and day dividers don't count).
     num_events: usize,
     /// The newest expand/collapse choice that any of its events remembers, which decides whether it's expanded.
     latest_choice: Option<ExpandChoice>,
@@ -503,7 +507,8 @@ impl<'a> PendingGroup<'a> {
     /// Returns whether the given event is the end of the room creation/setup group.
     fn ends_room_setup(&self, event: &GroupableEvent) -> bool {
         self.creator.is_some_and(|creator|
-            event.sender != creator
+            event.is_deleted_message
+                || event.sender != creator
                 || event.user_about.is_some_and(|about| about != creator)
         )
     }
@@ -1462,12 +1467,14 @@ impl SmallStateEventRef {
 /// That's either a group's header, or the collapse line under an expanded group's last event.
 pub fn group_toggled(cx: &mut Cx, item: &WidgetRef, actions: &Actions) -> bool {
     item.state_event_group_header(cx, ids!(header)).toggled(actions)
+        // A deleted message that starts an expanded group has the group's header above it.
+        || item.state_event_group_header(cx, ids!(group_header)).toggled(actions)
         || item.group_toggle_line(cx, ids!(collapse_line)).toggled(actions)
 }
 
 /// Returns the read receipt rows in the given timeline item.
 ///
-/// A group's summary item has two: one next to the summary, and one on the group's first event,
+/// A group's first item has two: one next to the summary, and one on the group's first event,
 /// which only shows once the group is expanded. For any other item, the second one is an empty ref.
 pub fn avatar_rows(cx: &mut Cx, item: &WidgetRef) -> [AvatarRowRef; 2] {
     [item.avatar_row(cx, ids!(avatar_row)), item.avatar_row(cx, ids!(first_event.avatar_row))]
@@ -1507,6 +1514,7 @@ mod tests {
                     user_about: about.as_deref(),
                     is_room_create: *is_create,
                     only_grouped_in_room_setup: *only_in_setup,
+                    is_deleted_message: false,
                 }),
             }
         }

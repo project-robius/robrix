@@ -353,7 +353,7 @@ These are generally sorted in order of priority. If you're interested in helping
 - [ ] Room browser, search for public rooms
 - [x] Accept/reject room invites
 - [x] Join room by accepting invite
-- [x] Join room by searching for room alias, room ID, or via a Matrix link
+- [x] Join room by searching for room address, room ID, or via a Matrix link
 - [x] Knock on room (request to join)
 - [x] Leave joined and invited rooms
 - [ ] Room settings/info screen

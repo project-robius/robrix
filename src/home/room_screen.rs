@@ -24,18 +24,18 @@ use matrix_sdk::{
 use matrix_sdk_ui::timeline::{
     self, EmbeddedEvent, EventSendState, EventTimelineItem, InReplyToDetails, MsgLikeContent, MsgLikeKind, TimelineDetails, TimelineEventItemId, TimelineItem, TimelineItemContent
 };
-use ruma::{OwnedUserId, api::client::receipt::create_receipt::v3::ReceiptType, events::{AnyRedactionEvent, AnySyncMessageLikeEvent, AnySyncTimelineEvent, SyncMessageLikeEvent}};
+use ruma::{OwnedUserId, api::client::receipt::create_receipt::v3::ReceiptType};
 
 use matrix_sdk_ui::sync_service::State;
 use crate::{
-    app::{AppState, AppStateAction, PositiveConfirmationModalAction, SelectedRoom}, event_preview::{plaintext_body_of_timeline_item, text_preview_of_thread_reply, text_preview_of_timeline_item}, home::{edited_indicator::EditedIndicatorWidgetRefExt, invite_modal::InviteModalAction, link_preview::{LinkPreviewCache, LinkPreviewRef, LinkPreviewWidgetRefExt}, loading_pane::LoadingPaneWidgetExt, message_shield::MessageShieldWidgetRefExt, navigation_tab_bar::NavigationBarAction, read_receipts_popup::ShowReadReceiptsAction, room_image_viewer::{fetch_full_image_for_viewer, get_image_file_details, open_mxc_media}, rooms_list::{RoomsListAction, RoomsListRef, RoomsListUpdate, enqueue_rooms_list_update}, rooms_list_header::RoomsListHeaderAction, tombstone_footer::SuccessorRoomDetails}, media_cache::{get_image_cache_key, MediaCache, MediaCacheEntry}, moderation::ReportTarget, moderation_modal::{ModerationModalAction, ModerationRequest}, notifications::TappedTimelineShown, profile::{
+    app::{AppState, AppStateAction, PositiveConfirmationModalAction, SelectedRoom}, event_preview::{plaintext_body_of_timeline_item, redactor_and_reason, text_preview_of_thread_reply, text_preview_of_timeline_item}, home::{edited_indicator::EditedIndicatorWidgetRefExt, invite_modal::InviteModalAction, link_preview::{LinkPreviewCache, LinkPreviewRef, LinkPreviewWidgetRefExt}, loading_pane::LoadingPaneWidgetExt, message_shield::MessageShieldWidgetRefExt, navigation_tab_bar::NavigationBarAction, read_receipts_popup::ShowReadReceiptsAction, room_image_viewer::{fetch_full_image_for_viewer, get_image_file_details, open_mxc_media}, rooms_list::{RoomsListAction, RoomsListRef, RoomsListUpdate, enqueue_rooms_list_update}, rooms_list_header::RoomsListHeaderAction, tombstone_footer::SuccessorRoomDetails}, media_cache::{get_image_cache_key, MediaCache, MediaCacheEntry}, moderation::ReportTarget, moderation_modal::{ModerationModalAction, ModerationRequest}, notifications::TappedTimelineShown, profile::{
         user_profile::{RoomMembershipInfo, ShowUserProfileAction, UserProfile, UserProfileAndRoomId, UserProfilePaneAction, UserProfilePaneInfo, UserProfileSlidingPaneRef, UserProfileSlidingPaneWidgetExt},
         user_profile_cache,
         user_verification_cache::{UserVerificationStatesUpdated, get_or_fetch_user_verification_state},
     },
-    room::{reply_preview::{CollapsiblePreviewRef, CollapsiblePreviewWidgetRefExt}, room_input_bar::{RoomInputBarState, RoomInputBarWidgetRefExt}, typing_notice::TypingNoticeWidgetExt},
+    room::{reply_preview::{CollapsiblePreviewRef, CollapsiblePreviewWidgetRefExt}, room_input_bar::{RoomInputBarRef, RoomInputBarState, RoomInputBarWidgetRefExt}, typing_notice::TypingNoticeWidgetExt},
     shared::{
-        attachment_download::{enqueue_already_downloading_notification, download_display_state, DownloadDisplayState, DownloadKind, DownloadStatus, DownloadableAttachment, PendingDownload, PendingDownloadState, TimelineUpdateSenderOption, TransferKind, media_source_mxc, start_attachment_download, start_attachment_download_and_open, start_attachment_share}, avatar::{AvatarState, AvatarWidgetRefExt}, confirmation_modal::ConfirmationModalContent, downloaded_files::DownloadedFiles, emoji_picker_popup::get_emoji_picker_popup, file_upload_modal::FileUploadAttemptId, hover_highlight::handle_hover_hit, html_or_plaintext::{HtmlOrPlaintextRef, HtmlOrPlaintextWidgetRefExt, RobrixHtmlLinkAction}, image_viewer::{ImageViewerAction, ImageViewerMetaData, LoadState}, inline_image::hide_inline_images, jump_to_bottom_button::{JumpToBottomButtonRef, JumpToBottomButtonWidgetExt, UnreadMessageCount, JUMP_TO_BOTTOM_BUTTON_HEIGHT, JUMP_TO_BOTTOM_BUTTON_WIDTH, SCROLL_TO_BOTTOM_SPEED}, lazy_view::{LazyViewRef, LazyViewWidgetExt, LazyViewWidgetRefExt}, popup_list::{PopupKind, enqueue_popup_notification}, restore_status_view::RestoreStatusViewWidgetExt, room_input_popup_menu::{RoomInputPopupMenuAction, RoomInputPopupMenuRef, RoomInputPopupMenuWidgetExt}, styles::set_view_bg_color, text_or_image::{TextOrImageAction, TextOrImageRef, TextOrImageWidgetRefExt}, timestamp::TimestampWidgetRefExt, verification_badge::UserVerificationBadgeWidgetRefExt
+        attachment_download::{enqueue_already_downloading_notification, download_display_state, DownloadDisplayState, DownloadKind, DownloadStatus, DownloadableAttachment, PendingDownload, PendingDownloadState, TimelineUpdateSenderOption, TransferKind, media_source_mxc, start_attachment_download, start_attachment_download_and_open, start_attachment_share}, avatar::{AvatarState, AvatarWidgetRefExt}, confirmation_modal::ConfirmationModalContent, downloaded_files::DownloadedFiles, emoji_picker_popup::get_emoji_picker_popup, file_upload_modal::FileUploadAttemptId, hover_highlight::handle_hover_hit, html_or_plaintext::{HtmlOrPlaintextRef, HtmlOrPlaintextWidgetRefExt, RobrixHtmlLinkAction}, image_viewer::{ImageViewerAction, ImageViewerMetaData, LoadState}, inline_image::hide_inline_images, jump_to_bottom_button::{JumpToBottomButtonRef, JumpToBottomButtonWidgetExt, UnreadMessageCount, JUMP_TO_BOTTOM_BUTTON_HEIGHT, JUMP_TO_BOTTOM_BUTTON_WIDTH, SCROLL_TO_BOTTOM_SPEED}, lazy_view::{LazyViewRef, LazyViewWidgetExt, LazyViewWidgetRefExt}, popup_list::{PopupKind, enqueue_popup_notification}, restore_status_view::RestoreStatusViewWidgetExt, room_input_popup_menu::{RoomInputPopupMenuAction, RoomInputPopupMenuRef, RoomInputPopupMenuWidgetExt}, styles::set_view_bg_color, text_or_image::{TextOrImageAction, TextOrImageRef, TextOrImageWidgetRefExt}, timestamp::TimestampWidgetRefExt, username_label::{UsernameLabelRef, UsernameLabelWidgetExt, UsernameLabelWidgetRefExt}, verification_badge::UserVerificationBadgeWidgetRefExt
     },
     sliding_sync::{BackwardsPaginateUntilEventRequest, MatrixRequest, MessageToSend, PaginationDirection, TimelineEndpoints, TimelineKind, TimelineRequestSender, UserPowerLevels, current_user_id, submit_async_request, take_timeline_endpoints, TimelineEndpointsRecreated}, utils::{self, ANIMATED_MEDIA_THUMBNAIL_FORMAT, MEDIA_THUMBNAIL_FORMAT, RoomNameId, unix_time_millis_to_datetime}
 };
@@ -47,10 +47,10 @@ use crate::home::edit_history_modal::{EditHistoryModalAction, EditHistoryRequest
 use crate::home::backwards_pagination::BackwardsPaginationState;
 use crate::home::scroll_anchors::ScrollAnchors;
 use crate::home::read_marker::{ReadMarkerState, is_read_marker};
-use crate::home::state_event_group::{self, StateEventGroups};
+use crate::home::state_event_group::{self, StateEventGroupHeaderWidgetRefExt, StateEventGroups};
 use crate::home::small_state_event::{populate_small_state_event, populate_group_summary_item};
 use crate::home::room_creation_item::{get_creation_item_to_redraw, populate_room_creation_item};
-use crate::home::timeline_items::{ChangedItems, ItemDraw, PendingKnocks, TimelineInfo, date_divider_text, divider_span_end, index_of_event, item_draw, uses_compact_view};
+use crate::home::timeline_items::{ChangedItems, GroupEdge, ItemDraw, PendingKnocks, TimelineInfo, date_divider_text, divider_span_end, index_of_event, item_draw, uses_compact_view};
 use crate::room::{
     membership::{RoomMembership, RoomMembershipChanged, get_or_fetch_room_membership, get_room_membership},
     pane_dock::{RoomPaneDockAction, RoomPaneDockWidgetExt, RoomPaneDockWidgetRefExt, SavedRoomPane},
@@ -298,6 +298,26 @@ script_mod! {
         }
     }
 
+    // A small purple pill beneath a pinned message's timestamp.
+    let PinnedBadge = RoundedView {
+        visible: false
+        width: Fit, height: Fit
+        margin: Inset{top: 5.5, bottom: -1.5}
+        padding: Inset{top: 3, bottom: 3, left: 7, right: 7}
+        draw_bg +: {
+            color: (COLOR_BG_LAVENDER_SELECTED)
+            border_radius: 7.0
+        }
+        Label {
+            padding: 0
+            draw_text +: {
+                text_style: REGULAR_TEXT {font_size: 7.5}
+                color: (COLOR_TEXT_ON_ACCENT)
+            }
+            text: "Pinned"
+        }
+    }
+
     // The view used for each text-based message event in a room's timeline.
     mod.widgets.Message = set_type_default() do #(Message::register_widget(vm)) {
 
@@ -444,17 +464,8 @@ script_mod! {
                 avatar := Avatar { width: 42, height: 42 }
                 verification_badge := UserVerificationBadge { }
             }
-            username := Label {
-                width: Fill,
-                flow: Flow.Right { wrap: false },
-                padding: 0,
+            username := UsernameLabel {
                 margin: Inset{top: 20.0, right: 10.0} // centers it on the avatar
-                max_lines: 1
-                text_overflow: Ellipsis
-                draw_text +: {
-                    text_style: USERNAME_TEXT_STYLE {},
-                    color: (USERNAME_TEXT_COLOR)
-                }
                 text: "<Username not available>"
             }
         }
@@ -472,7 +483,10 @@ script_mod! {
                 height: Fit,
                 margin: Inset{right: 8}
                 flow: Down,
+                // The pinned badge hangs a little below this column.
+                clip_y: false
                 timestamp := Timestamp { }
+                pinned_badge := PinnedBadge { }
                 edited_indicator := LazyView { template: EditedIndicator { visible: true } }
                 message_shield := MessageShield { }
                 tsp_sign_indicator := TspSignIndicator { }
@@ -660,6 +674,33 @@ script_mod! {
         } } } } }
     }
 
+    // A deleted message that's the first item of an expanded group, under that group's header.
+    mod.widgets.GroupStartRedactedMessage = View {
+        width: Fill,
+        height: Fit,
+        flow: Down,
+
+        group_header := mod.widgets.StateEventGroupHeader {}
+        first_event := mod.widgets.RedactedMessage {}
+    }
+
+    // A deleted message that's the last item of an expanded group,
+    // above the line with a button to collapse that group.
+    mod.widgets.GroupEndRedactedMessage = View {
+        width: Fill,
+        height: Fit,
+        flow: Down,
+        margin: Inset{bottom: 4.0}
+
+        last_event := mod.widgets.RedactedMessage {}
+        collapse_line := mod.widgets.GroupToggleLine {}
+    }
+
+    // The condensed version of `GroupEndRedactedMessage`.
+    mod.widgets.GroupEndCondensedRedactedMessage = mod.widgets.GroupEndRedactedMessage {
+        last_event := mod.widgets.CondensedRedactedMessage {}
+    }
+
     // The text of a message that only contains a few emoji, in a larger font.
     // `EMOJI_TEXT` draws every emoji in color, even the few that the regular font has in black.
     mod.widgets.LargeEmojiText = HtmlOrPlaintext {
@@ -755,6 +796,9 @@ script_mod! {
             ServerNoticeMessage := mod.widgets.ServerNoticeMessage {}
             RedactedMessage := mod.widgets.RedactedMessage {}
             CondensedRedactedMessage := mod.widgets.CondensedRedactedMessage {}
+            GroupStartRedactedMessage := mod.widgets.GroupStartRedactedMessage {}
+            GroupEndRedactedMessage := mod.widgets.GroupEndRedactedMessage {}
+            GroupEndCondensedRedactedMessage := mod.widgets.GroupEndCondensedRedactedMessage {}
             SmallStateEventItem := mod.widgets.SmallStateEventItem {}
             GroupSummaryItem := mod.widgets.GroupSummaryItem {}
             RoomCreationItem := mod.widgets.RoomCreationItem {}
@@ -975,6 +1019,8 @@ pub struct RoomScreen {
     #[rust] pending_read_receipt_jump: Option<OwnedUserId>,
     /// A jump that's waiting for the timeline to be drawn with its latest items.
     #[rust] deferred_jump: Option<DeferredJump>,
+    /// The reaction that the user just sent, which we scroll into view once the timeline shows it.
+    #[rust] reaction_to_reveal: Option<ReactionToReveal>,
 }
 
 /// Cached references to RoomScreen child widgets used in every event handler.
@@ -986,6 +1032,7 @@ struct RoomScreenWidgetRefs {
     room_input_popup_menu: RoomInputPopupMenuRef,
     top_space: ViewRef,
     jump_to_bottom_button: JumpToBottomButtonRef,
+    room_input_bar: RoomInputBarRef,
 }
 
 impl Drop for RoomScreen {
@@ -1103,6 +1150,11 @@ impl Widget for RoomScreen {
                     _ => {}
                 }
             }
+        }
+
+        // Scroll the reaction that the user just sent into view, once the timeline has been drawn with it.
+        if self.reaction_to_reveal.as_ref().is_some_and(|reveal| reveal.frame.is_event(event).is_some()) {
+            self.reveal_sent_reaction(cx, &portal_list, &jump_to_bottom_button);
         }
 
         // Handle actions here before processing timeline updates.
@@ -1643,11 +1695,14 @@ impl Widget for RoomScreen {
         }
 
         self.update_top_space_visibility(cx);
-        let RoomScreenWidgetRefs { portal_list, top_space, jump_to_bottom_button, .. } = self.cached_widget_refs(cx);
+        let RoomScreenWidgetRefs { portal_list, top_space, jump_to_bottom_button, room_input_bar, .. } = self.cached_widget_refs(cx);
         // Without a timeline, there's no bottom to jump to.
         if self.tl_state.is_none() {
             jump_to_bottom_button.hide(cx);
         }
+        // Clicking a sender's name mentions them in the message that the user is writing,
+        // so it can't be clicked if the user can't write messages here.
+        let can_mention_senders = room_input_bar.can_send_messages(cx);
 
         let room_screen_widget_uid = self.widget_uid();
         let mut is_list_drawn = false;
@@ -1736,7 +1791,7 @@ impl Widget for RoomScreen {
                             timeline,
                             group,
                             event,
-                            &content,
+                            content.as_ref(),
                             small_event_details(event),
                             item_drawn_status,
                         ),
@@ -1752,7 +1807,7 @@ impl Widget for RoomScreen {
                             self.room_name_id.as_ref(),
                             item_drawn_status,
                         ),
-                        ItemDraw::Message(event_tl_item, msg_like_content) => {
+                        ItemDraw::Message { event: event_tl_item, content: msg_like_content, group_edge } => {
                             let is_newest_sent = tl_state.index_of_last_own_sent == Some(tl_idx);
                             let is_blocked_by_failed_send = tl_state.index_of_first_own_failed.is_some_and(|i| i < tl_idx);
                             populate_message_view(
@@ -1762,7 +1817,9 @@ impl Widget for RoomScreen {
                                 &tl_state.kind,
                                 event_tl_item,
                                 msg_like_content,
+                                group_edge,
                                 tl_items,
+                                &tl_state.state_event_groups,
                                 &mut tl_state.media_cache,
                                 &mut tl_state.link_preview_cache,
                                 &tl_state.fetched_thread_summaries,
@@ -1780,6 +1837,7 @@ impl Widget for RoomScreen {
                                 is_newest_sent,
                                 is_blocked_by_failed_send,
                                 tl_state.is_encrypted,
+                                can_mention_senders,
                                 item_drawn_status,
                                 room_screen_widget_uid,
                             )
@@ -1884,6 +1942,15 @@ impl Widget for RoomScreen {
         {
             jump.num_items = tl.items.len();
             jump.frame = cx.new_next_frame();
+        }
+
+        // Now that the timeline has been drawn, we can see whether it shows the reaction that the user just sent.
+        if is_list_drawn
+            && let Some(reveal) = self.reaction_to_reveal.as_mut()
+            && let Some(tl) = self.tl_state.as_ref()
+        {
+            reveal.num_items = tl.items.len();
+            reveal.frame = cx.new_next_frame();
         }
 
         DrawStep::done()
@@ -2871,7 +2938,9 @@ impl RoomScreen {
                 MessageAction::React { details, reaction } => {
                     let Some(tl) = self.tl_state.as_ref() else { return };
                     let reactions = Self::find_event_in_timeline(&tl.items, details).map(|event_tl_item| event_tl_item.reactions());
-                    toggle_reaction(cx, &tl.kind, &details.timeline_event_id, reactions, reaction);
+                    let is_adding = toggle_reaction(cx, &tl.kind, &details.timeline_event_id, reactions, reaction);
+                    // Make sure that the user sees the reaction they added, so they know it went through.
+                    self.reaction_to_reveal = is_adding.then(|| ReactionToReveal::new(details, reaction));
                 }
                 MessageAction::OpenReactionPicker { details, anchor_rect } => {
                     let Some(tl) = self.tl_state.as_ref() else { return };
@@ -2952,6 +3021,9 @@ impl RoomScreen {
                             self.room_id(),
                         );
                     }
+                }
+                MessageAction::MentionSender { user_id, name } => {
+                    self.view.room_input_bar(cx, ids!(room_input_bar)).insert_mention(cx, user_id, name);
                 }
                 MessageAction::EditLatest => {
                     let Some(tl) = self.tl_state.as_ref() else { return };
@@ -3373,6 +3445,72 @@ impl RoomScreen {
         tl.message_highlight_animation_state = MessageHighlightAnimationState::Pending { item_id: index, event_id };
     }
 
+    /// If the timeline has been drawn with the reaction that the user just sent, but it's (partly) below
+    /// what's visible of the timeline, this smoothly scrolls down to show the bottom of its message.
+    ///
+    /// The reaction's message must still be on screen, since the user may have scrolled away from it.
+    fn reveal_sent_reaction(&mut self, cx: &mut Cx, portal_list: &PortalListRef, jump_to_bottom_button: &JumpToBottomButtonRef) {
+        let Some(reveal) = self.reaction_to_reveal.as_mut() else { return };
+        let Some(tl) = self.tl_state.as_ref() else { return };
+        if reveal.sent_at.elapsed() > REACTION_TO_REVEAL_TIMEOUT {
+            self.reaction_to_reveal = None;
+            return;
+        }
+        // If the timeline changed after it was drawn, wait for it to be drawn again.
+        if tl.items.len() != reveal.num_items {
+            return;
+        }
+        // Let another scroll (like a jump to a message) finish first.
+        if portal_list.is_smooth_scrolling().is_some() {
+            reveal.frame = cx.new_next_frame();
+            return;
+        }
+        let Some((index, slot)) = reveal.find_message(&tl.items)
+            .and_then(|index| Some((index, portal_list.drawn_slot(index)?)))
+        else {
+            self.reaction_to_reveal = None;
+            return;
+        };
+        let Some(reaction_rect) = portal_list.get_item(index).and_then(|(template, item)|
+            message_in_list_item(cx, template, &item)
+                .reaction_list(cx, ids!(content.reaction_list))
+                .own_reaction_rect(cx, &reveal.reaction)
+        ) else {
+            // The timeline doesn't show the reaction yet, so we wait for it to be drawn with it.
+            return;
+        };
+        self.reaction_to_reveal = None;
+
+        let viewport = portal_list.area().rect(cx);
+        // The jump to bottom button floats over the bottom right corner of the timeline.
+        let is_under_jump_to_bottom_button = jump_to_bottom_button.visible()
+            && reaction_rect.pos.x + reaction_rect.size.x > viewport.pos.x + viewport.size.x - JUMP_TO_BOTTOM_BUTTON_WIDTH;
+        let visible_height = viewport.size.y - if is_under_jump_to_bottom_button { JUMP_TO_BOTTOM_BUTTON_HEIGHT } else { 0.0 };
+        if reaction_rect.pos.y + reaction_rect.size.y - viewport.pos.y <= visible_height + 0.5 {
+            return;
+        }
+        // Positions along the list go from the top of the viewport.
+        let message_bottom = slot.start + slot.size;
+        let distance = message_bottom - visible_height;
+        let speed = (distance / REVEAL_REACTION_SCROLL_FRAMES).max(1.0);
+
+        // A smooth scroll to an item doesn't move the list if that item already starts within the viewport,
+        // so we move the first item after the message that starts below the viewport up by `distance`.
+        let mut target = tl.next_drawn_index(index);
+        let mut target_top = message_bottom;
+        while target_top < viewport.size.y
+            && let Some(target_slot) = portal_list.drawn_slot(target)
+        {
+            target_top = target_slot.start + target_slot.size;
+            target = tl.next_drawn_index(target);
+        }
+        if target >= tl.items.len() {
+            portal_list.smooth_scroll_to_end(cx, speed, None);
+        } else if target_top >= viewport.size.y {
+            portal_list.smooth_scroll_to(cx, target, speed, Some(usize::MAX), target_top - distance);
+        }
+    }
+
     /// Jumps to the target event ID in this timeline by smooth scrolling to it.
     ///
     /// This function searches backwards from the given `max_tl_idx` in the timeline
@@ -3392,6 +3530,7 @@ impl RoomScreen {
         // This jump replaces any jump that was waiting to happen until the timeline is drawn,
         // or that's still scrolling toward its target.
         self.deferred_jump = None;
+        self.reaction_to_reveal = None;
         let Some(tl) = self.tl_state.as_mut() else { return };
         tl.message_highlight_animation_state = MessageHighlightAnimationState::Off;
         let max_tl_idx = max_tl_idx.unwrap_or_else(|| tl.items.len());
@@ -3635,6 +3774,7 @@ impl RoomScreen {
         // 3. Subscribe to our own user's read receipts so that unread counts
         //    refresh when our read position advances (from any device).
         // 4. Subscribe to typing notices again if they're enabled, now that the room is being shown.
+        // 5. Subscribe to the room's pinned events, which threads need too.
         if self.is_loaded {
             submit_async_request(MatrixRequest::GetRoomPowerLevels {
                 room_id: room_id.clone(),
@@ -3646,14 +3786,11 @@ impl RoomScreen {
                 // the room members from the homeserver above.
                 local_only: true,
             });
-            // Only main room timelines can subscribe to typing notices, pinned events,
-            // and read receipt changes (the SDK has no per-thread unread counts).
-            if matches!(tl_state.kind, TimelineKind::MainRoom { .. }) {
-                let show_typing_notices = cx.global::<AppPreferencesGlobal>().0.show_typing_notices;
-                subscribe_to_room_updates(&tl_state.kind, true, show_typing_notices);
-                if !self.is_revealed_by_swipe {
-                    clear_unread_flag_on_open(cx, &room_id);
-                }
+            let show_typing_notices = cx.global::<AppPreferencesGlobal>().0.show_typing_notices;
+            subscribe_to_room_updates(&tl_state.kind, true, show_typing_notices);
+            // The SDK has no per-thread unread counts.
+            if matches!(tl_state.kind, TimelineKind::MainRoom { .. }) && !self.is_revealed_by_swipe {
+                clear_unread_flag_on_open(cx, &room_id);
             }
         }
 
@@ -3766,7 +3903,7 @@ impl RoomScreen {
         let reconnected_sender = tl.request_sender.clone();
         let timeline_kind = tl.kind.clone();
         submit_async_request(MatrixRequest::SyncRoomMemberList { timeline_kind: timeline_kind.clone() });
-        // Re-subscribe to things needed for this main room timeline to be properly updated
+        // Re-subscribe to things needed for this timeline to be properly updated
         // while it's open. The previously-created async tasks for these things are either dead
         // or still running but with the old channel endpoints, so they're useless either way.
         if resubscribe {
@@ -3799,6 +3936,7 @@ impl RoomScreen {
         // Closing/hiding the room should cancel any pending jump/search.
         self.pending_read_receipt_jump = None;
         self.deferred_jump = None;
+        self.reaction_to_reveal = None;
 
         // Tell the background subscriber that this timeline is now closed.
         if let Some(tl) = self.tl_state.as_ref() {
@@ -4025,6 +4163,7 @@ impl RoomScreen {
 
         if self.timeline_kind.as_ref() != Some(&timeline_kind) {
             self.deferred_jump = None;
+            self.reaction_to_reveal = None;
             self.focus_input_bar_on_show = false;
             self.start_read_receipt_timer_on_draw = false;
             self.rejoin_input_bar_state = None;
@@ -4088,6 +4227,7 @@ impl RoomScreen {
         self.not_joined = None;
         self.rejoin_input_bar_state = None;
         self.deferred_jump = None;
+        self.reaction_to_reveal = None;
         self.focus_input_bar_on_show = false;
         self.start_read_receipt_timer_on_draw = false;
         self.pinned_events.clear();
@@ -4222,6 +4362,7 @@ impl RoomScreen {
             room_input_popup_menu: self.room_input_popup_menu(cx, ids!(room_input_popup_menu)),
             top_space: self.view.view(cx, ids!(top_space)),
             jump_to_bottom_button: self.jump_to_bottom_button(cx, ids!(jump_to_bottom_button)),
+            room_input_bar: self.view.room_input_bar(cx, ids!(room_input_bar)),
         };
         self.cached_refs = Some(refs.clone());
         refs
@@ -4330,14 +4471,15 @@ impl RoomScreenRef {
 
 
 /// Subscribes to or unsubscribes from room-level updates that are needed
-/// while a main room's timeline is open and being shown.
+/// while a timeline is open and being shown.
 ///
-/// Does nothing for thread-specific timelines.
+/// Thread timelines only need the room's pinned events.
 fn subscribe_to_room_updates(timeline_kind: &TimelineKind, subscribe: bool, show_typing_notices: bool) {
-    if !matches!(timeline_kind, TimelineKind::MainRoom { .. }) {
-        return;
-    }
-    let room_id = timeline_kind.room_id();
+    submit_async_request(MatrixRequest::SubscribeToPinnedEventIds {
+        timeline_kind: timeline_kind.clone(),
+        subscribe,
+    });
+    let TimelineKind::MainRoom { room_id } = timeline_kind else { return };
     submit_async_request(MatrixRequest::SubscribeToOwnUserReadReceiptsChanged {
         room_id: room_id.clone(),
         subscribe,
@@ -4345,10 +4487,6 @@ fn subscribe_to_room_updates(timeline_kind: &TimelineKind, subscribe: bool, show
     submit_async_request(MatrixRequest::SubscribeToTypingNotices {
         room_id: room_id.clone(),
         subscribe: subscribe && show_typing_notices,
-    });
-    submit_async_request(MatrixRequest::SubscribeToPinnedEventIds {
-        room_id: room_id.clone(),
-        subscribe,
     });
     submit_async_request(MatrixRequest::SubscribeToIdentityResets {
         room_id: room_id.clone(),
@@ -5096,6 +5234,53 @@ enum DeferredJumpKind {
     },
 }
 
+/// How long we wait for the timeline to show a reaction that the user sent before we give up on revealing it.
+const REACTION_TO_REVEAL_TIMEOUT: Duration = Duration::from_secs(5);
+/// How many frames it takes to scroll a reaction that the user sent into view.
+const REVEAL_REACTION_SCROLL_FRAMES: f64 = 15.0;
+
+/// A reaction that the user just sent, which we scroll into view once the timeline shows it
+/// (see `RoomScreen::reveal_sent_reaction()`), so they can see that it went through.
+struct ReactionToReveal {
+    /// The message that the user reacted to.
+    timeline_event_id: TimelineEventItemId,
+    /// Where the message was in the timeline when the user reacted to it, which is where we look for it first.
+    index: usize,
+    reaction: String,
+    /// When the user sent the reaction, so that we stop waiting for it to show up at some point.
+    sent_at: Instant,
+    /// This next frame gets triggered after the timeline was drawn, which is when we look for the reaction.
+    frame: NextFrame,
+    /// How many items the timeline had when it was drawn.
+    num_items: usize,
+}
+
+impl ReactionToReveal {
+    fn new(details: &MessageDetails, reaction: &str) -> Self {
+        Self {
+            timeline_event_id: details.timeline_event_id.clone(),
+            index: details.item_id,
+            reaction: reaction.to_owned(),
+            sent_at: Instant::now(),
+            frame: NextFrame::default(),
+            num_items: 0,
+        }
+    }
+
+    /// Returns the current index of the message that the user reacted to.
+    fn find_message(&self, items: &Vector<Arc<TimelineItem>>) -> Option<usize> {
+        let is_message = |item: &Arc<TimelineItem>| item.as_event().is_some_and(|event| match &self.timeline_event_id {
+            TimelineEventItemId::EventId(event_id) => event.event_id() == Some(&**event_id),
+            TimelineEventItemId::TransactionId(transaction_id) => event.transaction_id() == Some(&**transaction_id),
+        });
+        if items.get(self.index).is_some_and(is_message) {
+            Some(self.index)
+        } else {
+            items.iter().position(is_message)
+        }
+    }
+}
+
 /// States that are necessary to save in order to maintain a consistent UI display for a timeline.
 ///
 /// These are saved when navigating away from a timeline (upon `Hide`)
@@ -5193,6 +5378,9 @@ fn own_send_indices(
 ///
 /// The content of the returned `Message` widget is populated with data from a message
 /// or sticker and its containing `EventTimelineItem`.
+///
+/// If `group_edge` is `Some`, the message is a deleted one at that end of an expanded group,
+/// and the returned item also contains that group's header or collapse line.
 fn populate_message_view(
     cx: &mut Cx2d,
     list: &mut PortalList,
@@ -5200,7 +5388,9 @@ fn populate_message_view(
     timeline_kind: &TimelineKind,
     event_tl_item: &EventTimelineItem,
     msg_like_content: &MsgLikeContent,
+    group_edge: Option<GroupEdge>,
     tl_items: &Vector<Arc<TimelineItem>>,
+    state_event_groups: &StateEventGroups,
     media_cache: &mut MediaCache,
     link_preview_cache: &mut LinkPreviewCache,
     fetched_thread_summaries: &HashMap<OwnedEventId, FetchedThreadSummary>,
@@ -5218,6 +5408,7 @@ fn populate_message_view(
     is_newest_sent: bool,
     is_blocked_by_failed_send: bool,
     is_room_encrypted: bool,
+    can_mention_sender: bool,
     item_drawn_status: ItemDrawnStatus,
     room_screen_widget_uid: WidgetUid,
 ) -> (WidgetRef, ItemDrawnStatus) {
@@ -5227,7 +5418,7 @@ fn populate_message_view(
     let mut is_server_notice = false; // whether this message is a Server Notice
 
     // Certain kinds of messages might set this to false anyway (to use the full Message) that.
-    let mut use_compact_view = uses_compact_view(tl_items, item_id, event_tl_item);
+    let mut use_compact_view = uses_compact_view(tl_items, state_event_groups, item_id, event_tl_item);
 
     let has_html_body: bool;
 
@@ -5240,6 +5431,8 @@ fn populate_message_view(
     let mut shows_download_section = true;
     let should_show_media = media_rules.should_show_media_from(cx, event_tl_item.sender())
         || shown_media.contains(&event_tl_item.identifier());
+    // The list item that the message is drawn in, if that also contains a group's header or collapse line.
+    let mut group_edge_item = None;
 
     let (item, used_cached_item) = match &msg_like_content.kind {
         MsgLikeKind::Message(msg) => {
@@ -5353,7 +5546,7 @@ fn populate_message_view(
                         (item, true)
                     } else {
                         // Draw the profile up front here because we need the username for the emote body.
-                        let (username, profile_drawn) = item.avatar(cx, ids!(header.avatar)).set_avatar_and_get_username(
+                        let (sender_name, profile_drawn) = item.avatar(cx, ids!(header.avatar)).set_avatar_and_get_name(
                             cx,
                             timeline_kind,
                             event_tl_item.sender(),
@@ -5368,11 +5561,11 @@ fn populate_message_view(
                                 Cow::from(&fb.body),
                                 Some(FormattedBody {
                                     format: fb.format.clone(),
-                                    body: format!("* {} {}", username, fb.body),
+                                    body: format!("* {} {}", sender_name.name, fb.body),
                                 })
                             )
                         } else {
-                            (Cow::from(format!("* {} {}", username, body)), None)
+                            (Cow::from(format!("* {} {}", sender_name.name, body)), None)
                         };
                         let html_or_plaintext_ref =
                             item.html_or_plaintext(cx, ids!(content.message));
@@ -5390,7 +5583,7 @@ fn populate_message_view(
                             Some(link_preview_cache),
                             should_show_media,
                         );
-                        set_username_and_get_avatar_retval = Some((username, profile_drawn));
+                        set_username_and_get_avatar_retval = Some((sender_name, profile_drawn));
                         new_drawn_status.content_drawn = link_previews_drawn;
                         (item, false)
                     }
@@ -5662,12 +5855,23 @@ fn populate_message_view(
         // Handle messages that have been redacted (deleted).
         MsgLikeKind::Redacted => {
             has_html_body = false;
-            let template = if use_compact_view {
-                id!(CondensedRedactedMessage)
-            } else {
-                id!(RedactedMessage)
+            let template = match (group_edge, use_compact_view) {
+                // A group's first item never uses the compact view.
+                (Some(GroupEdge::Start), _) => id!(GroupStartRedactedMessage),
+                (Some(GroupEdge::End), false) => id!(GroupEndRedactedMessage),
+                (Some(GroupEdge::End), true) => id!(GroupEndCondensedRedactedMessage),
+                (None, false) => id!(RedactedMessage),
+                (None, true) => id!(CondensedRedactedMessage),
             };
-            let (item, existed) = list.item_with_existed(cx, item_id, template);
+            let (list_item, existed) = list.item_with_existed(cx, item_id, template);
+            let item = message_in_list_item(cx, template, &list_item);
+            if group_edge.is_some() {
+                // The group is expanded, so its header only shows the button to collapse it.
+                if !existed {
+                    list_item.state_event_group_header(cx, ids!(group_header)).set_expanded(cx, true);
+                }
+                group_edge_item = Some(list_item);
+            }
             if existed && item_drawn_status.content_drawn {
                 (item, true)
             } else {
@@ -5774,6 +5978,7 @@ fn populate_message_view(
         is_newest_sent,
         is_blocked_by_failed_send,
         is_room_encrypted,
+        can_mention_sender,
     );
 
 
@@ -5786,8 +5991,8 @@ fn populate_message_view(
         new_drawn_status.profile_drawn = true;
     } else {
         // log!("\t --> populate_message_view(): DRAWING  profile draw for item_id: {item_id}");
-        let (username, profile_drawn) = set_username_and_get_avatar_retval.unwrap_or_else(||
-            item.avatar(cx, ids!(header.avatar)).set_avatar_and_get_username(
+        let (sender_name, profile_drawn) = set_username_and_get_avatar_retval.unwrap_or_else(||
+            item.avatar(cx, ids!(header.avatar)).set_avatar_and_get_name(
                 cx,
                 timeline_kind,
                 event_tl_item.sender(),
@@ -5796,7 +6001,8 @@ fn populate_message_view(
                 true,
             )
         );
-        item.label(cx, ids!(header.username)).set_text(cx, &username);
+        item.username_label(cx, ids!(header.username))
+            .set_user(cx, event_tl_item.sender(), &sender_name.name, sender_name.is_ambiguous);
         // Verification can't vouch for unencrypted messages, and our own avatar doesn't need a badge.
         let verification_state = (is_room_encrypted && !event_tl_item.is_own())
             .then(|| get_or_fetch_user_verification_state(cx, event_tl_item.sender()))
@@ -5807,13 +6013,15 @@ fn populate_message_view(
 
     // If we've previously drawn the item content, skip all other steps.
     if used_cached_item && item_drawn_status.content_drawn && item_drawn_status.profile_drawn {
-        return (item, new_drawn_status);
+        return (group_edge_item.unwrap_or(item), new_drawn_status);
     }
 
     // Set the timestamp.
     if let Some(dt) = unix_time_millis_to_datetime(ts_millis) {
         item.timestamp(cx, ids!(profile.timestamp)).set_date_time(cx, dt);
     }
+    let is_pinned = event_tl_item.event_id().is_some_and(|event_id| pinned_events.iter().any(|ev| ev == event_id));
+    item.view(cx, ids!(profile.pinned_badge)).set_visible(cx, is_pinned);
 
     // Set the "edited" indicator if this message was edited, otherwise hide it
     // (this widget may be reused for a non-edited message at the same row).
@@ -5868,7 +6076,20 @@ fn populate_message_view(
         }
     }
 
-    (item, new_drawn_status)
+    (group_edge_item.unwrap_or(item), new_drawn_status)
+}
+
+/// Returns the message in a timeline list item that was created from the given `template`.
+///
+/// That's the item itself, unless it's a deleted message drawn along with a group's header or collapse line.
+fn message_in_list_item(cx: &Cx, template: LiveId, list_item: &WidgetRef) -> WidgetRef {
+    if template == id!(GroupStartRedactedMessage) {
+        list_item.widget(cx, ids!(first_event))
+    } else if template == id!(GroupEndRedactedMessage) || template == id!(GroupEndCondensedRedactedMessage) {
+        list_item.widget(cx, ids!(last_event))
+    } else {
+        list_item.clone()
+    }
 }
 
 /// Draws the Html or plaintext body of the given Text or Notice message into the `message_content_widget`.
@@ -6388,27 +6609,7 @@ fn populate_redacted_message_content(
     room_id: &OwnedRoomId,
 ) -> bool {
     let fully_drawn: bool;
-    let mut redactor_id_and_reason = None;
-    if let Some(redacted_msg) = event_tl_item.latest_json() {
-        if let Ok(AnySyncTimelineEvent::MessageLike(
-            AnySyncMessageLikeEvent::RoomMessage(
-                SyncMessageLikeEvent::Redacted(redaction)
-            )
-        )) = redacted_msg.deserialize() {
-            if let Ok(redacted_because) = redaction.unsigned.redacted_because.deserialize() {
-                let reason = match &redacted_because {
-                    AnyRedactionEvent::RoomRedaction(e) => e.content.reason.clone(),
-                    _ => None,
-                };
-                redactor_id_and_reason = Some((
-                    redacted_because.sender().to_owned(),
-                    reason,
-                ));
-            }
-        }
-    }
-
-    let html = if let Some((redactor, reason)) = redactor_id_and_reason {
+    let html = if let Some((redactor, reason)) = event_tl_item.latest_json().and_then(redactor_and_reason) {
         if redactor == event_tl_item.sender() {
             fully_drawn = true;
             match reason {
@@ -6471,10 +6672,10 @@ fn draw_replied_to_message(
     if let Some(in_reply_to_details) = in_reply_to {
         match &in_reply_to_details.event {
             TimelineDetails::Ready(replied_to_event) => {
-                let (in_reply_to_username, is_avatar_fully_drawn) =
+                let (in_reply_to_sender_name, is_avatar_fully_drawn) =
                     replied_to_message_view
                         .avatar(cx, ids!(preview_content.reply_preview_avatar))
-                        .set_avatar_and_get_username(
+                        .set_avatar_and_get_name(
                             cx,
                             timeline_kind,
                             &replied_to_event.sender,
@@ -6486,8 +6687,8 @@ fn draw_replied_to_message(
                 fully_drawn = is_avatar_fully_drawn;
 
                 replied_to_message_view
-                    .label(cx, ids!(preview_content.reply_preview_username))
-                    .set_text(cx, in_reply_to_username.as_str());
+                    .username_label(cx, ids!(preview_content.reply_preview_username))
+                    .set_user(cx, &replied_to_event.sender, &in_reply_to_sender_name.name, in_reply_to_sender_name.is_ambiguous);
                 let msg_body = replied_to_message_view.html_or_plaintext(cx, ids!(reply_preview_body));
                 let should_show_media = media_rules.should_show_media_from(cx, &replied_to_event.sender);
                 populate_preview_of_timeline_item(
@@ -6495,14 +6696,14 @@ fn draw_replied_to_message(
                     &msg_body,
                     &replied_to_event.content,
                     &replied_to_event.sender,
-                    &in_reply_to_username,
+                    &in_reply_to_sender_name.name,
                     should_show_media,
                 );
             }
             TimelineDetails::Error(_e) => {
                 fully_drawn = true;
                 replied_to_message_view
-                    .label(cx, ids!(preview_content.reply_preview_username))
+                    .username_label(cx, ids!(preview_content.reply_preview_username))
                     .set_text(cx, "[Error fetching username]");
                 replied_to_message_view
                     .avatar(cx, ids!(preview_content.reply_preview_avatar))
@@ -6515,7 +6716,7 @@ fn draw_replied_to_message(
                 // We don't have the replied-to message yet, so we can't fully draw the preview.
                 fully_drawn = false;
                 replied_to_message_view
-                    .label(cx, ids!(preview_content.reply_preview_username))
+                    .username_label(cx, ids!(preview_content.reply_preview_username))
                     .set_text(cx, "[Loading username...]");
                 replied_to_message_view
                     .avatar(cx, ids!(preview_content.reply_preview_avatar))
@@ -6840,6 +7041,12 @@ pub enum MessageAction {
     ToggleReplyPreviewExpanded(MessageDetails),
     /// The user clicked the thread summary on a thread-root message.
     OpenThread { thread_root_event_id: OwnedEventId, is_touch: bool },
+    /// The user clicked the name of a message's sender, to mention that sender in the message they're writing.
+    MentionSender {
+        user_id: OwnedUserId,
+        /// The sender's name as shown, which becomes the text of the mention.
+        name: String,
+    },
     /// The user requested to jump to a specific event in this room.
     JumpToEvent(OwnedEventId),
     /// The user clicked the "delete" button on a message.
@@ -6909,6 +7116,9 @@ pub struct Message {
     /// transitioned into visibility, not on every redraw.
     #[rust] download_state: DownloadDisplayState,
     #[rust] double_tap: MessageDoubleTap,
+    /// A tap on the sender's name, which mentions that user (by the name shown) once its timer fires,
+    /// unless another press comes first, which could make it the first tap of a double tap.
+    #[rust] pending_mention: Option<(Timer, OwnedUserId, String)>,
     /// Whether our action bar is shown, which it is while the mouse hovers over this message.
     #[rust] is_action_bar_shown: bool,
     /// The action bar, which we only build from its template once it's first shown.
@@ -6924,6 +7134,7 @@ pub struct Message {
     #[rust] download_section: Option<LazyViewRef>,
     #[rust] footer: Option<MessageFooterRef>,
     #[rust] poll_view: Option<PollViewRef>,
+    #[rust] sender_name_label: Option<UsernameLabelRef>,
 }
 
 impl ScriptHook for Message {
@@ -6938,6 +7149,7 @@ impl ScriptHook for Message {
         self.download_section = None;
         self.footer = None;
         self.poll_view = None;
+        self.sender_name_label = None;
         // A reload never reaches the action bar that we built from its template, so we build it again.
         self.action_bar_ref = None;
         self.is_action_bar_shown = false;
@@ -6961,6 +7173,11 @@ impl Widget for Message {
         let room_screen_widget_uid = d.room_screen_widget_uid;
         let thread_root_event_id = d.thread_root_event_id.clone();
         let abilities = d.abilities;
+
+        // No press came after a tap on the sender's name in time, so it was a single tap.
+        if let Some((_, user_id, name)) = self.pending_mention.take_if(|(timer, ..)| timer.is_event(event).is_some()) {
+            cx.widget_action(room_screen_widget_uid, MessageAction::MentionSender { user_id, name });
+        }
 
         // determine if any other ancestor widget has already claimed this pointer event.
         let claim_before = event.pointer_claimed_area();
@@ -7085,13 +7302,25 @@ impl Widget for Message {
         let keep_hovered = self.context_menu_trigger.is_menu_open || is_over_action_bar;
         let body_hit = handle_hover_hit(self, cx, event, message_view_area, claim_before, keep_hovered);
         match body_hit {
-            // On touch, taking the key focus would hide the keyboard
-            // even when the user is just scrolling the timeline.
-            Hit::FingerDown(fe) if !fe.device.is_touch() => {
-                cx.set_key_focus(message_view_area);
+            Hit::FingerDown(fe) => {
+                // This press could make the last tap on the sender's name the first tap of a double tap.
+                self.cancel_pending_mention(cx);
+                // On touch, taking the key focus would hide the keyboard
+                // even when the user is just scrolling the timeline.
+                if !fe.device.is_touch() {
+                    cx.set_key_focus(message_view_area);
+                }
             }
-            Hit::FingerUp(fe) => if let Some(details) = &self.details {
-                self.double_tap.handle_finger_up(cx, &fe, details);
+            Hit::FingerUp(fe) => {
+                let double_tap_wait = self.details.as_ref()
+                    .and_then(|details| self.double_tap.handle_finger_up(cx, &fe, details));
+                // A tap on the sender's name mentions them in the message that the user is writing,
+                // but a double tap there counts as a double tap on this message, so we wait to see which it is.
+                if let Some(wait) = double_tap_wait
+                    && let Some((user_id, name)) = self.sender_name_label(cx).clickable_user_at(cx, fe.abs_start)
+                {
+                    self.pending_mention = Some((cx.start_timeout(wait), user_id, name));
+                }
             }
             _ => { }
         }
@@ -7473,6 +7702,22 @@ impl Message {
         indicator
     }
 
+    /// Forgets a tap on the sender's name that hasn't mentioned them yet.
+    fn cancel_pending_mention(&mut self, cx: &mut Cx) {
+        if let Some((timer, ..)) = self.pending_mention.take() {
+            cx.stop_timer(timer);
+        }
+    }
+
+    fn sender_name_label(&mut self, cx: &mut Cx) -> UsernameLabelRef {
+        if let Some(label) = &self.sender_name_label {
+            return label.clone();
+        }
+        let label = self.view.username_label(cx, ids!(header.username));
+        self.sender_name_label = Some(label.clone());
+        label
+    }
+
     /// Called every time `populate_message_view` runs, including on cached
     /// items, so all states must be re-set unconditionally.
     fn set_data(
@@ -7487,6 +7732,7 @@ impl Message {
         is_newest_sent: bool,
         is_blocked_by_failed_send: bool,
         is_room_encrypted: bool,
+        can_mention_sender: bool,
     ) {
         let prev_section_visible = self.is_download_section_shown;
         let prev_state = self.download_state;
@@ -7495,6 +7741,7 @@ impl Message {
         if self.details.as_ref().is_none_or(|d| d.timeline_event_id != details.timeline_event_id) {
             self.context_menu_trigger = ContextMenuTrigger::default();
             self.double_tap = MessageDoubleTap::default();
+            self.cancel_pending_mention(cx);
             self.animator_cut(cx, ids!(bg_hover.off));
             self.animator_cut(cx, ids!(highlight.off));
             self.set_action_bar_shown(cx, false);
@@ -7505,6 +7752,7 @@ impl Message {
         self.download_info = download_info;
         self.send_status_indicator(cx).set_from_event(cx, event_tl_item, is_newest_sent, is_blocked_by_failed_send, is_room_encrypted);
         self.footer.get_or_insert_with(|| link_footer_to_text(cx, &self.view));
+        self.sender_name_label(cx).set_clickable(can_mention_sender);
 
         // Re-apply this every time to ensure a re-used portallist item is still correctly expanded.
         self.replied_to_message_view(cx).set_expanded(is_reply_expanded);
@@ -7658,9 +7906,10 @@ impl MessageRef {
         is_newest_sent: bool,
         is_blocked_by_failed_send: bool,
         is_room_encrypted: bool,
+        can_mention_sender: bool,
     ) {
         let Some(mut inner) = self.borrow_mut() else { return };
-        inner.set_data(cx, details, event_tl_item, download_info, shows_download_section, download_state, is_reply_expanded, is_newest_sent, is_blocked_by_failed_send, is_room_encrypted);
+        inner.set_data(cx, details, event_tl_item, download_info, shows_download_section, download_state, is_reply_expanded, is_newest_sent, is_blocked_by_failed_send, is_room_encrypted, can_mention_sender);
     }
 }
 
@@ -7685,7 +7934,10 @@ fn draw_message_action_bars(
         size: dvec2(JUMP_TO_BOTTOM_BUTTON_WIDTH, JUMP_TO_BOTTOM_BUTTON_HEIGHT),
     });
     list.items().values()
-        .filter_map(|item| item.widget.borrow_mut::<Message>()?.draw_action_bar(cx, scope, viewport, jump_to_bottom_rect))
+        .filter_map(|item| message_in_list_item(cx, item.template, &item.widget)
+            .borrow_mut::<Message>()?
+            .draw_action_bar(cx, scope, viewport, jump_to_bottom_rect)
+        )
         .collect()
 }
 
@@ -7696,7 +7948,7 @@ fn draw_message_swipe_icons(cx: &mut Cx2d, portal_list: &PortalListRef) {
     let Some(list) = portal_list.borrow() else { return };
     let viewport = list.area().rect(cx);
     for item in list.items().values() {
-        if let Some(mut message) = item.widget.borrow_mut::<Message>() {
+        if let Some(mut message) = message_in_list_item(cx, item.template, &item.widget).borrow_mut::<Message>() {
             message.draw_swipe_icon(cx, viewport);
         }
     }

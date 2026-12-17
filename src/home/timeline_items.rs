@@ -53,7 +53,10 @@ pub(super) enum ItemDraw<'a> {
     Empty,
     /// A group's summary item (its first item), which draws the group's header when collapsed
     /// or its first event when expanded.
-    SummaryItem { group: &'a StateEventGroup, event: &'a EventTimelineItem, content: SmallStateContent<'a> },
+    ///
+    /// `content` is `None` if that first event is a deleted message, which this only draws
+    /// while the group is collapsed (see [`ItemDraw::Message`]).
+    SummaryItem { group: &'a StateEventGroup, event: &'a EventTimelineItem, content: Option<SmallStateContent<'a>> },
     /// The room's creation event, which shows that this is the beginning of the room.
     /// If `group` is `Some`, this also sums up the rest of the room's setup like a group's summary item does.
     RoomCreation { group: Option<&'a StateEventGroup>, event: &'a EventTimelineItem, content: SmallStateContent<'a> },
@@ -62,9 +65,24 @@ pub(super) enum ItemDraw<'a> {
     /// The last one of an expanded group also shows a line with a button to collapse that group,
     /// and a knock still waiting on an answer shows a button to invite whoever knocked.
     SmallState { event: &'a EventTimelineItem, content: SmallStateContent<'a>, shows_collapse_line: bool, shows_invite_button: bool },
-    Message(&'a EventTimelineItem, &'a MsgLikeContent),
+    /// A message, which looks the same in an expanded group as anywhere else.
+    ///
+    /// A deleted message at either end of an expanded group also shows that group's header above it,
+    /// or the line with a button to collapse the group below it.
+    Message { event: &'a EventTimelineItem, content: &'a MsgLikeContent, group_edge: Option<GroupEdge> },
     DateDivider(MilliSecondsSinceUnixEpoch),
     ReadMarker,
+}
+
+/// Which end of an expanded group a deleted message is at.
+///
+/// It's drawn along with that group's controls there.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum GroupEdge {
+    /// The group's first item, under the group's header.
+    Start,
+    /// The group's last item, above the line with a button to collapse the group.
+    End,
 }
 
 /// Decides how to draw the timeline item at `index`, or returns `None` if there isn't one.
@@ -86,14 +104,31 @@ pub(super) fn item_draw<'a>(
         {
             ItemDraw::RoomCreation { group, event, content }
         }
+        // A deleted message in an expanded group is drawn like any other message (the only kind in a group),
+        // along with the group's header if it's the group's first item, or its collapse line if it's the last.
+        (Some(group), ItemDisplayKind::Message(event, content)) if group.is_expanded => ItemDraw::Message {
+            event,
+            content,
+            group_edge: if group.range.start == index {
+                Some(GroupEdge::Start)
+            } else if index + 1 == group.range.end {
+                Some(GroupEdge::End)
+            } else {
+                None
+            },
+        },
         // A group's first item is its summary item, whether the group is collapsed or expanded.
         (Some(group), ItemDisplayKind::SmallState(event, content)) if group.range.start == index => {
-            ItemDraw::SummaryItem { group, event, content }
+            ItemDraw::SummaryItem { group, event, content: Some(content) }
+        }
+        // That goes for a collapsed group that starts with a deleted message too.
+        (Some(group), ItemDisplayKind::Message(event, _)) if group.range.start == index => {
+            ItemDraw::SummaryItem { group, event, content: None }
         }
         // Everything else in a collapsed group is hidden, since the group's summary item shows instead,
         // except for day dividers, which are handled below.
         (Some(group), display_kind) if !group.is_expanded && !matches!(display_kind, ItemDisplayKind::DateDivider(_)) => ItemDraw::Empty,
-        (_, ItemDisplayKind::Message(event, content)) => ItemDraw::Message(event, content),
+        (_, ItemDisplayKind::Message(event, content)) => ItemDraw::Message { event, content, group_edge: None },
         (group, ItemDisplayKind::SmallState(event, content)) => ItemDraw::SmallState {
             event,
             content,
@@ -113,12 +148,25 @@ pub(super) fn item_draw<'a>(
 ///
 /// That's when the previous message (including stickers) was sent by the same user within 10 minutes.
 /// The read marker in between doesn't count, so moving it never changes how a message is laid out.
-pub(super) fn uses_compact_view(items: &Vector<Arc<TimelineItem>>, index: usize, event_tl_item: &EventTimelineItem) -> bool {
-    let prev_item = index.checked_sub(1).and_then(|prev| match items.get(prev) {
-        Some(item) if is_read_marker(item) => items.get(prev.checked_sub(1)?),
-        item => item,
+/// But a group's header always comes before its first item, and its summary or collapse line after its last,
+/// so a deleted message that starts a group always shows its sender, and so does the message right after a group.
+/// That way, expanding or collapsing a group doesn't change how its items or the one after it are laid out.
+pub(super) fn uses_compact_view(
+    items: &Vector<Arc<TimelineItem>>,
+    groups: &StateEventGroups,
+    index: usize,
+    event_tl_item: &EventTimelineItem,
+) -> bool {
+    let prev = index.checked_sub(1).and_then(|prev| match items.get(prev) {
+        Some(item) if is_read_marker(item) => prev.checked_sub(1),
+        _ => Some(prev),
     });
-    let Some(TimelineItemKind::Event(prev_event_tl_item)) = prev_item.map(|item| item.kind()) else {
+    let is_apart_from_prev = |prev: usize| groups.containing(index).is_some_and(|group| group.range.start == index)
+        || groups.containing(prev).is_some_and(|group| !group.range.contains(&index));
+    let Some(prev) = prev.filter(|&prev| !is_apart_from_prev(prev)) else {
+        return false;
+    };
+    let Some(TimelineItemKind::Event(prev_event_tl_item)) = items.get(prev).map(|item| item.kind()) else {
         return false;
     };
     matches!(prev_event_tl_item.content(), TimelineItemContent::MsgLike(_))
@@ -372,6 +420,15 @@ impl<'a> ItemDisplayKind<'a> {
                 },
                 is_room_create: matches!(content, SmallStateContent::OtherState(other) if is_room_create(other)),
                 only_grouped_in_room_setup: matches!(content, SmallStateContent::OtherState(other) if changes_who_can_join_or_read(other)),
+                is_deleted_message: false,
+            }),
+            Self::Message(event_tl_item, content) if is_groupable_deleted_message(content) => GroupingKind::Groupable(GroupableEvent {
+                event_id: event_tl_item.event_id(),
+                sender: event_tl_item.sender(),
+                user_about: None,
+                is_room_create: false,
+                only_grouped_in_room_setup: false,
+                is_deleted_message: true,
             }),
             Self::Hidden => GroupingKind::Hidden,
             Self::DateDivider(_) => GroupingKind::Divider,
@@ -393,6 +450,13 @@ impl<'a> ItemDisplayKind<'a> {
             other => other,
         }
     }
+}
+
+/// Returns whether the given message is a deleted one that can go in a group, like a state event can.
+///
+/// One that started a thread can't, since its thread's summary would be hidden in a collapsed group.
+pub(super) fn is_groupable_deleted_message(content: &MsgLikeContent) -> bool {
+    matches!(content.kind, MsgLikeKind::Redacted) && content.thread_summary.is_none()
 }
 
 /// Returns whether the given state event is the room's creation event.
@@ -589,6 +653,7 @@ impl SmallStateContent<'_> {
     /// the rest, like undecryptable messages or unparsable events. But a knock still waiting on an
     /// answer can't, since a collapsed group would hide its invite button. And changes to who can join
     /// or read history only get grouped with the room's setup (see [`changes_who_can_join_or_read()`]).
+    /// (Deleted messages can go in a group too, see [`is_groupable_deleted_message()`].)
     fn is_groupable(&self, event_tl_item: &EventTimelineItem, pending_knocks: &PendingKnocks) -> bool {
         match self {
             Self::Membership(..) => !pending_knocks.contains(event_tl_item, self),
@@ -601,7 +666,9 @@ impl SmallStateContent<'_> {
     }
 
     /// Returns the text describing this event, where `username` is the sender's name.
-    pub(super) fn text(&self, event_tl_item: &EventTimelineItem, username: &str) -> String {
+    ///
+    /// `name_of` returns the display name of another user that the event is about, if known.
+    pub(super) fn text(&self, event_tl_item: &EventTimelineItem, username: &str, name_of: impl FnMut(&UserId) -> Option<String>) -> String {
         match self {
             Self::UnableToDecrypt(encrypted) => text_preview_of_encrypted_message(encrypted).format_with(username, false),
             Self::LiveLocation => format!("{username} shared a live location."),
@@ -612,7 +679,7 @@ impl SmallStateContent<'_> {
                 text_preview_of_membership_transition(change, sender, transition, false).format_with(username, false)
             }
             Self::Profile(change) => text_preview_of_member_profile_change(change, username, false).format_with(username, false),
-            Self::OtherState(other) => text_preview_of_other_state(other, false).format_with(username, false),
+            Self::OtherState(other) => text_preview_of_other_state(other, event_tl_item.sender(), name_of, false).format_with(username, false),
             Self::Unhandled => plaintext_body_of_timeline_item(event_tl_item),
         }
     }

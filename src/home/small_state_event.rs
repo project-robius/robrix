@@ -7,7 +7,7 @@ use matrix_sdk_ui::timeline::{self, EventTimelineItem, MemberProfileChange, Prof
 use ruma::{OwnedRoomId, OwnedUserId, UserId, events::StateEventContentChange};
 
 use crate::{
-    event_preview::{is_email_invite_revocation, membership_transition_of},
+    event_preview::{is_email_invite_revocation, membership_transition_of, redactor_and_reason},
     home::{
         room_read_receipt::{AvatarRowWidgetRefExt, populate_read_receipts},
         new_message_context_menu::MessageDetails,
@@ -31,6 +31,9 @@ const MAX_STACKED_AVATARS: usize = 3;
 /// While collapsed, the widget sums up every event in the group.
 /// Once expanded, it shows the group's first event instead,
 /// because the rest are each drawn as their own timeline items.
+///
+/// `first_event_content` is `None` if the first event is a deleted message,
+/// which gets drawn as a message instead of this item once the group is expanded.
 pub(super) fn populate_group_summary_item(
     cx: &mut Cx,
     list: &mut PortalList,
@@ -38,7 +41,7 @@ pub(super) fn populate_group_summary_item(
     timeline: TimelineInfo,
     group: &StateEventGroup,
     first_event_tl_item: &EventTimelineItem,
-    first_event_content: &SmallStateContent,
+    first_event_content: Option<&SmallStateContent>,
     first_event_details: MessageDetails,
     item_drawn_status: ItemDrawnStatus,
 ) -> (WidgetRef, ItemDrawnStatus) {
@@ -56,7 +59,7 @@ pub(super) fn populate_group_summary(
     timeline: TimelineInfo,
     group: &StateEventGroup,
     first_event_tl_item: &EventTimelineItem,
-    first_event_content: &SmallStateContent,
+    first_event_content: Option<&SmallStateContent>,
     first_event_details: MessageDetails,
     item_drawn_status: ItemDrawnStatus,
 ) -> (WidgetRef, ItemDrawnStatus) {
@@ -83,7 +86,7 @@ pub(super) fn populate_group_summary(
     // Its cached drawn status is only correct if it hasn't been expanded/collapsed since.
     let first_event_was_shown = existed && first_event.visible();
     first_event.set_shown(group.is_expanded);
-    if group.is_expanded {
+    if group.is_expanded && let Some(first_event_content) = first_event_content {
         // The summary is hidden while expanded, so there's no point building it.
         populate_read_receipts(&first_event, cx, timeline_kind, first_event_tl_item);
         let (_, first_event_status) = populate_small_state_event_widget(
@@ -108,15 +111,20 @@ pub(super) fn populate_group_summary(
     let mut invitee_by_token = HashMap::new();
     for (offset, tl_item) in items.focus().narrow(group.range.clone()).into_iter().enumerate() {
         let display_kind = item_display_kind(tl_item, timeline_kind).with_history(items, group.range.start + offset);
-        let ItemDisplayKind::SmallState(event_tl_item, content) = display_kind else { continue };
-        let Some((entry, user_id)) = summary_entry_of(event_tl_item, &content, &mut invitee_by_token) else { continue };
+        let (event_tl_item, content) = match display_kind {
+            ItemDisplayKind::SmallState(event_tl_item, content) => (event_tl_item, Some(content)),
+            // The only messages that can be in a group are deleted ones.
+            ItemDisplayKind::Message(event_tl_item, _) => (event_tl_item, None),
+            _ => continue,
+        };
+        let Some((entry, user_id)) = summary_entry_of(event_tl_item, content.as_ref(), &mut invitee_by_token) else { continue };
         entries.push(entry);
         // Only the first few relevant users get an avatar.
         if let Some(user_id) = user_id
             && participants.len() < MAX_STACKED_AVATARS
             && !participants.iter().any(|participant| participant.user_id == user_id)
         {
-            participants.push(StackedUser { profile: profile_in(event_tl_item, &content), user_id });
+            participants.push(StackedUser { profile: profile_in(event_tl_item, content.as_ref()), user_id });
         }
         read_receipts.extend(event_tl_item.read_receipts().iter().map(|(u, r)| (u.clone(), r.clone())));
     }
@@ -149,16 +157,17 @@ pub(super) fn populate_group_summary(
 /// Returns the profile that the given event shows for the user it's about, if it shows one.
 ///
 /// A membership event has its user's name and avatar (or the ones it replaced), unless it got redacted,
-/// and a profile change has the new avatar if that changed. Other events go by their sender's profile.
-fn profile_in(event_tl_item: &EventTimelineItem, content: &SmallStateContent) -> Option<Profile> {
+/// and a profile change has the new avatar if that changed. Other events go by their sender's profile,
+/// and so does a deleted message, which has no `content`.
+fn profile_in(event_tl_item: &EventTimelineItem, content: Option<&SmallStateContent>) -> Option<Profile> {
     let sender_profile = || match event_tl_item.sender_profile() {
         TimelineDetails::Ready(profile) => Some(profile.clone()),
         _ => None,
     };
     match content {
-        SmallStateContent::Membership(change, _) => matches!(change.content(), StateEventContentChange::Original { .. })
+        Some(SmallStateContent::Membership(change, _)) => matches!(change.content(), StateEventContentChange::Original { .. })
             .then(|| Profile { display_name: change.display_name(), display_name_ambiguous: false, avatar_url: change.avatar_url() }),
-        SmallStateContent::Profile(change) => match change.avatar_url_change() {
+        Some(SmallStateContent::Profile(change)) => match change.avatar_url_change() {
             Some(avatar) => Some(Profile {
                 display_name: change.displayname_change().and_then(|name| name.new.clone())
                     .or_else(|| sender_profile().and_then(|profile| profile.display_name)),
@@ -171,12 +180,12 @@ fn profile_in(event_tl_item: &EventTimelineItem, content: &SmallStateContent) ->
     }
 }
 
-/// Creates a summary part for the given single state event.
+/// Creates a summary part for the given single state event, or deleted message if there's no `content`.
 ///
-/// Returns `None` if this isn't a state event (a membership, profile, or other state change).
+/// Returns `None` if this isn't either one (a membership, profile, or other state change).
 fn summary_entry_of(
     event_tl_item: &EventTimelineItem,
-    content: &SmallStateContent,
+    content: Option<&SmallStateContent>,
     invitee_by_token: &mut HashMap<String, String>,
 ) -> Option<(SummaryEntry, Option<OwnedUserId>)> {
     let sender = event_tl_item.sender();
@@ -189,6 +198,12 @@ fn summary_entry_of(
         SummaryEntry { who: Who::EmailInvitee(invitee), name, change: StateChange::Membership(transition) },
         None,
     );
+    let Some(content) = content else {
+        let by_sender = event_tl_item.latest_json()
+            .and_then(redactor_and_reason)
+            .is_some_and(|(redactor, _)| redactor == sender);
+        return Some(about_user(sender, sender_name(), StateChange::DeletedMessage { by_sender }));
+    };
     Some(match content {
         SmallStateContent::Membership(change, history) => {
             let target = change.user_id();
@@ -360,8 +375,17 @@ pub(super) fn populate_small_state_event_widget(
     // Only a knock still waiting on an answer should show the invite button.
     // See the `PendingKnocks` struct for more details on how that gets updated.
     item.button(cx, ids!(invite_user_button)).set_visible(cx, show_invite_button);
-    item.set_text(cx, &event_content.text(event_tl_item, &username));
-    new_drawn_status.content_drawn = true;
+    // The text may name other users, e.g., whose power levels changed,
+    // so keep updating it on later draws until all of their names have loaded.
+    let room_id = timeline_kind.room_id();
+    let mut names_pending = false;
+    let text = event_content.text(event_tl_item, &username, |user_id| {
+        let (name, pending) = known_display_name(cx, room_id, user_id);
+        names_pending |= pending;
+        name
+    });
+    item.set_text(cx, &text);
+    new_drawn_status.content_drawn = !names_pending;
     (item, new_drawn_status)
 }
 

@@ -27,8 +27,8 @@ use matrix_sdk::room::RoomMember;
 use matrix_sdk::room::reply::{EnforceThread, Reply};
 use ruma::events::room::message::AddMentions;
 use matrix_sdk_ui::timeline::{EmbeddedEvent, EventTimelineItem, TimelineEventItemId};
-use ruma::{events::room::message::ReplyWithinThread, OwnedEventId, OwnedRoomId, OwnedTransactionId};
-use crate::{block_user_modal::{BlockUserModalAction, BlockUserRequest}, home::{editing_pane::{EditingPaneRef, EditingPaneState, EditingPaneWidgetExt, EditingPaneWidgetRefExt}, location_preview::{LocationPreviewWidgetExt, LocationPreviewWidgetRefExt}, room_screen::{MessageAction, display_name_or_user_id, populate_preview_of_timeline_item}, rooms_list::RoomsListRef, tombstone_footer::{SuccessorRoomDetails, TombstoneFooterWidgetExt}, upload_progress::{UploadProgressViewWidgetRefExt, UploadState}}, join_leave_room_modal::{JoinLeaveModalKind, JoinLeaveRoomModalAction}, location::init_location_subscriber, moderation::MemberModeration, moderation_modal::{ModerationModalAction, ModerationRequest}, profile::user_profile::{ShowUserProfileAction, UserProfile, UserProfileAndRoomId}, room::{BasicRoomDetails, attachment_buttons::{AttachmentButtonsRef, AttachmentButtonsWidgetExt}}, settings::{app_preferences::{AppPreferencesAction, AppPreferencesGlobal}, media_preview_config::RoomMediaRules}, shared::{avatar::{AvatarState, AvatarWidgetRefExt}, file_upload_modal::{AttachmentUpload, FileUploadAttemptId, PendingUpload, handle_picked_file, handle_picker_launch_errors}, html_or_plaintext::HtmlOrPlaintextWidgetRefExt, mentionable_text_input::{MentionableTextInputRef, MentionableTextInputWidgetExt, MentionableTextInputWidgetRefExt, MentionableTextInputState}, popup_list::{PopupKind, enqueue_popup_notification}, room_input_popup_menu::RoomInputPopupMenuAction, slash_commands::{SlashCommandAction, SlashCommandOutcome}, styles::{apply_positive_button_style, apply_primary_button_style}}, sliding_sync::{MatrixRequest, MessageToSend, TimelineKind, UserPowerLevels, submit_async_request}, utils};
+use ruma::{events::room::message::ReplyWithinThread, OwnedEventId, OwnedRoomId, OwnedTransactionId, UserId};
+use crate::{block_user_modal::{BlockUserModalAction, BlockUserRequest}, home::{editing_pane::{EditingPaneRef, EditingPaneState, EditingPaneWidgetExt, EditingPaneWidgetRefExt}, location_preview::{LocationPreviewWidgetExt, LocationPreviewWidgetRefExt}, room_screen::{MessageAction, display_name_or_user_id, populate_preview_of_timeline_item}, rooms_list::RoomsListRef, tombstone_footer::{SuccessorRoomDetails, TombstoneFooterWidgetExt}, upload_progress::{UploadProgressViewWidgetRefExt, UploadState}}, join_leave_room_modal::{JoinLeaveModalKind, JoinLeaveRoomModalAction}, location::init_location_subscriber, moderation::MemberModeration, moderation_modal::{ModerationModalAction, ModerationRequest}, profile::user_profile::{ShowUserProfileAction, UserProfile, UserProfileAndRoomId}, room::{BasicRoomDetails, attachment_buttons::{AttachmentButtonsRef, AttachmentButtonsWidgetExt}}, settings::{app_preferences::{AppPreferencesAction, AppPreferencesGlobal}, media_preview_config::RoomMediaRules}, shared::{avatar::{AvatarState, AvatarWidgetRefExt}, file_upload_modal::{AttachmentUpload, FileUploadAttemptId, PendingUpload, handle_picked_file, handle_picker_launch_errors}, html_or_plaintext::HtmlOrPlaintextWidgetRefExt, mentionable_text_input::{MentionableTextInputRef, MentionableTextInputWidgetExt, MentionableTextInputWidgetRefExt, MentionableTextInputState}, popup_list::{PopupKind, enqueue_popup_notification}, room_input_popup_menu::RoomInputPopupMenuAction, slash_commands::{SlashCommandAction, SlashCommandOutcome}, styles::{apply_positive_button_style, apply_primary_button_style}, username_label::UsernameLabelWidgetRefExt}, sliding_sync::{MatrixRequest, MessageToSend, TimelineKind, UserPowerLevels, submit_async_request}, utils};
 use crate::room::{membership::RoomMembership, room_membership_footer::RoomMembershipFooterWidgetExt};
 use crate::room::reply_preview::CollapsiblePreviewWidgetRefExt;
 
@@ -831,9 +831,9 @@ impl RoomInputBar {
         // When the user clicks the reply button next to a message, we need to:
         // 1. Populate and show the ReplyingPreview, of course.
         let replying_preview = self.view(cx, ids!(replying_preview));
-        let (replying_preview_username, _) = replying_preview
+        let (replying_to_sender_name, _) = replying_preview
             .avatar(cx, ids!(replying_to_sender.reply_preview_avatar))
-            .set_avatar_and_get_username(
+            .set_avatar_and_get_name(
                 cx,
                 timeline_kind,
                 replying_to.0.sender(),
@@ -843,8 +843,8 @@ impl RoomInputBar {
             );
 
         replying_preview
-            .label(cx, ids!(replying_to_sender.reply_preview_username))
-            .set_text(cx, replying_preview_username.as_str());
+            .username_label(cx, ids!(replying_to_sender.reply_preview_username))
+            .set_user(cx, replying_to.0.sender(), &replying_to_sender_name.name, replying_to_sender_name.is_ambiguous);
 
         let should_show_media = self.media_rules.should_show_media_from(cx, replying_to.0.sender());
         populate_preview_of_timeline_item(
@@ -852,7 +852,7 @@ impl RoomInputBar {
             &replying_preview.html_or_plaintext(cx, ids!(reply_preview_content.preview_content.reply_preview_body)),
             replying_to.0.content(),
             replying_to.0.sender(),
-            &replying_preview_username,
+            &replying_to_sender_name.name,
             should_show_media,
         );
 
@@ -1212,6 +1212,26 @@ impl RoomInputBarRef {
     ) {
         let Some(mut inner) = self.borrow_mut() else { return };
         inner.show_replying_to(cx, replying_to, timeline_kind, true);
+    }
+
+    /// Returns whether the user can write messages in this room, which is when the message input is shown.
+    pub fn can_send_messages(&self, cx: &Cx) -> bool {
+        self.borrow().is_some_and(|inner| inner.view.view(cx, ids!(input_bar)).visible())
+    }
+
+    /// Inserts a mention of the given user at the cursor in the message being written,
+    /// or in the message being edited if the editing pane is shown.
+    /// Does nothing if the user can't write messages in this room.
+    pub fn insert_mention(&self, cx: &mut Cx, user_id: &UserId, name: &str) {
+        if !self.can_send_messages(cx) { return }
+        let Some(inner) = self.borrow() else { return };
+        // The editing pane slides the input bar out of view without hiding it.
+        let text_input = if inner.editing_pane(cx, ids!(editing_pane)).is_currently_shown(cx) {
+            inner.mentionable_text_input(cx, ids!(editing_pane.editing_content.edit_text_input))
+        } else {
+            inner.mentionable_text_input(cx, ids!(input_bar.mentionable_text_input))
+        };
+        text_input.insert_mention(cx, user_id, name);
     }
 
     /// Fills the input bar with the content of a message that failed to send (so the user can retry it).
