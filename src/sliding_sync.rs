@@ -912,11 +912,10 @@ pub enum MatrixRequest {
         /// Whether to subscribe or unsubscribe.
         subscribe: bool,
     },
-    /// Subscribe to changes in the set of pinned events (their IDs only) for the given room.
-    ///
-    /// This is only valid for the main room timeline, not for thread-focused timelines.
+    /// Subscribe to changes in the set of pinned events (their IDs only) in the given timeline's room,
+    /// which are sent to the UI via that timeline's update sender.
     SubscribeToPinnedEventIds {
-        room_id: OwnedRoomId,
+        timeline_kind: TimelineKind,
         /// Whether to subscribe or unsubscribe.
         subscribe: bool,
     },
@@ -1260,8 +1259,8 @@ async fn matrix_worker_task(
 
     // The async tasks that are spawned to subscribe to changes in our own user's read receipts for each room.
     let mut subscribers_own_user_read_receipts: HashMap<OwnedRoomId, JoinHandle<()>> = HashMap::new();
-    // The async tasks that are spawned to subscribe to changes in the pinned events for each room.
-    let mut subscribers_pinned_events: HashMap<OwnedRoomId, JoinHandle<()>> = HashMap::new();
+    // The async tasks that are spawned to subscribe to changes in the pinned events for each room or thread timeline.
+    let mut subscribers_pinned_events: HashMap<TimelineKind, JoinHandle<()>> = HashMap::new();
     // Notifying this cancels the browser login currently in flight.
     let mut browser_login_cancel: Option<Arc<Notify>> = None;
     // The async tasks spawned to handle media downloads, keyed by MxcUri.
@@ -2837,27 +2836,26 @@ async fn matrix_worker_task(
                 }
             }
 
-            MatrixRequest::SubscribeToPinnedEventIds { room_id, subscribe } => {
+            MatrixRequest::SubscribeToPinnedEventIds { timeline_kind, subscribe } => {
                 if !subscribe {
-                    if let Some(task_handler) = subscribers_pinned_events.remove(&room_id) {
+                    if let Some(task_handler) = subscribers_pinned_events.remove(&timeline_kind) {
                         task_handler.abort();
                     }
                     continue;
                 }
-                let kind = TimelineKind::MainRoom { room_id: room_id.clone() };
-                let Some((main_timeline, sender)) = get_timeline_and_sender(&kind) else {
-                    log!("BUG: skipping subscribe to pinned events request for unknown room {room_id}");
+                let Some((timeline, sender)) = get_timeline_and_sender(&timeline_kind) else {
+                    log!("BUG: skipping subscribe to pinned events request for unknown timeline {timeline_kind}");
                     continue;
                 };
                 let subscribe_pinned_events_task = Handle::current().spawn(async move {
                     // Send an initial update, as a subscriber almost always wants an update
                     // when first subscribing; plus, the stream may not receive an update immediately.
-                    let mut pinned_events = main_timeline.room().pinned_event_ids().unwrap_or_default();
+                    let mut pinned_events = timeline.room().pinned_event_ids().unwrap_or_default();
                     match sender.send(TimelineUpdate::PinnedEventIds(pinned_events.clone())) {
                         Ok(()) => SignalToUI::set_ui_signal(),
                         Err(_) => log!("Failed to send initial pinned events update to UI."),
                     }
-                    let update_receiver = main_timeline.room().pinned_event_ids_stream();
+                    let update_receiver = timeline.room().pinned_event_ids_stream();
                     pin_mut!(update_receiver);
                     while let Some(new_pinned_events) = update_receiver.next().await {
                         // This stream receives updates to ANY change to the room's info, not just its pinned events.
@@ -2871,7 +2869,7 @@ async fn matrix_worker_task(
                         }
                     }
                 });
-                if let Some(old) = subscribers_pinned_events.insert(room_id, subscribe_pinned_events_task) {
+                if let Some(old) = subscribers_pinned_events.insert(timeline_kind, subscribe_pinned_events_task) {
                     old.abort();
                 }
             }

@@ -3662,6 +3662,7 @@ impl RoomScreen {
         // 3. Subscribe to our own user's read receipts so that unread counts
         //    refresh when our read position advances (from any device).
         // 4. Subscribe to typing notices again if they're enabled, now that the room is being shown.
+        // 5. Subscribe to the room's pinned events, which threads need too.
         if self.is_loaded {
             submit_async_request(MatrixRequest::GetRoomPowerLevels {
                 room_id: room_id.clone(),
@@ -3673,14 +3674,11 @@ impl RoomScreen {
                 // the room members from the homeserver above.
                 local_only: true,
             });
-            // Only main room timelines can subscribe to typing notices, pinned events,
-            // and read receipt changes (the SDK has no per-thread unread counts).
-            if matches!(tl_state.kind, TimelineKind::MainRoom { .. }) {
-                let show_typing_notices = cx.global::<AppPreferencesGlobal>().0.show_typing_notices;
-                subscribe_to_room_updates(&tl_state.kind, true, show_typing_notices);
-                if !self.is_revealed_by_swipe {
-                    clear_unread_flag_on_open(cx, &room_id);
-                }
+            let show_typing_notices = cx.global::<AppPreferencesGlobal>().0.show_typing_notices;
+            subscribe_to_room_updates(&tl_state.kind, true, show_typing_notices);
+            // The SDK has no per-thread unread counts.
+            if matches!(tl_state.kind, TimelineKind::MainRoom { .. }) && !self.is_revealed_by_swipe {
+                clear_unread_flag_on_open(cx, &room_id);
             }
         }
 
@@ -3793,7 +3791,7 @@ impl RoomScreen {
         let reconnected_sender = tl.request_sender.clone();
         let timeline_kind = tl.kind.clone();
         submit_async_request(MatrixRequest::SyncRoomMemberList { timeline_kind: timeline_kind.clone() });
-        // Re-subscribe to things needed for this main room timeline to be properly updated
+        // Re-subscribe to things needed for this timeline to be properly updated
         // while it's open. The previously-created async tasks for these things are either dead
         // or still running but with the old channel endpoints, so they're useless either way.
         if resubscribe {
@@ -4358,14 +4356,15 @@ impl RoomScreenRef {
 
 
 /// Subscribes to or unsubscribes from room-level updates that are needed
-/// while a main room's timeline is open and being shown.
+/// while a timeline is open and being shown.
 ///
-/// Does nothing for thread-specific timelines.
+/// Thread timelines only need the room's pinned events.
 fn subscribe_to_room_updates(timeline_kind: &TimelineKind, subscribe: bool, show_typing_notices: bool) {
-    if !matches!(timeline_kind, TimelineKind::MainRoom { .. }) {
-        return;
-    }
-    let room_id = timeline_kind.room_id();
+    submit_async_request(MatrixRequest::SubscribeToPinnedEventIds {
+        timeline_kind: timeline_kind.clone(),
+        subscribe,
+    });
+    let TimelineKind::MainRoom { room_id } = timeline_kind else { return };
     submit_async_request(MatrixRequest::SubscribeToOwnUserReadReceiptsChanged {
         room_id: room_id.clone(),
         subscribe,
@@ -4373,10 +4372,6 @@ fn subscribe_to_room_updates(timeline_kind: &TimelineKind, subscribe: bool, show
     submit_async_request(MatrixRequest::SubscribeToTypingNotices {
         room_id: room_id.clone(),
         subscribe: subscribe && show_typing_notices,
-    });
-    submit_async_request(MatrixRequest::SubscribeToPinnedEventIds {
-        room_id: room_id.clone(),
-        subscribe,
     });
     submit_async_request(MatrixRequest::SubscribeToIdentityResets {
         room_id: room_id.clone(),
