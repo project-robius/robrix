@@ -170,6 +170,26 @@ script_mod! {
         font := mod.widgets.MatrixHtmlSpan { }
         span := mod.widgets.MatrixHtmlSpan { }
         a := mod.widgets.RobrixHtmlLink { }
+        // A notification keyword, marked as if with a highlighter.
+        // See `keyword_highlights::highlight_keywords()`.
+        keyword := mod.widgets.RobrixHtmlLink {
+            is_keyword: true
+            matrix_link_view +: {
+                matrix_link +: {
+                    // The mark spans its text's full height and no more, so a line with a keyword is no taller than others.
+                    pill_bg +: {
+                        padding: Inset{ left: 4.5, right: 4.5, bottom: 0, top: 0 }
+                        margin: Inset{ right: 0 }
+                        draw_bg +: { color: (COLOR_KEYWORD_HIGHLIGHT), border_radius: 2.0 }
+                        avatar +: { visible: false }
+                        title +: {
+                            padding: 0.0
+                            draw_text +: { color: (COLOR_KEYWORD_HIGHLIGHT_TEXT) }
+                        }
+                    }
+                }
+            }
+        }
         img := mod.widgets.InlineImage { }
 
         body: "[<i>HTML message placeholder</i>]",
@@ -272,7 +292,8 @@ pub enum RobrixHtmlLinkAction {
 
 /// A RobrixHtmlLink is either a regular `HtmlLink` (default) or a Matrix link.
 ///
-/// Matrix links are displayed using the [`MatrixLinkPill`] widget.
+/// Matrix links are displayed using the [`MatrixLinkPill`] widget,
+/// as are notification keywords, which use a `RobrixHtmlLink` too (see `is_keyword`).
 #[derive(Script, Widget)]
 struct RobrixHtmlLink {
     #[deref] view: View,
@@ -284,6 +305,8 @@ struct RobrixHtmlLink {
     /// The URL of the link.
     /// This is set by the `on_after_new_scoped()` hook below.
     #[live] pub url: String,
+    /// Whether this is a notification keyword rather than a link, which a `MatrixLinkPill` draws too.
+    #[live] is_keyword: bool,
 
     // Matrix link details parsed from `url` one time (in `on_after_new_scoped`).
     #[rust] matrix_id: Option<MatrixId>,
@@ -316,8 +339,8 @@ impl Widget for RobrixHtmlLink {
     }
 
     fn draw_walk(&mut self, cx: &mut Cx2d, scope: &mut Scope, walk: Walk) -> DrawStep {
-        // A Matrix link renders as a pill; anything else as regular inline Html link.
-        if self.matrix_id.is_some() {
+        // A Matrix link or a keyword renders as a `MatrixLinkPill`; anything else as regular inline Html link.
+        if self.is_keyword || self.matrix_id.is_some() {
             self.draw_matrix_pill(cx, scope, walk)
         } else {
             self.draw_html_link(cx, scope, walk)
@@ -335,7 +358,7 @@ impl Widget for RobrixHtmlLink {
 }
 
 impl RobrixHtmlLink {
-    /// Draws the Matrix link pill as an atomic inline block in its parent TextFlow.
+    /// Draws the Matrix link's pill (or the keyword's mark) as an atomic inline block in its parent TextFlow.
     fn draw_matrix_pill(
         &mut self,
         cx: &mut Cx2d,
@@ -343,12 +366,14 @@ impl RobrixHtmlLink {
         walk: Walk,
     ) -> DrawStep {
         let line_pt = scope.data.get_mut::<TextFlow>().map(|tf| tf.line_font_size());
-        if let Some(matrix_id) = self.matrix_id.as_ref() {
-            if let Some(mut pill) = self.matrix_link_pill(cx, ids!(matrix_link)).borrow_mut() {
+        if let Some(mut pill) = self.matrix_link_pill(cx, ids!(matrix_link)).borrow_mut() {
+            if self.is_keyword {
+                pill.populate_keyword(cx, self.text.as_ref());
+            } else if let Some(matrix_id) = self.matrix_id.as_ref() {
                 pill.populate_pill(cx, self.url.clone(), matrix_id, &self.via, self.text.as_ref());
-                if let Some(line_pt) = line_pt {
-                    pill.scale_to_line(cx, line_pt);
-                }
+            }
+            if let Some(line_pt) = line_pt {
+                pill.scale_to_line(cx, line_pt);
             }
         }
 
@@ -452,6 +477,11 @@ impl Widget for MatrixLinkPill {
             self.redraw(cx);
         }
 
+        // A keyword isn't a link, so it leaves presses and hovers to its message.
+        if self.matrix_id.is_none() {
+            return;
+        }
+
         // Handle hover (to set the cursor) and click in a single hit-test,
         // avoiding the overhead of event-propagation to all child widgets.
         match event.hits(cx, self.area()) {
@@ -517,6 +547,13 @@ impl MatrixLinkPill {
         if let Some(mut avatar_text) = avatar_text_ref.borrow_mut() {
             avatar_text.draw_text.text_style.font_size = base.avatar_text_pt * scale;
         }
+    }
+
+    /// Shows the given notification keyword in this pill, which the keyword's template styles as a highlighter's mark.
+    fn populate_keyword(&mut self, cx: &mut Cx, keyword: &str) {
+        self.matrix_id = None;
+        self.is_waiting_for_data = false;
+        self.set_text(cx, keyword);
     }
 
     /// Populates this pill's info based on the given Matrix ID and via servers.

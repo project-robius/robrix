@@ -148,6 +148,9 @@ script_mod! {
     mod.widgets.COLOR_MENTION_HIGHLIGHT_BG = #x2D2511
     mod.widgets.COLOR_MENTION_HIGHLIGHT_BG_HOVER = #x31280F
     mod.widgets.COLOR_MENTION_HIGHLIGHT_BAR = #xFFD54F
+    // A notification keyword in a message that it highlighted, marked as if with a highlighter.
+    mod.widgets.COLOR_KEYWORD_HIGHLIGHT = #xE0B13A
+    mod.widgets.COLOR_KEYWORD_HIGHLIGHT_TEXT = #x1F1800
 
     mod.widgets.COLOR_REACTION_BG = #x282828
     mod.widgets.COLOR_REACTION_BORDER = #x626262
