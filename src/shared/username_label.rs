@@ -22,7 +22,7 @@ script_mod! {
 
 /// A label for a user's name, which also shows their user ID if another member of the room has the same name.
 ///
-/// It's only as wide as its text, so only a click on the text counts as a click on it.
+/// It's only as wide as its text, so a clickable name only shows a hand cursor over the text.
 /// If the name and the user ID don't both fit, the name gets cut short first,
 /// since the user ID is what tells apart users with the same name.
 #[derive(Script, ScriptHook, Widget)]
@@ -38,8 +38,8 @@ pub struct UsernameLabel {
     #[live(0.85)] user_id_font_scale: f32,
     /// The space between the name and the user ID.
     #[live(4.0)] spacing: f64,
-    /// Whether clicking on a user's name emits a [`UsernameLabelAction::Clicked`],
-    /// in which case hovering over it shows a hand cursor.
+    /// Whether the user's name can be clicked, in which case hovering over it shows a hand cursor.
+    /// Our parent handles the clicks: see [`UsernameLabelRef::clickable_user_at()`].
     #[live] is_clickable: bool,
 
     /// The user whose name is shown, if any.
@@ -51,22 +51,14 @@ pub struct UsernameLabel {
 
 impl Widget for UsernameLabel {
     fn handle_event(&mut self, cx: &mut Cx, event: &Event, _scope: &mut Scope) {
-        if !self.is_clickable {
-            return;
-        }
-        let Some(user_id) = self.user_id.as_ref() else { return };
-        match event.hits(cx, self.area) {
-            Hit::FingerHoverIn(_) | Hit::FingerHoverOver(_) => cx.set_cursor(MouseCursor::Hand),
-            Hit::FingerUp(fe) if fe.is_over && fe.is_primary_hit() && fe.was_tap() => {
-                cx.widget_action(
-                    self.widget_uid(),
-                    UsernameLabelAction::Clicked {
-                        user_id: user_id.clone(),
-                        name: self.text.as_ref().to_owned(),
-                    },
-                );
-            }
-            _ => {}
+        // We only hit-test mouse moves, which never take a press, so that a press on us reaches our parent.
+        // It handles clicks on us, since it can tell a single click on us from a double click on itself.
+        if self.is_clickable
+            && self.user_id.is_some()
+            && let Event::MouseMove(_) = event
+            && let Hit::FingerHoverIn(_) | Hit::FingerHoverOver(_) = event.hits(cx, self.area)
+        {
+            cx.set_cursor(MouseCursor::Hand);
         }
     }
 
@@ -176,30 +168,17 @@ impl UsernameLabelRef {
         }
     }
 
-    /// Sets whether clicking on a user's name emits a [`UsernameLabelAction::Clicked`].
+    /// Sets whether the user's name can be clicked.
     pub fn set_clickable(&self, is_clickable: bool) {
         if let Some(mut inner) = self.borrow_mut() {
             inner.is_clickable = is_clickable;
         }
     }
 
-    /// Returns the user whose name was clicked (and that name), if it was clicked.
-    pub fn clicked(&self, actions: &Actions) -> Option<(OwnedUserId, String)> {
-        match actions.find_widget_action(self.widget_uid()).cast() {
-            UsernameLabelAction::Clicked { user_id, name } => Some((user_id, name)),
-            UsernameLabelAction::None => None,
-        }
+    /// Returns the user whose name this is (and that name), if it can be clicked and the point `abs` is on it.
+    pub fn clickable_user_at(&self, cx: &Cx, abs: DVec2) -> Option<(OwnedUserId, String)> {
+        let inner = self.borrow()?;
+        let user_id = inner.user_id.as_ref().filter(|_| inner.is_clickable)?;
+        inner.area.rect(cx).contains(abs).then(|| (user_id.clone(), inner.text.as_ref().to_owned()))
     }
-}
-
-/// Actions emitted by a [`UsernameLabel`].
-#[derive(Clone, Debug, Default)]
-pub enum UsernameLabelAction {
-    /// The user clicked on the name of the given user, which is shown as `name`.
-    Clicked {
-        user_id: OwnedUserId,
-        name: String,
-    },
-    #[default]
-    None,
 }
