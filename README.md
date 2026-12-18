@@ -23,6 +23,7 @@ We also went to great lengths to ensure that Robrix's room timeline view is cons
 
 <p align="center">
   <img src="https://raw.githubusercontent.com/project-robius/files/d0568f947298ef0e4dae54f5bc6a839532a499ad/robrix_screenshots/iphone_rooms_list_dark.webp" alt="Robrix on an iPhone in the dark theme, showing the rooms list with filters for unread rooms, mentions, and more" width="24%">
+  &nbsp;
   <img src="https://raw.githubusercontent.com/project-robius/files/d0568f947298ef0e4dae54f5bc6a839532a499ad/robrix_screenshots/beta8_android_polls_gifs_side_panes_framed.webp" alt="Robrix on Android in the dark theme, showing a GIF, a poll, and the threads and pinned messages side panes" width="48.78%">
 </p>
 
