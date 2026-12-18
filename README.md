@@ -366,7 +366,7 @@ These are generally sorted in order of priority. If you're interested in helping
 - [x] Join room by searching for room address, room ID, or via a Matrix link
 - [x] Knock on room (request to join)
 - [x] Leave joined and invited rooms
-- [ ] Room settings/info screen
+- [x] Room settings/info screen (https://github.com/project-robius/robrix/pull/1239)
 - [x] List of members within a room (https://github.com/project-robius/robrix/pull/1094)
 - [x] List of pinned messages within a room (https://github.com/project-robius/robrix/pull/1096)
 - [x] List of threads within a room (https://github.com/project-robius/robrix/pull/1101)
