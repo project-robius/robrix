@@ -17,6 +17,16 @@ Scrolling through many rooms at once with millions of messages each is no proble
 Native sliding sync logs you in quickly, and your rooms list fully syncs without a long wait.
 We also went to great lengths to ensure that Robrix's room timeline view is consistent and predictable; it won't unexpectedly jump around while loading messages, images, or other room content. We've always found this to be annoying in other chat apps.
 
+<p align="center">
+  <img src="https://raw.githubusercontent.com/project-robius/files/d0568f947298ef0e4dae54f5bc6a839532a499ad/robrix_screenshots/beta8_desktop_quick_action_bar.png" alt="Robrix on macOS, with several rooms open side by side in dockable tabs, a room's member list in a side pane, and the quick action bar above a message" width="75%">
+</p>
+
+<p align="center">
+  <img src="https://raw.githubusercontent.com/project-robius/files/d0568f947298ef0e4dae54f5bc6a839532a499ad/robrix_screenshots/iphone_rooms_list_dark.webp" alt="Robrix on an iPhone in the dark theme, showing the rooms list with filters for unread rooms, mentions, and more" width="24%">
+  &nbsp;
+  <img src="https://raw.githubusercontent.com/project-robius/files/d0568f947298ef0e4dae54f5bc6a839532a499ad/robrix_screenshots/beta8_android_polls_gifs_side_panes_framed.webp" alt="Robrix on Android in the dark theme, showing a GIF, a poll, and the threads and pinned messages side panes" width="48.78%">
+</p>
+
 ## More about Robrix, Makepad, and Project Robius
 Robrix is the flagship app of [Project Robius](https://github.com/project-robius), a framework for multi-platform application development in Rust, and is written atop the [Makepad UI toolkit](https://github.com/makepad/makepad/), which we also contribute to significantly.
 
@@ -356,7 +366,7 @@ These are generally sorted in order of priority. If you're interested in helping
 - [x] Join room by searching for room address, room ID, or via a Matrix link
 - [x] Knock on room (request to join)
 - [x] Leave joined and invited rooms
-- [ ] Room settings/info screen
+- [x] Room settings/info screen (https://github.com/project-robius/robrix/pull/1239)
 - [x] List of members within a room (https://github.com/project-robius/robrix/pull/1094)
 - [x] List of pinned messages within a room (https://github.com/project-robius/robrix/pull/1096)
 - [x] List of threads within a room (https://github.com/project-robius/robrix/pull/1101)
