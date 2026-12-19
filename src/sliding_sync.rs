@@ -2059,7 +2059,7 @@ async fn matrix_worker_task(
                             room_id,
                             is_marked_unread: None,
                             unread_messages: UnreadMessageCount::Known(timeline.room().num_unread_messages()),
-                            unread_mentions: timeline.room().num_unread_mentions(),
+                            unread_mentions: get_num_unread_mentions(timeline.room()),
                         });
                     }
                 });
@@ -2092,12 +2092,20 @@ async fn matrix_worker_task(
                 };
                 let executor = executor.clone();
                 let _mark_read_task = Handle::current().spawn(async move {
+                    let room = main_timeline.room();
                     let Some(latest_event_id) = main_timeline.latest_event_id().await else {
-                        if main_timeline.room().num_unread_messages() > 0 {
+                        if room.num_unread_messages() > 0 {
                             warning!("Room {room_id} has unread messages but no timeline events, so we can only clear its unread flag.");
                         }
+                        // Any events we do have are in threads, so a receipt on the newest one covers the unread mentions in them.
+                        if let Some((event_cache, _drop_handles)) = get_room_event_cache(&room.client(), &room_id).await
+                            && let Ok(Some(event_id)) = event_cache.rfind_map_event_in_memory_by(|event| event.event_id().map(ToOwned::to_owned)).await
+                            && let Err(e) = room.send_single_receipt(receipt_type, ReceiptThread::Unthreaded, event_id).await
+                        {
+                            error!("Failed to mark the threads in room {room_id} as read: {e:?}");
+                        }
                         // If we can't get the latest event, just mark it as read.
-                        match main_timeline.room().set_unread_flag(false).await {
+                        match room.set_unread_flag(false).await {
                             Ok(_) => enqueue_rooms_list_update(RoomsListUpdate::UpdateMarkedUnread {
                                 room_id,
                                 is_marked_unread: false,
@@ -2107,26 +2115,33 @@ async fn matrix_worker_task(
                         return;
                     };
 
-                    // The room (unlike the timeline) always puts the main receipt on that event, which covers older thread
-                    // replies, so only threads with newer replies need their own, at their newest reply from someone else.
-                    let room = main_timeline.room();
+                    // The room (unlike the timeline) always puts the main receipt on that event, which covers older events in
+                    // threads, so only threads with newer events need their own, at their newest event from someone else.
+                    let mut main_receipt_event_id = latest_event_id.clone();
                     let mut thread_targets: Vec<(OwnedEventId, OwnedEventId)> = Vec::new();
-                    if let Some((event_cache, _drop_handles)) = get_room_event_cache(&room.client(), &room_id).await {
-                        let own_user_id = room.own_user_id();
-                        let _ = event_cache.rfind_map_event_in_memory_by(|event| {
-                            let event_id = event.event_id()?;
-                            if latest_event_id == event_id { return Some(()) }
-                            if let Some(root_event_id) = extract_thread_root(event.raw())
-                                && event.sender().as_deref() != Some(own_user_id)
-                                && !thread_targets.iter().any(|(root, _)| *root == root_event_id)
-                            {
-                                thread_targets.push((root_event_id, event_id.to_owned()));
-                            }
-                            None
-                        }).await;
+                    for (event_id, root_event_id) in get_newest_events(room).await {
+                        let Some(root_event_id) = root_event_id else {
+                            main_receipt_event_id = event_id;
+                            break;
+                        };
+                        if !thread_targets.iter().any(|(root, _)| *root == root_event_id) {
+                            thread_targets.push((root_event_id, event_id));
+                        }
                     }
 
-                    match room.send_multiple_receipts(build_read_receipts(latest_event_id, &receipt_type)).await {
+                    // The threads go first, or else their unread mentions would show up again after the room's badge was cleared.
+                    join_all(thread_targets.into_iter().map(|(root_event_id, event_id)| {
+                        let (receipt_type, room_id) = (receipt_type.clone(), &room_id);
+                        async move {
+                            if let Err(e) = room.send_single_receipt(receipt_type, ReceiptThread::Thread(root_event_id), event_id).await {
+                                error!("Failed to mark a thread in room {room_id} as read: {e:?}");
+                            }
+                        }
+                    })).await;
+
+                    // The fully-read marker has to stay on an event that the timeline shows.
+                    let receipts = build_read_receipts(main_receipt_event_id, &receipt_type).fully_read_marker(latest_event_id);
+                    match room.send_multiple_receipts(receipts).await {
                         Ok(()) => {
                             log!("Marked room {room_id} as fully read");
                             let user_id = room.own_user_id().to_owned();
@@ -2140,12 +2155,6 @@ async fn matrix_worker_task(
                             });
                         }
                         Err(e) => error!("Failed to mark room {room_id} as fully read: {e:?}"),
-                    }
-
-                    for (root_event_id, event_id) in thread_targets {
-                        if let Err(e) = room.send_single_receipt(receipt_type.clone(), ReceiptThread::Thread(root_event_id), event_id).await {
-                            error!("Failed to mark a thread in room {room_id} as read: {e:?}");
-                        }
                     }
                 });
             }
@@ -2601,8 +2610,8 @@ async fn matrix_worker_task(
                             let _ = writeln!(text, "creators: {:?}, own user: {}", room.creators(), room.own_user_id());
                             let _ = writeln!(text, "successor (tombstone): {:?}", room.successor_room());
                             let _ = writeln!(text, "tags: {:?}", room.tags().await);
-                            let _ = writeln!(text, "unread: {} messages, {} mentions, {} notifications, marked unread: {}",
-                                room.num_unread_messages(), room.num_unread_mentions(),
+                            let _ = writeln!(text, "unread: {} messages, {} mentions, {} mentions in threads, {} notifications, marked unread: {}",
+                                room.num_unread_messages(), room.num_unread_mentions(), room.num_unread_thread_mentions(),
                                 room.num_unread_notifications(), room.is_marked_unread(),
                             );
                             let _ = writeln!(text, "latest event timestamp: {:?}, recency stamp: {:?}",
@@ -2824,7 +2833,7 @@ async fn matrix_worker_task(
 
                     while update_receiver.next().await.is_some() {
                         let unread_count = timeline.room().num_unread_messages();
-                        let unread_mentions = timeline.room().num_unread_mentions();
+                        let unread_mentions = get_num_unread_mentions(timeline.room());
                         match sender.send(TimelineUpdate::NewUnreadMessagesCount(
                             UnreadMessageCount::Known(unread_count)
                         )) {
@@ -3360,11 +3369,23 @@ async fn matrix_worker_task(
                 // Unread counts get refreshed by the own_user_read_receipts subscriber,
                 // so we don't need to send any updates to the UI here.
                 let _send_rr_task = Handle::current().spawn(async move {
-                    match timeline.send_single_receipt(receipt_type.clone(), event_id.clone()).await {
+                    // The fully-read marker has to stay on an event that the timeline shows.
+                    let newest_event_id = match receipt_type {
+                        ReceiptType::FullyRead => None,
+                        _ => get_newest_seen_event_id(&timeline, &timeline_kind, &event_id).await,
+                    };
+                    let mut target_event_id = newest_event_id.unwrap_or_else(|| event_id.clone());
+                    let mut result = timeline.send_single_receipt(receipt_type.clone(), target_event_id.clone()).await;
+                    // The homeserver rejects an event that it thinks is in another timeline, but not one that the timeline shows.
+                    if result.is_err() && target_event_id != event_id {
+                        target_event_id = event_id.clone();
+                        result = timeline.send_single_receipt(receipt_type.clone(), target_event_id.clone()).await;
+                    }
+                    match result {
                         Ok(sent) => {
-                            log!("{} {receipt_type} read receipt to {timeline_kind} for event {event_id}", if sent { "Sent" } else { "Already sent" });
+                            log!("{} {receipt_type} read receipt to {timeline_kind} for event {target_event_id}", if sent { "Sent" } else { "Already sent" });
                             let user_id = timeline.room().own_user_id().to_owned();
-                            let receipt = OwnReceipt::Timeline { timeline: timeline_kind, event_id };
+                            let receipt = OwnReceipt::Timeline { timeline: timeline_kind, event_id: target_event_id };
                             let _ = executor.send(ExecutorRequest::OwnReceiptSent { user_id, receipt });
                         }
                         Err(_e) => {
@@ -4755,7 +4776,7 @@ impl RoomListServiceRoomInfo {
             latest_event_timestamp: room.latest_event_timestamp(),
             latest_event_is_unsent: room.latest_event_is_unsent(),
             num_unread_messages: room.num_unread_messages(),
-            num_unread_mentions: room.num_unread_mentions(),
+            num_unread_mentions: get_num_unread_mentions(&room),
             display_name,
             room_avatar,
             canonical_alias,
@@ -6912,6 +6933,11 @@ pub async fn get_room_event_cache(client: &Client, room_id: &RoomId) -> Option<(
     client.event_cache()?.room(room_id).await.ok()
 }
 
+/// Returns the number of unread mentions in the given room, including the ones in its threads.
+fn get_num_unread_mentions(room: &Room) -> u64 {
+    room.num_unread_mentions() + room.num_unread_thread_mentions()
+}
+
 /// Returns the event cache of the given thread, if the client has an event cache.
 pub async fn get_thread_event_cache(client: &Client, room_id: &RoomId, thread_root_event_id: &EventId) -> Option<(ThreadEventCache, Arc<EventCacheDropHandles>)> {
     client.event_cache()?.thread(room_id, thread_root_event_id).await.ok()
@@ -7001,6 +7027,74 @@ async fn resolve_room_link(
             Ok(RoomLinkDestination::Timeline { room_name_id: RoomNameId::from_room(&room).await, timeline_kind })
         }
         RoomState::Left | RoomState::Knocked | RoomState::Banned => Ok(RoomLinkDestination::NotJoined),
+    }
+}
+
+/// Returns the newest event from someone else that the user has seen in the given timeline,
+/// if the given event is the timeline's newest item.
+///
+/// Edits and reactions aren't timeline items, so seeing the newest item means seeing the ones that came after it, too.
+/// Otherwise, a mention that was added by such an edit would stay unread.
+async fn get_newest_seen_event_id(timeline: &Timeline, timeline_kind: &TimelineKind, seen_event_id: &EventId) -> Option<OwnedEventId> {
+    let is_newest_item = timeline.items().await.iter().rev()
+        .filter_map(|item| item.as_event())
+        .take_while(|event| event.event_id() != Some(seen_event_id))
+        .all(|event| event.event_id().is_none() || event.content().is_redacted());
+    if !is_newest_item { return None }
+
+    let room = timeline.room();
+    let Some(thread_root_event_id) = timeline_kind.thread_root_event_id() else {
+        return get_newest_events(room).await.into_iter()
+            .find_map(|(event_id, root_event_id)| root_event_id.is_none().then_some(event_id));
+    };
+    let (room_event_cache, _room_drop_handles) = get_room_event_cache(&room.client(), room.room_id()).await?;
+    let (thread_event_cache, _thread_drop_handles) = get_thread_event_cache(&room.client(), room.room_id(), thread_root_event_id).await?;
+    let (events, _subscriber) = thread_event_cache.subscribe().await.ok()?;
+    for event in events.iter().rev() {
+        if event.sender().as_deref() != Some(room.own_user_id())
+            && get_thread_root_event_id(&room_event_cache, extract_relation(event.raw())).await.is_some()
+        {
+            return event.event_id().map(ToOwned::to_owned);
+        }
+    }
+    None
+}
+
+/// Returns the newest events from other users in the given room, from newest to oldest, up to the newest message
+/// in the main timeline.
+///
+/// Each event comes with the root of the thread it's in, or `None` if it's in the main timeline.
+async fn get_newest_events(room: &Room) -> Vec<(OwnedEventId, Option<OwnedEventId>)> {
+    let Some((event_cache, _drop_handles)) = get_room_event_cache(&room.client(), room.room_id()).await else { return Vec::new() };
+    let own_user_id = room.own_user_id();
+    let mut events = Vec::new();
+    let _ = event_cache.rfind_map_event_in_memory_by(|event| {
+        if event.sender().as_deref() == Some(own_user_id) { return None }
+        let event_id = event.event_id()?.to_owned();
+        let relation = extract_relation(event.raw());
+        let is_main_message = relation.is_none();
+        events.push((event_id, relation));
+        is_main_message.then_some(())
+    }).await;
+
+    let mut newest_events = Vec::with_capacity(events.len());
+    for (event_id, relation) in events {
+        newest_events.push((event_id, get_thread_root_event_id(&event_cache, relation).await));
+    }
+    newest_events
+}
+
+/// Returns the root of the thread that an event with the given relation is in, or `None` if it's in the main timeline.
+///
+/// An edit or a reaction is in the same timeline as the event it's for. For homeservers, deleted messages and deletions
+/// are in the main timeline, so they reject read receipts for threads on those.
+async fn get_thread_root_event_id(
+    event_cache: &RoomEventCache,
+    relation: Option<(RelationType, OwnedEventId)>,
+) -> Option<OwnedEventId> {
+    match relation? {
+        (RelationType::Thread, root_event_id) => Some(root_event_id),
+        (_, related_event_id) => extract_thread_root(event_cache.find_event(&related_event_id).await.ok()??.raw()),
     }
 }
 
