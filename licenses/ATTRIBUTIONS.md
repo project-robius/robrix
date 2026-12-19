@@ -16,3 +16,8 @@ Other icons are individually attributed below, as required.
 
 * The emoji search keywords in `src/shared/emoji_keywords.tsv` are from the [Unicode CLDR](https://cldr.unicode.org/) project's English emoji annotations, used under the [Unicode License v3](https://www.unicode.org/license.txt). Copyright © 1991-2026 Unicode, Inc.
 * The last column of that file has Discord's names for each emoji, so that search works the way Discord users expect.
+
+
+## Code
+
+* Robrix makes JPEG thumbnails with the [`jpeg-encoder`](https://github.com/vstroebel/jpeg-encoder) crate, so this software is based in part on the work of the Independent JPEG Group.

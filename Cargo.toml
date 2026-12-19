@@ -49,6 +49,7 @@ futures-util = "0.3"
 hashbrown = { version = "0.16", features = ["raw-entry"] }
 htmlize = { version = "1.1", features = ["unescape"] }
 indexmap = "2.6.0"
+jpeg-encoder = "0.7.1"
 mime = "0.3"
 mime_guess = "2.0"
 linkify = "0.10.0"

@@ -48,6 +48,7 @@ accepted = [
     "CDLA-Permissive-2.0",
     "OpenSSL",
     "LGPL-2.1-or-later",
+    "IJG",
 ]
 
 # Built-in clarifications cargo-about ships for crates whose license metadata

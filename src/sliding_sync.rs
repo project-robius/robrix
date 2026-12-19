@@ -42,7 +42,7 @@ use hashbrown::{HashMap, HashSet};
 use crate::{
     app::AppStateAction, app_data_dir, cache_dir, avatar_cache::AvatarUpdate, event_preview::{BeforeText, TextPreview, text_preview_of_poll_with_votes, text_preview_of_raw_timeline_event, text_preview_of_timeline_item}, home::{
         add_room::KnockResultAction, create_room_modal::{CreateRoomAction, NewRoomDetails, create_room}, editing_pane::MessageEdit, invite_screen::{JoinRoomResultAction, LeaveRoomResultAction}, keyword_highlights::observe_keyword_rules, link_preview::LinkPreviewData, main_desktop_ui::MainDesktopUiAction, navigation_tab_bar::NavigationBarAction, poll::{ChosenPollVote, PollData, PollVoteStatus, poll_end_fallback_text}, poll_editor_modal::{PollEditError, PollEditorModalAction, PollVoters}, room_screen::{InviteResultAction, RoomLink, RoomLinkDestination, RoomLinkResolved, TimelineUpdate}, rooms_list::{self, InvitedRoomInfo, InviterInfo, JoinedRoomInfo, LatestEventPreview, RoomsListUpdate, enqueue_rooms_list_update}, rooms_list_header::{RoomListSyncStatus, RoomsListHeaderAction}, send_status_indicator::{stringify_send_error, stringify_timeline_send_error, upload_percent}, timeline_items::index_of_event, tombstone_footer::SuccessorRoomDetails
-    }, login::login_screen::LoginAction, logout::{logout_confirm_modal::LogoutAction, logout_state_machine::{LogoutConfig, is_logout_in_progress, is_logout_past_point_of_no_return, logout_with_state_machine}}, media_cache::{MediaCacheEntry, MediaCacheEntryRef}, moderation::{self, MemberModeration, ReportTarget, UserMessage}, notifications::{self, ExecutorRequest, ExecutorSender, NotificationKey, NotificationPrefs, NotificationsRequestSender, NotificationsTask, OwnReceipt, PendingAction, SessionEnd, SessionState}, persistence::{self, ClientSessionPersisted, load_app_state}, profile::{
+    }, image_utils::{ImageUploadInfo, get_image_upload_info}, login::login_screen::LoginAction, logout::{logout_confirm_modal::LogoutAction, logout_state_machine::{LogoutConfig, is_logout_in_progress, is_logout_past_point_of_no_return, logout_with_state_machine}}, media_cache::{MediaCacheEntry, MediaCacheEntryRef}, moderation::{self, MemberModeration, ReportTarget, UserMessage}, notifications::{self, ExecutorRequest, ExecutorSender, NotificationKey, NotificationPrefs, NotificationsRequestSender, NotificationsTask, OwnReceipt, PendingAction, SessionEnd, SessionState}, persistence::{self, ClientSessionPersisted, load_app_state}, profile::{
         user_profile::UserProfile,
         user_profile_cache::{UserProfileUpdate, enqueue_user_profile_update},
         user_verification_cache::{UserVerificationState, UserVerificationUpdate, enqueue_user_verification_update},
@@ -3209,14 +3209,29 @@ async fn matrix_worker_task(
                         };
                         let matrix_file_size = || matrix_sdk::ruma::UInt::try_from(file_data.size).ok();
 
+                        // Decoding a big image takes a while, so we get its blurhash and thumbnail on a blocking thread.
+                        let bytes = Arc::new(bytes);
+                        let image_upload_info = if content_type.type_() == mime::IMAGE {
+                            let bytes = Arc::clone(&bytes);
+                            let file_name = file_data.file_name();
+                            tokio::task::spawn_blocking(move || get_image_upload_info(&bytes).unwrap_or_else(|e| {
+                                warning!("Couldn't get a blurhash or thumbnail of {file_name}: {e:?}");
+                                ImageUploadInfo::default()
+                            })).await.unwrap_or_default()
+                        } else {
+                            ImageUploadInfo::default()
+                        };
+                        // That thread is done with the bytes by now, so this doesn't copy them.
+                        let bytes = Arc::try_unwrap(bytes).unwrap_or_else(|bytes| bytes.as_ref().clone());
+
                         // Create AttachmentInfo based on the MIME type
                         let info = match content_type.type_() {
                             mime::IMAGE => AttachmentInfo::Image(BaseImageInfo {
                                 width: image_dimensions.map(|(width, _height)| width.into()),
                                 height: image_dimensions.map(|(_width, height)| height.into()),
                                 size: matrix_file_size(),
-                                blurhash: None,
-                                is_animated: None,
+                                blurhash: image_upload_info.blurhash,
+                                is_animated: image_upload_info.is_animated,
                             }),
                             mime::VIDEO => AttachmentInfo::Video(BaseVideoInfo {
                                 // TODO: Extract actual dimensions and duration from video
@@ -3243,6 +3258,7 @@ async fn matrix_worker_task(
                             TimelineAttachmentConfig {
                                 txn_id: Some(txn_id.clone()),
                                 info: Some(info),
+                                thumbnail: image_upload_info.thumbnail,
                                 caption: file_data.caption.as_ref().map(TextMessageEventContent::plain),
                                 in_reply_to: upload.in_reply_to.clone(),
                                 ..Default::default()

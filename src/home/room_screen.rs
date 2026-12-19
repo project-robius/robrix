@@ -6219,11 +6219,7 @@ fn populate_or_hide_image_message_content(
         && let Some(info) = image_info_source
         && info.mimetype.as_deref().is_none_or(utils::is_supported_image_mimetype)
     {
-        let aspect_ratio = info.width.zip(info.height)
-            .map(|(width, height)| f64::from(width) / f64::from(height))
-            .filter(|aspect_ratio| aspect_ratio.is_normal())
-            .unwrap_or(16.0 / 9.0);
-        text_or_image_ref.show_hidden_image(cx, aspect_ratio);
+        text_or_image_ref.show_hidden_image(cx, image_aspect_ratio(info));
         return true;
     }
 
@@ -6248,8 +6244,17 @@ fn image_download_info(
 ) -> (Option<DownloadableAttachment>, bool) {
     let status = text_or_image_ref.status();
     // A hidden image mustn't be fetched until the user chooses to show it.
-    let can_download = status.is_text() || status.is_image();
+    let can_download = !status.is_hidden();
     (can_download.then_some(attachment), status.is_text())
+}
+
+/// Returns the aspect ratio (width divided by height) that the image with the given `info` is shown at,
+/// or a common one if its `info` doesn't say.
+fn image_aspect_ratio(info: &ImageInfo) -> f64 {
+    info.width.zip(info.height)
+        .map(|(width, height)| f64::from(width) / f64::from(height))
+        .filter(|aspect_ratio| aspect_ratio.is_normal())
+        .unwrap_or(16.0 / 9.0)
 }
 
 /// Draws an image into the given `text_or_image_ref`.
@@ -6416,8 +6421,11 @@ fn populate_image_message_content(
                     text_or_image_ref.show_text(cx, &err_str);
                 }
             }
-            // Without a blurhash, an image that was hidden until now has a spinner in its place.
-            text_or_image_ref.show_hidden_image_loading(cx);
+            // Without a blurhash, a placeholder with a spinner takes up the image's space,
+            // so that nothing moves once the image arrives.
+            if !text_or_image_ref.is_showing_image_from(&original_source) {
+                text_or_image_ref.show_loading_image(cx, image_aspect_ratio(image_info));
+            }
             false
         }
         (MediaCacheEntry::Failed(_status_code), _media_format) => {
