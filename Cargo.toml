@@ -415,6 +415,28 @@ Section "un.UnregisterNotifications"
     ExecWait '"$INSTDIR\${MAINBINARYNAME}.exe" --unregister-notifications'
   ${EndIf}
 SectionEnd
+
+; The installer never asks for admin rights, so if the chosen folder needs them, offer the default folder.
+; The message's line breaks are `\r` only, since cargo-packager replaces the `\n` escape with a real line break.
+Section "CheckInstallFolder"
+  StrCpy $0 "$LOCALAPPDATA\${PRODUCTNAME}"
+  ${If} $INSTDIR != $0
+    CreateDirectory "$INSTDIR"
+    ClearErrors
+    GetTempFileName $1 "$INSTDIR"
+    ${If} ${Errors}
+      MessageBox MB_YESNO|MB_ICONEXCLAMATION "You don't have permission to install ${PRODUCTNAME} in $INSTDIR.$\r$\r\
+        Would you like to install it in $0 instead?$\r$\r\
+        To use the folder you chose, click No, then right-click the installer file and choose Run as administrator." \
+        /SD IDNO IDYES use_default
+      Abort
+      use_default:
+      StrCpy $INSTDIR $0
+    ${Else}
+      Delete $1
+    ${EndIf}
+  ${EndIf}
+SectionEnd
 '''
 
 [lints.rust]
