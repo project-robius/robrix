@@ -1,6 +1,6 @@
 #![recursion_limit = "256"]
 
-use std::{path::Path, sync::OnceLock};
+use std::{path::{Path, PathBuf}, sync::OnceLock};
 
 use makepad_widgets::ScriptNew;
 use robius_directories::ProjectDirs;
@@ -94,10 +94,16 @@ pub mod temp_storage;
 pub mod location;
 pub mod image_utils;
 pub mod notifications;
+pub mod push;
+/// The notification service extension, a process of its own that shows pushed notifications.
+pub mod push_extension;
 
 pub const APP_QUALIFIER: &str = "rs";
 pub const APP_ORGANIZATION: &str = "robius";
 pub const APP_NAME: &str = "robrix";
+/// The app group through which Robrix shares its data with its notification service extension,
+/// where the OS has app groups and Robrix is entitled to this one.
+pub const APP_GROUP_ID: &str = "group.rs.robius.robrix";
 
 pub fn project_dir() -> &'static ProjectDirs {
     static ROBRIX_PROJECT_DIRS: OnceLock<ProjectDirs> = OnceLock::new();
@@ -108,10 +114,84 @@ pub fn project_dir() -> &'static ProjectDirs {
     })
 }
 
+/// Where Robrix keeps its data and caches, decided once per process.
+struct AppDirs {
+    data_dir: PathBuf,
+    cache_dir: PathBuf,
+    /// Whether the data dir is in the app group's directory, where the notification service extension can use it.
+    is_data_shared: bool,
+}
+
+static APP_DIRS: OnceLock<AppDirs> = OnceLock::new();
+
+fn app_dirs() -> &'static AppDirs {
+    APP_DIRS.get_or_init(|| AppDirs::new(true))
+}
+
+/// Makes this process use Robrix's directories wherever the app keeps them, without moving anything,
+/// which only the app does. An app extension calls this before it touches any of them.
+pub(crate) fn use_app_dirs_without_moving() {
+    let _ = APP_DIRS.set(AppDirs::new(false));
+}
+
+impl AppDirs {
+    /// With an app group, our directories live in its directory, laid out like our own Library.
+    /// The first run with one moves our existing directories there, if `may_move`.
+    fn new(may_move: bool) -> Self {
+        let project_dirs = project_dir();
+        let (own_data_dir, own_cache_dir) = (project_dirs.data_dir(), project_dirs.cache_dir());
+        let Some(group_dir) = robius_directories::app_group_dir(APP_GROUP_ID) else {
+            return Self { data_dir: own_data_dir.to_owned(), cache_dir: own_cache_dir.to_owned(), is_data_shared: false };
+        };
+        let shared_data_dir = group_dir.join("Library/Application Support").join(project_dirs.project_path());
+        let shared_cache_dir = group_dir.join("Library/Caches").join(project_dirs.project_path());
+        if !may_move {
+            return Self { data_dir: shared_data_dir, cache_dir: shared_cache_dir, is_data_shared: true };
+        }
+        if shared_data_dir.exists() && own_data_dir.exists() {
+            makepad_widgets::warning!(
+                "Using {} and ignoring {}, which an older Robrix may have made.", shared_data_dir.display(), own_data_dir.display(),
+            );
+        }
+        // The data moves first, and the caches only follow it, since a session's caches go with its data.
+        if !move_dir(own_data_dir, &shared_data_dir) {
+            return Self { data_dir: own_data_dir.to_owned(), cache_dir: own_cache_dir.to_owned(), is_data_shared: false };
+        }
+        // Apple's frameworks keep their caches in a dir named after our bundle id, which is our own cache dir,
+        // so it comes back after we moved it, which is fine.
+        let cache_dir = if move_dir(own_cache_dir, &shared_cache_dir) { shared_cache_dir } else { own_cache_dir.to_owned() };
+        Self { data_dir: shared_data_dir, cache_dir, is_data_shared: true }
+    }
+}
+
+/// Moves the directory `from` to `to` in one step unless `to` already exists,
+/// returning whether we can use `to`, i.e., `false` only if `from` couldn't be moved.
+fn move_dir(from: &Path, to: &Path) -> bool {
+    if to.exists() || !from.exists() { return true }
+    let result = to.parent().map_or(Ok(()), std::fs::create_dir_all)
+        .and_then(|()| std::fs::rename(from, to));
+    match result {
+        Ok(()) => {
+            makepad_widgets::log!("Moved {} to {}, which Robrix shares with its extensions.", from.display(), to.display());
+            true
+        }
+        // We keep using it, and try again next time.
+        Err(e) => {
+            makepad_widgets::error!("Couldn't move {} to {}, so Robrix keeps using it: {e}", from.display(), to.display());
+            false
+        }
+    }
+}
+
 pub fn app_data_dir() -> &'static Path {
-    project_dir().data_dir()
+    &app_dirs().data_dir
 }
 
 pub fn cache_dir() -> &'static Path {
-    project_dir().cache_dir()
+    &app_dirs().cache_dir
+}
+
+/// Returns whether Robrix keeps its data where its notification service extension can use it too.
+pub fn is_app_data_shared() -> bool {
+    app_dirs().is_data_shared
 }

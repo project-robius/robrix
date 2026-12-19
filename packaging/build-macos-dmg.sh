@@ -26,7 +26,9 @@
 #      unsigned .app and unsigned DMG.
 #   3. Codesign the standalone .app (binary first, then bundle) with
 #      hardened runtime + entitlements + timestamp, retrying on
-#      timestamp-service transient failures.
+#      timestamp-service transient failures. With the extension's profile,
+#      the notification service extension is built, bundled into
+#      Contents/PlugIns, and signed first.
 #   4. Apply the Applications-folder icon fix to the DMG.
 #   5. Mount the fixed DMG read-write, replace the unsigned .app inside
 #      with our signed copy, recompress.
@@ -39,8 +41,14 @@
 #   APPLE_PASSWORD  App-specific password for that Apple ID
 #   APPLE_TEAM_ID   Apple Developer Team ID
 #
-# Optional environment variable:
+# Optional environment variables:
 #   MACOS_PROVISIONING_PROFILE  Developer ID .provisionprofile that grants communication notifications
+#   MACOS_NSE_PROVISIONING_PROFILE  Developer ID .provisionprofile of the notification service extension
+#       (rs.robius.robrix.nse, with the app group). Along with an app profile that also grants Push
+#       Notifications and the app group, it adds the extension, so pushes show what Robrix would show,
+#       and push notifications. Without it, Robrix on macOS shows only what it gets while it runs.
+#   ROBRIX_PUSH_GATEWAY  the push gateway's URL (see packaging/push-notifications.md)
+#   ROBRIX_APNS_PUSH_GATEWAY  another push gateway for APNs, if it isn't that one
 #
 # The Developer ID signing certificate name is read from
 # package.metadata.packager.macos.signing_identity in Cargo.toml.
@@ -55,6 +63,11 @@ PROJECT_DIR="$(cd "$SCRIPT_DIR/.." && pwd)"
 CARGO_TOML="$PROJECT_DIR/Cargo.toml"
 ENTITLEMENTS="$PROJECT_DIR/packaging/macos/Entitlements.plist"
 BG_IMAGE="$PROJECT_DIR/packaging/macos/dmg-background.png"
+# Robrix shares its data with the extension through this app group (see APP_GROUP_ID in src/lib.rs).
+APP_GROUP_ID="group.rs.robius.robrix"
+# The extension's bundle name and bundle id suffix, like [[package.metadata.makepad.ios.extensions]] in Cargo.toml.
+NSE_NAME="RobrixNSE"
+NSE_BIN="robrix_nse"
 
 cd "$PROJECT_DIR"
 
@@ -80,6 +93,12 @@ fi
 # macOS won't launch an app whose restricted entitlements aren't granted by its embedded profile,
 # so the communication notifications entitlement only goes in alongside a profile that grants it.
 PROFILE="${MACOS_PROVISIONING_PROFILE:-}"
+NSE_PROFILE="${MACOS_NSE_PROVISIONING_PROFILE:-}"
+NSE_ENTITLEMENTS=
+if [[ -n "$NSE_PROFILE" && -z "$PROFILE" ]]; then
+    echo "Error: MACOS_NSE_PROVISIONING_PROFILE needs MACOS_PROVISIONING_PROFILE too." >&2
+    exit 1
+fi
 if [[ -n "$PROFILE" ]]; then
     if [[ ! -f "$PROFILE" ]]; then
         echo "Error: provisioning profile not found at $PROFILE" >&2
@@ -88,6 +107,8 @@ if [[ -n "$PROFILE" ]]; then
     PROFILE_PLIST=$(mktemp)
     security cms -D -i "$PROFILE" > "$PROFILE_PLIST"
     profile_value() { /usr/libexec/PlistBuddy -c "Print :$1" "$PROFILE_PLIST" 2>/dev/null || true; }
+    # Whether the profile's app groups include ours.
+    profile_has_app_group() { profile_value Entitlements:com.apple.security.application-groups | grep -qx "[[:space:]]*$APP_GROUP_ID"; }
     TEAM_ID=$(profile_value TeamIdentifier:0)
     BUNDLE_ID=$(/usr/libexec/PlistBuddy -c "Print :CFBundleIdentifier" "$PROJECT_DIR/packaging/macos/Info.plist")
     if [[ "$(profile_value ProvisionsAllDevices)" != "true" \
@@ -96,7 +117,6 @@ if [[ -n "$PROFILE" ]]; then
         echo "Error: $PROFILE isn't a Developer ID profile for $BUNDLE_ID with Communication Notifications." >&2
         exit 1
     fi
-    rm -f "$PROFILE_PLIST"
     SIGNING_ENTITLEMENTS=$(mktemp)
     cp "$ENTITLEMENTS" "$SIGNING_ENTITLEMENTS"
     /usr/libexec/PlistBuddy \
@@ -105,8 +125,51 @@ if [[ -n "$PROFILE" ]]; then
         -c "Add :com.apple.developer.usernotifications.communication bool true" \
         "$SIGNING_ENTITLEMENTS"
     ENTITLEMENTS="$SIGNING_ENTITLEMENTS"
+
+    # Push notifications only come with the extension, since without it every push would just say "New message".
+    if [[ -n "$NSE_PROFILE" ]]; then
+        APS_ENVIRONMENT=$(profile_value Entitlements:com.apple.developer.aps-environment)
+        if [[ -z "$APS_ENVIRONMENT" ]] || ! profile_has_app_group; then
+            echo "Error: $PROFILE must also grant Push Notifications and the app group $APP_GROUP_ID for the extension." >&2
+            exit 1
+        fi
+        if [[ ! -f "$NSE_PROFILE" ]]; then
+            echo "Error: provisioning profile not found at $NSE_PROFILE" >&2
+            exit 1
+        fi
+        security cms -D -i "$NSE_PROFILE" > "$PROFILE_PLIST"
+        if [[ "$(profile_value ProvisionsAllDevices)" != "true" \
+            || "$(profile_value TeamIdentifier:0)" != "$TEAM_ID" \
+            || "$(profile_value Entitlements:com.apple.application-identifier)" != "$TEAM_ID.$BUNDLE_ID.nse" ]] \
+            || ! profile_has_app_group; then
+            echo "Error: $NSE_PROFILE isn't a Developer ID profile for $BUNDLE_ID.nse with the app group $APP_GROUP_ID." >&2
+            exit 1
+        fi
+        NSE_HAS_COMMUNICATION=$(profile_value Entitlements:com.apple.developer.usernotifications.communication)
+        /usr/libexec/PlistBuddy \
+            -c "Add :com.apple.developer.aps-environment string $APS_ENVIRONMENT" \
+            -c "Add :com.apple.security.application-groups array" \
+            -c "Add :com.apple.security.application-groups:0 string $APP_GROUP_ID" \
+            "$SIGNING_ENTITLEMENTS"
+        # Every app extension on macOS runs in the App Sandbox, which needs network access to fetch the pushed message.
+        NSE_ENTITLEMENTS=$(mktemp)
+        /usr/libexec/PlistBuddy \
+            -c "Add :com.apple.security.app-sandbox bool true" \
+            -c "Add :com.apple.security.network.client bool true" \
+            -c "Add :com.apple.security.application-groups array" \
+            -c "Add :com.apple.security.application-groups:0 string $APP_GROUP_ID" \
+            -c "Add :com.apple.application-identifier string $TEAM_ID.$BUNDLE_ID.nse" \
+            -c "Add :com.apple.developer.team-identifier string $TEAM_ID" \
+            "$NSE_ENTITLEMENTS"
+        if [[ "$NSE_HAS_COMMUNICATION" == "true" ]]; then
+            /usr/libexec/PlistBuddy -c "Add :com.apple.developer.usernotifications.communication bool true" "$NSE_ENTITLEMENTS"
+        fi
+    else
+        echo "==> No MACOS_NSE_PROVISIONING_PROFILE, so no notification service extension and no push notifications."
+    fi
+    rm -f "$PROFILE_PLIST"
 else
-    echo "==> No MACOS_PROVISIONING_PROFILE, so notifications won't be communication notifications."
+    echo "==> No MACOS_PROVISIONING_PROFILE, so notifications won't be communication notifications, and there's no push."
 fi
 
 # Read signing_identity from Cargo.toml. Use [[:space:]] -- BSD sed on macOS
@@ -130,9 +193,11 @@ fi
 codesign_with_retry() {
     local target="$1"
     local kind="$2"
+    # An app extension has entitlements of its own.
+    local entitlements="${3:-$ENTITLEMENTS}"
     local cs_args=(--force --sign "$SIGNING_IDENTITY" --timestamp)
     if [[ "$kind" == "app" ]]; then
-        cs_args+=(--entitlements "$ENTITLEMENTS" --options runtime)
+        cs_args+=(--entitlements "$entitlements" --options runtime)
     fi
 
     local max_attempts=5
@@ -234,8 +299,49 @@ if [[ -n "$PROFILE" ]]; then
     cp "$PROFILE" "$APP_PATH/Contents/embedded.provisionprofile"
     echo "==> Embedded the provisioning profile"
 fi
+
+# The notification service extension, which cargo-packager doesn't know about, goes in first.
+NSE_PATH="$APP_PATH/Contents/PlugIns/$NSE_NAME.appex"
+if [[ -n "$NSE_ENTITLEMENTS" ]]; then
+    echo "==> Building the notification service extension..."
+    cargo build --release --bin "$NSE_BIN"
+    mkdir -p "$NSE_PATH/Contents/MacOS"
+    cp "$PROJECT_DIR/target/release/$NSE_BIN" "$NSE_PATH/Contents/MacOS/$NSE_BIN"
+    cp "$NSE_PROFILE" "$NSE_PATH/Contents/embedded.provisionprofile"
+    # The App Store and pluginkit want an extension's versions and minimum macOS to be its app's.
+    APP_INFO_PLIST="$APP_PATH/Contents/Info.plist"
+    app_info() { /usr/libexec/PlistBuddy -c "Print :$1" "$APP_INFO_PLIST"; }
+    NSE_INFO_PLIST="$NSE_PATH/Contents/Info.plist"
+    rm -f "$NSE_INFO_PLIST"
+    # Unlike iOS, macOS only hands pushes to an extension that names the subsystem for that.
+    /usr/libexec/PlistBuddy \
+        -c "Add :CFBundleDevelopmentRegion string en" \
+        -c "Add :CFBundleDisplayName string $NSE_NAME" \
+        -c "Add :CFBundleExecutable string $NSE_BIN" \
+        -c "Add :CFBundleIdentifier string $BUNDLE_ID.nse" \
+        -c "Add :CFBundleInfoDictionaryVersion string 6.0" \
+        -c "Add :CFBundleName string $NSE_NAME" \
+        -c "Add :CFBundlePackageType string XPC!" \
+        -c "Add :CFBundleShortVersionString string $(app_info CFBundleShortVersionString)" \
+        -c "Add :CFBundleVersion string $(app_info CFBundleVersion)" \
+        -c "Add :CFBundleSupportedPlatforms array" \
+        -c "Add :CFBundleSupportedPlatforms:0 string MacOSX" \
+        -c "Add :LSMinimumSystemVersion string $(app_info LSMinimumSystemVersion)" \
+        -c "Add :NSExtension dict" \
+        -c "Add :NSExtension:NSExtensionPointIdentifier string com.apple.usernotifications.service" \
+        -c "Add :NSExtension:NSExtensionPrincipalClass string RobiusNotificationService" \
+        -c "Add :NSExtension:Subsystems array" \
+        -c "Add :NSExtension:Subsystems:0 string NSExtensionService_Subsystem" \
+        "$NSE_INFO_PLIST"
+    echo "==> Bundled $NSE_PATH"
+fi
+
 echo "==> Codesigning $APP_PATH..."
 xattr -cr "$APP_PATH"
+if [[ -n "$NSE_ENTITLEMENTS" ]]; then
+    codesign_with_retry "$NSE_PATH/Contents/MacOS/$NSE_BIN" app "$NSE_ENTITLEMENTS"
+    codesign_with_retry "$NSE_PATH" app "$NSE_ENTITLEMENTS"
+fi
 codesign_with_retry "$APP_PATH/Contents/MacOS/robrix" app
 codesign_with_retry "$APP_PATH" app
 codesign --verify --verbose=2 "$APP_PATH"

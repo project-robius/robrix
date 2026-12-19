@@ -108,6 +108,10 @@ pub struct AppPreferences {
     /// Whether system notifications show what each message says, not just who sent it.
     #[serde(default = "default_true", deserialize_with = "deserialize_or_true")]
     pub show_notification_content: bool,
+    /// The ID of the push service the user picked to bring new messages while Robrix isn't running,
+    /// or `None` for the device's default one. Another one takes over while it fails.
+    #[serde(default, deserialize_with = "crate::utils::deserialize_or_default")]
+    pub push_provider: Option<String>,
 
     // Note: if you add a new preference here, be sure to add a new
     // function `on_<NEW_PREFERENCE>_changed` and update `broadcast_all()`.
@@ -144,6 +148,7 @@ impl Default for AppPreferences {
             show_invites_in_unread_filters: false,
             show_system_notifications: true,
             show_notification_content: true,
+            push_provider: None,
         }
     }
 }
@@ -391,6 +396,12 @@ impl AppPreferences {
         cx.action(AppPreferencesAction::ShowNotificationContentChanged(self.show_notification_content));
     }
 
+    /// Applies the current `push_provider` value.
+    pub fn on_push_provider_changed(&self, cx: &mut Cx) {
+        cx.global::<AppPreferencesGlobal>().0.push_provider = self.push_provider.clone();
+        cx.action(AppPreferencesAction::PushProviderChanged(self.push_provider.clone()));
+    }
+
     /// Broadcasts every preference to listening widgets.
     ///
     /// Used upon app-state restore so every listener picks up the loaded
@@ -424,6 +435,7 @@ impl AppPreferences {
         self.on_show_invites_in_unread_filters_changed(cx);
         self.on_show_system_notifications_changed(cx);
         self.on_show_notification_content_changed(cx);
+        self.on_push_provider_changed(cx);
     }
 }
 
@@ -774,6 +786,7 @@ pub enum AppPreferencesAction {
     ReadReceiptsPrivacyChanged(ReadReceiptsPrivacy),
     ShowSystemNotificationsChanged(bool),
     ShowNotificationContentChanged(bool),
+    PushProviderChanged(Option<String>),
 }
 
 /// A `Cx` global mirror of the current [`AppPreferences`].

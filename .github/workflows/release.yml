@@ -533,15 +533,22 @@ jobs:
           certificate: ${{ secrets.APPLE_CERTIFICATE }}
           password: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
 
-      # Without this secret, the DMG still builds, just without communication notifications.
-      - name: Write the macOS provisioning profile
+      # Without these secrets, the DMG still builds, just without communication notifications
+      # (the app's profile) or push notifications (both profiles).
+      - name: Write the macOS provisioning profiles
         env:
           APPLE_MACOS_PROVISIONING_PROFILE: ${{ secrets.APPLE_MACOS_PROVISIONING_PROFILE }}
+          APPLE_MACOS_NSE_PROVISIONING_PROFILE: ${{ secrets.APPLE_MACOS_NSE_PROVISIONING_PROFILE }}
         run: |
           if [[ -n "$APPLE_MACOS_PROVISIONING_PROFILE" ]]; then
             PROFILE_FILE="$RUNNER_TEMP/robrix.provisionprofile"
             echo "$APPLE_MACOS_PROVISIONING_PROFILE" | base64 --decode > "$PROFILE_FILE"
             echo "MACOS_PROVISIONING_PROFILE=$PROFILE_FILE" >> "$GITHUB_ENV"
+          fi
+          if [[ -n "$APPLE_MACOS_NSE_PROVISIONING_PROFILE" ]]; then
+            PROFILE_FILE="$RUNNER_TEMP/robrix-nse.provisionprofile"
+            echo "$APPLE_MACOS_NSE_PROVISIONING_PROFILE" | base64 --decode > "$PROFILE_FILE"
+            echo "MACOS_NSE_PROVISIONING_PROFILE=$PROFILE_FILE" >> "$GITHUB_ENV"
           fi
 
       # The script signs, notarizes, and staples the DMG itself, so there's
@@ -551,6 +558,9 @@ jobs:
           APPLE_ID: ${{ secrets.APPLE_ID }}
           APPLE_PASSWORD: ${{ secrets.APPLE_PASSWORD }}
           APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+          ## The push gateway for APNs, unless the second one is set (see packaging/push-notifications.md).
+          ROBRIX_PUSH_GATEWAY: ${{ vars.ROBRIX_PUSH_GATEWAY }}
+          ROBRIX_APNS_PUSH_GATEWAY: ${{ vars.ROBRIX_APNS_PUSH_GATEWAY }}
         run: |
           chmod +x ./packaging/build-macos-dmg.sh ./packaging/fix-dmg-applications-icon.sh
           ./packaging/build-macos-dmg.sh
@@ -631,6 +641,8 @@ jobs:
           MAKEPAD_ANDROID_ABI: ${{ matrix.abi }}
           AWS_LC_SYS_CMAKE_BUILDER: 1
           MAKEPAD_ANDROID_FULL_NDK: true
+          ## The push gateway for Google Play services (see packaging/push-notifications.md).
+          ROBRIX_PUSH_GATEWAY: ${{ vars.ROBRIX_PUSH_GATEWAY }}
           ## Fat LTO takes ~7 MB off the apk and ~35 MB off the installed size.
           ## Android release only, so desktop build times are unaffected.
           MAKEPAD_MOBILE_CARGO_EXTRA_ARGS: >-
@@ -708,6 +720,20 @@ jobs:
           echo "IOS_PROVISIONING_PROFILE_UUID=$UUID" >> "$GITHUB_ENV"
           rm -f "$PROFILE_FILE"
 
+      - name: Install the notification service extension's provisioning profile
+        env:
+          APPLE_NSE_PROVISIONING_PROFILE: ${{ secrets.APPLE_NSE_PROVISIONING_PROFILE }}
+        run: |
+          PROFILE_FILE="$RUNNER_TEMP/robrix-nse-profile.mobileprovision"
+          echo "$APPLE_NSE_PROVISIONING_PROFILE" | base64 --decode > "$PROFILE_FILE"
+          security cms -D -i "$PROFILE_FILE" > /tmp/nse-profile.plist
+          UUID=$(/usr/libexec/PlistBuddy -c "Print UUID" /tmp/nse-profile.plist)
+          DEST="$HOME/Library/MobileDevice/Provisioning Profiles"
+          mkdir -p "$DEST"
+          cp "$PROFILE_FILE" "$DEST/${UUID}.mobileprovision"
+          echo "IOS_NSE_PROVISIONING_PROFILE_UUID=$UUID" >> "$GITHUB_ENV"
+          rm -f "$PROFILE_FILE"
+
       - name: Write App Store Connect API key
         env:
           APP_STORE_CONNECT_API_KEY_CONTENT: ${{ secrets.APP_STORE_CONNECT_API_KEY_CONTENT }}
@@ -727,6 +753,9 @@ jobs:
           ## Tagging a release always sends the build to TestFlight. A manual run only
           ## does when asked, so test builds don't burn a TestFlight build number.
           IOS_UPLOAD_TESTFLIGHT: ${{ github.event_name == 'push' || github.event.inputs.upload_testflight == 'true' }}
+          ## The push gateway for APNs, unless the second one is set (see packaging/push-notifications.md).
+          ROBRIX_PUSH_GATEWAY: ${{ vars.ROBRIX_PUSH_GATEWAY }}
+          ROBRIX_APNS_PUSH_GATEWAY: ${{ vars.ROBRIX_APNS_PUSH_GATEWAY }}
         run: |
           chmod +x ./packaging/build-ios-testflight.sh
           ./packaging/build-ios-testflight.sh

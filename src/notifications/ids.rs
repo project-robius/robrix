@@ -10,9 +10,15 @@ pub(crate) const MARK_AS_READ_ACTION_ID: &str = "mark_as_read";
 
 /// The thread root that taps and quick replies go to, when a notification is about a thread.
 pub(crate) const META_THREAD_ROOT_EVENT_ID: &str = "root";
+/// The message that a tap goes to: the one whose notification it is, or the earliest one
+/// where all of a room's messages share one notification.
+pub(crate) const META_EVENT_ID: &str = "event";
+/// The longest event ID that `META_EVENT_ID` can hold, which every ID is since room version 3.
+const MAX_META_EVENT_ID_LEN: usize = 44;
 /// The `ReadTargets` of a message in a room notification.
 pub(crate) const META_READ_TARGETS: &str = "read";
-/// The newest unseen invite in the invites notification.
+/// The room that a tap opens, when the notification's id doesn't say: that of the newest unseen invite
+/// in the invites notification, or of the message that a placeholder stands in for.
 pub(crate) const META_ROOM_ID: &str = "room";
 
 /// A const-compatible version of [`NotificationChannel`].
@@ -57,10 +63,12 @@ pub enum NotificationKey {
     Invites { user_id: OwnedUserId },
     /// One per journaled reply, so two replies in one room never share a notice.
     ReplyStatus { user_id: OwnedUserId, room_id: OwnedRoomId, entry_id: Uuid },
+    /// Stands in for new messages that we couldn't get when their pushes came, until a sync brings them in.
+    Placeholder { user_id: OwnedUserId },
 }
 
 impl NotificationKey {
-    /// Returns `m <user> <room>`, `i <user>` or `r <user> <room> <entry>`.
+    /// Returns `m <user> <room>`, `i <user>`, `r <user> <room> <entry>` or `p <user>`.
     ///
     /// The crate keeps U+001F for its message ids, so an id with one (only a hostile server makes such ids)
     /// gets its U+001F and `%` escaped behind an `e`, which no unescaped id starts with.
@@ -69,6 +77,7 @@ impl NotificationKey {
             Self::Room { user_id, room_id } => format!("m {user_id} {room_id}"),
             Self::Invites { user_id } => format!("i {user_id}"),
             Self::ReplyStatus { user_id, room_id, entry_id } => format!("r {user_id} {room_id} {entry_id}"),
+            Self::Placeholder { user_id } => format!("p {user_id}"),
         };
         if id.contains('\u{1F}') { format!("e{}", id.replace('%', "%25").replace('\u{1F}', "%1F")) } else { id }
     }
@@ -94,22 +103,31 @@ impl NotificationKey {
                     entry_id: Uuid::parse_str(entry_id).ok()?,
                 })
             }
+            "p" if rest.is_empty() => Some(Self::Placeholder { user_id }),
             _ => None,
         }
     }
 
     pub fn user_id(&self) -> &UserId {
         match self {
-            Self::Room { user_id, .. } | Self::Invites { user_id } | Self::ReplyStatus { user_id, .. } => user_id,
+            Self::Room { user_id, .. }
+                | Self::Invites { user_id }
+                | Self::ReplyStatus { user_id, .. }
+                | Self::Placeholder { user_id } => user_id,
         }
     }
 
     pub fn room_id(&self) -> Option<&RoomId> {
         match self {
             Self::Room { room_id, .. } | Self::ReplyStatus { room_id, .. } => Some(room_id),
-            Self::Invites { .. } => None,
+            Self::Invites { .. } | Self::Placeholder { .. } => None,
         }
     }
+}
+
+/// Returns the value of `META_EVENT_ID` for the given event, if it fits there.
+pub(crate) fn get_event_id_metadata(event_id: &EventId) -> Option<&str> {
+    Some(event_id.as_str()).filter(|id| id.len() <= MAX_META_EVENT_ID_LEN && !id.contains('\0'))
 }
 
 /// What a room notification showed, up to and including one of its messages,
@@ -170,10 +188,11 @@ impl ReadTargets {
     }
 
     /// Encodes these targets for a notification whose taps and quick replies go to the given thread,
-    /// dropping the oldest threads that don't fit in the metadata that thread's root leaves.
+    /// dropping the oldest threads that don't fit in the metadata that thread's root and `META_EVENT_ID` leave.
     pub fn to_metadata(&self, thread_root_event_id: Option<&EventId>) -> String {
         let thread_root_len = thread_root_event_id.map_or(0, |root| META_THREAD_ROOT_EVENT_ID.len() + root.as_str().len());
-        let max_len = MAX_PORTABLE_METADATA_LEN.saturating_sub(META_READ_TARGETS.len() + thread_root_len);
+        let event_id_len = META_EVENT_ID.len() + MAX_META_EVENT_ID_LEN;
+        let max_len = MAX_PORTABLE_METADATA_LEN.saturating_sub(META_READ_TARGETS.len() + thread_root_len + event_id_len);
         let mut targets = self.clone();
         loop {
             let value = serde_json::to_string(&targets).unwrap_or_default();

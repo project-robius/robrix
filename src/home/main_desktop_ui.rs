@@ -197,7 +197,7 @@ impl MainDesktopUI {
         if room.as_ref().map_or(id!(home_tab), SelectedRoom::tab_id) != current_tab_id {
             self.previously_selected_tab = Some(current_tab_id);
             cancel_all_dictation();
-            dock.item(current_tab_id).as_room_screen().cancel_pending_focus_and_read_receipt_timer_start();
+            dock.item(current_tab_id).as_room_screen().cancel_pending_actions();
         }
         if let Some(room) = room {
             dock.select_tab(cx, room.tab_id());

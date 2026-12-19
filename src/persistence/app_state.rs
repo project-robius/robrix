@@ -2,8 +2,11 @@ use std::{fmt::Debug, io::Write};
 
 use makepad_widgets::*;
 use serde::{self, Deserialize, Serialize, de::DeserializeOwned};
-use matrix_sdk::ruma::{OwnedUserId, UserId};
-use crate::{app::AppState, app_data_dir, persistence::persistent_state_dir, settings::app_preferences::{AppPreferences, Appearance}};
+use matrix_sdk::ruma::{OwnedUserId, UserId, events::media_preview_config::MediaPreviewConfigEventContent};
+use crate::{
+    app::AppState, app_data_dir, notifications::NotificationPrefs, persistence::persistent_state_dir,
+    settings::app_preferences::{AppPreferences, Appearance},
+};
 
 const LATEST_APP_STATE_FILE_NAME: &str = "latest_app_state.json";
 
@@ -199,21 +202,40 @@ pub async fn load_app_state(user_id: &UserId) -> anyhow::Result<Option<AppState>
     }
 }
 
+/// The parts of the saved app state that code without a UI needs.
+#[derive(Deserialize)]
+struct SavedAppPrefs {
+    #[serde(default, deserialize_with = "crate::utils::deserialize_or_default")]
+    app_prefs: AppPreferences,
+    #[serde(default, deserialize_with = "crate::utils::deserialize_or_default")]
+    unsaved_media_preview_config: MediaPreviewConfigEventContent,
+}
+
 /// Loads just the preferences from the saved app state, for code that runs without a UI.
 ///
 /// Unlike [`load_app_state`], this never moves a file it can't read.
 pub async fn load_saved_app_prefs(user_id: &UserId) -> Option<AppPreferences> {
-    #[derive(Deserialize)]
-    struct SavedAppPrefs {
-        #[serde(default, deserialize_with = "crate::utils::deserialize_or_default")]
-        app_prefs: AppPreferences,
+    load_saved_app_prefs_and_media_config(user_id).await.map(|saved| saved.app_prefs)
+}
+
+/// Loads the notification prefs that a UI would give the notifications task, from the saved app state,
+/// or the defaults if there isn't one.
+pub(crate) async fn load_saved_notification_prefs(user_id: &UserId) -> NotificationPrefs {
+    match load_saved_app_prefs_and_media_config(user_id).await {
+        Some(saved) => NotificationPrefs {
+            is_auto_show_media_unsaved: saved.unsaved_media_preview_config.media_previews.is_some(),
+            ..NotificationPrefs::from(&saved.app_prefs)
+        },
+        None => NotificationPrefs::default(),
     }
+}
+
+async fn load_saved_app_prefs_and_media_config(user_id: &UserId) -> Option<SavedAppPrefs> {
     let state_path = persistent_state_dir(user_id).join(LATEST_APP_STATE_FILE_NAME);
     let Ok(bytes) = tokio::fs::read(state_path).await else { return None };
     serde_json::from_slice::<SavedAppPrefs>(&bytes)
         .inspect_err(|e| warning!("Failed to read the preferences in the saved app state: {e}"))
         .ok()
-        .map(|saved| saved.app_prefs)
 }
 
 /// Loads a setting we save per device rather than per account, or its default if there isn't a valid one.
