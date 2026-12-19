@@ -5377,7 +5377,7 @@ async fn room_list_service_loop(
                                 let result = match old_room {
                                     // We may have missed updates to a room we already have, so we check it for changes.
                                     Some(old_room) => update_room(&old_room, &room_info, &room_list_service).await,
-                                    None => add_new_room(&room_info, &room_list_service).await,
+                                    None => add_new_room(&room_info).await,
                                 };
                                 if let Err(e) = result {
                                     error!("Failed to add new room: {:?} ({}); error: {:?}", room_info.display_name, room_info.room_id, e);
@@ -5418,7 +5418,7 @@ async fn room_list_service_loop(
                     if LOG_ROOM_LIST_DIFFS { log!("room_list: diff PushFront"); }
                     let new_room = RoomListServiceRoomInfo::from_room(new_room.into_inner(), &current_user_id, true).await;
                     let room_id = new_room.room_id.clone();
-                    add_new_room(&new_room, &room_list_service).await?;
+                    add_new_room(&new_room).await?;
                     enqueue_rooms_list_update(RoomsListUpdate::RoomOrderUpdate(
                         VecDiff::PushFront { value: room_id }
                     ));
@@ -5428,7 +5428,7 @@ async fn room_list_service_loop(
                     if LOG_ROOM_LIST_DIFFS { log!("room_list: diff PushBack"); }
                     let new_room = RoomListServiceRoomInfo::from_room(new_room.into_inner(), &current_user_id, true).await;
                     let room_id = new_room.room_id.clone();
-                    add_new_room(&new_room, &room_list_service).await?;
+                    add_new_room(&new_room).await?;
                     enqueue_rooms_list_update(RoomsListUpdate::RoomOrderUpdate(
                         VecDiff::PushBack { value: room_id }
                     ));
@@ -5466,7 +5466,7 @@ async fn room_list_service_loop(
                     if LOG_ROOM_LIST_DIFFS { log!("room_list: diff Insert at {index}"); }
                     let new_room = RoomListServiceRoomInfo::from_room(new_room.into_inner(), &current_user_id, true).await;
                     let room_id = new_room.room_id.clone();
-                    add_new_room(&new_room, &room_list_service).await?;
+                    add_new_room(&new_room).await?;
                     enqueue_rooms_list_update(RoomsListUpdate::RoomOrderUpdate(
                         VecDiff::Insert { index, value: room_id }
                     ));
@@ -5683,7 +5683,7 @@ async fn update_room(
                 }
                 RoomState::Joined => {
                     log!("update_room(): adding new Joined room: {:?} ({new_room_id})", new_room.display_name);
-                    return add_new_room(new_room, room_list_service).await;
+                    return add_new_room(new_room).await;
                 }
                 RoomState::Invited => {
                     log!("update_room(): adding new Invited room: {:?} ({new_room_id})", new_room.display_name);
@@ -5691,7 +5691,7 @@ async fn update_room(
                     if old_room.state == RoomState::Joined {
                         remove_room(old_room);
                     }
-                    return add_new_room(new_room, room_list_service).await;
+                    return add_new_room(new_room).await;
                 }
                 RoomState::Knocked => {
                     // TODO: handle Knocked rooms (e.g., can you re-knock? or cancel a prior knock?)
@@ -5705,7 +5705,7 @@ async fn update_room(
 
         // We haven't added this joined room yet, since we didn't know whether it was a space.
         if new_room.state == RoomState::Joined && !old_room.has_create_event {
-            return add_new_room(new_room, room_list_service).await;
+            return add_new_room(new_room).await;
         }
 
         // First, we check for changes to room data that is relevant to any room,
@@ -5917,7 +5917,7 @@ async fn update_room(
             old_room.room_id, new_room_id,
         );
         remove_room(old_room);
-        add_new_room(new_room, room_list_service).await
+        add_new_room(new_room).await
     }
 }
 
@@ -5983,10 +5983,7 @@ fn via_servers<'a>(
 
 
 /// Invoked when the room list service has received an update with a brand new room.
-async fn add_new_room(
-    new_room: &RoomListServiceRoomInfo,
-    room_list_service: &RoomListService,
-) -> Result<()> {
+async fn add_new_room(new_room: &RoomListServiceRoomInfo) -> Result<()> {
     match new_room.state {
         RoomState::Knocked => {
             log!("Got new Knocked room: {:?} ({})", new_room.display_name, new_room.room_id);
@@ -6095,7 +6092,7 @@ async fn add_new_room(
     Cx::post_action(TimelineEndpointsRecreated { room_id: new_room.room_id.clone() });
 
     let latest_event = new_room.room.latest_event().await;
-    let latest = get_latest_event_details(&latest_event, None, room_list_service.client()).await;
+    let latest = get_latest_event_details(&latest_event, None, &new_room.room).await;
     let room_name_id = RoomNameId::from((new_room.display_name.clone(), new_room.room_id.clone()));
     rooms_list::enqueue_rooms_list_update(RoomsListUpdate::AddJoinedRoom(JoinedRoomInfo {
         latest,
@@ -6178,11 +6175,11 @@ async fn load_outdated_room(room: &Room) -> bool {
     if room.is_space() || !is_outdated_room(room) || get_room_timeline(room.room_id()).is_some() {
         return false;
     }
-    let Some(sync_service) = get_sync_service() else { return false };
+    if get_sync_service().is_none() { return false }
     log!("Loading outdated room {}, which the rooms list hides.", room.room_id());
     enqueue_rooms_list_update(RoomsListUpdate::HideRoom { room_id: room.room_id().to_owned() });
     let room_info = RoomListServiceRoomInfo::from_room_ref(room, &current_user_id(), true).await;
-    add_new_room(&room_info, &sync_service.room_list_service()).await
+    add_new_room(&room_info).await
         .inspect_err(|e| error!("Failed to load outdated room {}: {e:?}", room.room_id()))
         .is_ok()
 }
@@ -7065,11 +7062,16 @@ async fn text_preview_of_latest_thread_reply(
 ///
 /// If the latest event is a poll, `timeline_poll` is that same poll from the room's timeline (if known),
 /// in which case the preview includes its votes. The `latest_event_value` doesn't have those.
+///
+/// A message in a thread gets a "[Thread]" prefix, to tell it apart from messages in the main timeline.
 async fn get_latest_event_details(
     latest_event_value: &LatestEventValue,
     timeline_poll: Option<&PollData>,
-    client: &Client,
+    room: &Room,
 ) -> Option<LatestEventPreview> {
+    let client = &room.client();
+    let is_in_thread = matches!(latest_event_value, LatestEventValue::Remote { .. } | LatestEventValue::Local { .. })
+        && is_latest_event_in_thread(room).await;
     macro_rules! get_sender_username {
         ($profile:expr, $sender:expr, $is_own:expr) => {{
             match $profile {
@@ -7089,7 +7091,8 @@ async fn get_latest_event_details(
             Some(poll) => text_preview_of_poll_with_votes(poll),
             None => text_preview_of_timeline_item(content, sender, sender_username),
         };
-        utils::collapse_html_line_breaks(preview.format_with(sender_username, true))
+        let text = utils::collapse_html_line_breaks(preview.format_with(sender_username, true));
+        if is_in_thread { format!("[Thread] {text}") } else { text }
     };
 
     match latest_event_value {
@@ -7124,13 +7127,44 @@ async fn get_latest_event_details(
     }    
 }
 
+/// Returns whether the given room's latest event is in a thread, which the SDK's `LatestEventValue` doesn't say.
+///
+/// The latest event of an edited message is its newest edit, which isn't in a thread itself,
+/// so for an edit we check the message it edits.
+async fn is_latest_event_in_thread(room: &Room) -> bool {
+    /// The `m.relates_to` field of an event's content.
+    #[derive(serde::Deserialize)]
+    struct RelatesTo {
+        rel_type: RelationType,
+        event_id: OwnedEventId,
+    }
+    let relation = match room.deref().latest_event() {
+        BaseLatestEventValue::Remote(event) => extract_relation(event.raw()),
+        BaseLatestEventValue::LocalIsSending(local)
+        | BaseLatestEventValue::LocalHasBeenSent { value: local, .. }
+        | BaseLatestEventValue::LocalCannotBeSent(local) => local.content.raw().0
+            .get_field::<RelatesTo>("m.relates_to").ok().flatten()
+            .map(|relates_to| (relates_to.rel_type, relates_to.event_id)),
+        _ => None,
+    };
+    match relation {
+        Some((RelationType::Thread, _)) => true,
+        Some((RelationType::Replacement, edited_event_id)) => {
+            let Some((event_cache, _drop_handles)) = get_room_event_cache(&room.client(), room.room_id()).await else { return false };
+            event_cache.find_event(&edited_event_id).await.ok().flatten()
+                .is_some_and(|edited_event| extract_thread_root(edited_event.raw()).is_some())
+        }
+        _ => false,
+    }
+}
+
 /// Handles the given updated latest event for the given room.
 ///
 /// This function sends a `RoomsListUpdate::UpdateLatestEvent`
 /// to update the latest event in the RoomsListEntry for the given room.
 async fn update_latest_event(room: &Room) {
     let latest_event = room.latest_event().await;
-    let latest = get_latest_event_details(&latest_event, None, &room.client()).await;
+    let latest = get_latest_event_details(&latest_event, None, room).await;
     if latest.is_none() {
         // Some latest events have no preview, like one from a blocked user, so we leave the current preview as is.
         if room.latest_event_timestamp().is_some() { return }
@@ -7210,7 +7244,7 @@ async fn latest_poll_subscriber_handler(
     let mut shown_text = None;
     loop {
         if let Some(poll) = polls.last()
-            && let Some(latest) = get_latest_event_details(&latest_event, Some(poll), &room.client()).await
+            && let Some(latest) = get_latest_event_details(&latest_event, Some(poll), room).await
             // Other things change the poll's timeline item too, like read receipts.
             && shown_text.as_ref() != Some(&latest.text)
         {
