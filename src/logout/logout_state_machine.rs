@@ -324,6 +324,8 @@ impl LogoutStateMachine {
                     if let Some(sync_service) = get_sync_service() {
                         sync_service.start().await;
                     }
+                    // The session goes on, so it gets its pusher back.
+                    crate::push::on_logout_failed();
                     
                     self.transition_to(
                         LogoutState::Failed(e.clone()),
@@ -438,6 +440,8 @@ impl LogoutStateMachine {
         let Some(client) = get_client() else {
             return Err(LogoutError::Unrecoverable(UnrecoverableError::ComponentsCleared));
         };
+        // The homeserver would keep pushing to this device until it finds out the session is gone.
+        crate::push::delete_pusher_before_logout().await;
         
         match tokio::time::timeout(
             self.config.server_logout_timeout,

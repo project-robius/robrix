@@ -2,10 +2,13 @@
 
 use std::{collections::VecDeque, io::ErrorKind};
 use makepad_widgets::error;
-use matrix_sdk::ruma::{OwnedEventId, OwnedRoomId, RoomId, UserId};
+use matrix_sdk::ruma::{MilliSecondsSinceUnixEpoch, OwnedEventId, OwnedMxcUri, OwnedRoomId, OwnedUserId, RoomId, UserId};
 use rustc_hash::{FxHashMap, FxHashSet};
 use serde::{Deserialize, Serialize};
-use crate::{notifications::ReadTargets, persistence::{persistent_state_dir, write_file_atomically}};
+use crate::{
+    notifications::{MessageBody, MessageImage, ReadTargets},
+    persistence::{persistent_state_dir, write_file_atomically},
+};
 
 const NOTIFICATIONS_STATE_FILE_NAME: &str = "notifications.json";
 
@@ -45,6 +48,28 @@ pub struct SavedMessage {
     /// The name of the image file the notification showed with it, which we keep while the OS may still show it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub image_file: Option<String>,
+    /// What the notification showed for it, so the notification service extension can show it again
+    /// along with a new message, and so we can show it again before our event cache has its event.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub content: Option<SavedMessageContent>,
+}
+
+/// What a room's notification showed for one of its messages.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SavedMessageContent {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) tap_event_id: Option<OwnedEventId>,
+    pub(crate) sender_id: OwnedUserId,
+    pub(crate) sender_name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) sender_avatar_uri: Option<OwnedMxcUri>,
+    pub(crate) body: MessageBody,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) image: Option<MessageImage>,
+    pub(crate) timestamp: MilliSecondsSinceUnixEpoch,
+    /// The session of a message we couldn't decrypt yet, which the notification service extension saves for us.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) session_id: Option<String>,
 }
 
 /// Loads the given account's saved notification state, or `None` if there isn't a valid one.

@@ -10,9 +10,13 @@ set -euo pipefail
 # Config (env vars; the release.yml `for_ios` job supplies these from secrets):
 #   IOS_SIGNING_IDENTITY           cert common-name to sign with (default "Apple Distribution")
 #   IOS_PROVISIONING_PROFILE_UUID  installed .mobileprovision UUID (required)
+#   IOS_NSE_PROVISIONING_PROFILE_UUID  installed .mobileprovision UUID of the notification service
+#                                  extension (rs.robius.robrix.nse) (required)
 #   ASC_KEY_ID / ASC_ISSUER_ID     App Store Connect API key ids (required to upload)
 #   IOS_UPLOAD_TESTFLIGHT          "true" to upload after packaging (default false)
 #   TESTFLIGHT_BUILD_NUMBER        CFBundleVersion (default: Pacific-time timestamp)
+#   ROBRIX_PUSH_GATEWAY            the push gateway's URL (see packaging/push-notifications.md)
+#   ROBRIX_APNS_PUSH_GATEWAY       another push gateway for APNs, if it isn't that one
 #   ORG / APP                      makepad org + app (default rs.robius / robrix)
 #
 # altool auto-discovers the API key from ~/.appstoreconnect/private_keys/AuthKey_<KEY_ID>.p8.
@@ -25,8 +29,14 @@ ORG="${ORG:-rs.robius}"
 APP="${APP:-robrix}"
 SIGNING_IDENTITY="${IOS_SIGNING_IDENTITY:-Apple Distribution}"
 PROFILE_UUID="${IOS_PROVISIONING_PROFILE_UUID:?set IOS_PROVISIONING_PROFILE_UUID}"
+# The notification service extension has an App ID and App Store profile of its own,
+# with the app group and Communication Notifications.
+NSE_PROFILE_UUID="${IOS_NSE_PROVISIONING_PROFILE_UUID:?set IOS_NSE_PROVISIONING_PROFILE_UUID to the App Store profile of rs.robius.robrix.nse}"
 BUILD_NUMBER="${TESTFLIGHT_BUILD_NUMBER:-$(TZ=America/Los_Angeles date +%Y%m%d.%H%M)}"
 APP_BUNDLE="$REPO_ROOT/target/apple/makepad-apple-app/aarch64-apple-ios/release/${APP}.app"
+# Cargo.toml's [[package.metadata.makepad.ios.extensions]] names it.
+NSE_BUNDLE="$APP_BUNDLE/PlugIns/RobrixNSE.appex"
+PROFILES_DIR="$HOME/Library/MobileDevice/Provisioning Profiles"
 
 # Resolve the signing cert's SHA-1 from its common name, so nothing is hard-coded.
 CERT_SHA1="$(security find-identity -v -p codesigning \
@@ -38,6 +48,7 @@ fi
 
 echo "==> Identity: $SIGNING_IDENTITY ($CERT_SHA1)"
 echo "==> Profile:  $PROFILE_UUID"
+echo "==> Extension profile: $NSE_PROFILE_UUID"
 echo "==> Build:    $BUILD_NUMBER"
 
 # ---- 1. Build (run-device errors with "device not found"; the .app is still built) ----
@@ -48,12 +59,19 @@ CARGO_PROFILE_RELEASE_LTO=fat \
 TESTFLIGHT_BUILD_NUMBER="$BUILD_NUMBER" \
 cargo makepad apple ios --org="$ORG" --app="$APP" \
   --profile="$PROFILE_UUID" \
+  --extension-profile="nse:$NSE_PROFILE_UUID" \
   --cert="$CERT_SHA1" \
   --device=IPhone \
   run-device -p "$APP" --release || true
 
 if [[ ! -d "$APP_BUNDLE" ]]; then
     echo "Error: app bundle not built at $APP_BUNDLE" >&2
+    exit 1
+fi
+# Without it, pushes would only ever say "New message".
+if [[ ! -d "$NSE_BUNDLE" ]]; then
+    echo "Error: the notification service extension wasn't bundled at $NSE_BUNDLE." >&2
+    echo "       It needs a cargo-makepad with app extension support." >&2
     exit 1
 fi
 
@@ -99,8 +117,11 @@ FULL_VERSION=$(cargo metadata --no-deps --format-version 1 \
 # numeric part only. The asset name keeps the full version to match the other builds.
 VERSION="${FULL_VERSION%%-*}"
 echo "Version $VERSION (from $FULL_VERSION, build $BUILD_NUMBER)"
-/usr/libexec/PlistBuddy -c "Set :CFBundleShortVersionString $VERSION" "$PLIST"
-/usr/libexec/PlistBuddy -c "Set :CFBundleVersion $BUILD_NUMBER" "$PLIST"
+# The App Store rejects an extension whose versions differ from its app's.
+for plist in "$PLIST" "$NSE_BUNDLE/Info.plist"; do
+    /usr/libexec/PlistBuddy -c "Set :CFBundleShortVersionString $VERSION" "$plist"
+    /usr/libexec/PlistBuddy -c "Set :CFBundleVersion $BUILD_NUMBER" "$plist"
+done
 
 # The privacy strings reach the bundle from packaging/ios/Info.additions.plist, which
 # cargo-makepad merges in during step 1 because Cargo.toml points at it through
@@ -119,18 +140,26 @@ for key in NSMicrophoneUsageDescription NSSpeechRecognitionUsageDescription; do
     fi
 done
 
-# ---- 4. Extract entitlements from the App Store profile ----
-security cms -D -i "$HOME/Library/MobileDevice/Provisioning Profiles/${PROFILE_UUID}.mobileprovision" \
-  > /tmp/profile.plist
+# ---- 4. Extract entitlements from the App Store profiles ----
+security cms -D -i "$PROFILES_DIR/${PROFILE_UUID}.mobileprovision" > /tmp/profile.plist
 /usr/libexec/PlistBuddy -x -c "Print :Entitlements" /tmp/profile.plist > /tmp/entitlements.plist
+security cms -D -i "$PROFILES_DIR/${NSE_PROFILE_UUID}.mobileprovision" > /tmp/nse-profile.plist
+/usr/libexec/PlistBuddy -x -c "Print :Entitlements" /tmp/nse-profile.plist > /tmp/nse-entitlements.plist
 
-# ---- 5. Re-sign (steps 2-3 invalidated the signature) ----
+# ---- 5. Re-sign (step 3 invalidated the signatures), the extension first, with its own profile ----
+cp "$PROFILES_DIR/${NSE_PROFILE_UUID}.mobileprovision" "$NSE_BUNDLE/embedded.mobileprovision"
+codesign --force --sign "$CERT_SHA1" \
+  --entitlements /tmp/nse-entitlements.plist \
+  --timestamp=none \
+  "$NSE_BUNDLE"
 codesign --force --sign "$CERT_SHA1" \
   --entitlements /tmp/entitlements.plist \
   --timestamp=none \
   "$APP_BUNDLE"
 
 # ---- 6. Verify ----
+codesign -vvv "$NSE_BUNDLE"
+codesign -d --entitlements - "$NSE_BUNDLE"
 codesign -vvv "$APP_BUNDLE"
 codesign -d --entitlements - "$APP_BUNDLE"
 

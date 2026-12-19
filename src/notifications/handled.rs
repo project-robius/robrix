@@ -7,7 +7,7 @@ use matrix_sdk_ui::room_list_service::DEFAULT_ROOM_SUBSCRIPTION_TIMELINE_LIMIT;
 use ruma::{EventId, MilliSecondsSinceUnixEpoch, OwnedEventId, OwnedRoomId, RoomId};
 use rustc_hash::FxHashMap;
 use crate::persistence::{SavedNotificationsState, save_notifications_state};
-use super::task::NotificationsTaskState;
+use super::{pushed::delete_pushed_event_files, task::NotificationsTaskState};
 
 /// How many handled events each room remembers, which is the most events
 /// a sliding sync reset or a room re-subscription can send us again.
@@ -134,9 +134,12 @@ impl NotificationsTaskState {
             posted_messages: self.posted_messages.clone(),
         };
         let user_id = self.own_user_id.clone();
+        let pushed_event_files = std::mem::take(&mut self.pushed_event_files);
         self.state_write = Some(tokio::spawn(async move {
-            if let Err(e) = save_notifications_state(&user_id, &state).await {
-                error!("Failed to save the notifications state of {user_id}: {e}");
+            match save_notifications_state(&user_id, &state).await {
+                // What the notification service extension showed is in our state now.
+                Ok(()) => delete_pushed_event_files(pushed_event_files).await,
+                Err(e) => error!("Failed to save the notifications state of {user_id}: {e}"),
             }
         }));
     }

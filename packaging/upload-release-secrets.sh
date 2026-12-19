@@ -77,15 +77,26 @@ set_str      APPLE_ID                   "${APPLE_ID:-}"
 set_str      APPLE_PASSWORD             "${APPLE_PASSWORD:-}"
 set_str      APPLE_TEAM_ID              "${APPLE_TEAM_ID:-}"
 
-echo "-- macOS communication notifications (optional) --"
-set_file_b64 APPLE_MACOS_PROVISIONING_PROFILE "${APPLE_MACOS_PROVISIONING_PROFILE_FILE:-}"
+echo "-- macOS communication and push notifications (optional) --"
+set_file_b64 APPLE_MACOS_PROVISIONING_PROFILE     "${APPLE_MACOS_PROVISIONING_PROFILE_FILE:-}"
+set_file_b64 APPLE_MACOS_NSE_PROVISIONING_PROFILE "${APPLE_MACOS_NSE_PROVISIONING_PROFILE_FILE:-}"
 
 echo "-- iOS (optional) --"
 set_file     APP_STORE_CONNECT_API_KEY_CONTENT "${APP_STORE_CONNECT_API_KEY_FILE:-}"
 set_str      APP_STORE_CONNECT_KEY_ID          "${APP_STORE_CONNECT_KEY_ID:-}"
 set_str      APP_STORE_CONNECT_ISSUER_ID       "${APP_STORE_CONNECT_ISSUER_ID:-}"
 set_file_b64 APPLE_PROVISIONING_PROFILE        "${APPLE_PROVISIONING_PROFILE_FILE:-}"
+set_file_b64 APPLE_NSE_PROVISIONING_PROFILE    "${APPLE_NSE_PROVISIONING_PROFILE_FILE:-}"
 set_str      APPLE_KEYCHAIN_PASSWORD           "${APPLE_KEYCHAIN_PASSWORD:-}"
+
+# It's in every app build, so it's a repository variable rather than a secret.
+echo "-- Push gateway (optional) --"
+if [[ -n "${ROBRIX_PUSH_GATEWAY:-}" ]]; then
+    gh variable set ROBRIX_PUSH_GATEWAY -R "$REPO" --body "$ROBRIX_PUSH_GATEWAY"
+    echo "  ok  set  ROBRIX_PUSH_GATEWAY (variable)"
+else
+    echo "  -  skip ROBRIX_PUSH_GATEWAY (blank)"
+fi
 
 echo "-- Release token --"
 set_str ROBRIX_RELEASE "${ROBRIX_RELEASE:-}"

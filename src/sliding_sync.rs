@@ -26,7 +26,8 @@ use matrix_sdk::utils::local_server::{LocalServerBuilder, LocalServerResponse};
 use matrix_sdk_ui::{
     RoomListService, Timeline, encryption_sync_service, room_list_service::{self, RoomListItem, RoomListLoadingState, filters}, sync_service::{self, SyncService}, timeline::{AttachmentSource, EventSendState, LatestEventValue, RedactError, RoomExt, TimelineEventItemId, TimelineFocus, TimelineItem, TimelineItemContent, TimelineReadReceiptTracking, TimelineDetails}
 };
-use robius_notifications::Completion;
+use robius_notifications::{Completion, ProcessHold};
+use robius_push::PushMessage;
 #[cfg(not(target_os = "ios"))]
 use robius_open::Uri;
 use ruma::{EventId, OwnedRoomAliasId, OwnedRoomOrAliasId, RoomId, events::{fully_read::FullyReadEventContent, tag::Tags}, room::JoinRuleSummary};
@@ -36,7 +37,7 @@ use tokio::{
     sync::{broadcast, mpsc::{Sender, UnboundedReceiver, UnboundedSender}, oneshot, watch, Notify}, task::JoinHandle, time::{Instant, error::Elapsed},
 };
 use url::Url;
-use std::{borrow::Cow, cmp::{max, min}, future::Future, iter::Peekable, ops::{Deref, DerefMut, Not}, path::{Path, PathBuf}, sync::{Arc, LazyLock, Mutex, atomic::{AtomicBool, AtomicU64, Ordering}}, time::{Duration, SystemTime}};
+use std::{borrow::Cow, cmp::{max, min}, future::Future, iter::Peekable, ops::{Deref, DerefMut, Not}, path::{Path, PathBuf}, sync::{Arc, LazyLock, Mutex, atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering}}, time::{Duration, SystemTime}};
 use std::io;
 use hashbrown::{HashMap, HashSet};
 use crate::{
@@ -46,7 +47,7 @@ use crate::{
         user_profile::UserProfile,
         user_profile_cache::{UserProfileUpdate, enqueue_user_profile_update},
         user_verification_cache::{UserVerificationState, UserVerificationUpdate, enqueue_user_verification_update},
-    }, room::{FetchedRoomPreview, RoomAvatar, RoomPreviewAction, membership::{JoinMethod, RemovedBy, RoomMembership, RoomMembershipUpdate, enqueue_room_membership_update}, pinned_messages_list::PinnedMessagesAction, room_members_list::{LISTED_MEMBERSHIPS, RoomMembersChanged, RoomMembersFetchAction}}, room_info_sync::{room_info_subscriber_handler, set_room_notification_mode}, room_preview_cache::{RoomPreviewUpdate, enqueue_room_preview_update}, settings::{account_settings::AccountManagementUrl, media_preview_config::{RoomMediaRules, get_room_media_rules, handle_media_preview_config_subscriber, observe_room_media_rules, spawn_media_preview_config_writer}, notification_settings::{AccountNotificationRulesChange, spawn_account_notification_rules_handler}}, shared::{
+    }, push::{self, PushRequest}, room::{FetchedRoomPreview, RoomAvatar, RoomPreviewAction, membership::{JoinMethod, RemovedBy, RoomMembership, RoomMembershipUpdate, enqueue_room_membership_update}, pinned_messages_list::PinnedMessagesAction, room_members_list::{LISTED_MEMBERSHIPS, RoomMembersChanged, RoomMembersFetchAction}}, room_info_sync::{room_info_subscriber_handler, set_room_notification_mode}, room_preview_cache::{RoomPreviewUpdate, enqueue_room_preview_update}, settings::{account_settings::AccountManagementUrl, media_preview_config::{RoomMediaRules, get_room_media_rules, handle_media_preview_config_subscriber, observe_room_media_rules, spawn_media_preview_config_writer}, notification_settings::{AccountNotificationRulesChange, spawn_account_notification_rules_handler}}, shared::{
         attachment_download::{MediaDownloadResult, media_source_mxc}, avatar::AvatarState, file_upload_modal::{AttachmentUpload, FileUploadAttemptId, FileUploadMetadata}, jump_to_bottom_button::UnreadMessageCount, mention_popup::{MentionItem, RoomMentionCandidate}, mentionable_text_input::MentionMatches, popup_list::{PopupKind, enqueue_popup_notification}, recent_emojis::{handle_recent_emojis_subscriber, spawn_recent_emoji_writer}, slash_commands::NewMessage
     }, space_service_sync::space_service_loop, threads_list_sync::{get_bundled_thread_summary, threads_list_subscriber_handler}, utils::{self, AVATAR_THUMBNAIL_FORMAT, MatchQuality, RoomNameId, VecDiff, alias_localpart, get_name_or_alias}, verification::{add_verification_event_handlers_and_sync_client, handle_user_devices_subscriber, handle_user_identities_subscriber}
 };
@@ -204,14 +205,15 @@ async fn build_client(
     let mut builder = base_client_builder(&db_path, &passphrase)
         .server_name_or_homeserver_url(homeserver_url)
         // The sliding sync proxy has now been deprecated in favor of native sliding sync.
-        .sliding_sync_version_builder(VersionBuilder::DiscoverUnstable);
+        .sliding_sync_version_builder(VersionBuilder::DiscoverUnstable)
+        .cross_process_store_config(matrix_sdk::cross_process_lock::CrossProcessLockConfig::multi_process(persistence::MAIN_PROCESS_NAME));
 
     if let Some(proxy) = cli.proxy.as_ref() {
         builder = builder.proxy(proxy.clone());
     }
 
     let client = builder.build().await?;
-    persistence::set_session_callbacks(&client);
+    persistence::prepare_session_client(&client, persistence::MAIN_PROCESS_NAME).await;
     let homeserver_url =  client.homeserver().to_string();
     Ok((
         client,
@@ -532,11 +534,26 @@ pub enum MatrixRequest {
     /// The user dismissed the given notification.
     NotificationDismissed {
         key: NotificationKey,
+        /// Dropping this tells the OS that we're done with this dismissal, which we do once its state is saved.
+        completion: Completion,
     },
     /// Request to finish the notification work that the OS started Robrix for.
     ResumeNotificationWork {
         /// Dropping this tells the OS that we're done with this work.
         completion: Completion,
+    },
+    /// A request for the pusher manager, e.g. a new endpoint from the push service.
+    Push(PushRequest),
+    /// A push arrived, so the session syncs until the notifications task has handled what it's about.
+    PushReceived {
+        /// The room of the event the push is about, if it says.
+        room_id: Option<OwnedRoomId>,
+        /// The event the push is about, if it says; a push without one only brings new unread counts.
+        event_id: Option<OwnedEventId>,
+        /// Dropping this gives the OS back the time it gave us for this push.
+        hold: PushMessage,
+        /// Keeps a process without a UI running until the pusher manager is done with this push.
+        process_hold: Option<ProcessHold>,
     },
     /// Request to paginate the older (or newer) events of a room or thread timeline.
     PaginateTimeline {
@@ -1262,6 +1279,7 @@ async fn matrix_worker_task(
     identity_reset: IdentityResetSlot,
     e2ee_ready: watch::Receiver<bool>,
     session_state: watch::Receiver<SessionState>,
+    push_requests: UnboundedSender<PushRequest>,
 ) -> Result<()> {
     log!("Started matrix_worker_task.");
 
@@ -1314,12 +1332,25 @@ async fn matrix_worker_task(
                 let _ = executor.send(ExecutorRequest::Submit { action, completion });
             }
 
-            MatrixRequest::NotificationDismissed { key } => {
-                let _ = executor.send(ExecutorRequest::Dismissed { key });
+            MatrixRequest::NotificationDismissed { key, completion } => {
+                let _ = executor.send(ExecutorRequest::Dismissed { key, completion });
             }
 
             MatrixRequest::ResumeNotificationWork { completion } => {
                 let _ = executor.send(ExecutorRequest::Replay { completion: Some(completion) });
+            }
+
+            MatrixRequest::Push(request) => {
+                let _ = push_requests.send(request);
+            }
+
+            MatrixRequest::PushReceived { room_id, event_id, hold, process_hold } => {
+                let _ = push_requests.send(PushRequest::Received(push::ReceivedPush {
+                    room_id,
+                    event_id,
+                    message: hold,
+                    process_hold,
+                }));
             }
 
             MatrixRequest::PaginateTimeline {timeline_kind, num_events, direction} => {
@@ -3933,6 +3964,10 @@ pub fn start_matrix_core() -> Handle {
 /// Returns a handle to the Tokio runtime that is used to run async background tasks.
 pub fn start_matrix_tokio() -> Result<Handle> {
     let rt = start_matrix_core();
+    // A sync that ran only for pushes starts again for the first UI, which wants it running.
+    if !HAS_UI_STARTED.swap(true, Ordering::AcqRel) {
+        request_sync_service_lifecycle("UI started");
+    }
     submit_async_request(MatrixRequest::AttachUi);
     Ok(rt)
 }
@@ -4475,7 +4510,14 @@ async fn own_display_name(client: &Client) -> Option<String> {
 
 /// The singleton sync service.
 static SYNC_SERVICE: Mutex<Option<Arc<SyncService>>> = Mutex::new(None);
+/// Whether the UI wants sync running, which it doesn't while it's in the background.
 static SYNC_SERVICE_DESIRED_RUNNING: AtomicBool = AtomicBool::new(true);
+/// Whether a UI started in this process; until one does, only pushes run the sync service.
+/// It lives with the other sync lifecycle statics, which the UI thread and the Matrix tasks share.
+static HAS_UI_STARTED: AtomicBool = AtomicBool::new(false);
+/// How many pushes are keeping the sync service running, see [`BackgroundSyncHold`].
+/// A static because the UI thread's synchronous start and stop calls read it next to `SYNC_SERVICE_DESIRED_RUNNING`.
+static NUM_BACKGROUND_SYNC_HOLDS: AtomicUsize = AtomicUsize::new(0);
 static SYNC_SERVICE_ASSUMED_RUNNING: AtomicBool = AtomicBool::new(false);
 static SYNC_SERVICE_LIFECYCLE_LOCK: LazyLock<tokio::sync::Mutex<()>> =
     LazyLock::new(|| tokio::sync::Mutex::new(()));
@@ -4535,15 +4577,34 @@ pub async fn wait_to_retry_if_offline(request_error: &matrix_sdk::Error) -> bool
 }
 
 pub fn sync_service_desired_running() -> bool {
-    SYNC_SERVICE_DESIRED_RUNNING.load(Ordering::Acquire)
+    SYNC_SERVICE_DESIRED_RUNNING.load(Ordering::Acquire) || NUM_BACKGROUND_SYNC_HOLDS.load(Ordering::Acquire) > 0
+}
+
+/// Returns whether the sync service should run now: while a UI in the foreground wants it, or a push holds it.
+fn should_sync_service_run() -> bool {
+    is_foreground_sync_desired() || NUM_BACKGROUND_SYNC_HOLDS.load(Ordering::Acquire) > 0
+}
+
+/// Returns whether a UI wants sync running, which then brings in whatever a push is about.
+pub fn is_foreground_sync_desired() -> bool {
+    HAS_UI_STARTED.load(Ordering::Acquire) && SYNC_SERVICE_DESIRED_RUNNING.load(Ordering::Acquire)
 }
 
 pub fn set_sync_service_desired_running(running: bool, reason: &'static str) {
-    let previous = SYNC_SERVICE_DESIRED_RUNNING.swap(running, Ordering::AcqRel);
-    if previous == running && SYNC_SERVICE_ASSUMED_RUNNING.load(Ordering::Acquire) == running {
+    SYNC_SERVICE_DESIRED_RUNNING.store(running, Ordering::Release);
+    request_sync_service_lifecycle(reason);
+}
+
+/// Starts or stops the sync service in the background, unless it's already how it should be.
+///
+/// Without a sync service there's nothing to do, since whoever sets one up applies this state then.
+fn request_sync_service_lifecycle(reason: &'static str) {
+    let should_run = should_sync_service_run();
+    if get_sync_service().is_none() { return }
+    if SYNC_SERVICE_ASSUMED_RUNNING.load(Ordering::Acquire) == should_run {
         log!(
-            "Matrix sync service already desired {}; skipping lifecycle request ({reason}).",
-            if running { "running" } else { "stopped" }
+            "Matrix sync service already {}; skipping lifecycle request ({reason}).",
+            if should_run { "running" } else { "stopped" }
         );
         return;
     }
@@ -4551,10 +4612,31 @@ pub fn set_sync_service_desired_running(running: bool, reason: &'static str) {
     get_or_create_tokio_runtime().spawn(apply_sync_service_desired_state(reason));
 }
 
+/// Keeps the sync service running while it lives, even without a UI or while the UI is in the background,
+/// so the event a push is about can come in.
+pub struct BackgroundSyncHold {
+    reason: &'static str,
+}
+
+impl BackgroundSyncHold {
+    pub fn new(reason: &'static str) -> Self {
+        NUM_BACKGROUND_SYNC_HOLDS.fetch_add(1, Ordering::AcqRel);
+        request_sync_service_lifecycle(reason);
+        Self { reason }
+    }
+}
+
+impl Drop for BackgroundSyncHold {
+    fn drop(&mut self) {
+        NUM_BACKGROUND_SYNC_HOLDS.fetch_sub(1, Ordering::AcqRel);
+        request_sync_service_lifecycle(self.reason);
+    }
+}
+
 async fn apply_sync_service_desired_state(reason: &'static str) {
     let _guard = SYNC_SERVICE_LIFECYCLE_LOCK.lock().await;
     loop {
-        let desired = SYNC_SERVICE_DESIRED_RUNNING.load(Ordering::Acquire);
+        let desired = should_sync_service_run();
         if SYNC_SERVICE_ASSUMED_RUNNING.load(Ordering::Acquire) == desired {
             break;
         }
@@ -4577,6 +4659,10 @@ async fn apply_sync_service_desired_state(reason: &'static str) {
 
 pub fn stop_sync_service_for_shutdown(timeout: Duration) -> Result<(), Elapsed> {
     SYNC_SERVICE_DESIRED_RUNNING.store(false, Ordering::Release);
+    // Where only the UI goes away (Android), a push that's still being handled stops sync once it's done.
+    if NUM_BACKGROUND_SYNC_HOLDS.load(Ordering::Acquire) > 0 {
+        return Ok(());
+    }
     let Some(sync_service) = get_sync_service() else {
         SYNC_SERVICE_ASSUMED_RUNNING.store(false, Ordering::Release);
         return Ok(());
@@ -4864,9 +4950,20 @@ impl UiTasks {
     }
 }
 
+/// A push's request that the session sync, which it does even without a UI.
+pub(crate) struct BackgroundSyncRequest {
+    /// The account the push is for.
+    pub user_id: OwnedUserId,
+    /// The room of the event the push is about, which a sync without a UI subscribes to so the event comes in.
+    pub room_id: Option<OwnedRoomId>,
+    /// Gets the session's notifications task once sync is starting, or `None` if this session can't sync for the push.
+    pub reply: oneshot::Sender<Option<NotificationsRequestSender>>,
+}
+
 /// Performs the Matrix client login or session restore, and then runs that session until it ends.
 ///
 /// Its core (send queue, token refreshes) runs with or without a UI, but its UI phase (sync, rooms list, notifications) waits for one.
+/// A push can start sync and notifications without a UI, which a UI that attaches later takes over.
 async fn start_matrix_client_login_and_sync(rt: Handle, requests: UnboundedReceiver<MatrixRequest>) {
     let (login_sender, mut login_receiver) = tokio::sync::mpsc::channel(1);
     let identity_reset: IdentityResetSlot = Arc::new(Mutex::new(None));
@@ -4876,11 +4973,13 @@ async fn start_matrix_client_login_and_sync(rt: Handle, requests: UnboundedRecei
     let (ui_generation_sender, mut ui_generation) = watch::channel(0_u64);
     let (session_sender, session_receiver) = watch::channel(SessionState::Restoring);
     let executor = notifications::spawn_executor(session_receiver);
+    let (background_sync_sender, mut background_sync_requests) = tokio::sync::mpsc::unbounded_channel::<BackgroundSyncRequest>();
+    let push_requests = push::spawn_pusher_manager(session_sender.subscribe(), background_sync_sender);
 
     // Spawn the async worker task that handles matrix requests.
     // We must do this now such that the matrix worker task can listen for incoming login requests
     // from the UI, and forward them to this task (via the login_sender --> login_receiver).
-    let mut matrix_worker_task_handle = rt.spawn(matrix_worker_task(requests, login_sender, ui_generation_sender, executor.clone(), identity_reset.clone(), e2ee_ready, session_sender.subscribe()));
+    let mut matrix_worker_task_handle = rt.spawn(matrix_worker_task(requests, login_sender, ui_generation_sender, executor.clone(), identity_reset.clone(), e2ee_ready, session_sender.subscribe(), push_requests));
 
     let most_recent_user_id = persistence::most_recent_user_id().await;
     log!("Most recent user ID: {most_recent_user_id:?}");
@@ -5085,11 +5184,18 @@ async fn start_matrix_client_login_and_sync(rt: Handle, requests: UnboundedRecei
 
         // The session's UI phase: the first UI to attach sets up sync and notifications,
         // and each UI after it gets its own `UiTasks` on the same client and sync service.
+        // A push that comes before any UI sets up sync and notifications without one, which the first UI takes over.
         let mut ui_generation_started = 0;
         let mut sync_service: Option<Arc<SyncService>> = None;
         let mut notifications_sender: Option<NotificationsRequestSender> = None;
         let mut ui_tasks = UiTasks::default();
         let mut has_sync_service_failed = false;
+        // Whether this session's verification and membership handlers are set up, which happens once.
+        let mut has_session_handlers = false;
+        // The tasks that keep a sync without a UI going, until a UI's own `UiTasks` replace them.
+        let mut headless_task_handles: Vec<JoinHandle<()>> = Vec::new();
+        // The rooms of the events that pushes were about, which a sync without a UI subscribes to.
+        let mut push_room_ids: Vec<OwnedRoomId> = Vec::new();
 
         // Now, this task becomes an infinite loop that starts the UI phase whenever a UI attaches,
         // and monitors the state of the core matrix-related background tasks.
@@ -5105,6 +5211,12 @@ async fn start_matrix_client_login_and_sync(rt: Handle, requests: UnboundedRecei
                     && let Some(notifications_sender) = &notifications_sender
                 {
                     log!("A new UI attached; restarting the tasks that keep it up to date.");
+                    // The UI's own tasks replace those of a sync that ran for pushes, and its rooms list subscribes to every room.
+                    abort_and_await_handles(&mut headless_task_handles).await;
+                    push_room_ids.clear();
+                    if let Some(cleanup) = cleanup_orphan_db_dirs.take() {
+                        cleanup.await;
+                    }
                     ui_tasks.abort_and_await().await;
                     Cx::post_action(LoginAction::LoginSuccess);
                     notifications_sender.notify_ui_attached();
@@ -5114,28 +5226,17 @@ async fn start_matrix_client_login_and_sync(rt: Handle, requests: UnboundedRecei
                     if let Some(cleanup) = cleanup_orphan_db_dirs.take() {
                         cleanup.await;
                     }
-                    // Eagerly fetch the homeserver's supported versions such that it gets cached locally.
-                    if let Err(e) = client.supported_versions().await {
-                        warning!("Couldn't cache the homeserver's supported versions: {e:?}");
+                    if !has_session_handlers {
+                        has_session_handlers = true;
+                        add_session_handlers(&client, &mut session_task_handles).await;
                     }
-                    session_task_handles.extend([
-                        // Listen for changes to our verification status and incoming verification requests.
-                        add_verification_event_handlers_and_sync_client(client.clone()),
-                        // Listen for changes to our membership in any room, e.g., when we get kicked or banned.
-                        handle_room_membership_subscriber(client.clone()),
-                    ]);
-                    add_room_member_event_handlers(&client);
 
                     Cx::post_action(LoginAction::Status {
                         title: "Connecting".into(),
                         status: "Setting up sync service...".into(),
                     });
-                    let new_sync_service = match SyncService::builder(client.clone())
-                        .with_offline_mode()
-                        .build()
-                        .await
-                    {
-                        Ok(ss) => Arc::new(ss),
+                    let new_sync_service = match build_sync_service(&client).await {
+                        Ok(ss) => ss,
                         Err(e) => {
                             error!("Failed to create SyncService: {e:?}");
                             let err_msg = if is_invalid_token_error(&e) {
@@ -5199,6 +5300,66 @@ async fn start_matrix_client_login_and_sync(rt: Handle, requests: UnboundedRecei
                 }
                 // The next iteration starts the UI phase for the UI that just attached.
                 Ok(()) = ui_generation.changed() => continue,
+                Some(BackgroundSyncRequest { user_id, room_id, reply }) = background_sync_requests.recv() => {
+                    // A push for another account or one that already gave up gets nothing, and so does a session that's ending.
+                    if user_id != logged_in_user_id
+                        || reply.is_closed()
+                        || is_logout_in_progress()
+                        || TOKEN_EXPIRED.load(Ordering::Acquire)
+                    {
+                        let _ = reply.send(None);
+                        continue;
+                    }
+                    if sync_service.is_none() {
+                        log!("A push came before any UI attached; starting sync and notifications without one.");
+                        if !has_session_handlers {
+                            has_session_handlers = true;
+                            add_session_handlers(&client, &mut session_task_handles).await;
+                        }
+                        let new_sync_service = match build_sync_service(&client).await {
+                            Ok(ss) => ss,
+                            Err(e) => {
+                                error!("Failed to create SyncService for a push: {e:?}");
+                                let _ = reply.send(None);
+                                // A UI would end the session for this too, and its login screen says why.
+                                if is_invalid_token_error(&e) {
+                                    login_failure = Some(INVALID_TOKEN_TEXT.to_string());
+                                    has_sync_service_failed = true;
+                                    break;
+                                }
+                                continue;
+                            }
+                        };
+                        // The notifications task must be ready before the first sync, so it sees every message in it.
+                        let NotificationsTask { join_handle, requests } = notifications::spawn_notifications_task(
+                            &client,
+                            new_sync_service.room_list_service(),
+                            &executor,
+                            is_account_switch,
+                        ).await;
+                        session_task_handles.push(join_handle);
+                        // Without a UI, the saved app state has the user's prefs.
+                        requests.set_prefs(persistence::load_saved_notification_prefs(&logged_in_user_id).await);
+                        headless_task_handles.push(handle_sync_service_state_subscriber(new_sync_service.state(), executor.clone()));
+                        if let Some(_existing) = SYNC_SERVICE.lock().unwrap().replace(new_sync_service.clone()) {
+                            error!("BUG: unexpectedly replaced an existing sync service when syncing for a push.");
+                        }
+                        sync_service = Some(new_sync_service);
+                        notifications_sender = Some(requests);
+                    }
+                    // Without a UI, nothing else subscribes to rooms, so the push's room gets a subscription that brings its event in.
+                    if ui_generation_started == 0
+                        && let Some(room_id) = room_id
+                        && !push_room_ids.contains(&room_id)
+                        && let Some(sync_service) = &sync_service
+                    {
+                        push_room_ids.push(room_id);
+                        let room_ids: Vec<&RoomId> = push_room_ids.iter().map(|room_id| room_id.as_ref()).collect();
+                        sync_service.room_list_service().set_room_subscriptions(&room_ids).await;
+                    }
+                    apply_sync_service_desired_state("push received").await;
+                    let _ = reply.send(notifications_sender.clone());
+                }
                 result = &mut matrix_worker_task_handle => {
                     match result {
                         Ok(Ok(())) => {
@@ -5292,6 +5453,7 @@ async fn start_matrix_client_login_and_sync(rt: Handle, requests: UnboundedRecei
                 notifications_sender.end_session(end).await;
             }
             ui_tasks.abort_and_await().await;
+            abort_and_await_handles(&mut headless_task_handles).await;
             abort_and_await_handles(&mut session_task_handles).await;
             // An identity reset still waiting on approval belongs to the old session.
             if let Some(reset) = identity_reset.lock().unwrap().take() {
@@ -5309,9 +5471,33 @@ async fn start_matrix_client_login_and_sync(rt: Handle, requests: UnboundedRecei
             notifications_sender.notify_ui_detached().await;
         }
         ui_tasks.abort_and_await().await;
+        abort_and_await_handles(&mut headless_task_handles).await;
         abort_and_await_handles(&mut session_task_handles).await;
         return;
     }
+}
+
+/// Sets up what a session needs once before its first sync, with or without a UI.
+async fn add_session_handlers(client: &Client, session_task_handles: &mut Vec<JoinHandle<()>>) {
+    // Eagerly fetch the homeserver's supported versions such that it gets cached locally.
+    if let Err(e) = client.supported_versions().await {
+        warning!("Couldn't cache the homeserver's supported versions: {e:?}");
+    }
+    session_task_handles.extend([
+        // Listen for changes to our verification status and incoming verification requests.
+        add_verification_event_handlers_and_sync_client(client.clone()),
+        // Listen for changes to our membership in any room, e.g., when we get kicked or banned.
+        handle_room_membership_subscriber(client.clone()),
+    ]);
+    add_room_member_event_handlers(client);
+}
+
+async fn build_sync_service(client: &Client) -> Result<Arc<SyncService>, sync_service::Error> {
+    SyncService::builder(client.clone())
+        .with_offline_mode()
+        .build()
+        .await
+        .map(Arc::new)
 }
 
 

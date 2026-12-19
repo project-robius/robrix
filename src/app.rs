@@ -263,6 +263,7 @@ impl ScriptHook for App {
 
 impl MatchEvent for App {
     fn handle_startup(&mut self, cx: &mut Cx) {
+        self.lifecycle.has_ui = true;
         let main_window = self.ui.window(cx, ids!(main_window));
         if let Err(e) = self.window_geom.restore(cx, main_window) {
             error!("Failed to load window state: {}", e);
@@ -276,6 +277,8 @@ impl MatchEvent for App {
         crate::notifications::init(cx);
         log!("App::Startup: starting matrix sdk loop");
         let _tokio_rt_handle = crate::sliding_sync::start_matrix_tokio().unwrap();
+        // No event says that the app starts out active.
+        crate::push::on_app_active_changed(cx.is_app_active());
 
         #[cfg(feature = "tsp")] {
             log!("App::Startup: initializing TSP (Trust Spanning Protocol) module.");
@@ -316,6 +319,9 @@ impl MatchEvent for App {
                 continue;
             }
             if crate::notifications::handle_action(cx, action, &self.app_state, &self.ui) {
+                continue;
+            }
+            if crate::push::handle_action(cx, action) {
                 continue;
             }
 
@@ -950,6 +956,8 @@ struct AppLifecycle {
     is_active: bool,
     last_app_state_save: Option<AppStateSaveFingerprint>,
     shutdown_started: bool,
+    /// Whether this process started its UI, which a background launch, e.g., for a push, may never do.
+    has_ui: bool,
 }
 
 impl Default for AppLifecycle {
@@ -959,6 +967,7 @@ impl Default for AppLifecycle {
             is_active: true,
             last_app_state_save: None,
             shutdown_started: false,
+            has_ui: false,
         }
     }
 }
@@ -1004,6 +1013,9 @@ impl AppMain for App {
         // such that background threads/tasks will be able to can access it.
         let _app_data_dir = crate::app_data_dir();
         log!("App::init_process(): app_data_dir: {:?}", _app_data_dir);
+
+        // A push can start the Matrix core right away, which needs the app data dir above.
+        crate::push::init_process();
     }
 
     fn script_mod(vm: &mut ScriptVm) -> makepad_widgets::ScriptValue {
@@ -1238,6 +1250,7 @@ impl App {
                     log!("App entered background; persisting state and stopping Matrix sync.");
                     self.lifecycle.is_foreground = false;
                 }
+                crate::notifications::on_background(cx);
                 self.persist_runtime_state(cx, "background");
                 crate::sliding_sync::set_sync_service_desired_running(false, "app background");
             }
@@ -1251,9 +1264,13 @@ impl App {
                     log!("App entered foreground; starting Matrix sync.");
                     self.lifecycle.is_foreground = true;
                 }
+                crate::notifications::on_foreground(cx);
                 crate::sliding_sync::set_sync_service_desired_running(true, "app foreground");
             }
-            Event::AppActiveChanged(is_active) => crate::notifications::on_app_active_changed(cx, *is_active),
+            Event::AppActiveChanged(is_active) => {
+                crate::notifications::on_app_active_changed(cx, *is_active);
+                crate::push::on_app_active_changed(*is_active);
+            }
             Event::Shutdown => {
                 cancel_all_dictation();
                 self.handle_shutdown(cx);
@@ -1307,7 +1324,14 @@ impl App {
             return;
         }
         self.lifecycle.shutdown_started = true;
+        // A process without a UI, like one started for a push, takes a later launch's hand-off until this,
+        // which would be lost while it shuts down, so that launch starts on its own instead.
+        if !self.lifecycle.has_ui {
+            robius_notifications::on_app_exit();
+        }
         crate::notifications::on_shutdown(cx);
+        // On some platforms, only this UI goes away.
+        crate::push::on_app_active_changed(false);
 
         self.persist_runtime_state(cx, "shutdown");
 
@@ -1334,7 +1358,9 @@ impl App {
             }
         }
 
-        robius_notifications::on_app_exit();
+        if self.lifecycle.has_ui {
+            robius_notifications::on_app_exit();
+        }
     }
 
     fn update_login_visibility(&self, cx: &mut Cx) {

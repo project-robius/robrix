@@ -12,10 +12,21 @@ categories = ["gui"]
 repository = "https://github.com/project-robius/robrix"
 version = "1.0.0-beta.8"
 metadata.makepad-auto-version = "zqpv-Yj-K7WNVK2I8h5Okhho46Q="
+default-run = "robrix"
+
+## The app comes first, since cargo-makepad takes the first binary as the app.
+[[bin]]
+name = "robrix"
+path = "src/main.rs"
+
+## The notification service extension on Apple platforms, which shows pushed notifications.
+[[bin]]
+name = "robrix_nse"
+path = "src/bin/robrix_nse.rs"
 
 [dependencies]
-makepad-widgets = { git = "https://github.com/kevinaboos/makepad", branch = "text_marks_robrix", features = ["serde"] }
-makepad-code-editor = { git = "https://github.com/kevinaboos/makepad", branch = "text_marks_robrix" }
+makepad-widgets = { git = "https://github.com/kevinaboos/makepad", branch = "push_apple_robrix", features = ["serde"] }
+makepad-code-editor = { git = "https://github.com/kevinaboos/makepad", branch = "push_apple_robrix" }
 
 
 robius-directories = { git = "https://github.com/project-robius/robius" }
@@ -29,6 +40,7 @@ robius-speech      = { git = "https://github.com/project-robius/robius" }
 robius-theme       = { git = "https://github.com/project-robius/robius" }
 ## `apple-communication` needs the entitlement from our provisioning profiles; builds without it get plain notifications.
 robius-notifications = { git = "https://github.com/project-robius/robius", features = ["log", "apple-communication"] }
+robius-push = { git = "https://github.com/project-robius/robius", features = ["log"] }
 robius-use-makepad = "0.1.1" ## auto-configures all `robius-*` crates to work with Makepad.
 
 
@@ -176,7 +188,7 @@ askar-storage = { git = "https://github.com/openwallet-foundation/askar.git" }
 
 ## makepad-android-state 0.1.1 and robius-android-env 0.2.1 aren't on crates.io yet.
 ## Patching both here gives makepad and every robius crate the same single copy of each.
-makepad-android-state = { git = "https://github.com/kevinaboos/makepad", branch = "text_marks_robrix" }
+makepad-android-state = { git = "https://github.com/kevinaboos/makepad", branch = "push_apple_robrix" }
 robius-android-env = { git = "https://github.com/project-robius/robius-android-env" }
 
 
@@ -258,12 +270,25 @@ version_code = "auto"
 ## Robrix has some plist keys that need to be merged into Makepad's generated iOS Info.plist.
 [package.metadata.makepad.ios]
 info_plist = "packaging/ios/Info.additions.plist"
+## Push notifications, the app group shared with the extension below, and communication notifications.
+entitlements = "packaging/ios/Robrix.entitlements"
+
+## The notification service extension, which shows pushed notifications the way Robrix would.
+[[package.metadata.makepad.ios.extensions]]
+bin = "robrix_nse"
+name = "RobrixNSE"
+bundle_id_suffix = "nse"
+extension_point = "com.apple.usernotifications.service"
+principal_class = "RobiusNotificationService"
+entitlements = "packaging/ios/RobrixNSE.entitlements"
 
 
 ## Configuration for `cargo packager`
 [package.metadata.packager]
 product_name = "Robrix"
 identifier = "rs.robius.robrix"
+## Only the app, since the notification service extension goes into its own bundle (see `packaging/build-macos-dmg.sh`).
+binaries = [{ path = "robrix", main = true }]
 category = "SocialNetworking"
 authors = [
     "Project Robius <contact@robius.rs>",

@@ -1,6 +1,7 @@
 //! The avatar files that notifications show, saved once per mxc URI and kept until logout.
 
-use std::{io::ErrorKind, path::PathBuf, sync::Mutex};
+use std::{io::ErrorKind, path::PathBuf, sync::Mutex, time::Duration};
+use futures_util::future::join_all;
 use makepad_widgets::warning;
 use matrix_sdk::{Client, media::MediaRequestParameters};
 use ruma::{MxcUri, OwnedMxcUri, OwnedRoomId, RoomId, events::room::MediaSource};
@@ -135,6 +136,39 @@ impl AvatarCache {
             _ => FxHashSet::default(),
         }
     }
+}
+
+/// Returns the saved files of these avatars, after fetching and saving the ones that aren't saved yet,
+/// for up to `timeout`, for a process that shows one notification and ends, like the notification service extension.
+pub(crate) async fn get_or_fetch_avatar_files(client: &Client, uris: &[OwnedMxcUri], timeout: Duration) -> FxHashMap<OwnedMxcUri, PathBuf> {
+    let mut files = FxHashMap::default();
+    let mut unsaved_uris = FxHashSet::default();
+    for uri in uris {
+        let path = get_avatar_file_path(uri);
+        if tokio::fs::try_exists(&path).await.is_ok_and(|exists| exists) {
+            files.insert(uri.clone(), path);
+        } else {
+            unsaved_uris.insert(uri.clone());
+        }
+    }
+    let fetches = unsaved_uris.into_iter().map(|uri| async move {
+        let request = MediaRequestParameters { source: MediaSource::Plain(uri.clone()), format: AVATAR_THUMBNAIL_FORMAT.into() };
+        // The SDK's media cache would only take more time and memory here.
+        let image = client.media().get_media_content(&request, false).await
+            .inspect_err(|e| warning!("Couldn't fetch avatar {uri} for a notification: {e}"))
+            .ok()?;
+        let path = get_avatar_file_path(&uri);
+        // It's synced to disk, since later runs use it without checking what's in it.
+        write_file_atomically(&path, &image, true).await
+            .inspect_err(|e| warning!("Couldn't save avatar {uri} for notifications: {e}"))
+            .ok()?;
+        Some((uri, path))
+    });
+    match tokio::time::timeout(timeout, join_all(fetches)).await {
+        Ok(fetched) => files.extend(fetched.into_iter().flatten()),
+        Err(_) => warning!("Fetching the avatars for a notification took too long, so it shows without them."),
+    }
+    files
 }
 
 pub(crate) fn get_avatars_dir() -> PathBuf {
