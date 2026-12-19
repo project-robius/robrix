@@ -2195,6 +2195,8 @@ impl RoomScreen {
                     }
 
                     tl.items = new_items;
+                    // A message the user already saw may have been edited to mention them, so it needs another receipt.
+                    tl.last_sent_read_receipt = None;
 
                     let (groups, timeline) = tl.groups_and_timeline_info();
                     let regrouped = groups.rebuild_ranges(&timeline, changes.iter().map(|change| (change.new.clone(), change.len_change())));
@@ -4294,10 +4296,13 @@ impl RoomScreen {
 
         // The read receipt target is the nearest *real* event at or above that item
         // (we ignore virtual items like day dividers, the read marker, and local echoes).
+        // For homeservers, a deleted message isn't in its thread anymore, so a thread's receipt can't be on one.
+        let is_thread = tl_state.kind.thread_root_event_id().is_some();
         let target_event_id = (0 ..= index_of_last_seen).rev().find_map(|index|
             tl_state.items
                 .get(index)
                 .and_then(|item| item.as_event())
+                .filter(|ev| !is_thread || !ev.content().is_redacted())
                 .and_then(|ev| ev.event_id())
                 .map(|ev_id| ev_id.to_owned())
         );

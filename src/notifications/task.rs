@@ -188,7 +188,8 @@ pub(crate) enum RenderKind {
     Repost,
 }
 
-/// What the app badge counts: rooms with unread notifications or a notification up, plus pending invites.
+/// What the app badge counts: rooms with unread notifications, unread mentions in threads, or a notification up,
+/// plus pending invites.
 #[derive(Default)]
 pub(crate) struct BadgeCount {
     /// The joined rooms it counts.
@@ -731,7 +732,7 @@ impl NotificationsTaskState {
         self.badge.rooms = rooms;
     }
 
-    /// A joined room counts while it has unread notifications or a notification up,
+    /// A joined room counts while it has unread notifications, unread mentions in threads, or a notification up,
     /// unless the rooms list hides it.
     fn is_counted_in_badge(&self, room: &Room) -> bool {
         let has_unread_messages = self.rooms.get(room.room_id()).is_some_and(|notification| match notification.kind {
@@ -739,7 +740,8 @@ impl NotificationsTaskState {
             RoomNotificationKind::Legacy => true,
             RoomNotificationKind::Replied => false,
         });
-        is_listed_joined_room(room) && (room.num_unread_notifications() > 0 || has_unread_messages)
+        is_listed_joined_room(room)
+            && (room.num_unread_notifications() > 0 || room.num_unread_thread_mentions() > 0 || has_unread_messages)
     }
 
     /// Gives the OS the badge count if it changed, which is 0 while notifications are off.

@@ -422,7 +422,7 @@ pub struct JoinedRoomInfo {
     pub room_name_id: RoomNameId,
     /// The number of unread messages in this room.
     pub num_unread_messages: u64,
-    /// The number of unread mentions in this room.
+    /// The number of unread mentions in this room, including the ones in its threads.
     pub num_unread_mentions: u64,
     /// Whether the room is manually marked as unread.
     pub is_marked_unread: bool,
