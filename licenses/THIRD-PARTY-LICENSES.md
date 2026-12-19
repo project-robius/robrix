@@ -12,7 +12,7 @@ crate are in [THIRD-PARTY-NOTICES.html](THIRD-PARTY-NOTICES.html).
 
 | Crates | License | SPDX |
 |-------:|---------|------|
-| 567 | MIT License | `MIT` |
+| 568 | MIT License | `MIT` |
 | 23 | Apache License 2.0 | `Apache-2.0` |
 | 22 | Unicode License v3 | `Unicode-3.0` |
 | 11 | Mozilla Public License 2.0 | `MPL-2.0` |
@@ -23,6 +23,7 @@ crate are in [THIRD-PARTY-NOTICES.html](THIRD-PARTY-NOTICES.html).
 | 1 | Boost Software License 1.0 | `BSL-1.0` |
 | 1 | Creative Commons Zero v1.0 Universal | `CC0-1.0` |
 | 1 | Community Data License Agreement Permissive 2.0 | `CDLA-Permissive-2.0` |
+| 1 | Independent JPEG Group License | `IJG` |
 
 ## All dependencies
 
@@ -245,6 +246,7 @@ crate are in [THIRD-PARTY-NOTICES.html](THIRD-PARTY-NOTICES.html).
 | `jni` | 0.21.1 | MIT OR Apache-2.0 |
 | `jni-sys` | 0.3.0 | MIT OR Apache-2.0 |
 | `jobserver` | 0.1.34 | MIT OR Apache-2.0 |
+| `jpeg-encoder` | 0.7.1 | (MIT OR Apache-2.0) AND IJG |
 | `js-sys` | 0.3.107 | MIT OR Apache-2.0 |
 | `js_int` | 0.2.2 | MIT |
 | `js_option` | 0.2.0 | MIT |
