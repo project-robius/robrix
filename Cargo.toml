@@ -198,9 +198,9 @@ ruma = { git = "https://github.com/project-robius/ruma.git", branch = "tsp" }
 ## MSC4306 thread subscriptions in push actions, and sending under a known transaction id.
 ## Remove this once they're all merged upstream.
 [patch."https://github.com/matrix-org/matrix-rust-sdk"]
-matrix-sdk = { git = "https://github.com/project-robius/matrix-rust-sdk", branch = "robrix_2026_12_10" }
-matrix-sdk-base = { git = "https://github.com/project-robius/matrix-rust-sdk", branch = "robrix_2026_12_10" }
-matrix-sdk-ui = { git = "https://github.com/project-robius/matrix-rust-sdk", branch = "robrix_2026_12_10" }
+matrix-sdk = { git = "https://github.com/project-robius/matrix-rust-sdk", branch = "robrix_thread_unreads" }
+matrix-sdk-base = { git = "https://github.com/project-robius/matrix-rust-sdk", branch = "robrix_thread_unreads" }
+matrix-sdk-ui = { git = "https://github.com/project-robius/matrix-rust-sdk", branch = "robrix_thread_unreads" }
 
 [build-dependencies]
 toml = "1"
