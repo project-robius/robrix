@@ -1776,9 +1776,9 @@ async fn matrix_worker_task(
                 let _get_members_task = Handle::current().spawn(async move {
                     fetch_room_members(timeline.room(), memberships, local_only, |result| {
                         let update = match result {
-                            Ok(members) => {
+                            Ok((members, is_complete)) => {
                                 log!("Got {} members for {timeline_kind}", members.len());
-                                TimelineUpdate::RoomMembersListFetched { members }
+                                TimelineUpdate::RoomMembersListFetched { members, is_complete }
                             }
                             Err(error) => {
                                 error!("Failed to get members for {timeline_kind}: {error}");
@@ -1806,7 +1806,7 @@ async fn matrix_worker_task(
                     fetch_room_members(&room, LISTED_MEMBERSHIPS, local_only, |result| {
                         let room_id = room_id.clone();
                         Cx::post_action(match result {
-                            Ok(members) => RoomMembersFetchAction::Fetched { room_id, members: Arc::new(members) },
+                            Ok((members, _)) => RoomMembersFetchAction::Fetched { room_id, members: Arc::new(members) },
                             Err(error) => RoomMembersFetchAction::Failed { room_id, error },
                         });
                     }).await;
@@ -5846,12 +5846,22 @@ async fn fetch_room_members(
     room: &Room,
     memberships: RoomMemberships,
     local_only: bool,
-    send: impl Fn(Result<Vec<matrix_sdk::room::RoomMember>, String>),
+    // Takes the members, and whether none are missing.
+    send: impl Fn(Result<(Vec<matrix_sdk::room::RoomMember>, bool), String>),
 ) {
-    send(room.members_no_sync(memberships).await.map_err(|e| e.to_string()));
+    let get_local_members = async || {
+        // Check this first, as the missing members might arrive while we're getting the others.
+        let were_synced = room.are_members_synced();
+        let members = room.members_no_sync(memberships).await.map_err(|e| e.to_string())?;
+        // After a gap in the sync, the SDK assumes that some are missing even if we've just fetched all of them.
+        let num_joined = members.iter().filter(|member| *member.membership() == MembershipState::Join).count() as u64;
+        let is_complete = were_synced || (num_joined > 0 && num_joined == room.joined_members_count());
+        Ok((members, is_complete))
+    };
+    send(get_local_members().await);
     if !local_only && !room.are_members_synced() {
         match room.sync_members().await {
-            Ok(()) => send(room.members_no_sync(memberships).await.map_err(|e| e.to_string())),
+            Ok(()) => send(get_local_members().await),
             Err(e) => send(Err(e.to_string())),
         }
     }

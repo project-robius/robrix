@@ -40,7 +40,7 @@ pub(crate) use self::{
     extension::handle_pushed_notification,
     images::MessageImage,
     interaction::APP_ID,
-    render::MessageBody,
+    render::{MessageBody, get_message_type_text},
     task::spawn_notifications_task,
 };
 

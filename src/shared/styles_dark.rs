@@ -252,7 +252,6 @@ script_mod! {
     mod.widgets.COLOR_READ_MARKER = #xFF6670
     mod.widgets.COLOR_MESSAGE_CODE_BG = #xFFFFFF12
     mod.widgets.COLOR_MESSAGE_QUOTE_BG = #xFFFFFF12
-    mod.widgets.COLOR_TYPING_NOTICE_BG = #x222C39
     mod.widgets.COLOR_FAILED_SEND_BANNER_BORDER = #xE34B4F
     mod.widgets.COLOR_IMAGE_PLACEHOLDER_BG = #x313131
     mod.widgets.COLOR_LINK_PILL_TEXT = #xFFFFFF

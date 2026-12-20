@@ -33,7 +33,7 @@ use crate::{
         user_profile_cache,
         user_verification_cache::{UserVerificationStatesUpdated, get_or_fetch_user_verification_state},
     },
-    room::{reply_preview::{CollapsiblePreviewRef, CollapsiblePreviewWidgetRefExt}, room_input_bar::{RoomInputBarRef, RoomInputBarState, RoomInputBarWidgetRefExt}, typing_notice::TypingNoticeWidgetExt},
+    room::{input_bar_glow::{INPUT_BAR_GLOW_HEIGHT, update_input_bar_glow}, reply_preview::{CollapsiblePreviewRef, CollapsiblePreviewWidgetRefExt}, room_info_strip::{RoomInfoStripAction, RoomInfoStripRef, RoomInfoStripWidgetExt, RoomInfoSource}, room_input_bar::{RoomInputBarRef, RoomInputBarState, RoomInputBarWidgetRefExt}, typing_notice::{TypingNoticeRef, TypingNoticeWidgetExt}},
     shared::{
         attachment_download::{enqueue_already_downloading_notification, download_display_state, DownloadDisplayState, DownloadKind, DownloadStatus, DownloadableAttachment, PendingDownload, PendingDownloadState, TimelineUpdateSenderOption, TransferKind, media_source_mxc, start_attachment_download, start_attachment_download_and_open, start_attachment_share}, avatar::{AvatarState, AvatarWidgetRefExt}, confirmation_modal::ConfirmationModalContent, downloaded_files::DownloadedFiles, emoji_picker_popup::get_emoji_picker_popup, file_upload_modal::FileUploadAttemptId, hover_highlight::handle_hover_hit, html_or_plaintext::{HtmlOrPlaintextRef, HtmlOrPlaintextWidgetRefExt, RobrixHtmlLinkAction}, image_viewer::{ImageViewerAction, ImageViewerMetaData, LoadState}, inline_image::hide_inline_images, jump_to_bottom_button::{JumpToBottomButtonRef, JumpToBottomButtonWidgetExt, UnreadMessageCount, JUMP_TO_BOTTOM_BUTTON_HEIGHT, JUMP_TO_BOTTOM_BUTTON_WIDTH, SCROLL_TO_BOTTOM_SPEED}, lazy_view::{LazyViewRef, LazyViewWidgetExt, LazyViewWidgetRefExt}, popup_list::{PopupKind, enqueue_popup_notification}, restore_status_view::RestoreStatusViewWidgetExt, room_input_popup_menu::{RoomInputPopupMenuAction, RoomInputPopupMenuRef, RoomInputPopupMenuWidgetExt}, styles::set_view_bg_color, text_or_image::{TextOrImageAction, TextOrImageRef, TextOrImageWidgetRefExt}, timestamp::TimestampWidgetRefExt, username_label::{UsernameLabelRef, UsernameLabelWidgetExt, UsernameLabelWidgetRefExt}, verification_badge::UserVerificationBadgeWidgetRefExt
     },
@@ -766,6 +766,15 @@ script_mod! {
         flow: Overlay,
         new_batch: true
 
+        // The glow that the room info strip is shown in. It's beneath the list so that it doesn't cover the scroll bar,
+        // and in its own batch so that the typing notice's glow can't be drawn together with it.
+        View {
+            width: Fill, height: Fill,
+            align: Align{y: 1.0}
+            new_batch: true
+            input_bar_glow := mod.widgets.InputBarGlow { }
+        }
+
         list := PortalList {
             height: Fill,
             width: Fill
@@ -774,6 +783,7 @@ script_mod! {
 
             auto_tail: true, // set to `true` to lock the view to the last item.
             keep_end_on_resize: true,
+            align_top_when_empty: false, // a few messages sit at the bottom, right above the room info strip
             // `draw_walk()` turns this on once the timeline is fully paginated;
             // before that, reaching the top back-paginates instead of bouncing.
             bounce_at_start: false,
@@ -812,9 +822,21 @@ script_mod! {
             ZeroHeightItem := mod.widgets.ZeroHeightItem {}
             DateDivider := mod.widgets.DateDivider {}
             ReadMarker := mod.widgets.ReadMarker {}
+            // The empty space at the end, which is where the room info strip and the typing notice go.
+            BottomSpace := View { width: Fill, height: #(INPUT_BAR_GLOW_HEIGHT) }
         }
 
-        // The action bar of the message that the mouse hovers over floats over the list,
+        // When other users in the room are typing, a typing notice takes the place of the room info strip.
+        // It's always at the bottom of the timeline, so it can also be seen while the list is scrolled up.
+        View {
+            width: Fill, height: Fill,
+            flow: Overlay,
+            align: Align{y: 1.0}
+            room_info_strip := RoomInfoStrip { }
+            typing_notice := TypingNotice { }
+        }
+
+        // The action bar of the message that the mouse hovers over floats over the list and the typing notice,
         // beneath the overlays below, and so does the icon beside a message that's being swiped.
         action_bar_layer := mod.widgets.MessageActionBarLayer { }
 
@@ -839,12 +861,8 @@ script_mod! {
         keyboard_view := KeyboardView {
             keyboard_resize: true
 
-            room_screen_wrapper := SolidView {
-                width: Fill, height: Fill,
+            room_screen_wrapper := mod.widgets.InputBarGlowBackground {
                 flow: Overlay,
-
-                show_bg: true
-                draw_bg.color: (COLOR_PRIMARY_DARKER)
 
                 restore_status_view := RestoreStatusView {}
 
@@ -859,9 +877,6 @@ script_mod! {
                             timeline := mod.widgets.Timeline { }
                         }}}
                     }
-
-                    // Below that, display a typing notice when other users in the room are typing.
-                    typing_notice := TypingNotice { }
 
                     room_input_bar := RoomInputBar { }
                 }
@@ -1042,6 +1057,10 @@ struct RoomScreenWidgetRefs {
     top_space: ViewRef,
     jump_to_bottom_button: JumpToBottomButtonRef,
     room_input_bar: RoomInputBarRef,
+    input_bar_glow: ViewRef,
+    background: ViewRef,
+    room_info_strip: RoomInfoStripRef,
+    typing_notice: TypingNoticeRef,
 }
 
 impl Drop for RoomScreen {
@@ -1097,6 +1116,7 @@ impl Widget for RoomScreen {
             loading_pane,
             room_input_popup_menu,
             jump_to_bottom_button,
+            room_info_strip,
             ..
         } = self.cached_widget_refs(cx);
 
@@ -1208,6 +1228,13 @@ impl Widget for RoomScreen {
         if let Event::Actions(actions) = event {
             if let Some(action) = room_input_popup_menu.selected(actions) {
                 self.handle_room_input_popup_menu_action(cx, action);
+            }
+
+            if let Some(app_state) = scope.data.get_mut::<AppState>() {
+                room_info_strip.handle_button_click(cx, actions, app_state);
+            }
+            if let RoomInfoStripAction::TogglePane(kind) = actions.find_widget_action(room_info_strip.widget_uid()).cast() {
+                self.view.room_pane_dock(cx, ids!(room_pane_dock)).toggle(cx, kind);
             }
 
             // An item is listed once for each of its actions, so these keep us from handling a click twice.
@@ -1745,7 +1772,9 @@ impl Widget for RoomScreen {
         }
 
         self.update_top_space_visibility(cx);
-        let RoomScreenWidgetRefs { portal_list, top_space, jump_to_bottom_button, room_input_bar, .. } = self.cached_widget_refs(cx);
+        let RoomScreenWidgetRefs {
+            portal_list, top_space, jump_to_bottom_button, room_input_bar, input_bar_glow, background, room_info_strip, typing_notice, ..
+        } = self.cached_widget_refs(cx);
         // Without a timeline, there's no bottom to jump to.
         if self.tl_state.is_none() {
             jump_to_bottom_button.hide(cx);
@@ -1775,6 +1804,7 @@ impl Widget for RoomScreen {
                 error!("!!! RoomScreen::draw_walk(): BUG: expected a PortalList widget, but got something else");
                 continue;
             };
+            room_info_strip.begin_draw();
             let Some(tl_state) = self.tl_state.as_mut() else {
                 // We have no timeline for a room we aren't in, so we only show the membership footer.
                 list_ref.set_item_range(cx, 0, 0);
@@ -1792,13 +1822,14 @@ impl Widget for RoomScreen {
                 tl_state.profile_drawn_since_last_update.clear();
             }
 
-            // Set the portal list's range based on the number of timeline items.
+            // Set the portal list's range based on the number of timeline items,
+            // plus the empty space after them for the room info strip and the typing notice.
             let tl_items = &tl_state.items;
             let timeline = TimelineInfo { items: tl_items, kind: &tl_state.kind, pending_knocks: &tl_state.pending_knocks };
-            let last_item_id = tl_items.len();
+            let bottom_space_id = tl_items.len();
 
             let list = list_ref.deref_mut();
-            list.set_item_range(cx, 0, last_item_id);
+            list.set_item_range(cx, 0, bottom_space_id + 1);
             // Set the ranges of collapsed groups, such that the portallist will skip iterating over them
             // instead of drawing them only for them to be invisible anyway, a big perf win!
             list.set_skipped_ranges(tl_state.state_event_groups.collapsed_ranges());
@@ -1806,6 +1837,23 @@ impl Widget for RoomScreen {
             tl_state.read_marker.prepare_for_draw();
 
             while let Some(item_id) = list.next_visible_item(cx) {
+                if item_id == bottom_space_id {
+                    let space = list.item(cx, item_id, id!(BottomSpace));
+                    space.draw_all(cx, scope);
+                    let source = RoomInfoSource {
+                        room_id: tl_state.kind.room_id(),
+                        thread_root_event_id: tl_state.kind.thread_root_event_id(),
+                        is_encrypted: tl_state.is_encrypted,
+                        items: tl_items,
+                        members: tl_state.room_members.as_ref()
+                            .filter(|_| tl_state.were_all_members_fetched)
+                            .map(|members| members.as_slice()),
+                        num_pinned_messages: self.pinned_events.len(),
+                        show_read_receipts: cx.global::<AppPreferencesGlobal>().0.show_read_receipts,
+                    };
+                    room_info_strip.show_in_space(cx, space.area(), &source, typing_notice.bg_opacity() >= 1.0);
+                    continue;
+                }
                 let item = {
                     let tl_idx = item_id;
                     let Some(draw) = item_draw(timeline, &tl_state.state_event_groups, tl_idx) else {
@@ -1986,6 +2034,10 @@ impl Widget for RoomScreen {
             }
             jump_to_bottom_button.update_visibility_after_draw(cx, &portal_list);
         }
+
+        // Now that the room info strip has been drawn, have the glow follow it.
+        let input_bar_rect = room_input_bar.area().rect(cx);
+        update_input_bar_glow(cx, &input_bar_glow, &background, input_bar_rect, room_info_strip.offset(), typing_notice.bg_opacity());
 
         let room_rect = self.view.area().rect(cx);
         self.view.room_action_bar(cx, ids!(room_actions)).draw_shadow(cx, room_rect);
@@ -2448,9 +2500,10 @@ impl RoomScreen {
                     // Here, to be most efficient, we could redraw only the user avatars and names in the timeline,
                     // but for now we just fall through and let the final `redraw()` call re-draw the whole timeline view.
                 }
-                TimelineUpdate::RoomMembersListFetched { members } => {
+                TimelineUpdate::RoomMembersListFetched { members, is_complete } => {
                     // Store room members directly in TimelineUiState
                     tl.room_members = Some(Arc::new(members));
+                    tl.were_all_members_fetched |= is_complete;
                     self.view.room_input_bar(cx, ids!(room_input_bar))
                         .set_room_context(cx, ui, tl.kind.clone(), tl.room_members.clone());
                     self.view.room_pane_dock(cx, ids!(room_pane_dock))
@@ -2712,6 +2765,7 @@ impl RoomScreen {
         }
 
         if num_updates > 0 {
+            self.view.room_info_strip(cx, ids!(room_info_strip)).update();
             // log!("Applied {} timeline updates for room {}, redrawing with {} items...", num_updates, tl.kind.room_id(), tl.items.len());
             self.redraw(cx);
         }
@@ -3757,6 +3811,7 @@ impl RoomScreen {
                     keyword_rules: KeywordRules::default(),
                     // Room members start as None and get populated when fetched from the server
                     room_members: None,
+                    were_all_members_fetched: false,
                     backwards_pagination: BackwardsPaginationState::default(),
                     items: Vector::new(),
                     index_of_last_own_sent: None,
@@ -4270,7 +4325,8 @@ impl RoomScreen {
         // Reset the user profile sliding pane so a previous room's open profile
         // pane doesn't remain shown when this RoomScreen is reused for a new room.
         self.user_profile_sliding_pane(cx, ids!(user_profile_sliding_pane)).reset(cx);
-        // Hide any typing notice or identity reset banner left over from the previous room.
+        // Hide any room info, typing notice or identity reset banner left over from the previous room.
+        self.view.room_info_strip(cx, ids!(room_info_strip)).reset(cx);
         self.view.typing_notice(cx, ids!(typing_notice)).show_or_hide(cx, &[], Animate::No);
         self.view.identity_reset_banner(cx, ids!(identity_reset_banner)).show_or_hide(cx, None);
 
@@ -4314,6 +4370,7 @@ impl RoomScreen {
         self.focus_input_bar_on_show = false;
         self.start_read_receipt_timer_on_draw = false;
         self.pinned_events.clear();
+        self.view.room_info_strip(cx, ids!(room_info_strip)).reset(cx);
         self.is_loaded = false;
         self.all_rooms_loaded = false;
         self.is_revealed_by_swipe = false;
@@ -4449,6 +4506,10 @@ impl RoomScreen {
             top_space: self.view.view(cx, ids!(top_space)),
             jump_to_bottom_button: self.jump_to_bottom_button(cx, ids!(jump_to_bottom_button)),
             room_input_bar: self.view.room_input_bar(cx, ids!(room_input_bar)),
+            input_bar_glow: self.view.view(cx, ids!(input_bar_glow)),
+            background: self.view.view(cx, ids!(room_screen_wrapper)),
+            room_info_strip: self.view.room_info_strip(cx, ids!(room_info_strip)),
+            typing_notice: self.view.typing_notice(cx, ids!(typing_notice)),
         };
         self.cached_refs = Some(refs.clone());
         refs
@@ -4707,6 +4768,8 @@ pub enum TimelineUpdate {
     /// but doesn't provide the actual data.
     RoomMembersListFetched {
         members: Vec<RoomMember>,
+        /// Whether none are missing, which some can be until all of them were synced from the server.
+        is_complete: bool,
     },
     /// A notice that the room's member list could not be fetched.
     RoomMembersListFetchFailed {
@@ -5041,6 +5104,8 @@ struct TimelineUiState {
 
     /// The list of room members for this room.
     room_members: Option<Arc<Vec<RoomMember>>>,
+    /// Whether `room_members` was complete at some point, in which case it can only miss a few recent changes.
+    were_all_members_fetched: bool,
 
     /// Tracks requests for older messages, their pending results, and whether the start was reached.
     ///
