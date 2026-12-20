@@ -478,7 +478,7 @@ fn find_thread_event(
 }
 
 /// Returns when the given thread was last active, i.e., when its latest reply (or its root) was sent.
-fn get_latest_activity(thread: &ThreadListItem) -> MilliSecondsSinceUnixEpoch {
+pub fn get_latest_activity(thread: &ThreadListItem) -> MilliSecondsSinceUnixEpoch {
     thread.latest_event.as_ref().unwrap_or(&thread.root_event).timestamp
 }
 

@@ -165,7 +165,7 @@ script_mod! {
 
                     speech_text_input +: {
                         text_input +: {
-                            empty_text: "Write a message (in Markdown) ..."
+                            empty_text: "Write a message (in Markdown)…"
                             keep_focus_on_submit: true
                         }
                     }
@@ -1090,33 +1090,24 @@ impl RoomInputBar {
         }
     }
 
-    /// Updates the send button (icon + color style) and empty message text
-    /// based on this room's encryption status.
+    /// Updates the send button (icon + color style) based on this room's encryption status.
     fn update_encryption_state(&mut self, cx: &mut Cx, is_encrypted: bool) {
         self.is_encrypted = is_encrypted;
 
         // The send button is a blue "primary" button with a closed-lock badge when encrypted,
         // and a "positive" green with an opened-lock badge when not encrypted.
         let mut send_message_button = self.view.button(cx, ids!(send_message_button));
-        let empty_text: &str;
         if is_encrypted {
             apply_primary_button_style(cx, &mut send_message_button);
             script_apply_eval!(cx, send_message_button, {
                 draw_icon.svg: mod.widgets.ICON_SEND_ENCRYPTED,
             });
-            empty_text = "Send encrypted message…";
-            // empty_text = "Message…";
         } else {
             apply_positive_button_style(cx, &mut send_message_button);
             script_apply_eval!(cx, send_message_button, {
                 draw_icon.svg: mod.widgets.ICON_SEND_UNENCRYPTED,
             });
-            empty_text = "Send unencrypted message…";
-            // empty_text = "Message…";
         }
-
-        self.text_input(cx, ids!(input_bar.mentionable_text_input.text_input))
-            .set_empty_text(cx, empty_text.to_string());
 
         let enable = self.is_send_enabled;
         self.enable_send_message_button(cx, enable);
