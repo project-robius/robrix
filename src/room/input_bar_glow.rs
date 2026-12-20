@@ -2,7 +2,7 @@
 
 use makepad_widgets::*;
 
-/// The height of the glow, and of the room info line and the typing notice that are shown in it.
+/// The height of the glow, and of the room info strip and the typing notice that are shown in it.
 pub const INPUT_BAR_GLOW_HEIGHT: f64 = 30.0;
 
 script_mod! {
@@ -59,7 +59,7 @@ fn get_strength_at_bottom(offset: f64) -> f64 {
     ((1.0 - offset) * 1.02).clamp(0.0, 1.0).powi(2)
 }
 
-/// Moves the glow along with the room info line that's shown in it, and has the background behind the input bar match that.
+/// Moves the glow along with the room info strip that's shown in it, and has the background behind the input bar match that.
 ///
 /// The timeline and the input bar must already have been drawn, as only then do we know where everything is.
 ///

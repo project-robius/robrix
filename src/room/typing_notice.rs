@@ -22,7 +22,7 @@ script_mod! {
         }
     }
 
-    // This has the same glow as the room info line at the bottom of the timeline, so it only seems to change the text:
+    // This has the same glow as the room info strip at the bottom of the timeline, so it only seems to change the text:
     // first our background fades in on top of that, which hides its text, and then our own text fades in.
     mod.widgets.TypingNotice = set_type_default() do #(TypingNotice::register_widget(vm)) {
         ..mod.widgets.InputBarGlow

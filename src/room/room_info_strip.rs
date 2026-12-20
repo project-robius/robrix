@@ -1,4 +1,4 @@
-//! The room info line at the bottom of a timeline, which takes turns showing different facts about the room.
+//! The room info strip at the bottom of a timeline, which takes turns showing different facts about the room.
 //!
 //! While someone is typing, the typing notice takes its place.
 
@@ -88,7 +88,7 @@ script_mod! {
     }
 
     // Shows some info about a timeline's room in the glow at the bottom of that timeline.
-    mod.widgets.RoomInfoLine = #(RoomInfoLine::register_widget(vm)) {
+    mod.widgets.RoomInfoStrip = #(RoomInfoStrip::register_widget(vm)) {
         width: Fill
         height: #(INPUT_BAR_GLOW_HEIGHT)
         flow: Overlay
@@ -165,7 +165,7 @@ script_mod! {
     }
 }
 
-/// The kinds of info that a room info line can show.
+/// The kinds of info that a room info strip can show.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum RoomInfoKind {
     Encryption,
@@ -215,7 +215,7 @@ impl RoomInfoKind {
 #[derive(Clone, Debug, PartialEq)]
 struct RoomInfo {
     kind: RoomInfoKind,
-    /// Which of the `RoomInfoLine`'s icons goes with the text.
+    /// Which of the `RoomInfoStrip`'s icons goes with the text.
     icon: LiveId,
     text: String,
 }
@@ -528,7 +528,7 @@ struct Fade {
 /// It isn't an item in the timeline itself because it must always stay right above the input bar,
 /// even if the timeline is too short to reach that, or is being pulled up past its end.
 #[derive(Script, Widget)]
-pub struct RoomInfoLine {
+pub struct RoomInfoStrip {
     #[source] source: ScriptObjectRef,
     #[deref] view: View,
     /// The color of an info that can be clicked.
@@ -562,16 +562,16 @@ pub struct RoomInfoLine {
     #[rust] threads_subscription: Option<RoomDataSubscription>,
 }
 
-/// Widget actions emitted by a [`RoomInfoLine`].
+/// Widget actions emitted by a [`RoomInfoStrip`].
 #[derive(Clone, Debug, Default)]
-pub enum RoomInfoLineAction {
+pub enum RoomInfoStripAction {
     /// The user clicked an info that this kind of pane shows more about, so it should open or close.
     TogglePane(RoomPaneKind),
     #[default]
     None,
 }
 
-impl ScriptHook for RoomInfoLine {
+impl ScriptHook for RoomInfoStrip {
     fn on_after_reload(&mut self, vm: &mut ScriptVm) {
         // A reload resets all of our child widgets.
         self.is_hovered = false;
@@ -579,7 +579,7 @@ impl ScriptHook for RoomInfoLine {
     }
 }
 
-impl Widget for RoomInfoLine {
+impl Widget for RoomInfoStrip {
     fn handle_event(&mut self, cx: &mut Cx, event: &Event, scope: &mut Scope) {
         // Pausing us shouldn't take the key focus away from the message that the user is writing.
         let press = match event {
@@ -637,7 +637,7 @@ impl Widget for RoomInfoLine {
     }
 }
 
-impl RoomInfoLine {
+impl RoomInfoStrip {
     /// Handles the mouse or a finger on the current info, if there's a pane with more about it.
     fn handle_info_hits(&mut self, cx: &mut Cx, event: &Event) {
         if let Event::ClearHover = event {
@@ -654,7 +654,7 @@ impl RoomInfoLine {
             }
             Hit::FingerHoverOut(_) => self.set_hovered(cx, false),
             Hit::FingerUp(fe) if fe.is_over && fe.is_primary_hit() && fe.was_tap() => {
-                cx.widget_action(self.widget_uid(), RoomInfoLineAction::TogglePane(pane));
+                cx.widget_action(self.widget_uid(), RoomInfoStripAction::TogglePane(pane));
             }
             _ => {}
         }
@@ -831,7 +831,7 @@ impl RoomInfoLine {
     }
 }
 
-impl RoomInfoLineRef {
+impl RoomInfoStripRef {
     /// Hides us until [`Self::show_in_space()`] is called, so this must happen right before the timeline draws its items.
     ///
     /// If only other parts of the room screen are being redrawn, we stay as we are.
