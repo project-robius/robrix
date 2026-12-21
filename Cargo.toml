@@ -25,8 +25,8 @@ name = "robrix_nse"
 path = "src/bin/robrix_nse.rs"
 
 [dependencies]
-makepad-widgets = { git = "https://github.com/kevinaboos/makepad", branch = "drop_down_focus_robrix", features = ["serde"] }
-makepad-code-editor = { git = "https://github.com/kevinaboos/makepad", branch = "drop_down_focus_robrix" }
+makepad-widgets = { git = "https://github.com/kevinaboos/makepad", branch = "ios_scene_lifecycle_robrix", features = ["serde"] }
+makepad-code-editor = { git = "https://github.com/kevinaboos/makepad", branch = "ios_scene_lifecycle_robrix" }
 
 
 robius-directories = { git = "https://github.com/project-robius/robius" }
@@ -188,7 +188,7 @@ askar-storage = { git = "https://github.com/openwallet-foundation/askar.git" }
 
 ## makepad-android-state 0.1.1 and robius-android-env 0.2.1 aren't on crates.io yet.
 ## Patching both here gives makepad and every robius crate the same single copy of each.
-makepad-android-state = { git = "https://github.com/kevinaboos/makepad", branch = "drop_down_focus_robrix" }
+makepad-android-state = { git = "https://github.com/kevinaboos/makepad", branch = "ios_scene_lifecycle_robrix" }
 robius-android-env = { git = "https://github.com/project-robius/robius-android-env" }
 
 
