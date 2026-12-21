@@ -76,6 +76,8 @@ impl PushStatus {
 #[derive(Clone, Debug)]
 pub enum PushAction {
     StatusChanged(PushStatus),
+    /// A test push that the user asked for came through this push service, and the OS didn't show it.
+    ShowTestNotification { provider_name: String },
 }
 
 /// The push status that the pusher manager last posted, kept in a `cx.global`.
@@ -86,9 +88,16 @@ struct PushUiState {
 
 /// Handles push-related actions on the UI thread; returns whether `action` was consumed.
 pub fn handle_action(cx: &mut Cx, action: &Action) -> bool {
-    if let Some(PushAction::StatusChanged(status)) = action.downcast_ref() {
-        cx.global::<PushUiState>().status = status.clone();
-        return true;
+    match action.downcast_ref() {
+        Some(PushAction::StatusChanged(status)) => {
+            cx.global::<PushUiState>().status = status.clone();
+            return true;
+        }
+        Some(PushAction::ShowTestNotification { provider_name }) => {
+            crate::notifications::show_test_notification(cx, provider_name);
+            return true;
+        }
+        None => {}
     }
     if matches!(
         action.downcast_ref(),

@@ -292,7 +292,7 @@ impl PusherManager {
                 }
                 Some(outcome) = OptionFuture::from(self.test.as_mut().map(|test| &mut test.task)) => {
                     if let Some(test) = self.test.take() {
-                        self.on_test_done(test.provider.clone(), test.pusher.clone(), outcome).await;
+                        self.on_test_done(test.provider.clone(), test.pusher.clone(), test.is_requested, outcome).await;
                     }
                 }
                 Some(_) = self.pushes.join_next(), if !self.pushes.is_empty() => {}
@@ -375,6 +375,10 @@ impl PusherManager {
                 if !self.can_register() { return }
                 self.forget_failures(None).await;
                 self.is_test_requested = true;
+                // A test that's already running counts as the one the user asked for.
+                if let Some(test) = &mut self.test {
+                    test.is_requested = true;
+                }
                 self.register().await;
             }
             PushRequest::SetAppActive(is_app_active) => {
@@ -807,7 +811,7 @@ impl PusherManager {
     fn start_test(&mut self, provider: PushProvider, pusher: SavedPusher) {
         let Some(session) = &self.current else { return };
         log!("Sending a test push through {}.", provider.name);
-        self.test = Some(RunningTest::start(&session.client, provider, pusher));
+        self.test = Some(RunningTest::start(&session.client, provider, pusher, self.is_test_requested));
         self.set_status(PushStatus { state: PushState::On, test: PushTest::Running, ..self.status.clone() });
     }
 
@@ -827,9 +831,15 @@ impl PusherManager {
         }
     }
 
-    /// Notes what testing `provider`'s `pusher` showed. A push service whose test push didn't come is skipped
-    /// for a while, and the next one is set up instead.
-    async fn on_test_done(&mut self, provider: PushProvider, pusher: SavedPusher, outcome: Result<TestOutcome, JoinError>) {
+    /// Notes what testing `provider`'s `pusher` showed, and shows the test notification if the user asked for
+    /// the test. A push service whose test push didn't come is skipped for a while, and the next one is set up instead.
+    async fn on_test_done(
+        &mut self,
+        provider: PushProvider,
+        pusher: SavedPusher,
+        is_requested: bool,
+        outcome: Result<TestOutcome, JoinError>,
+    ) {
         let outcome = match outcome {
             Ok(outcome) => outcome,
             Err(e) => {
@@ -852,8 +862,12 @@ impl PusherManager {
             return;
         }
         let reason = match outcome {
-            TestOutcome::Arrived => {
+            TestOutcome::Arrived { is_shown } => {
                 log!("A test push came through {}.", provider.name);
+                // Where the OS showed it, that's the test notification.
+                if is_requested && !is_shown {
+                    Cx::post_action(PushAction::ShowTestNotification { provider_name: provider.name.clone() });
+                }
                 self.is_test_requested = false;
                 self.checks.on_passed(&provider.id, pusher);
                 if let Some(session) = &self.current {

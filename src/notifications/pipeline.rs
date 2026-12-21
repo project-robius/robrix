@@ -501,7 +501,7 @@ impl NotificationsTaskState {
             }
             NotificationKey::Invites { .. } => self.invites.mark_all_invites_as_seen(),
             // These don't ask to report dismissals.
-            NotificationKey::ReplyStatus { .. } | NotificationKey::Placeholder { .. } => {}
+            NotificationKey::ReplyStatus { .. } | NotificationKey::Placeholder { .. } | NotificationKey::Test { .. } => {}
         }
     }
 

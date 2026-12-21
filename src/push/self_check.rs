@@ -23,6 +23,7 @@ use tokio::{
 use uuid::Uuid;
 use crate::{
     app_data_dir,
+    notifications::{TEST_NOTIFICATION_TITLE, get_test_notification_body},
     persistence::{persistent_state_dir, write_file_atomically, write_file_atomically_blocking},
 };
 use super::{pusher::SavedPusher, ui::PushProvider};
@@ -43,15 +44,20 @@ const MAX_LATENESS: Duration = Duration::from_secs(3);
 /// How long a push service that failed is skipped, after which it gets another chance.
 const FAILURE_EXPIRY: Duration = Duration::from_secs(24 * 60 * 60);
 const ARRIVALS_DIR_NAME: &str = "push_test_arrivals";
-/// What a test push says on Apple platforms if it shows, e.g. once Robrix went to the background,
-/// since the notification service extension can't hide it.
+/// What the record of a test push holds if the OS showed it, since the notification service extension couldn't hide it.
+const SHOWN_RECORD: &[u8] = b"shown";
+/// What a test push that the user didn't ask for says on Apple platforms if it shows, e.g. once Robrix went
+/// to the background, since the notification service extension can't hide it.
 const TEST_PUSH_TEXT: &str = "Robrix checked that notifications reach this device.";
 const CHECKS_FILE_NAME: &str = "push_checks.json";
 
 /// How a test push went.
 #[derive(Debug)]
 pub(super) enum TestOutcome {
-    Arrived,
+    Arrived {
+        /// Whether the OS showed it, since the notification service extension couldn't hide it.
+        is_shown: bool,
+    },
     NotArrived,
     /// The push service refused the pushkey, so the homeserver's pushes would fail too.
     Rejected,
@@ -67,6 +73,8 @@ pub(super) struct RunningTest {
     /// The push service whose pusher it tests.
     pub provider: PushProvider,
     pub pusher: SavedPusher,
+    /// Whether the user asked for it, so a test notification shows once its push comes back.
+    pub is_requested: bool,
     /// Tells the test that its push came to Robrix itself.
     arrived: Option<oneshot::Sender<()>>,
     pub task: JoinHandle<TestOutcome>,
@@ -74,12 +82,18 @@ pub(super) struct RunningTest {
 
 impl RunningTest {
     /// Sends a test push to `pusher`'s gateway, and waits for it to come back through `provider`.
-    pub fn start(client: &Client, provider: PushProvider, pusher: SavedPusher) -> Self {
+    pub fn start(client: &Client, provider: PushProvider, pusher: SavedPusher, is_requested: bool) -> Self {
         let nonce = Uuid::new_v4().simple().to_string();
         let event_id = format!("{TEST_EVENT_ID_PREFIX}{nonce}");
+        // Where the OS shows the push, a test the user asked for shows the test notification.
+        let alert = if is_requested {
+            json!({"title": TEST_NOTIFICATION_TITLE, "body": get_test_notification_body(&provider.name)})
+        } else {
+            json!({"body": TEST_PUSH_TEXT})
+        };
         let (arrived, arrival) = oneshot::channel();
-        let task = tokio::spawn(run_test(client.clone(), pusher.clone(), event_id.clone(), nonce, arrival));
-        Self { event_id, provider, pusher, arrived: Some(arrived), task }
+        let task = tokio::spawn(run_test(client.clone(), pusher.clone(), event_id.clone(), alert, nonce, arrival));
+        Self { event_id, provider, pusher, is_requested, arrived: Some(arrived), task }
     }
 
     /// Ends the test well if the push about `event_id` is its own.
@@ -101,17 +115,18 @@ pub(crate) fn is_test_push(room_id: &str, event_id: &str) -> bool {
     room_id == TEST_ROOM_ID && event_id.starts_with(TEST_EVENT_ID_PREFIX)
 }
 
-/// Leaves a record that the test push about `event_id` in `room_id` came, for the app's test to find,
-/// and returns whether it is a test push, which shows nothing.
+/// Leaves a record that the test push about `event_id` in `room_id` came, and whether the OS shows it,
+/// for the app's test to find. Returns whether it is a test push, which the extension hides if it can.
 ///
 /// The notification service extension calls this, since only it gets Apple's pushes.
-pub(crate) fn record_test_push_arrival(room_id: &str, event_id: &str) -> bool {
+pub(crate) fn record_test_push_arrival(room_id: &str, event_id: &str, is_shown: bool) -> bool {
     if room_id != TEST_ROOM_ID { return false }
     let Some(nonce) = event_id.strip_prefix(TEST_EVENT_ID_PREFIX) else { return false };
     // The nonce names a file, so it can't be anything else.
     if !nonce.is_empty() && nonce.bytes().all(|byte| byte.is_ascii_alphanumeric()) {
         log!("A test push came.");
-        if let Err(e) = write_file_atomically_blocking(&get_arrivals_dir().join(nonce), b"", false) {
+        let record = if is_shown { SHOWN_RECORD } else { b"" };
+        if let Err(e) = write_file_atomically_blocking(&get_arrivals_dir().join(nonce), record, false) {
             error!("Failed to record that a test push came: {e}");
         }
     }
@@ -122,47 +137,55 @@ fn get_arrivals_dir() -> PathBuf {
     app_data_dir().join(ARRIVALS_DIR_NAME)
 }
 
-async fn run_test(client: Client, pusher: SavedPusher, event_id: String, nonce: String, arrival: oneshot::Receiver<()>) -> TestOutcome {
+async fn run_test(
+    client: Client,
+    pusher: SavedPusher,
+    event_id: String,
+    alert: Value,
+    nonce: String,
+    arrival: oneshot::Receiver<()>,
+) -> TestOutcome {
     // Records of earlier tests' pushes that came too late.
     if let Err(e) = tokio::fs::remove_dir_all(get_arrivals_dir()).await && e.kind() != ErrorKind::NotFound {
         warning!("Failed to delete the records of earlier test pushes: {e}");
     }
-    if let Err(outcome) = send_test_push(&client, &pusher, &event_id).await {
+    if let Err(outcome) = send_test_push(&client, &pusher, &event_id, alert).await {
         return outcome;
     }
     let deadline = Instant::now() + TEST_TIMEOUT;
     let arrival_file = get_arrivals_dir().join(nonce);
     let recorded = async {
-        while !arrival_file.exists() {
+        loop {
+            if let Ok(record) = tokio::fs::read(&arrival_file).await { return record }
             sleep(ARRIVAL_CHECK_INTERVAL).await;
         }
     };
     let outcome = tokio::select! {
         // A push that came just before the deadline counts.
         biased;
-        Ok(()) = arrival => TestOutcome::Arrived,
-        () = recorded => TestOutcome::Arrived,
-        () = sleep_until(deadline) => {
-            if arrival_file.exists() {
-                TestOutcome::Arrived
-            } else if Instant::now() > deadline + MAX_LATENESS {
+        // A test push that comes to Robrix itself doesn't show.
+        Ok(()) = arrival => TestOutcome::Arrived { is_shown: false },
+        record = recorded => TestOutcome::Arrived { is_shown: record == SHOWN_RECORD },
+        () = sleep_until(deadline) => match tokio::fs::read(&arrival_file).await {
+            Ok(record) => TestOutcome::Arrived { is_shown: record == SHOWN_RECORD },
+            Err(_) if Instant::now() > deadline + MAX_LATENESS => {
                 TestOutcome::Inconclusive("Robrix was paused during the test".into())
-            } else {
-                TestOutcome::NotArrived
             }
-        }
+            Err(_) => TestOutcome::NotArrived,
+        },
     };
     let _ = tokio::fs::remove_file(&arrival_file).await;
     outcome
 }
 
-/// Sends `pusher`'s gateway a test push the way the homeserver would send it a notification.
-async fn send_test_push(client: &Client, pusher: &SavedPusher, event_id: &str) -> Result<(), TestOutcome> {
+/// Sends `pusher`'s gateway a test push the way the homeserver would send it a notification, with `alert`
+/// in place of what an APNs push shows.
+async fn send_test_push(client: &Client, pusher: &SavedPusher, event_id: &str, alert: Value) -> Result<(), TestOutcome> {
     // The homeserver sends the pusher's data without its URL.
     let mut data = pusher.data.clone();
     data.insert("format".into(), "event_id_only".into());
-    if let Some(Value::Object(alert)) = data.get_mut("default_payload").and_then(|payload| payload.pointer_mut("/aps/alert")) {
-        alert.insert("body".into(), TEST_PUSH_TEXT.into());
+    if let Some(pushed_alert) = data.get_mut("default_payload").and_then(|payload| payload.pointer_mut("/aps/alert")) {
+        *pushed_alert = alert;
     }
     let notification = json!({
         "notification": {

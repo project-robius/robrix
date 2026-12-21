@@ -214,6 +214,14 @@ impl NotificationsTaskState {
         self.may_have_placeholder = true;
     }
 
+    /// Shows the test notification for a test push that the user asked for, which came through `provider_name`.
+    pub(crate) fn show_test_notification(&mut self, provider_name: &str) {
+        if !self.is_available || !self.prefs.as_ref().is_some_and(|prefs| prefs.is_enabled) { return }
+        let key = NotificationKey::Test { user_id: self.own_user_id.clone() };
+        let notification = build_test_notification(&self.own_user_id, provider_name);
+        self.show_notification(key, notification, RenderKind::Alert);
+    }
+
     /// Takes down the placeholder for the messages that a sync just brought in.
     pub(crate) fn remove_placeholder(&mut self) {
         if !mem::take(&mut self.may_have_placeholder) { return }
@@ -317,6 +325,24 @@ pub(crate) fn build_placeholder_notification(own_user_id: &UserId, room_id: &Roo
         .set_body("New message")
         .set_channel(MESSAGES_CHANNEL.into())
         .add_metadata(META_ROOM_ID, room_id.as_str())
+}
+
+/// The title of the test notification.
+pub(crate) const TEST_NOTIFICATION_TITLE: &str = "Test notification";
+
+/// Returns what the test notification says for a test push that came through `provider_name`.
+pub(crate) fn get_test_notification_body(provider_name: &str) -> String {
+    format!("Notifications reach this device through {provider_name}.")
+}
+
+/// Builds the test notification for a test push that came through `provider_name`. It goes through the
+/// Messages channel, so it alerts the way new messages do.
+fn build_test_notification(own_user_id: &UserId, provider_name: &str) -> Notification {
+    Notification::new()
+        .set_id(NotificationKey::Test { user_id: own_user_id.to_owned() }.to_notification_id())
+        .set_title(TEST_NOTIFICATION_TITLE)
+        .set_body(get_test_notification_body(provider_name))
+        .set_channel(MESSAGES_CHANNEL.into())
 }
 
 /// The files of the pictures a room's notification can show, which it shows without the ones it doesn't have yet.

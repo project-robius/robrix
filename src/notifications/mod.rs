@@ -32,7 +32,7 @@ pub use self::{
     interaction::init_process,
     ui::{
         init, handle_action, on_visible_screens_changed, clear_tapped_timeline, on_app_active_changed, on_background, on_foreground, save_state,
-        on_shutdown, get_permission_state, request_permission, check_permission, open_system_settings,
+        on_shutdown, get_permission_state, request_permission, check_permission, open_system_settings, show_test_notification,
     },
 };
 pub(crate) use self::{
@@ -40,7 +40,7 @@ pub(crate) use self::{
     extension::handle_pushed_notification,
     images::MessageImage,
     interaction::APP_ID,
-    render::{MessageBody, get_message_type_text},
+    render::{MessageBody, TEST_NOTIFICATION_TITLE, get_message_type_text, get_test_notification_body},
     task::spawn_notifications_task,
 };
 
@@ -298,4 +298,6 @@ pub(crate) enum NotificationsRequest {
     PushReceived { id: u64, room_id: Option<OwnedRoomId>, event_id: Option<OwnedEventId>, deadline: Instant, done: oneshot::Sender<()> },
     /// The OS is taking back the time it gave us for the push `id`, so what's pending shows now.
     FinishPushWork { id: u64, ack: oneshot::Sender<()> },
+    /// A test push that the user asked for came through this push service.
+    ShowTestNotification { provider_name: String },
 }
