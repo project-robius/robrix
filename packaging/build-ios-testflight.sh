@@ -30,7 +30,7 @@ APP="${APP:-robrix}"
 SIGNING_IDENTITY="${IOS_SIGNING_IDENTITY:-Apple Distribution}"
 PROFILE_UUID="${IOS_PROVISIONING_PROFILE_UUID:?set IOS_PROVISIONING_PROFILE_UUID}"
 # The notification service extension has an App ID and App Store profile of its own,
-# with the app group and Communication Notifications.
+# with just the app group, as extensions don't need the Communication Notifications capability.
 NSE_PROFILE_UUID="${IOS_NSE_PROVISIONING_PROFILE_UUID:?set IOS_NSE_PROVISIONING_PROFILE_UUID to the App Store profile of rs.robius.robrix.nse}"
 BUILD_NUMBER="${TESTFLIGHT_BUILD_NUMBER:-$(TZ=America/Los_Angeles date +%Y%m%d.%H%M)}"
 APP_BUNDLE="$REPO_ROOT/target/apple/makepad-apple-app/aarch64-apple-ios/release/${APP}.app"

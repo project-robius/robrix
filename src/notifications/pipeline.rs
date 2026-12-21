@@ -557,7 +557,8 @@ impl NotificationsTaskState {
         let Some(posted_events) = self.posted_events.get(timeline) else {
             return room.num_unread_notifications() > 0;
         };
-        let read_events = get_read_events(room, posted_events.iter(), ReadCheck::ShownMessage).await;
+        let posted = posted_events.iter().map(|(event_id, thread_root_event_id)| (event_id, thread_root_event_id, None));
+        let read_events = get_read_events(room, posted, ReadCheck::ShownMessage).await;
         posted_events.iter().any(|(event_id, _)| !read_events.contains(event_id))
     }
 
@@ -570,7 +571,9 @@ impl NotificationsTaskState {
     pub(crate) async fn restore_timeline_notification(&mut self, room: &Room, timeline: &TimelineKind) -> bool {
         let room_id = room.room_id();
         let Some(saved_messages) = self.posted_messages.get(timeline).cloned() else { return false };
-        let saved_events = saved_messages.iter().map(|saved| (&*saved.event_id, saved.thread_root_event_id.as_deref()));
+        let saved_events = saved_messages.iter().map(|saved| {
+            (&*saved.event_id, saved.thread_root_event_id.as_deref(), saved.content.as_ref().map(|content| content.timestamp))
+        });
         let read_events = get_read_events(room, saved_events, ReadCheck::ShownMessage).await;
         let Some((event_cache, _drop_handles)) = get_room_event_cache(&self.client, room_id).await else { return false };
         let mut messages = Vec::new();
@@ -793,7 +796,7 @@ impl NotificationsTaskState {
         }
 
         let thread_root_event_id = extract_thread_root(raw_event);
-        if !get_read_events(room, [(event.event_id(), thread_root_event_id.as_deref())], ReadCheck::Candidate).await.is_empty() {
+        if !get_read_events(room, [(event.event_id(), thread_root_event_id.as_deref(), None)], ReadCheck::Candidate).await.is_empty() {
             return None;
         }
         let timeline = TimelineKind::new(room.room_id().to_owned(), thread_root_event_id.clone());
@@ -954,12 +957,12 @@ impl NotificationsTaskState {
         let shown_messages = self.get_room_notifications(room_id)
             .filter(|(_, notification)| notification.kind == NotificationKind::Live)
             .flat_map(|(_, notification)| &notification.messages)
-            .map(|message| (&*message.event_id, message.thread_root_event_id.as_deref()));
+            .map(|message| (&*message.event_id, message.thread_root_event_id.as_deref(), Some(message.timestamp)));
         let unshown_events = self.undecrypted.get(room_id)
             .into_iter()
             .flatten()
             .filter(|(_, undecrypted)| !undecrypted.is_shown)
-            .map(|(event_id, undecrypted)| (&**event_id, undecrypted.thread_root_event_id.as_deref()));
+            .map(|(event_id, undecrypted)| (&**event_id, undecrypted.thread_root_event_id.as_deref(), None));
         let read_events = get_read_events(room, shown_messages.chain(unshown_events), ReadCheck::ShownMessage).await;
         if read_events.is_empty() { return }
         for event_id in &read_events {
