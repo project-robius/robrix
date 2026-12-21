@@ -445,6 +445,8 @@ SectionEnd
 
 ; The installer never asks for admin rights, so if the chosen folder needs them, offer the default folder.
 ; The message's line breaks are `\r` only, since cargo-packager replaces the `\n` escape with a real line break.
+; Only admins get the tip to run it as administrator: anyone else would need an admin's password, which installs it
+; into that admin's account. Unlike GetAccountType, GetOriginalAccountType also says "Admin" for unelevated admins.
 Section "CheckInstallFolder"
   StrCpy $0 "$LOCALAPPDATA\${PRODUCTNAME}"
   ${If} $INSTDIR != $0
@@ -452,9 +454,16 @@ Section "CheckInstallFolder"
     ClearErrors
     GetTempFileName $1 "$INSTDIR"
     ${If} ${Errors}
+      UserInfo::GetOriginalAccountType
+      Pop $2
+      ${If} $2 == "Admin"
+        StrCpy $2 "$\r$\rTo use the folder you chose, click No, then right-click the installer file and choose \
+          Run as administrator."
+      ${Else}
+        StrCpy $2 ""
+      ${EndIf}
       MessageBox MB_YESNO|MB_ICONEXCLAMATION "You don't have permission to install ${PRODUCTNAME} in $INSTDIR.$\r$\r\
-        Would you like to install it in $0 instead?$\r$\r\
-        To use the folder you chose, click No, then right-click the installer file and choose Run as administrator." \
+        Would you like to install it in $0 instead?$2" \
         /SD IDNO IDYES use_default
       Abort
       use_default:
