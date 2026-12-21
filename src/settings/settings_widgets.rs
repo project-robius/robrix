@@ -661,8 +661,8 @@ pub struct SettingsItem {
     #[live] text_color_disabled: Vec4f,
     /// Whether this item's setting is disabled.
     #[rust] is_disabled: bool,
-    /// The colors that this item's descriptions and labels have while it's enabled, by their index among its children,
-    /// which we keep while they're grayed out.
+    /// The colors that this item's descriptions and labels have while it's enabled, by their order among its widgets
+    /// (see [`Self::recolor_widgets()`]), which we keep while they're grayed out.
     #[rust] enabled_text_colors: Vec<(usize, Vec4f)>,
     /// Whether this item's text must be recolored before its next draw.
     #[rust] is_text_stale: bool,
@@ -729,21 +729,34 @@ impl SettingsItem {
     /// Gives this item's descriptions and labels the gray of a disabled setting, or their own colors again.
     fn recolor_text(&mut self, cx: &mut Cx) {
         let children: Vec<WidgetRef> = self.view.children.iter().map(|(_, child)| child.clone()).collect();
-        for (index, child) in children.iter().enumerate() {
-            if let Some(mut html) = child.borrow_mut::<Html>() {
-                let color = self.text_color(index, html.font_color);
-                html.set_font_color(cx, color);
-            } else if let Some(mut label) = child.borrow_mut::<Label>() {
-                let color = self.text_color(index, label.draw_text.color);
-                label.set_text_color(cx, color);
-            }
-        }
+        self.recolor_widgets(cx, &children, &mut 0);
         if !self.is_disabled {
             self.enabled_text_colors.clear();
         }
     }
 
-    /// Returns the color that the child at the given index should have, given the color it has now.
+    /// Recolors the descriptions and labels among the given widgets, including those inside views like a row's label,
+    /// numbering each widget in order from `index`.
+    fn recolor_widgets(&mut self, cx: &mut Cx, widgets: &[WidgetRef], index: &mut usize) {
+        for widget in widgets {
+            let nested: Option<Vec<WidgetRef>> = widget.borrow::<View>()
+                .map(|view| view.children.iter().map(|(_, child)| child.clone()).collect());
+            if let Some(nested) = nested {
+                self.recolor_widgets(cx, &nested, index);
+                continue;
+            }
+            if let Some(mut html) = widget.borrow_mut::<Html>() {
+                let color = self.text_color(*index, html.font_color);
+                html.set_font_color(cx, color);
+            } else if let Some(mut label) = widget.borrow_mut::<Label>() {
+                let color = self.text_color(*index, label.draw_text.color);
+                label.set_text_color(cx, color);
+            }
+            *index += 1;
+        }
+    }
+
+    /// Returns the color that the widget with the given index should have, given the color it has now.
     fn text_color(&mut self, index: usize, color: Vec4f) -> Vec4f {
         let enabled_color = self.enabled_text_colors.iter().find(|(i, _)| *i == index).map(|(_, color)| *color);
         if self.is_disabled {

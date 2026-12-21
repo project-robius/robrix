@@ -44,8 +44,8 @@ use crate::{
 };
 
 /// The sidebar's width, including the line along its right edge:
-/// enough for most settings' names to fit on one line in the search results.
-const SIDEBAR_WIDTH: f64 = 240.0;
+/// enough for many settings' names to fit on one line in the search results.
+const SIDEBAR_WIDTH: f64 = 224.0;
 /// The narrowest that the settings get beside the sidebar: about a phone's width, which they're laid out to fit.
 const MIN_SETTINGS_WIDTH_BESIDE_SIDEBAR: f64 = 400.0;
 /// The narrowest width at which the sidebar sits beside the settings, pushing them over.
@@ -160,7 +160,7 @@ script_mod! {
                                 tsp_settings_screen := TspSettingsScreen {}
                             }
                             about_category := SettingsCategoryView {
-                                category_title := mod.widgets.SettingsCategoryTitle { icon +: { draw_icon +: { svg: (ICON_INFO) } } title +: { text: "About Settings" } }
+                                category_title := mod.widgets.SettingsCategoryTitle { icon +: { draw_icon +: { svg: (ICON_INFO) } } title +: { text: "About Robrix" } }
                                 about_settings := AboutSettings {}
                             }
                         }

@@ -1,5 +1,5 @@
 //! Notification settings within the SettingsScreen: the notifications shown on this device,
-//! and the account's notification rules.
+//! whether new messages are pushed to it, and the account's notification rules.
 
 use std::{borrow::Cow, cell::RefCell, collections::VecDeque};
 
@@ -24,7 +24,7 @@ const SHOW_SYSTEM_NOTIFICATIONS_DESC: (&str, &str) = (
 );
 /// The description of `show_system_notifications_toggle` while it's on and new messages are pushed to this device.
 const SHOW_SYSTEM_NOTIFICATIONS_DESC_WITH_PUSH: &str =
-    "<ul><li>Currently: notifications are shown even while Robrix is closed (based on each room's setting).</li></ul>";
+    "Currently: notifications are shown even while Robrix is closed (based on each room's setting).";
 const SHOW_NOTIFICATION_CONTENT_DESC: (&str, &str) = (
     "Currently: notifications show the sender and content of a new message.",
     "Currently: notifications only show who sent a new message.",
@@ -119,39 +119,47 @@ script_mod! {
                 }
             }
 
-            View {
-                width: Fill, height: Fit
-                margin: Inset{top: 5, bottom: 5}
-                // `row_align` (not `align.y`) is what centers items within a wrapping row.
-                flow: Flow.Right{wrap: true, row_align: RowAlign.Center}
+            // Grayed out while `show_system_notifications_toggle` is off, which turns push off too.
+            push_notifications_setting := mod.widgets.SettingsItem {
+                mod.widgets.SettingsRow {
+                    push_notifications_label := mod.widgets.SettingsRowLabel {
+                        text: "Push notifications" // set dynamically, see `show_push_status`
+                    }
+                    // Only shown while there's more than one push service to pick from.
+                    // Wide enough for "Google Play services (default)", the usual default's name.
+                    push_provider_dropdown := mod.widgets.RobrixSettingsDropDown {
+                        visible: false
+                        width: 246
+                    }
+                }
+                push_notifications_description := mod.widgets.SettingsItemDescription {
+                    body: "" // set dynamically, see `get_push_description`
+                }
+                // Shown while push is set up or failed.
+                push_test_row := View {
+                    visible: false
+                    width: Fill, height: Fit
+                    flow: Right,
+                    align: Align{y: 0.5}
+                    spacing: 5
+                    margin: Inset{bottom: 5.5}
 
-                push_notifications_label := mod.widgets.SettingsItemLabel {
-                    text: "Push notifications" // set dynamically, see `show_push_status`
+                    // Sends a test push; disabled while push is busy.
+                    push_test_button := RobrixIconButton {
+                        height: mod.widgets.SETTINGS_BUTTON_HEIGHT,
+                        padding: Inset{left: 12, right: 15}
+                        margin: Inset{top: 5, bottom: 5}
+                        draw_icon.svg: (ICON_SEND)
+                        icon_walk: Walk{width: 16, height: 16}
+                        text: "Test"
+                    }
+                    // Shown while push is being set up or tested.
+                    push_test_spinner := LoadingSpinner {
+                        visible: false
+                        width: 16, height: 16
+                        draw_bg.color: (COLOR_ACTIVE_PRIMARY)
+                    }
                 }
-                // Only shown while there's more than one push service to pick from.
-                push_provider_dropdown := mod.widgets.RobrixSettingsDropDown {
-                    visible: false
-                }
-                // Sends a test push; shown while push is set up or failed, and disabled while it's busy.
-                push_test_button := RobrixIconButton {
-                    visible: false
-                    height: mod.widgets.SETTINGS_BUTTON_HEIGHT,
-                    padding: Inset{left: 12, right: 15}
-                    margin: Inset{left: 5, top: 5, bottom: 5}
-                    draw_icon.svg: (ICON_SEND)
-                    icon_walk: Walk{width: 16, height: 16}
-                    text: "Test"
-                }
-                // Shown while push is being set up or tested.
-                push_test_spinner := LoadingSpinner {
-                    width: 16, height: 16
-                    margin: Inset{left: 8}
-                    visible: false
-                    draw_bg.color: (COLOR_ACTIVE_PRIMARY)
-                }
-            }
-            push_notifications_description := mod.widgets.SettingsSectionDescription {
-                body: "" // set dynamically, see `get_push_description`
             }
         }
 
@@ -445,7 +453,7 @@ impl NotificationSettings {
         {
             app_state.app_prefs.show_system_notifications = show;
             let push_status = push::get_push_status(cx);
-            Self::update_system_notifications_description(cx, &self.view, show, &push_status);
+            self.show_push_status(cx, &push_status, show);
             let permission = notifications::get_permission_state(cx);
             Self::update_notifications_status(cx, &self.view, permission, show);
             set_toggle_enabled(cx, &self.view, ids!(notification_content_setting), ids!(show_notification_content_toggle), show, Animate::Yes);
@@ -652,12 +660,13 @@ impl NotificationSettings {
     fn show_push_status(&self, cx: &mut Cx, status: &PushStatus, show_system_notifications: bool) {
         let view = &self.view;
         Self::update_system_notifications_description(cx, view, show_system_notifications, status);
+        view.settings_item(cx, ids!(push_notifications_setting)).set_enabled(cx, show_system_notifications);
         let is_set_up = matches!(status.state, PushState::SettingUp | PushState::On | PushState::Failed(_));
         let is_busy = status.state == PushState::SettingUp || status.test == PushTest::Running;
         let test_button = view.button(cx, ids!(push_test_button));
         set_icon_button_enabled(cx, &test_button, !is_busy, self.push_test_icon_color, self.push_test_icon_color_disabled);
-        test_button.set_visible(cx, is_set_up);
-        view.widget(cx, ids!(push_test_spinner)).set_visible(cx, is_set_up && is_busy);
+        view.view(cx, ids!(push_test_row)).set_visible(cx, is_set_up);
+        view.widget(cx, ids!(push_test_spinner)).set_visible(cx, is_busy);
         let choices = status.get_choices();
         let can_pick_provider = choices.len() > 1 && is_set_up;
         view.label(cx, ids!(push_notifications_label))
@@ -785,7 +794,7 @@ fn get_push_description(status: &PushStatus) -> String {
         _ => {}
     }
     text.push('.');
-    format!("<ul><li>{}</li></ul>", htmlize::escape_text(text))
+    htmlize::escape_text(text).into_owned()
 }
 
 
