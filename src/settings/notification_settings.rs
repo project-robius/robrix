@@ -18,6 +18,9 @@ use crate::{
 };
 
 // The descriptions beneath each on/off toggle, as `(on, off)` pairs.
+/// How long we say that a test push was sent, once it came through.
+const PUSH_TEST_SENT_SECS: f64 = 3.0;
+
 const SHOW_SYSTEM_NOTIFICATIONS_DESC: (&str, &str) = (
     "Currently: notifications are shown while Robrix is open (based on each room's setting).",
     "Currently: Robrix won't show notifications.",
@@ -158,6 +161,16 @@ script_mod! {
                         visible: false
                         width: 16, height: 16
                         draw_bg.color: (COLOR_ACTIVE_PRIMARY)
+                    }
+                    // Shown for a moment in the spinner's place once the test push came through, so the user knows that it was sent.
+                    // It looks like the "Sent" of the newest message that the user sent.
+                    push_test_sent := View {
+                        visible: false
+                        width: Fit, height: Fit{min: FitBound.Abs(15.0)}
+                        flow: Right
+                        spacing: 3
+                        mod.widgets.SentLabel {}
+                        mod.widgets.SentCheckmark {}
                     }
                 }
             }
@@ -387,6 +400,10 @@ pub struct NotificationSettings {
     #[rust] account_rules: Option<AccountNotificationRules>,
     /// Our changes to the account's notification rules, of which we're making the first.
     #[rust] account_rules_changes: VecDeque<AccountNotificationRulesChange>,
+    /// The state of the push test as we last showed it.
+    #[rust] last_push_test: PushTest,
+    /// Runs while we say that a test push was sent.
+    #[rust] push_test_sent_timer: Timer,
 }
 
 impl ScriptHook for NotificationSettings {
@@ -414,6 +431,10 @@ impl Widget for NotificationSettings {
     fn handle_event(&mut self, cx: &mut Cx, event: &Event, scope: &mut Scope) {
         if let Event::Actions(actions) = event {
             self.handle_actions(cx, actions, scope);
+        }
+        if self.push_test_sent_timer.is_event(event).is_some() {
+            self.push_test_sent_timer = Timer::empty();
+            self.view.view(cx, ids!(push_test_sent)).set_visible(cx, false);
         }
         if let Event::AppActiveChanged(true) = event && is_settings_screen_shown(scope) {
             notifications::check_permission(cx);
@@ -636,7 +657,7 @@ impl NotificationSettings {
     }
 
     /// Shows the given prefs in the fields that an apply resets, so this is safe to call from `on_after_apply`.
-    fn populate_safe(&self, cx: &mut Cx, prefs: &AppPreferences) {
+    fn populate_safe(&mut self, cx: &mut Cx, prefs: &AppPreferences) {
         let view = &self.view;
         update_toggle_description(cx, view, ids!(show_notification_content_description), prefs.show_notification_content, SHOW_NOTIFICATION_CONTENT_DESC);
         set_toggle_enabled(cx, view, ids!(notification_content_setting), ids!(show_notification_content_toggle), prefs.show_system_notifications, Animate::No);
@@ -657,7 +678,7 @@ impl NotificationSettings {
     }
 
     /// Shows whether new messages are pushed to this device, and which push service brings them.
-    fn show_push_status(&self, cx: &mut Cx, status: &PushStatus, show_system_notifications: bool) {
+    fn show_push_status(&mut self, cx: &mut Cx, status: &PushStatus, show_system_notifications: bool) {
         let view = &self.view;
         Self::update_system_notifications_description(cx, view, show_system_notifications, status);
         view.settings_item(cx, ids!(push_notifications_setting)).set_enabled(cx, show_system_notifications);
@@ -667,6 +688,16 @@ impl NotificationSettings {
         set_icon_button_enabled(cx, &test_button, !is_busy, self.push_test_icon_color, self.push_test_icon_color_disabled);
         view.view(cx, ids!(push_test_row)).set_visible(cx, is_set_up);
         view.widget(cx, ids!(push_test_spinner)).set_visible(cx, is_busy);
+        // A test push that just came through says so for a moment.
+        if status.test == PushTest::Passed && self.last_push_test == PushTest::Running {
+            cx.stop_timer(self.push_test_sent_timer);
+            self.push_test_sent_timer = cx.start_timeout(PUSH_TEST_SENT_SECS);
+        } else if status.test != PushTest::Passed || is_busy {
+            cx.stop_timer(self.push_test_sent_timer);
+            self.push_test_sent_timer = Timer::empty();
+        }
+        self.last_push_test = status.test.clone();
+        view.view(cx, ids!(push_test_sent)).set_visible(cx, !self.push_test_sent_timer.is_empty());
         let choices = status.get_choices();
         let can_pick_provider = choices.len() > 1 && is_set_up;
         view.label(cx, ids!(push_notifications_label))
