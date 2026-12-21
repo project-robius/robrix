@@ -1,9 +1,11 @@
 //! Notification ids, metadata keys, channels, and the `ReadTargets` that Reply and Mark as read act on.
 
+use std::borrow::Cow;
 use robius_notifications::{MAX_PORTABLE_METADATA_LEN, NotificationChannel, Urgency};
 use ruma::{EventId, OwnedEventId, OwnedRoomId, OwnedUserId, RoomId, UserId};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
+use crate::sliding_sync::TimelineKind;
 
 pub(crate) const REPLY_ACTION_ID: &str = "reply";
 pub(crate) const MARK_AS_READ_ACTION_ID: &str = "mark_as_read";
@@ -11,11 +13,11 @@ pub(crate) const MARK_AS_READ_ACTION_ID: &str = "mark_as_read";
 /// The thread root that taps and quick replies go to, when a notification is about a thread.
 pub(crate) const META_THREAD_ROOT_EVENT_ID: &str = "root";
 /// The message that a tap goes to: the one whose notification it is, or the earliest one
-/// where all of a room's messages share one notification.
+/// where all of a timeline's messages share one notification.
 pub(crate) const META_EVENT_ID: &str = "event";
 /// The longest event ID that `META_EVENT_ID` can hold, which every ID is since room version 3.
 const MAX_META_EVENT_ID_LEN: usize = 44;
-/// The `ReadTargets` of a message in a room notification.
+/// The `ReadTargets` of a message in a timeline's notification.
 pub(crate) const META_READ_TARGETS: &str = "read";
 /// The room that a tap opens, when the notification's id doesn't say: that of the newest unseen invite
 /// in the invites notification, or of the message that a placeholder stands in for.
@@ -59,7 +61,10 @@ pub(crate) const INVITES_CHANNEL: NotificationChannelConst = NotificationChannel
 /// One of Robrix's notifications, along with the account it belongs to.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub enum NotificationKey {
+    /// Shows new messages in a room's main timeline.
     Room { user_id: OwnedUserId, room_id: OwnedRoomId },
+    /// Shows new messages in a thread, which is a conversation of its own.
+    Thread { user_id: OwnedUserId, room_id: OwnedRoomId, thread_root_event_id: OwnedEventId },
     Invites { user_id: OwnedUserId },
     /// One per journaled reply, so two replies in one room never share a notice.
     ReplyStatus { user_id: OwnedUserId, room_id: OwnedRoomId, entry_id: Uuid },
@@ -70,13 +75,41 @@ pub enum NotificationKey {
 }
 
 impl NotificationKey {
-    /// Returns `m <user> <room>`, `i <user>`, `r <user> <room> <entry>`, `p <user>` or `t <user>`.
+    /// Returns the key of the notification that shows new messages in `timeline`.
+    pub fn for_timeline(user_id: &UserId, timeline: &TimelineKind) -> Self {
+        match timeline {
+            TimelineKind::MainRoom { room_id } => Self::Room { user_id: user_id.to_owned(), room_id: room_id.clone() },
+            TimelineKind::Thread { room_id, thread_root_event_id } => Self::Thread {
+                user_id: user_id.to_owned(),
+                room_id: room_id.clone(),
+                thread_root_event_id: thread_root_event_id.clone(),
+            },
+        }
+    }
+
+    /// Returns the timeline whose new messages this notification shows, if it shows any.
+    pub fn timeline(&self) -> Option<TimelineKind> {
+        match self {
+            Self::Room { room_id, .. } => Some(TimelineKind::MainRoom { room_id: room_id.clone() }),
+            Self::Thread { room_id, thread_root_event_id, .. } => Some(TimelineKind::Thread {
+                room_id: room_id.clone(),
+                thread_root_event_id: thread_root_event_id.clone(),
+            }),
+            Self::Invites { .. } | Self::ReplyStatus { .. } | Self::Placeholder { .. } | Self::Test { .. } => None,
+        }
+    }
+
+    /// Returns `m <user> <room>`, `h <user> <thread root> <room>`, `i <user>`, `r <user> <room> <entry>`, `p <user>`
+    /// or `t <user>`.
     ///
     /// The crate keeps U+001F for its message ids, so an id with one (only a hostile server makes such ids)
     /// gets its U+001F and `%` escaped behind an `e`, which no unescaped id starts with.
     pub fn to_notification_id(&self) -> String {
         let id = match self {
             Self::Room { user_id, room_id } => format!("m {user_id} {room_id}"),
+            Self::Thread { user_id, room_id, thread_root_event_id } => {
+                format!("h {user_id} {} {room_id}", escape_spaces(thread_root_event_id.as_str()))
+            }
             Self::Invites { user_id } => format!("i {user_id}"),
             Self::ReplyStatus { user_id, room_id, entry_id } => format!("r {user_id} {room_id} {entry_id}"),
             Self::Placeholder { user_id } => format!("p {user_id}"),
@@ -87,7 +120,8 @@ impl NotificationKey {
 
     /// Parses an id made by `to_notification_id`, or returns `None` for any other id.
     ///
-    /// User ids can't contain spaces, so we split those off first and let the room id keep the rest.
+    /// User ids can't contain spaces, and thread roots have theirs escaped, so we split those off first
+    /// and let the room id keep the rest.
     pub fn from_notification_id(id: &str) -> Option<Self> {
         if let Some(escaped_id) = id.strip_prefix('e') {
             return Self::from_notification_id(&escaped_id.replace("%1F", "\u{1F}").replace("%25", "%"));
@@ -97,6 +131,14 @@ impl NotificationKey {
         let user_id = UserId::parse(user_id).ok()?;
         match kind {
             "m" => Some(Self::Room { user_id, room_id: RoomId::parse(rest).ok()? }),
+            "h" => {
+                let (thread_root_event_id, room_id) = rest.split_once(' ')?;
+                Some(Self::Thread {
+                    user_id,
+                    room_id: RoomId::parse(room_id).ok()?,
+                    thread_root_event_id: EventId::parse(unescape_spaces(thread_root_event_id)).ok()?,
+                })
+            }
             "i" if rest.is_empty() => Some(Self::Invites { user_id }),
             "r" => {
                 let (room_id, entry_id) = rest.rsplit_once(' ')?;
@@ -115,6 +157,7 @@ impl NotificationKey {
     pub fn user_id(&self) -> &UserId {
         match self {
             Self::Room { user_id, .. }
+                | Self::Thread { user_id, .. }
                 | Self::Invites { user_id }
                 | Self::ReplyStatus { user_id, .. }
                 | Self::Placeholder { user_id }
@@ -122,12 +165,55 @@ impl NotificationKey {
         }
     }
 
+    /// Returns the thread whose new messages this notification shows, if it's a thread's notification.
+    pub fn thread_root_event_id(&self) -> Option<&EventId> {
+        match self {
+            Self::Thread { thread_root_event_id, .. } => Some(thread_root_event_id),
+            _ => None,
+        }
+    }
+
     pub fn room_id(&self) -> Option<&RoomId> {
         match self {
-            Self::Room { room_id, .. } | Self::ReplyStatus { room_id, .. } => Some(room_id),
+            Self::Room { room_id, .. } | Self::Thread { room_id, .. } | Self::ReplyStatus { room_id, .. } => Some(room_id),
             Self::Invites { .. } | Self::Placeholder { .. } | Self::Test { .. } => None,
         }
     }
+}
+
+/// Returns the id of the conversation that a timeline's notification belongs to: the room's ID for its main timeline,
+/// or else the thread root's ID followed by the room's, which can't be mistaken for a room ID as it starts with `$`.
+pub(crate) fn get_conversation_id(timeline: &TimelineKind) -> String {
+    match timeline {
+        TimelineKind::MainRoom { room_id } => room_id.to_string(),
+        TimelineKind::Thread { room_id, thread_root_event_id } => {
+            format!("{} {room_id}", escape_spaces(thread_root_event_id.as_str()))
+        }
+    }
+}
+
+/// Parses an id made by `get_conversation_id`, or returns `None` for any other id.
+pub(crate) fn parse_conversation_id(id: &str) -> Option<TimelineKind> {
+    if !id.starts_with('$') {
+        return Some(TimelineKind::MainRoom { room_id: RoomId::parse(id).ok()? });
+    }
+    let (thread_root_event_id, room_id) = id.split_once(' ')?;
+    Some(TimelineKind::Thread {
+        room_id: RoomId::parse(room_id).ok()?,
+        thread_root_event_id: EventId::parse(unescape_spaces(thread_root_event_id)).ok()?,
+    })
+}
+
+/// Escapes the spaces in an ID, along with `%`, so the ID ends at the next space.
+///
+/// Only a hostile server makes IDs with spaces, so other IDs stay as they are.
+fn escape_spaces(id: &str) -> Cow<'_, str> {
+    if id.contains([' ', '%']) { Cow::Owned(id.replace('%', "%25").replace(' ', "%20")) } else { Cow::Borrowed(id) }
+}
+
+/// Undoes `escape_spaces`.
+fn unescape_spaces(id: &str) -> Cow<'_, str> {
+    if id.contains('%') { Cow::Owned(id.replace("%20", " ").replace("%25", "%")) } else { Cow::Borrowed(id) }
 }
 
 /// Returns the value of `META_EVENT_ID` for the given event, if it fits there.
@@ -135,8 +221,11 @@ pub(crate) fn get_event_id_metadata(event_id: &EventId) -> Option<&str> {
     Some(event_id.as_str()).filter(|id| id.len() <= MAX_META_EVENT_ID_LEN && !id.contains('\0'))
 }
 
-/// What a room notification showed, up to and including one of its messages,
+/// What a timeline's notification showed, up to and including one of its messages,
 /// so Mark as read and Reply on that message act on exactly that.
+///
+/// Before each thread had a notification of its own, a room's notification also showed its threads' messages,
+/// so one of its messages could cover several timelines.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ReadTargets {
     /// The newest main-timeline message it showed.
@@ -170,6 +259,19 @@ impl From<ThreadReadTarget> for (OwnedEventId, OwnedEventId) {
 impl ReadTargets {
     pub fn get_thread(&self, root_event_id: &EventId) -> Option<&ThreadReadTarget> {
         self.threads.iter().find(|thread| thread.root_event_id == root_event_id)
+    }
+
+    /// Returns the targets of a message in a timeline's notification, which cover its timeline up to and including it.
+    pub fn for_message(thread_root_event_id: Option<&EventId>, event_id: &EventId) -> ReadTargets {
+        ReadTargets::default().with_newest_event(thread_root_event_id, event_id.to_owned())
+    }
+
+    /// Returns just the given timeline's target, which is what that timeline's notification carries.
+    pub fn for_timeline(&self, thread_root_event_id: Option<&EventId>) -> ReadTargets {
+        match thread_root_event_id {
+            Some(root_event_id) => ReadTargets { main: None, threads: self.get_thread(root_event_id).cloned().into_iter().collect() },
+            None => ReadTargets { main: self.main.clone(), threads: Vec::new() },
+        }
     }
 
     /// Returns these targets with the given timeline's entry moved to `event_id`, its newest message.
@@ -217,7 +319,7 @@ impl ReadTargets {
         serde_json::from_str(value).ok()
     }
 
-    /// Returns whether these came from the newest message of a room notification that carried `posted`.
+    /// Returns whether these came from the newest message of a notification that carried `posted`.
     ///
     /// Without `posted` we can't tell, so we say they did.
     pub fn is_from_newest_message(&self, posted: Option<&ReadTargets>) -> bool {

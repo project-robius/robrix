@@ -1,11 +1,11 @@
-//! Turning a room's shown messages, or the pending invites, into a `Notification`.
+//! Turning a timeline's shown messages, or the pending invites, into a `Notification`.
 
 use std::{mem, path::PathBuf, time::{Duration, SystemTime}};
 use matrix_sdk::{Room, RoomState, config::RequestConfig, serde_helpers::extract_thread_root};
 use matrix_sdk_ui::timeline::default_event_filter;
 use robius_notifications::{Action, Conversation, Message, MessageLayout, Notification, Person, SemanticAction, Sound, Urgency};
 use ruma::{
-    MilliSecondsSinceUnixEpoch, OwnedEventId, OwnedMxcUri, OwnedRoomId, OwnedUserId, RoomId, UserId,
+    EventId, MilliSecondsSinceUnixEpoch, OwnedEventId, OwnedMxcUri, OwnedRoomId, OwnedUserId, RoomId, UserId,
     events::{AnySyncMessageLikeEvent, AnySyncTimelineEvent, SyncMessageLikeEvent, room::message::{MessageFormat, MessageType, sanitize::remove_plain_reply_fallback}},
 };
 use rustc_hash::FxHashMap;
@@ -13,22 +13,22 @@ use serde::{Deserialize, Serialize};
 use tokio::time::Instant;
 use crate::{
     persistence::SavedMessage, room::RoomAvatar, settings::media_preview_config::get_room_media_rules,
-    shared::avatar::AvatarKind, utils::{self, RoomNameId},
+    shared::avatar::AvatarKind, sliding_sync::TimelineKind, utils::{self, RoomNameId},
 };
 use super::{
     INVITES_CHANNEL, MARK_AS_READ_ACTION_ID, MENTIONS_CHANNEL, MESSAGES_CHANNEL, META_EVENT_ID, META_READ_TARGETS, META_ROOM_ID, META_THREAD_ROOT_EVENT_ID,
     NotificationKey, NotificationPrefs, REPLY_ACTION_ID, ReadTargets,
-    actions::get_quick_reply_power_levels, get_event_id_metadata,
+    actions::get_quick_reply_power_levels, get_conversation_id, get_event_id_metadata,
     images::MessageImage,
-    task::{CrateAnswer, NotificationsTaskState, RenderKind, RoomNotification},
+    task::{CrateAnswer, NotificationsTaskState, RenderKind, TimelineNotification},
 };
 
-/// How long a room's notification waits for the avatars and images it needs that aren't saved yet.
+/// How long a timeline's notification waits for the avatars and images it needs that aren't saved yet.
 const MEDIA_WAIT_TIMEOUT: Duration = Duration::from_secs(3);
 /// How long the notification for the end of a poll can wait to learn which timeline the poll is in, if it's not cached.
 const POLL_FETCH_TIMEOUT: Duration = Duration::from_secs(3);
 
-/// A message a room's notification shows.
+/// A message a timeline's notification shows.
 pub(crate) struct ShownMessage {
     pub event_id: OwnedEventId,
     pub thread_root_event_id: Option<OwnedEventId>,
@@ -46,10 +46,15 @@ pub(crate) struct ShownMessage {
     pub is_mention: bool,
     /// Whether its push rules ask for a sound.
     pub is_noisy: bool,
-    /// Whether the next post of its room's notification alerts for it.
+    /// Whether the next post of its timeline's notification alerts for it.
     pub is_new: bool,
-    /// What Reply and Mark as read on it cover, which only changes when an older message comes in late.
-    pub read_targets: ReadTargets,
+}
+
+impl ShownMessage {
+    /// Returns what Reply and Mark as read on it cover: its timeline, up to and including it.
+    pub(crate) fn get_read_targets(&self) -> ReadTargets {
+        ReadTargets::for_message(self.thread_root_event_id.as_deref(), &self.event_id)
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -67,21 +72,22 @@ impl NotificationsTaskState {
 
     /// Posts or cancels every notification that changed since the last call, each one once.
     ///
-    /// A room's notification can wait a few seconds for avatars and images that aren't saved yet,
+    /// A timeline's notification can wait a few seconds for avatars and images that aren't saved yet,
     /// but not when the OS may stop us next, or when it takes down a message it showed.
     pub(crate) async fn render_pending_notifications(&mut self, can_wait_for_media: bool) {
         if !self.can_render() { return }
 
-        let room_ids: Vec<OwnedRoomId> = self.rooms.iter()
-            .filter(|(_, room)| room.needs_render)
-            .map(|(room_id, _)| room_id.clone())
+        let timelines: Vec<TimelineKind> = self.timelines.iter()
+            .filter(|(_, notification)| notification.needs_render)
+            .map(|(timeline, _)| timeline.clone())
             .collect();
         let now = Instant::now();
-        for room_id in &room_ids {
+        for timeline in &timelines {
+            let room_id = timeline.room_id();
             if can_wait_for_media
                 && let Some(prefs) = &self.prefs
                 && let Some(room) = self.client.get_room(room_id)
-                && let Some(state) = self.rooms.get(room_id).filter(|state| !state.messages.is_empty() && !state.has_removed_posted_messages)
+                && let Some(state) = self.timelines.get(timeline).filter(|state| !state.messages.is_empty() && !state.has_removed_posted_messages)
             {
                 let (_, avatar_uris) = get_avatar_uris(&room, &state.messages, prefs).await;
                 let shown_images = self.get_shown_images(&room, state, prefs).await;
@@ -89,16 +95,16 @@ impl NotificationsTaskState {
                 self.avatars.fetch_avatars(&self.client, &avatar_uris, room_id).await;
                 self.images.fetch_images(&self.client, &images, room_id);
                 if (self.avatars.should_wait_for_any(&avatar_uris) || self.images.should_wait_for_any(&images))
-                    && let Some(state) = self.rooms.get_mut(room_id)
+                    && let Some(state) = self.timelines.get_mut(timeline)
                 {
-                    // Rooms that start waiting in one pass share a deadline, which later passes never push back,
+                    // Notifications that start waiting in one pass share a deadline, which later passes never push back,
                     // and once it's up, no notification waits for those avatars and images again.
                     if *state.media_deadline.get_or_insert(now + MEDIA_WAIT_TIMEOUT) > now { continue }
                     self.avatars.stop_waiting_for(&avatar_uris);
                     self.images.stop_waiting_for(&images);
                 }
             }
-            self.render_room_notification(room_id).await;
+            self.render_timeline_notification(timeline).await;
         }
 
         if mem::take(&mut self.invites.needs_render) {
@@ -115,11 +121,11 @@ impl NotificationsTaskState {
         }
     }
 
-    /// Posts a room's notification, or cancels it if there's nothing left to show.
+    /// Posts a timeline's notification, or cancels it if there's nothing left to show.
     ///
     /// It alerts if it has new messages, and otherwise only updates what's still showing unless it needs a repost.
-    pub(crate) async fn render_room_notification(&mut self, room_id: &RoomId) {
-        let Some(state) = self.rooms.get_mut(room_id) else { return };
+    pub(crate) async fn render_timeline_notification(&mut self, timeline: &TimelineKind) {
+        let Some(state) = self.timelines.get_mut(timeline) else { return };
         state.needs_render = false;
         state.media_deadline = None;
         state.has_removed_posted_messages = false;
@@ -131,22 +137,23 @@ impl NotificationsTaskState {
         } else {
             RenderKind::Quiet
         };
-        let key = NotificationKey::Room { user_id: self.own_user_id.clone(), room_id: room_id.to_owned() };
-        let rendered = match (self.client.get_room(room_id), self.rooms.get(room_id)) {
-            (Some(room), Some(state)) => self.render_room(&room, state, render).await,
+        let key = NotificationKey::for_timeline(&self.own_user_id, timeline);
+        let room_id = timeline.room_id();
+        let rendered = match (self.client.get_room(room_id), self.timelines.get(timeline)) {
+            (Some(room), Some(state)) => self.render_timeline(&room, timeline, state, render).await,
             _ => None,
         };
         if let Some((notification, read_targets, image_files)) = rendered {
             self.show_notification(key, notification, render);
-            if render == RenderKind::Alert && let Some(state) = self.rooms.get_mut(room_id) {
+            if render == RenderKind::Alert && let Some(state) = self.timelines.get_mut(timeline) {
                 state.messages.iter_mut().for_each(|message| message.is_new = false);
             }
-            if self.posted_events.get(room_id) != Some(&read_targets) {
-                self.posted_events.insert(room_id.to_owned(), read_targets);
+            if self.posted_events.get(timeline) != Some(&read_targets) {
+                self.posted_events.insert(timeline.clone(), read_targets);
                 self.has_unsaved_posted_events = true;
             }
             let undecrypted = self.undecrypted.get(room_id);
-            let posted_messages: Vec<SavedMessage> = self.rooms.get(room_id).into_iter()
+            let posted_messages: Vec<SavedMessage> = self.timelines.get(timeline).into_iter()
                 .flat_map(|state| &state.messages)
                 .zip(image_files)
                 .map(|(message, image_file)| {
@@ -154,26 +161,27 @@ impl NotificationsTaskState {
                     message.to_saved(image_file, session_id)
                 })
                 .collect();
-            if self.posted_messages.get(room_id) != Some(&posted_messages) {
-                self.posted_messages.insert(room_id.to_owned(), posted_messages);
+            if self.posted_messages.get(timeline) != Some(&posted_messages) {
+                self.posted_messages.insert(timeline.clone(), posted_messages);
                 self.has_unsaved_posted_events = true;
             }
         } else {
             self.cancel_notification(&key);
-            self.has_unsaved_posted_events |= self.posted_events.remove(room_id).is_some();
-            self.has_unsaved_posted_events |= self.posted_messages.remove(room_id).is_some();
-            self.clear_shown_messages(room_id);
-            self.rooms.remove(room_id);
+            self.has_unsaved_posted_events |= self.posted_events.remove(timeline).is_some();
+            self.has_unsaved_posted_events |= self.posted_messages.remove(timeline).is_some();
+            self.clear_shown_messages(timeline);
+            self.timelines.remove(timeline);
         }
         self.update_badge_for_room(room_id);
     }
 
-    /// Builds a room's notification from its shown messages, along with the read targets it carries
+    /// Builds a timeline's notification from its shown messages, along with the read targets it carries
     /// and the name of the image file it shows with each message, or returns `None` if it should go away.
-    pub(crate) async fn render_room(
+    pub(crate) async fn render_timeline(
         &self,
         room: &Room,
-        state: &RoomNotification,
+        timeline: &TimelineKind,
+        state: &TimelineNotification,
         render: RenderKind,
     ) -> Option<(Notification, ReadTargets, Vec<Option<String>>)> {
         let prefs = self.prefs.as_ref().filter(|prefs| prefs.is_enabled && self.is_available)?;
@@ -187,7 +195,8 @@ impl NotificationsTaskState {
             .map(|image| image.as_ref().and_then(|image| image_files.get(&image.file_stem)).cloned())
             .collect();
         let files = NotificationFiles { room_avatar_uri: room_avatar_uri.as_ref(), avatar_files: &avatar_files, image_files: &image_files };
-        build_room_notification(room, &self.own_user_id, &state.messages, prefs, &files, render).await
+        let thread_root_event_id = timeline.thread_root_event_id().map(|root| &**root);
+        build_timeline_notification(room, thread_root_event_id, &self.own_user_id, &state.messages, prefs, &files, render).await
     }
 
     /// Builds the notification that lists the invites the user hasn't seen, or returns `None` if there are none.
@@ -242,11 +251,11 @@ impl NotificationsTaskState {
         }
     }
 
-    /// Returns the image that each of the room's shown messages shows, if any, in the order of its messages.
+    /// Returns the image that each of the timeline's shown messages shows, if any, in the order of its messages.
     ///
     /// It leaves out every image while notifications hide what messages say, along with the images
     /// that the room's timeline wouldn't show right away, so we never fetch those.
-    pub(crate) async fn get_shown_images(&self, room: &Room, state: &RoomNotification, prefs: &NotificationPrefs) -> Vec<Option<MessageImage>> {
+    pub(crate) async fn get_shown_images(&self, room: &Room, state: &TimelineNotification, prefs: &NotificationPrefs) -> Vec<Option<MessageImage>> {
         let has_images = prefs.is_content_shown && state.messages.iter().any(|message| message.image.is_some());
         let are_others_images_shown = has_images
             && get_room_media_rules(room).await.should_show_others_media_with(self.get_auto_show_media(prefs));
@@ -345,7 +354,7 @@ fn build_test_notification(own_user_id: &UserId, provider_name: &str) -> Notific
         .set_channel(MESSAGES_CHANNEL.into())
 }
 
-/// The files of the pictures a room's notification can show, which it shows without the ones it doesn't have yet.
+/// The files of the pictures a timeline's notification can show, which it shows without the ones it doesn't have yet.
 pub(crate) struct NotificationFiles<'a> {
     /// The room's avatar, if the notification shows one.
     pub room_avatar_uri: Option<&'a OwnedMxcUri>,
@@ -355,12 +364,14 @@ pub(crate) struct NotificationFiles<'a> {
     pub image_files: &'a [Option<PathBuf>],
 }
 
-/// Builds a room's notification for its shown messages, along with the read targets it carries and the
-/// name of the image file it shows with each message, or returns `None` if it has no messages.
+/// Builds the notification for the shown messages of a room's main timeline, or of the thread with the given root,
+/// along with the read targets it carries and the name of the image file it shows with each message,
+/// or returns `None` if it has no messages.
 ///
 /// The notification service extension builds its notifications with this too, so they look the same as ours.
-pub(crate) async fn build_room_notification(
+pub(crate) async fn build_timeline_notification(
     room: &Room,
+    thread_root_event_id: Option<&EventId>,
     own_user_id: &UserId,
     messages: &[ShownMessage],
     prefs: &NotificationPrefs,
@@ -368,19 +379,25 @@ pub(crate) async fn build_room_notification(
     render: RenderKind,
 ) -> Option<(Notification, ReadTargets, Vec<Option<String>>)> {
     let newest_message = messages.last()?;
-    let room_id = room.room_id();
+    let timeline = TimelineKind::new(room.room_id().to_owned(), thread_root_event_id.map(ToOwned::to_owned));
 
-    // A DM with one other person is a one-to-one chat, and anything else is a group.
-    let is_direct = room.is_direct().await.unwrap_or(false);
-    let num_people = room.active_members_count().saturating_sub(room.active_service_members_count().unwrap_or(0));
-    let mut conversation = Conversation::new(room_id.as_str(), get_room_name(room).await)
-        .set_group_conversation(!(is_direct && num_people <= 2));
+    // Each thread is a conversation of its own, which is a group so its name always shows.
+    // Otherwise a DM with one other person is a one-to-one chat, and anything else is a group.
+    let room_name = get_room_name(room).await;
+    let (name, is_group) = if thread_root_event_id.is_some() {
+        (format!("Thread in {room_name}"), true)
+    } else {
+        let is_direct = room.is_direct().await.unwrap_or(false);
+        let num_people = room.active_members_count().saturating_sub(room.active_service_members_count().unwrap_or(0));
+        (room_name, !(is_direct && num_people <= 2))
+    };
+    let mut conversation = Conversation::new(get_conversation_id(&timeline), name).set_group_conversation(is_group);
     if let Some(path) = files.room_avatar_uri.and_then(|uri| files.avatar_files.get(uri)) {
         conversation = conversation.set_icon(path);
     }
 
     // The crate can't take an event ID with a NUL or U+001F as a message's ID, and only a hostile server
-    // sends those, so then the room gets one notification for all its messages instead.
+    // sends those, so then the timeline gets one notification for all its messages instead.
     let has_valid_message_ids = messages.iter().all(|message| !message.event_id.as_str().contains(['\0', '\u{1F}']));
     let has_mention = messages.iter().any(|message| message.is_mention);
     let channel = if has_mention { MENTIONS_CHANNEL } else { MESSAGES_CHANNEL };
@@ -389,18 +406,15 @@ pub(crate) async fn build_room_notification(
     let has_link = prefs.is_content_shown
         && matches!(&newest_message.body, MessageBody::Text(text) if utils::has_link(text));
     let mut notification = Notification::new()
-        .set_id(NotificationKey::Room { user_id: own_user_id.to_owned(), room_id: room_id.to_owned() }.to_notification_id())
+        .set_id(NotificationKey::for_timeline(own_user_id, &timeline).to_notification_id())
         .set_conversation(conversation)
         .set_message_layout(if has_valid_message_ids { MessageLayout::Native } else { MessageLayout::Combined })
         .set_channel(channel.into())
         .set_timestamp(newest_message.timestamp.to_system_time().unwrap_or_else(SystemTime::now))
         .set_reports_dismissal(true)
         .set_suggested_actions(has_link);
-    // Where the messages share one notification, a tap opens the newest one's timeline,
-    // so it goes to the earliest message that's in there.
-    let earliest_event_id = messages.iter()
-        .filter(|message| message.thread_root_event_id == newest_message.thread_root_event_id)
-        .find_map(|message| message.tap_event_id.as_deref());
+    // Where the messages share one notification, a tap goes to the earliest one.
+    let earliest_event_id = messages.iter().find_map(|message| message.tap_event_id.as_deref());
     if let Some(event_id) = earliest_event_id.and_then(get_event_id_metadata) {
         notification = notification.add_combined_metadata(META_EVENT_ID, event_id);
     }
@@ -421,7 +435,7 @@ pub(crate) async fn build_room_notification(
         // Taps and quick replies on a message go to its thread, and its read targets cover it and the ones before it.
         let thread_root_event_id = message.thread_root_event_id.as_deref();
         let mut notification_message = Message::new(sender, text, timestamp)
-            .add_metadata(META_READ_TARGETS, message.read_targets.to_metadata(thread_root_event_id));
+            .add_metadata(META_READ_TARGETS, message.get_read_targets().to_metadata(thread_root_event_id));
         if has_valid_message_ids {
             notification_message = notification_message.set_id(message.event_id.as_str());
         }
@@ -458,7 +472,7 @@ pub(crate) async fn build_room_notification(
         RenderKind::Quiet => notification.set_only_alert_once(true).set_replace_only(true),
         RenderKind::Repost => notification.set_only_alert_once(true).set_sound(Sound::Silent),
     };
-    Some((notification, newest_message.read_targets.clone(), shown_image_files))
+    Some((notification, newest_message.get_read_targets(), shown_image_files))
 }
 
 /// Returns the room's avatar, if it has one, along with every avatar its notification shows.

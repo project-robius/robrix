@@ -6,7 +6,7 @@ use ruma::{EventId, RoomId};
 use crate::sliding_sync::{MatrixRequest, start_matrix_core, submit_async_request};
 use super::{
     MARK_AS_READ_ACTION_ID, META_EVENT_ID, META_READ_TARGETS, META_ROOM_ID, META_THREAD_ROOT_EVENT_ID, NotificationKey, NotificationsAction,
-    ParsedInteraction, ParsedInteractionKind, PendingAction, REPLY_ACTION_ID, ReadTargets,
+    ParsedInteraction, ParsedInteractionKind, PendingAction, REPLY_ACTION_ID, ReadTargets, parse_conversation_id,
 };
 
 /// Robrix's id with the OS's notifications and push services. Dev builds get their own,
@@ -69,13 +69,21 @@ impl ParsedInteraction {
     /// Parses an interaction with one of our notifications, or returns `None` if it's not one we act on.
     fn parse(interaction: &Interaction) -> Option<Self> {
         let get_metadata = |key: &str| interaction.metadata.iter().find_map(|(k, value)| (k == key).then_some(value.as_str()));
-        let get_thread_root_event_id = || get_metadata(META_THREAD_ROOT_EVENT_ID).and_then(|id| EventId::parse(id).ok());
         let key = NotificationKey::from_notification_id(&interaction.notification_id);
+        // The thread whose notification it is, if any.
+        let key_thread_root_event_id = key.as_ref().and_then(NotificationKey::thread_root_event_id).map(ToOwned::to_owned);
+        // A message in a room's notification from before threads had notifications of their own says which thread it's in.
+        let get_thread_root_event_id = || key_thread_root_event_id.clone()
+            .or_else(|| get_metadata(META_THREAD_ROOT_EVENT_ID).and_then(|id| EventId::parse(id).ok()));
         let kind = match (&interaction.kind, &key) {
             (InteractionKind::ResumeWork, _) => ParsedInteractionKind::ResumeWork,
             (InteractionKind::OpenSettings, _) => ParsedInteractionKind::OpenSettings,
             (InteractionKind::OpenConversation { conversation_id }, _) => {
-                ParsedInteractionKind::OpenConversation { room_id: RoomId::parse(conversation_id).ok()? }
+                let timeline = parse_conversation_id(conversation_id)?;
+                ParsedInteractionKind::OpenConversation {
+                    room_id: timeline.room_id().clone(),
+                    thread_root_event_id: timeline.thread_root_event_id().cloned(),
+                }
             }
             (InteractionKind::Activated, None) if interaction.notification_id.is_empty() => ParsedInteractionKind::OpenApp,
             // These open the room of the newest invite or message they're about.
@@ -91,7 +99,7 @@ impl ParsedInteraction {
                 thread_root_event_id: get_thread_root_event_id(),
                 event_id: get_metadata(META_EVENT_ID).and_then(|id| EventId::parse(id).ok()),
             },
-            (InteractionKind::Reply { action_id, text }, Some(NotificationKey::Room { user_id, room_id }))
+            (InteractionKind::Reply { action_id, text }, Some(NotificationKey::Room { user_id, room_id } | NotificationKey::Thread { user_id, room_id, .. }))
                 if action_id == REPLY_ACTION_ID =>
             {
                 ParsedInteractionKind::Action(PendingAction::Reply {
@@ -102,12 +110,13 @@ impl ParsedInteraction {
                     read_targets: ReadTargets::from_metadata(get_metadata(META_READ_TARGETS)?)?,
                 })
             }
-            (InteractionKind::Action { id }, Some(NotificationKey::Room { user_id, room_id }))
+            (InteractionKind::Action { id }, Some(NotificationKey::Room { user_id, room_id } | NotificationKey::Thread { user_id, room_id, .. }))
                 if id == MARK_AS_READ_ACTION_ID =>
             {
                 ParsedInteractionKind::Action(PendingAction::MarkAsRead {
                     user_id: user_id.clone(),
                     room_id: room_id.clone(),
+                    thread_root_event_id: key_thread_root_event_id.clone(),
                     read_targets: ReadTargets::from_metadata(get_metadata(META_READ_TARGETS)?)?,
                 })
             }

@@ -470,6 +470,14 @@ pub enum TimelineKind {
     },
 }
 impl TimelineKind {
+    /// Returns the thread with the given root, or the room's main timeline without one.
+    pub fn new(room_id: OwnedRoomId, thread_root_event_id: Option<OwnedEventId>) -> Self {
+        match thread_root_event_id {
+            Some(thread_root_event_id) => TimelineKind::Thread { room_id, thread_root_event_id },
+            None => TimelineKind::MainRoom { room_id },
+        }
+    }
+
     pub fn room_id(&self) -> &OwnedRoomId {
         match self {
             TimelineKind::MainRoom { room_id } => room_id,

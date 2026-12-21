@@ -303,12 +303,12 @@ fn route_interaction(cx: &mut Cx, parsed: ParsedInteraction) {
                 state.send_request(NotificationsRequest::OpenRoom { room_id, thread_root_event_id, event_id, is_notification_tap: true });
             }
         }
-        ParsedInteractionKind::OpenConversation { room_id } => {
+        ParsedInteractionKind::OpenConversation { room_id, thread_root_event_id } => {
             // A shortcut isn't a tap, even when it opens the timeline a tap was still opening.
             state.tapped_timeline = None;
             state.send_request(NotificationsRequest::OpenRoom {
                 room_id,
-                thread_root_event_id: None,
+                thread_root_event_id,
                 event_id: None,
                 is_notification_tap: false,
             });

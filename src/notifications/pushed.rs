@@ -13,9 +13,10 @@ use std::{
 };
 use makepad_widgets::{error, warning};
 use robius_notifications::MAX_CONVERSATION_MESSAGES;
-use ruma::{OwnedEventId, OwnedRoomId, RoomId, UserId};
+use ruma::{OwnedEventId, OwnedRoomId, UserId};
 use rustc_hash::{FxHashMap, FxHashSet};
 use serde::{Deserialize, Serialize};
+use tokio::sync::oneshot;
 use uuid::Uuid;
 use crate::{
     app_data_dir, is_app_data_shared,
@@ -23,19 +24,21 @@ use crate::{
         SavedMessage, SavedMessageContent, SavedNotificationsState, load_notifications_state, persistent_state_dir,
         write_file_atomically_blocking,
     },
-    sliding_sync::is_listed_joined_room,
+    sliding_sync::{TimelineKind, is_listed_joined_room},
 };
 use super::{
     NotificationKey, ReadTargets,
     pipeline::{UndecryptedEvent, remove_undecrypted_event},
     render::ShownMessage,
-    task::{NotificationsTaskState, RoomNotification, RoomNotificationKind},
+    task::{NotificationKind, NotificationsTaskState, TimelineNotification},
 };
 
 const PUSHED_EVENTS_DIR_NAME: &str = "pushed_events";
 const APP_MARKER_FILE_NAME: &str = "app_marker";
 const MAX_MARKER_LOCK_TRIES: usize = 10;
 const MARKER_LOCK_RETRY_DELAY: Duration = Duration::from_millis(5);
+/// How long we wait for the OS to say which notifications are showing.
+const ACTIVE_IDS_TIMEOUT: Duration = Duration::from_secs(2);
 
 /// What the notification service extension showed for one pushed event.
 #[derive(Debug, Serialize, Deserialize)]
@@ -47,10 +50,21 @@ pub(crate) struct PushedEvent {
 
 #[derive(Debug, Serialize, Deserialize)]
 pub(crate) enum PushedShown {
-    /// The room's notification, with all the messages it shows, oldest first, the pushed event's being the newest.
+    /// The notification of the pushed event's timeline, with all the messages it shows, oldest first,
+    /// the pushed event's being the newest.
     Room { messages: Vec<SavedMessage> },
     /// The invites notification, for the invite that the pushed event is.
     Invite,
+}
+
+impl PushedEvent {
+    /// Returns the timeline whose notification it showed, along with the messages that notification shows,
+    /// or `None` if it showed the invites notification.
+    pub(crate) fn get_timeline_messages(&self) -> Option<(TimelineKind, &[SavedMessage])> {
+        let PushedShown::Room { messages } = &self.shown else { return None };
+        let thread_root_event_id = messages.last().and_then(|newest| newest.thread_root_event_id.clone());
+        Some((TimelineKind::new(self.room_id.clone(), thread_root_event_id), messages))
+    }
 }
 
 impl ShownMessage {
@@ -64,7 +78,6 @@ impl ShownMessage {
             thread_root_event_id: self.thread_root_event_id.clone(),
             is_mention: self.is_mention,
             is_noisy: self.is_noisy,
-            read_targets: Some(self.read_targets.clone()),
             image_file,
             content: is_app_data_shared().then(|| SavedMessageContent {
                 tap_event_id: self.tap_event_id.clone(),
@@ -81,9 +94,7 @@ impl ShownMessage {
 
     /// Returns the message that a saved one shows again, which doesn't alert, along with its session while we can't
     /// decrypt it, or `None` if what it said wasn't saved.
-    ///
-    /// One saved without its read targets gets `default_read_targets`.
-    pub(crate) fn from_saved(saved: SavedMessage, default_read_targets: ReadTargets) -> Option<(Self, Option<String>)> {
+    pub(crate) fn from_saved(saved: SavedMessage) -> Option<(Self, Option<String>)> {
         let content = saved.content?;
         let message = Self {
             event_id: saved.event_id,
@@ -98,7 +109,6 @@ impl ShownMessage {
             is_mention: saved.is_mention,
             is_noisy: saved.is_noisy,
             is_new: false,
-            read_targets: saved.read_targets.unwrap_or(default_read_targets),
         };
         Some((message, content.session_id))
     }
@@ -169,19 +179,17 @@ pub(crate) async fn delete_pushed_event_files(paths: Vec<PathBuf>) {
     }
 }
 
-/// Returns the read targets of the newest message that the room's notification showed, going by what the
+/// Returns the read targets of the newest message that the timeline's notification showed, going by what the
 /// notification service extension showed there since Robrix saved what it showed, for when no Robrix task runs.
-pub(crate) async fn load_posted_read_targets(user_id: &UserId, room_id: &RoomId) -> Option<ReadTargets> {
+pub(crate) async fn load_posted_read_targets(user_id: &UserId, timeline: &TimelineKind) -> Option<ReadTargets> {
     let pushed_events = load_pushed_events(user_id).await;
-    let pushed_read_targets = pushed_events.into_iter().rev()
-        .filter_map(|(_, pushed)| pushed)
-        .find_map(|pushed| match pushed.shown {
-            PushedShown::Room { mut messages } if pushed.room_id == room_id => Some(messages.pop()?.read_targets),
-            _ => None,
-        });
+    let pushed_read_targets = pushed_events.iter().rev()
+        .filter_map(|(_, pushed)| pushed.as_ref()?.get_timeline_messages())
+        .find_map(|(pushed_timeline, messages)| (pushed_timeline == *timeline).then(|| messages.last()).flatten())
+        .map(|newest| ReadTargets::for_message(newest.thread_root_event_id.as_deref(), &newest.event_id));
     match pushed_read_targets {
-        Some(read_targets) => read_targets,
-        None => load_notifications_state(user_id).await?.posted_events.remove(room_id),
+        Some(read_targets) => Some(read_targets),
+        None => load_notifications_state(user_id).await?.get_posted_events().remove(timeline),
     }
 }
 
@@ -212,6 +220,27 @@ impl PushedBadge {
     }
 }
 
+/// Returns the ids of the notifications showing now, or none if the OS doesn't say.
+pub(crate) async fn get_active_notification_ids() -> FxHashSet<String> {
+    let (sender, receiver) = oneshot::channel();
+    let result = robius_notifications::get_active_notification_ids(move |result| { let _ = sender.send(result); });
+    if let Err(e) = result {
+        warning!("Couldn't ask which notifications are showing: {e}");
+        return FxHashSet::default();
+    }
+    match tokio::time::timeout(ACTIVE_IDS_TIMEOUT, receiver).await {
+        Ok(Ok(Ok(ids))) => ids.into_iter().collect(),
+        Ok(Ok(Err(e))) => {
+            warning!("Couldn't get the notifications showing: {e}");
+            FxHashSet::default()
+        }
+        Ok(Err(_)) | Err(_) => {
+            warning!("The OS didn't say which notifications are showing in time.");
+            FxHashSet::default()
+        }
+    }
+}
+
 /// Deletes every pushed event of the given account, like at logout.
 pub(crate) async fn delete_pushed_events(user_id: &UserId) {
     let dir = get_pushed_events_dir(user_id);
@@ -229,28 +258,36 @@ impl NotificationsTaskState {
         if !is_app_data_shared() { return }
         let pushed_events = load_pushed_events(&self.own_user_id).await;
         if pushed_events.is_empty() { return }
-        // A room's newest file has all the messages its notification shows.
-        let mut pushed_messages: FxHashMap<OwnedRoomId, Vec<SavedMessage>> = FxHashMap::default();
+        // A timeline's newest file has all the messages its notification shows.
+        let mut pushed_messages: FxHashMap<TimelineKind, Vec<SavedMessage>> = FxHashMap::default();
         for (_, pushed) in &pushed_events {
             let Some(pushed) = pushed else { continue };
             self.handled.mark_event_as_handled(&pushed.room_id, &pushed.event_id);
-            match &pushed.shown {
-                PushedShown::Room { messages } => { pushed_messages.insert(pushed.room_id.clone(), messages.clone()); }
-                PushedShown::Invite => self.invites.add_pushed_invite(&pushed.room_id),
+            match pushed.get_timeline_messages() {
+                Some((timeline, messages)) => {
+                    // What the extension showed before threads had notifications of their own can be from other threads too.
+                    let messages = messages.iter()
+                        .filter(|message| message.thread_root_event_id.as_ref() == timeline.thread_root_event_id())
+                        .cloned()
+                        .collect();
+                    pushed_messages.insert(timeline, messages);
+                }
+                None => self.invites.add_pushed_invite(&pushed.room_id),
             }
         }
-        for (room_id, messages) in pushed_messages {
-            self.take_over_pushed_messages(&room_id, messages).await;
+        for (timeline, messages) in pushed_messages {
+            self.take_over_pushed_messages(&timeline, messages).await;
         }
         self.pushed_event_files.extend(pushed_events.into_iter().map(|(path, _)| path));
         // Even files that brought nothing new go with the next save.
         self.has_unsaved_posted_events = true;
     }
 
-    /// Adds the messages the notification service extension showed in a room to what we show there.
-    async fn take_over_pushed_messages(&mut self, room_id: &RoomId, pushed_messages: Vec<SavedMessage>) {
+    /// Adds the messages the notification service extension showed in a timeline to what we show there.
+    async fn take_over_pushed_messages(&mut self, timeline: &TimelineKind, pushed_messages: Vec<SavedMessage>) {
+        let room_id = timeline.room_id();
         // They join what we last posted there, which is what we save and what a later run shows again.
-        let posted_messages = self.posted_messages.entry(room_id.to_owned()).or_default();
+        let posted_messages = self.posted_messages.entry(timeline.clone()).or_default();
         for pushed in &pushed_messages {
             if !posted_messages.iter().any(|posted| posted.event_id == pushed.event_id) {
                 posted_messages.push(pushed.clone());
@@ -258,12 +295,13 @@ impl NotificationsTaskState {
         }
         let num_dropped = posted_messages.len().saturating_sub(MAX_CONVERSATION_MESSAGES);
         posted_messages.drain(..num_dropped);
-        if let Some(read_targets) = posted_messages.last().and_then(|newest| newest.read_targets.clone()) {
-            self.posted_events.insert(room_id.to_owned(), read_targets);
+        if let Some(newest) = posted_messages.last() {
+            let read_targets = ReadTargets::for_message(newest.thread_root_event_id.as_deref(), &newest.event_id);
+            self.posted_events.insert(timeline.clone(), read_targets);
         }
 
-        let key = NotificationKey::Room { user_id: self.own_user_id.clone(), room_id: room_id.to_owned() };
-        let Some(state) = self.rooms.get_mut(room_id) else {
+        let key = NotificationKey::for_timeline(&self.own_user_id, timeline);
+        let Some(state) = self.timelines.get_mut(timeline) else {
             // Until the initial sync, it waits to be taken over with whatever else an earlier run left showing,
             // which we may have asked about before the extension showed it.
             if !self.has_reconciled_surviving_notifications() {
@@ -275,17 +313,17 @@ impl NotificationsTaskState {
             }
             let room = self.client.get_room(room_id).filter(is_listed_joined_room);
             let is_restored = match &room {
-                Some(room) => self.restore_room_notification(room).await,
+                Some(room) => self.restore_timeline_notification(room, timeline).await,
                 None => false,
             };
             // We can't show its messages again, so it stays as it is until it's read.
             if !is_restored && room.is_some() {
-                self.rooms.insert(room_id.to_owned(), RoomNotification::new(RoomNotificationKind::Legacy));
+                self.timelines.insert(timeline.clone(), TimelineNotification::new(NotificationKind::Legacy));
                 self.update_thread_watchers(room_id);
             } else if !is_restored {
                 self.cancel_notification(&key);
-                self.posted_messages.remove(room_id);
-                self.posted_events.remove(room_id);
+                self.posted_messages.remove(timeline);
+                self.posted_events.remove(timeline);
             }
             self.update_badge_for_room(room_id);
             return;
@@ -295,13 +333,11 @@ impl NotificationsTaskState {
         let lacks_ours = state.messages.iter().any(|shown| !pushed_messages.iter().any(|pushed| pushed.event_id == shown.event_id));
         // If we showed its newest message at the same time, that one shows twice, and a quiet post leaves just one.
         let has_both_shown = pushed_messages.last().is_some_and(|pushed| state.messages.iter().any(|shown| shown.event_id == pushed.event_id));
-        // The newest messages it showed come after ours, and each one's read targets cover it and the ones before it.
-        let mut read_targets = state.messages.last().map(|newest| newest.read_targets.clone()).unwrap_or_default();
+        // The newest messages it showed come after ours.
         let mut num_added = 0;
         for pushed in pushed_messages {
             if state.messages.iter().any(|shown| shown.event_id == pushed.event_id) { continue }
-            read_targets = read_targets.with_newest_event(pushed.thread_root_event_id.as_deref(), pushed.event_id.clone());
-            let Some((message, session_id)) = ShownMessage::from_saved(pushed, read_targets.clone()) else { continue };
+            let Some((message, session_id)) = ShownMessage::from_saved(pushed) else { continue };
             if let Some(session_id) = session_id {
                 let undecrypted = UndecryptedEvent { session_id, thread_root_event_id: message.thread_root_event_id.clone(), is_shown: true };
                 self.undecrypted.entry(room_id.to_owned()).or_default().insert(message.event_id.clone(), undecrypted);
@@ -314,7 +350,7 @@ impl NotificationsTaskState {
         let num_dropped = state.messages.len().saturating_sub(MAX_CONVERSATION_MESSAGES);
         let dropped: Vec<OwnedEventId> = state.messages.drain(..num_dropped).map(|message| message.event_id).collect();
         // A replied or leftover notification gets the extension's messages, like it would get a new one.
-        state.kind = RoomNotificationKind::Live;
+        state.kind = NotificationKind::Live;
         for event_id in dropped {
             remove_undecrypted_event(&mut self.undecrypted, room_id, &event_id);
         }

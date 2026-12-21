@@ -138,7 +138,7 @@ pub(crate) enum ParsedInteractionKind {
         /// The message to go to there, if the notification was for messages.
         event_id: Option<OwnedEventId>,
     },
-    OpenConversation { room_id: OwnedRoomId },
+    OpenConversation { room_id: OwnedRoomId, thread_root_event_id: Option<OwnedEventId> },
     OpenApp,
     OpenSettings,
     /// Reply or Mark as read, for the executor.
@@ -155,12 +155,16 @@ pub enum PendingAction {
         user_id: OwnedUserId,
         room_id: OwnedRoomId,
         text: String,
+        /// The thread it goes to, whose notification it came from, or `None` for the main timeline.
         thread_root_event_id: Option<OwnedEventId>,
         read_targets: ReadTargets,
     },
     MarkAsRead {
         user_id: OwnedUserId,
         room_id: OwnedRoomId,
+        /// The thread whose notification it came from, or `None` for the main timeline's.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        thread_root_event_id: Option<OwnedEventId>,
         read_targets: ReadTargets,
     },
 }
@@ -172,12 +176,18 @@ impl PendingAction {
         }
     }
 
-    pub fn to_room_key(&self) -> NotificationKey {
-        let (Self::Reply { user_id, room_id, .. } | Self::MarkAsRead { user_id, room_id, .. }) = self;
-        NotificationKey::Room { user_id: user_id.clone(), room_id: room_id.clone() }
+    /// Returns the timeline whose notification this came from.
+    pub fn timeline(&self) -> TimelineKind {
+        let (Self::Reply { room_id, thread_root_event_id, .. } | Self::MarkAsRead { room_id, thread_root_event_id, .. }) = self;
+        TimelineKind::new(room_id.clone(), thread_root_event_id.clone())
     }
 
-    /// Returns whether this came from the newest message of a room notification that carried `posted`.
+    /// Returns the key of the notification this came from.
+    pub fn to_notification_key(&self) -> NotificationKey {
+        NotificationKey::for_timeline(self.user_id(), &self.timeline())
+    }
+
+    /// Returns whether this came from the newest message of a notification that carried `posted`.
     pub fn is_from_newest_message(&self, posted: Option<&ReadTargets>) -> bool {
         let (Self::Reply { read_targets, .. } | Self::MarkAsRead { read_targets, .. }) = self;
         read_targets.is_from_newest_message(posted)
@@ -285,9 +295,15 @@ pub(crate) enum NotificationsRequest {
     /// The ack is `true` if the task took care of the notification itself.
     ActionSubmitted { action: PendingAction, ack: oneshot::Sender<bool> },
     StatusNoticeShown { key: NotificationKey },
-    /// How a reply is going, from the executor. It goes on the room's notification only while that
-    /// still shows the reply; otherwise only the reply's status notice (`key`) shows it.
-    UpdateAfterReply { key: NotificationKey, update: Box<ReplyUpdate>, ack: oneshot::Sender<()> },
+    /// How a reply is going, from the executor. It goes on the notification it came from, which is that of the thread
+    /// with the given root or else the room's main timeline's, only while that still shows the reply;
+    /// otherwise only the reply's status notice (`key`) shows it.
+    UpdateAfterReply {
+        key: NotificationKey,
+        thread_root_event_id: Option<OwnedEventId>,
+        update: Box<ReplyUpdate>,
+        ack: oneshot::Sender<()>,
+    },
     /// Dropping `completion` tells the OS that we're done with the dismissal.
     Dismissed { key: NotificationKey, completion: Completion },
     /// The server took one of the user's own receipts, so what it covers goes without waiting for sync to bring it back.

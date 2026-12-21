@@ -126,13 +126,13 @@ impl NotificationsTaskState {
         self.badge.has_unsaved_changes = false;
         self.invites.has_unsaved_changes = false;
         self.has_unsaved_posted_events = false;
-        let state = SavedNotificationsState {
+        let mut state = SavedNotificationsState {
             handled_events: self.handled.rings.clone(),
             badge_rooms: self.badge.rooms.clone(),
             invites: self.invites.pending.iter().map(|invite| (invite.room_id.clone(), invite.is_seen)).collect(),
-            posted_events: self.posted_events.clone(),
-            posted_messages: self.posted_messages.clone(),
+            ..SavedNotificationsState::default()
         };
+        state.set_posted(&self.posted_events, &self.posted_messages);
         let user_id = self.own_user_id.clone();
         let pushed_event_files = std::mem::take(&mut self.pushed_event_files);
         self.state_write = Some(tokio::spawn(async move {
