@@ -22,7 +22,7 @@ use super::{
     pinned_messages_list::{PinnedMessagesListWidgetRefExt, SavedPinnedMessagesList},
     room_members_list::{LISTED_MEMBERSHIPS, MembersUpdate, RoomMembersListRef, RoomMembersListWidgetRefExt, SavedRoomMembersList, get_members_update},
     room_info::{RoomInfoViewAction, RoomInfoViewWidgetRefExt, SavedRoomInfoView},
-    room_pane::{self, PaneLayout, PaneSide, RoomPaneKind, RoomPanesPending},
+    room_pane::{self, DEFAULT_EDGE_SIZE, PaneLayout, PaneSide, RoomPaneKind, RoomPanesPending},
     threads_list::{SavedThreadsList, ThreadsListWidgetRefExt},
 };
 
@@ -321,6 +321,8 @@ const MIN_HEADER_WIDTH: f64 = FRAME_PADDING + HEADER_PADDING + HEADER_ICON_WIDTH
     + HEADER_BUTTON_STEP * HEADER_BUTTONS.len() as f64 - HEADER_BUTTON_SPACING;
 /// The dock always leaves at least this much space for the timeline in the center.
 const MIN_CENTER_SIZE: f64 = 150.0;
+/// The most of its room that an opening pane takes up, unless the user chose a size for panes.
+const MAX_OPENING_SHARE: f64 = 0.5;
 
 /// A timeline's room members: `None` until they're fetched, or the error if that failed.
 type TimelineMembers = Option<Result<Arc<Vec<RoomMember>>, String>>;
@@ -524,6 +526,9 @@ struct DockedPane {
     title_two_line_width: f64,
     /// The saved state of the pane that this one replaced, which closing this pane goes back to.
     opened_from: Option<SavedPaneContent>,
+    /// Whether this pane just opened without a size that the user chose,
+    /// so it gets one once we know how big our room is.
+    needs_size: bool,
 }
 
 #[derive(Script, Widget)]
@@ -677,7 +682,8 @@ impl Widget for RoomPaneDock {
                         if widget_action.widget_uid == self.edge(cx, side).widget_uid() =>
                     {
                         for pane in self.panes.iter_mut().filter(|pane| pane.layout.side == side) {
-                            pane.layout.edge_size = size;
+                            pane.layout.set_chosen_size(size);
+                            pane.needs_size = false;
                             room_pane::set_last_layout(pane.layout);
                         }
                         self.place_panes(cx, true);
@@ -769,6 +775,7 @@ impl Widget for RoomPaneDock {
         if !self.is_drawing {
             self.is_drawing = true;
             let rect = cx.peek_walk_turtle(walk);
+            self.size_opened_panes(cx, rect.size);
             self.clamp_edges(cx, rect.size);
             self.layout_headers(cx);
         }
@@ -878,7 +885,7 @@ impl RoomPaneDock {
         let Some(timeline_kind) = self.timeline_kind.as_ref() else { return };
         for (kind, saved) in room_pane::take_pending(timeline_kind) {
             if !self.has_pane(&kind) {
-                self.create_pane(cx, kind, room_pane::last_layout(), None, saved, None);
+                self.open_pane(cx, kind, saved);
             }
         }
         self.place_panes(cx, true);
@@ -896,7 +903,7 @@ impl RoomPaneDock {
             let opened_kind = pane.kind.clone();
             self.close_pane(cx, &opened_kind);
         } else if self.room_name_id.is_some() {
-            self.create_pane(cx, kind, room_pane::last_layout(), None, None, None);
+            self.open_pane(cx, kind, None);
             self.place_panes(cx, true);
         }
     }
@@ -980,10 +987,11 @@ impl RoomPaneDock {
                 self.edge(cx, side).remove_pane(cx, &kind, false);
             }
             // A pane joining other panes on an edge takes on that edge's size.
-            let edge_size = self.panes.iter()
-                .find(|pane| pane.placed == Some(layout.side))
-                .map_or(layout.edge_size, |pane| pane.layout.edge_size);
+            let other_pane = self.panes.iter().find(|pane| pane.placed == Some(layout.side));
+            let edge_size = other_pane.map_or(layout.edge_size, |pane| pane.layout.edge_size);
+            let needs_size = other_pane.map_or(self.panes[index].needs_size, |pane| pane.needs_size);
             self.panes[index].layout.edge_size = edge_size;
+            self.panes[index].needs_size = needs_size;
             let edge = self.edge(cx, layout.side);
             edge.set_size(edge_size);
             edge.add_pane(cx, kind, frame, weight, animate);
@@ -1039,6 +1047,36 @@ impl RoomPaneDock {
         });
     }
 
+    /// Creates a pane that wasn't shown in our timeline, at the layout that the user last chose.
+    fn open_pane(&mut self, cx: &mut Cx, kind: RoomPaneKind, content: Option<SavedPaneContent>) {
+        let layout = room_pane::last_layout();
+        let num_panes = self.panes.len();
+        self.create_pane(cx, kind, layout, None, content, None);
+        if let Some(pane) = self.panes.get_mut(num_panes) {
+            pane.needs_size = !layout.is_size_chosen();
+        }
+    }
+
+    /// Gives each edge with a pane that just opened without a size that the user chose
+    /// the default size, or half of our room along that edge's axis if that's less.
+    fn size_opened_panes(&mut self, cx: &mut Cx, dock_size: Vec2d) {
+        for side in ALL_SIDES {
+            if !self.panes.iter().any(|pane| pane.needs_size && pane.layout.side == side) {
+                continue;
+            }
+            let room_size = if side.is_vertical() { dock_size.x } else { dock_size.y };
+            if room_size <= 0.0 {
+                continue;
+            }
+            let size = DEFAULT_EDGE_SIZE.min(room_size * MAX_OPENING_SHARE);
+            for pane in self.panes.iter_mut().filter(|pane| pane.layout.side == side) {
+                pane.layout.edge_size = size;
+                pane.needs_size = false;
+            }
+            self.edge(cx, side).set_size(size);
+        }
+    }
+
     /// Creates a new pane, which is placed on an edge by `place_panes()`.
     fn create_pane(
         &mut self,
@@ -1061,6 +1099,7 @@ impl RoomPaneDock {
             title_width,
             title_two_line_width,
             opened_from,
+            needs_size: false,
         });
         self.update_cancel_scope(cx);
         self.notify_shown_panes(cx);
@@ -1609,8 +1648,11 @@ impl RoomPaneEdge {
                 let Some((_, drag)) = self.drag.filter(|(digit, _)| *digit == fe.digit_id) else { return false };
                 self.drag = None;
                 let track = match drag {
-                    Drag::Border { .. } => {
-                        cx.widget_action(self.widget_uid(), RoomPaneEdgeAction::Resized { side: self.side, size: self.size });
+                    Drag::Border { start, .. } => {
+                        // Only moving the border chooses a size for the panes, not just pressing on it.
+                        if start != if vertical { fe.abs.x } else { fe.abs.y } {
+                            cx.widget_action(self.widget_uid(), RoomPaneEdgeAction::Resized { side: self.side, size: self.size });
+                        }
                         id!(hover)
                     }
                     Drag::Split { .. } => {
