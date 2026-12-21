@@ -13,6 +13,7 @@ script_mod! {
     mod.widgets.ICON_ADD_WALLET       = crate_resource("self://resources/icons/add_wallet.svg")
     mod.widgets.ICON_ARROW_LEFT       = crate_resource("self://resources/icons/arrow_left.svg")
     mod.widgets.ICON_ARROW_RIGHT      = crate_resource("self://resources/icons/arrow_right.svg")
+    mod.widgets.ICON_AT_SIGN          = crate_resource("self://resources/icons/at_sign.svg")
     mod.widgets.ICON_BROKEN_IMAGE     = crate_resource("self://resources/icons/broken_image.svg")
     mod.widgets.ICON_FORBIDDEN        = crate_resource("self://resources/icons/forbidden.svg")
     mod.widgets.ICON_CHECKMARK        = crate_resource("self://resources/icons/checkmark.svg")
