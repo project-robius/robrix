@@ -8,7 +8,7 @@ use matrix_sdk::RoomState;
 use ruma::{OwnedRoomOrAliasId, OwnedServerName, RoomId, ServerName, room::{JoinRuleSummary, RoomType}};
 use rustc_hash::FxHashSet;
 
-use crate::{app::AppStateAction, directory_search::{DirectorySearchAction, RoomKind, RoomSearchResult, SEARCH_PAGE_SIZE, Search, SearchQuery, UserSearchResult, get_room_directory_servers}, home::{create_room_modal::CreateRoomModalAction, invite_screen::{JoinRoomResultAction, LeaveRoomResultAction}, navigation_tab_bar::NavigationBarAction}, logout::logout_confirm_modal::LogoutAction, profile::{user_profile::{UserProfilePaneInfo, UserProfileSlidingPaneWidgetExt, UserProfileSlidingPaneWidgetRefExt}, user_profile_cache}, room::{FetchedRoomPreview, RoomPreviewAction}, settings::app_preferences::AppPreferencesAction, shared::{avatar::{AvatarWidgetRefExt, TextAvatarBgColor}, collapsible_header::{CollapsibleHeaderAction, CollapsibleHeaderWidgetExt}, collapsible_html::handle_link_clicked, list_rows::{LIST_ROW_HEIGHT, draw_flat_list_status_row, handle_row_actions}, page_header::PAGE_SIDE_PADDING, popup_list::{PopupKind, enqueue_popup_notification}, styles::set_view_bg_color}, sliding_sync::{MatrixRequest, RoomPreviewResponseMode, submit_async_request}, utils::{self, MatchQuality}};
+use crate::{app::AppStateAction, directory_search::{DirectorySearchAction, RoomKind, RoomSearchResult, SEARCH_PAGE_SIZE, Search, SearchQuery, UserSearchResult, get_room_directory_servers}, home::{create_room_modal::CreateRoomModalAction, invite_screen::{JoinRoomResultAction, LeaveRoomResultAction}, navigation_tab_bar::NavigationBarAction}, logout::logout_confirm_modal::LogoutAction, profile::{user_profile::{UserProfilePaneInfo, UserProfileSlidingPaneWidgetExt, UserProfileSlidingPaneWidgetRefExt}, user_profile_cache}, room::{FetchedRoomPreview, RoomPreviewAction}, settings::{app_preferences::AppPreferencesAction, settings_catalog::{SettingId, SettingsTarget}, settings_screen::SettingsScreenAction}, shared::{avatar::{AvatarWidgetRefExt, TextAvatarBgColor}, collapsible_header::{CollapsibleHeaderAction, CollapsibleHeaderWidgetExt}, collapsible_html::handle_link_clicked, list_rows::{LIST_ROW_HEIGHT, draw_flat_list_status_row, handle_row_actions}, page_header::PAGE_SIDE_PADDING, popup_list::{PopupKind, enqueue_popup_notification}, styles::set_view_bg_color}, sliding_sync::{MatrixRequest, RoomPreviewResponseMode, submit_async_request}, utils::{self, MatchQuality}};
 
 /// The width of the Go buttons and the Edit button below the room search box, so they line up.
 const SEARCH_BUTTON_WIDTH: f64 = 72.0;
@@ -427,7 +427,10 @@ script_mod! {
             flow: Down
 
             page_header := PageHeader {
-                title_row +: { title +: { text: "Add Rooms, Spaces, and People" } }
+                title_row +: {
+                    padding: Inset{left: 5}
+                    title +: { text: "Add Rooms, Spaces, and People" }
+                }
             }
 
             content := AddRoomScreenContent {}
@@ -720,6 +723,7 @@ impl Widget for AddRoomScreen {
                 // The settings screen covers this button, so it never gets the hover-out event.
                 edit_room_directories_button.reset_hover(cx);
                 cx.action(NavigationBarAction::OpenSettings);
+                cx.action(SettingsScreenAction::Reveal(SettingsTarget::Setting(SettingId::RoomDirectories)));
             }
 
             let create_room_button = self.view.button(cx, ids!(create_room_button));

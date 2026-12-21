@@ -1,13 +1,18 @@
 use makepad_widgets::*;
 
-use crate::{app::AppState, home::navigation_tab_bar::SelectedTab};
+use crate::{app::AppState, home::navigation_tab_bar::SelectedTab, settings::settings_widgets::SettingsItemWidgetExt};
 
 pub mod settings_screen;
+pub mod settings_catalog;
+pub mod settings_widgets;
 pub mod account_settings;
+pub mod appearance_settings;
+pub mod message_settings;
+pub mod media_settings;
 pub mod encryption_settings;
-pub mod app_settings;
 pub mod notification_settings;
 pub mod privacy_settings;
+pub mod rooms_settings;
 pub mod room_directory_settings;
 pub mod about_settings;
 pub mod app_preferences;
@@ -16,11 +21,15 @@ pub mod text_rendering;
 pub mod system_theme;
 
 pub fn script_mod(vm: &mut ScriptVm) {
+    // `settings_widgets` is registered earlier by the app, since the TSP Wallet's settings use it too.
     account_settings::script_mod(vm);
-    app_settings::script_mod(vm);
+    appearance_settings::script_mod(vm);
+    message_settings::script_mod(vm);
+    media_settings::script_mod(vm);
     notification_settings::script_mod(vm);
     encryption_settings::script_mod(vm);
     privacy_settings::script_mod(vm);
+    rooms_settings::script_mod(vm);
     room_directory_settings::script_mod(vm);
     about_settings::script_mod(vm);
     settings_screen::script_mod(vm);
@@ -69,8 +78,10 @@ fn select_radio(cx: &mut Cx, view: &View, radios: &[&[LiveId]], selected: usize,
     }
 }
 
-/// Makes the given toggle clickable or not, with the matching enabled or disabled look.
-fn set_toggle_enabled(cx: &mut Cx, view: &View, toggle: &[LiveId], enabled: bool, animate: Animate) {
+/// Makes the given setting's toggle clickable or not, with the matching enabled or disabled look,
+/// which also grays out the setting's descriptions.
+fn set_toggle_enabled(cx: &mut Cx, view: &View, setting: &[LiveId], toggle: &[LiveId], enabled: bool, animate: Animate) {
+    view.settings_item(cx, setting).set_enabled(cx, enabled);
     let toggle_ref = view.check_box(cx, toggle);
     let Some(mut toggle) = toggle_ref.borrow_mut() else { return };
     toggle.animator_toggle(cx, !enabled, animate, ids!(disabled.on), ids!(disabled.off));

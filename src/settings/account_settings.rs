@@ -11,290 +11,301 @@ script_mod! {
     use mod.widgets.*
 
 
-    // The view containing all user account-related settings.
+    // The Account category of the settings screen.
     mod.widgets.AccountSettings = #(AccountSettings::register_widget(vm)) {
         width: Fill, height: Fit
         flow: Down
 
-        TitleLabel {
-            text: "Account Settings"
-        }
-
-        // Verification banners. Both stay hidden until we know the state.
-        verification_banner_verified := RoundedView {
+        // Hidden until we know whether this device is verified.
+        device_verification_setting := mod.widgets.SettingsItem {
             visible: false
-            width: Fill {max: 450},
-            height: Fit
-            flow: Right
-            align: Align {y: 0.5}
-            margin: Inset{top: 10, bottom: 5}
-            padding: Inset{top: 10, bottom: 9, left: 12, right: 12}
-            show_bg: true
-            draw_bg +: {
-                color: (COLOR_BG_ACCEPT_GREEN)
-                border_color: (COLOR_FG_ACCEPT_GREEN)
-                border_size: 1.0
-                border_radius: 4.0
-            }
-            Label {
-                width: Fill, height: Fit
-                flow: Flow.Right{wrap: true}
-                draw_text +: {
-                    color: (COLOR_FG_ACCEPT_GREEN),
-                    text_style: theme.font_bold { font_size: 11.5 },
+            padding: Inset{left: 0, right: 0, top: 10, bottom: 2}
+
+            verification_banner_verified := RoundedView {
+                visible: false
+                width: Fill {max: 450},
+                height: Fit
+                flow: Right
+                align: Align {y: 0.5}
+                padding: Inset{top: 10, bottom: 9, left: 12, right: 12}
+                show_bg: true
+                draw_bg +: {
+                    color: (COLOR_BG_ACCEPT_GREEN)
+                    border_color: (COLOR_FG_ACCEPT_GREEN)
+                    border_size: 1.0
+                    border_radius: 4.0
                 }
-                text: "This device is verified and can access encrypted messages."
+                Label {
+                    width: Fill, height: Fit
+                    flow: Flow.Right{wrap: true}
+                    draw_text +: {
+                        color: (COLOR_FG_ACCEPT_GREEN),
+                        text_style: theme.font_bold { font_size: 11.5 },
+                    }
+                    text: "This device is verified and can access encrypted messages."
+                }
+            }
+
+            verification_banner_unverified := RoundedView {
+                visible: false
+                width: Fill {max: 478},
+                height: Fit
+                flow: Down,
+                align: Align {y: 0.5}
+                spacing: 0,
+                padding: Inset{top: 10, bottom: 13, left: 12, right: 12}
+                show_bg: true
+                draw_bg +: {
+                    color: (COLOR_BG_DANGER_RED)
+                    border_color: (COLOR_FG_DANGER_RED)
+                    border_size: 1.0
+                    border_radius: 4.0
+                }
+                Label {
+                    width: Fill, height: Fit
+                    flow: Flow.Right{wrap: true}
+                    draw_text +: {
+                        color: (COLOR_FG_DANGER_RED),
+                        text_style: theme.font_bold { font_size: 11.5 },
+                    }
+                    text: "This device is not verified and can't view encrypted messages."
+                }
+
+                verify_device_button := RobrixIconButton {
+                    width: Fit,
+                    height: mod.widgets.SETTINGS_BUTTON_HEIGHT,
+                    padding: Inset{top: 10, bottom: 10, left: 12, right: 15}
+                    margin: Inset{top: 10, left: 5, bottom: 4}
+                    draw_icon.svg: (VERIFICATION_YES)
+                    icon_walk: Walk{width: 16, height: 16}
+                    text: "Verify this Device"
+                }
+
+                Label {
+                    width: Fill, height: Fit
+                    flow: Flow.Right{wrap: true}
+                    margin: Inset { top: 4, bottom: 1}
+                    draw_text +: {
+                        color: (MESSAGE_TEXT_COLOR),
+                        text_style: theme.font_regular { font_size: 11.5 },
+                    }
+                    text: "Or verify it from another client using this info:"
+                }
+
+                // Filled in from Rust with the session name + device ID.
+                unverified_device_info_label := Label {
+                    width: Fill, height: Fit
+                    padding: Inset{left: 8}
+                    flow: Flow.Right{wrap: true}
+                    draw_text +: {
+                        color: (MESSAGE_TEXT_COLOR),
+                        text_style: theme.font_regular { font_size: 11.5 },
+                    }
+                    text: ""
+                }
             }
         }
 
-        verification_banner_unverified := RoundedView {
-            visible: false
-            width: Fill {max: 478},
-            height: Fit
-            flow: Down,
-            align: Align {y: 0.5}
-            spacing: 0,
-            margin: Inset{top: 10, bottom: 5}
-            padding: Inset{top: 10, bottom: 13, left: 12, right: 12}
-            show_bg: true
-            draw_bg +: {
-                color: (COLOR_BG_DANGER_RED)
-                border_color: (COLOR_FG_DANGER_RED)
-                border_size: 1.0
-                border_radius: 4.0
-            }
-            Label {
-                width: Fill, height: Fit
-                flow: Flow.Right{wrap: true}
-                draw_text +: {
-                    color: (COLOR_FG_DANGER_RED),
-                    text_style: theme.font_bold { font_size: 11.5 },
+        mod.widgets.SettingsGroupTitle { text: "Your Profile" }
+        mod.widgets.SettingsCard {
+            avatar_setting := mod.widgets.SettingsItem {
+                mod.widgets.SettingsItemLabel {
+                    margin: Inset{top: 8}
+                    text: "Avatar"
                 }
-                text: "This device is not verified and can't view encrypted messages."
-            }
 
-            verify_device_button := RobrixIconButton {
-                width: Fit,
-                height: mod.widgets.SETTINGS_BUTTON_HEIGHT,
-                padding: Inset{top: 10, bottom: 10, left: 12, right: 15}
-                margin: Inset{top: 10, left: 5, bottom: 4}
-                draw_icon.svg: (VERIFICATION_YES)
-                icon_walk: Walk{width: 16, height: 16}
-                text: "Verify this Device"
-            }
+                View {
+                    width: Fill, height: Fit
+                    // `row_align` (not `align.y`) is what centers the buttons beside the avatar.
+                    flow: Flow.Right{wrap: true, row_align: RowAlign.Center},
+                    // Between the avatar and its buttons, but not before the buttons when they wrap below it.
+                    spacing: 20,
 
-            Label {
-                width: Fill, height: Fit
-                flow: Flow.Right{wrap: true}
-                margin: Inset { top: 4, bottom: 1}
-                draw_text +: {
-                    color: (MESSAGE_TEXT_COLOR),
-                    text_style: theme.font_regular { font_size: 11.5 },
-                }
-                text: "Or verify it from another client using this info:"
-            }
+                    our_own_avatar := Avatar {
+                        width: 100,
+                        height: 100,
+                        margin: Inset{top: 10, bottom: 10},
+                        text_view +: {
+                            text +: {
+                                draw_text +: {
+                                    text_style: theme.font_regular { font_size: 35.0 }
+                                }
+                            }
+                        }
+                    }
 
-            // Filled in from Rust with the session name + device ID.
-            unverified_device_info_label := Label {
-                width: Fill, height: Fit
-                padding: Inset{left: 8}
-                flow: Flow.Right{wrap: true}
-                draw_text +: {
-                    color: (MESSAGE_TEXT_COLOR),
-                    text_style: theme.font_regular { font_size: 11.5 },
-                }
-                text: ""
-            }
-        }
+                    View {
+                        width: Fit, height: Fit
+                        flow: Down,
+                        align: Align{y: 0.5}
+                        padding: Inset{right: 10}
+                        spacing: 10
+                        margin: Inset{top: 10, bottom: 10}
 
-        SubsectionLabel {
-            text: "Your Avatar:"
-        }
+                        View {
+                            width: Fit, height: Fit
+                            flow: Right,
+                            align: Align{y: 0.5}
+                            spacing: 10
 
-        View {
-            width: Fill, height: Fit
-            flow: Flow.Right { wrap: true },
-            align: Align{y: 0.5}
+                            upload_avatar_button := RobrixIconButton {
+                                width: 140,
+                                height: mod.widgets.SETTINGS_BUTTON_HEIGHT,
+                                padding: Inset{top: 10, bottom: 10, left: 12, right: 15}
+                                margin: 0,
+                                draw_icon.svg: (ICON_UPLOAD)
+                                icon_walk: Walk{width: 16, height: 16}
+                                text: "Upload Avatar"
+                            }
 
-            our_own_avatar := Avatar {
-                width: 100,
-                height: 100,
-                margin: 10,
-                text_view +: {
-                    text +: {
-                        draw_text +: {
-                            text_style: theme.font_regular { font_size: 35.0 }
+                            upload_avatar_spinner := LoadingSpinner {
+                                width: 16, height: 16
+                                visible: false
+                                draw_bg.color: (COLOR_ACTIVE_PRIMARY)
+                            }
+                        }
+
+                        View {
+                            width: Fit, height: Fit
+                            flow: Right,
+                            align: Align{y: 0.5}
+                            spacing: 10
+
+                            delete_avatar_button := RobrixNegativeIconButton {
+                                width: 140,
+                                height: mod.widgets.SETTINGS_BUTTON_HEIGHT,
+                                padding: Inset{top: 10, bottom: 10, left: 12, right: 15}
+                                margin: 0,
+                                draw_icon.svg: (ICON_TRASH)
+                                icon_walk: Walk{ width: 16, height: 16 }
+                                text: "Delete Avatar"
+                            }
+
+                            delete_avatar_spinner := LoadingSpinner {
+                                width: 16, height: 16
+                                visible: false
+                                draw_bg.color: (COLOR_ACTIVE_PRIMARY)
+                            }
                         }
                     }
                 }
             }
 
-            View {
-                width: Fit, height: Fit
-                flow: Down,
-                align: Align{y: 0.5}
-                padding: Inset{ left: 10, right: 10 }
-                spacing: 10
-                margin: Inset{top: 15}
-                
+            display_name_setting := mod.widgets.SettingsItem {
+                mod.widgets.SettingsItemLabel {
+                    margin: Inset{top: 8, bottom: 6}
+                    text: "Display name"
+                }
+
+                display_name_input := RobrixTextInput {
+                    margin: Inset{top: 3, right: 5, bottom: 8},
+                    width: Fill { max: 226}, // to match the button width
+                    height: Fit
+                    empty_text: "Add a display name..."
+                }
+
                 View {
-                    width: Fit, height: Fit
+                    width: Fill, height: Fit
+                    flow: Flow.Right{wrap: true},
+                    align: Align{y: 0.5},
+                    margin: Inset{bottom: 4}
+                    spacing: 15,
+                    wrap_spacing: 10
+
+                    // These buttons start disabled; Rust code enables them when the user
+                    // changes the `display_name_input` text, and swaps their styles to
+                    // RobrixNeutralIconButton / RobrixPositiveIconButton.
+                    cancel_display_name_button := RobrixNeutralIconButton {
+                        enabled: false,
+                        width: Fit,
+                        height: mod.widgets.SETTINGS_BUTTON_HEIGHT,
+                        padding: 10,
+                        draw_icon.svg: (ICON_FORBIDDEN)
+                        icon_walk: Walk{width: 16, height: 16, margin: 0}
+                        text: "Cancel"
+                    }
+
+                    accept_display_name_button := RobrixPositiveIconButton {
+                        enabled: false,
+                        width: Fit,
+                        height: mod.widgets.SETTINGS_BUTTON_HEIGHT,
+                        padding: 10,
+                        draw_icon.svg: (ICON_CHECKMARK)
+                        icon_walk: Walk{width: 16, height: 16, margin: 0}
+                        text: "Save Name"
+                    }
+
+                    save_name_spinner := LoadingSpinner {
+                        width: 16, height: 16
+                        margin: Inset{left: 5, top: 13} // vertically center with buttons
+                        visible: false
+                        draw_bg.color: (COLOR_ACTIVE_PRIMARY)
+                    }
+                }
+            }
+
+            user_id_setting := mod.widgets.SettingsItem {
+                mod.widgets.SettingsItemLabel {
+                    margin: Inset{top: 8, bottom: 6}
+                    text: "User ID"
+                }
+
+                View {
+                    width: Fill, height: Fit
                     flow: Right,
-                    align: Align{y: 0.5}
+                    margin: Inset{bottom: 4}
                     spacing: 10
 
-                    upload_avatar_button := RobrixIconButton {
-                        width: 140,
+                    copy_user_id_button := RobrixNeutralIconButton {
+                        enable_long_press: true,
+                        padding: 12,
+                        spacing: 0,
+                        draw_icon.svg: (ICON_COPY)
+                        icon_walk: Walk{width: 16, height: 16, margin: Inset{right: -2} }
+                    }
+
+                    user_id := Label {
+                        width: Fill, height: Fit
+                        flow: Flow.Right{wrap: true},
+                        margin: Inset{top: 9}
+                        draw_text +: {
+                            color: (MESSAGE_TEXT_COLOR),
+                            text_style: MESSAGE_TEXT_STYLE { font_size: 11.5 },
+                        }
+                        text: "You are not logged in."
+                    }
+                }
+            }
+        }
+
+        mod.widgets.SettingsGroupTitle { text: "Account management" }
+        mod.widgets.SettingsCard {
+            account_actions_setting := mod.widgets.SettingsItem {
+                padding: Inset{left: 16.5, right: 16.5, top: 11.5, bottom: 11.5}
+                View {
+                    width: Fill, height: Fit
+                    flow: Flow.Right{wrap: true},
+                    align: Align{y: 0.5},
+                    margin: Inset{top: 5, bottom: 5}
+                    spacing: 15,
+                    wrap_spacing: 10
+
+                    manage_account_button := RobrixIconButton {
                         height: mod.widgets.SETTINGS_BUTTON_HEIGHT,
-                        padding: Inset{top: 10, bottom: 10, left: 12, right: 15}
-                        margin: 0,
-                        draw_icon.svg: (ICON_UPLOAD)
+                        padding: Inset{left: 12, right: 15}
+                        draw_icon.svg: (ICON_EXTERNAL_LINK)
                         icon_walk: Walk{width: 16, height: 16}
-                        text: "Upload Avatar"
+                        text: "Manage Account"
                     }
 
-                    upload_avatar_spinner := LoadingSpinner {
-                        width: 16, height: 16
-                        visible: false
-                        draw_bg.color: (COLOR_ACTIVE_PRIMARY)
-                    }
-                }
-
-                View {
-                    width: Fit, height: Fit
-                    flow: Right,
-                    align: Align{y: 0.5}
-                    spacing: 10
-
-                    delete_avatar_button := RobrixNegativeIconButton {
-                        width: 140,
+                    logout_button := RobrixNegativeIconButton {
                         height: mod.widgets.SETTINGS_BUTTON_HEIGHT,
                         padding: Inset{top: 10, bottom: 10, left: 12, right: 15}
-                        margin: 0,
-                        draw_icon.svg: (ICON_TRASH)
-                        icon_walk: Walk{ width: 16, height: 16 }
-                        text: "Delete Avatar"
-                    }
-
-                    delete_avatar_spinner := LoadingSpinner {
-                        width: 16, height: 16
-                        visible: false
-                        draw_bg.color: (COLOR_ACTIVE_PRIMARY)
+                        draw_icon.svg: (ICON_LOGOUT)
+                        icon_walk: Walk{ width: 16, height: 16, margin: Inset{right: -2} }
+                        text: "Log out"
                     }
                 }
-            }
-        }
-
-        SubsectionLabel {
-            text: "Your Display Name"
-        }
-
-        display_name_input := RobrixTextInput {
-            margin: Inset{top: 3, left: 5, right: 5, bottom: 8},
-            width: Fill { max: 226}, // to match the button width
-            height: Fit
-            empty_text: "Add a display name..."
-        }
-
-        View {
-            width: Fill, height: Fit
-            flow: Flow.Right{wrap: true},
-            align: Align{y: 0.5},
-            spacing: 10,
-            wrap_spacing: 10
-
-            // These buttons are disabled by default, and enabled when the user
-            // changes the `display_name_input` text.
-            // These buttons start disabled; Rust code enables them and swaps
-            // their styles to RobrixNeutralIconButton / RobrixPositiveIconButton.
-            cancel_display_name_button := RobrixNeutralIconButton {
-                enabled: false,
-                width: Fit,
-                height: mod.widgets.SETTINGS_BUTTON_HEIGHT,
-                padding: 10,
-                margin: Inset{left: 5},
-                draw_icon.svg: (ICON_FORBIDDEN)
-                icon_walk: Walk{width: 16, height: 16, margin: 0}
-                text: "Cancel"
-            }
-
-            accept_display_name_button := RobrixPositiveIconButton {
-                enabled: false,
-                width: Fit, 
-                height: mod.widgets.SETTINGS_BUTTON_HEIGHT,
-                padding: 10,
-                margin: Inset{left: 5},
-                draw_icon.svg: (ICON_CHECKMARK)
-                icon_walk: Walk{width: 16, height: 16, margin: 0}
-                text: "Save Name"
-            }
-
-            save_name_spinner := LoadingSpinner {
-                width: 16, height: 16
-                margin: Inset{left: 5, top: 13} // vertically center with buttons
-                visible: false
-                draw_bg.color: (COLOR_ACTIVE_PRIMARY)
-            }
-        }
-
-        SubsectionLabel {
-            text: "Your User ID"
-        }
-
-        View {
-            width: Fill, height: Fit
-            flow: Right,
-            spacing: 10
-
-            copy_user_id_button := RobrixNeutralIconButton {
-                enable_long_press: true,
-                margin: Inset{left: 5}
-                padding: 12,
-                spacing: 0,
-                draw_icon.svg: (ICON_COPY)
-                icon_walk: Walk{width: 16, height: 16, margin: Inset{right: -2} }
-            }
-
-            user_id := Label {
-                width: Fill, height: Fit
-                flow: Flow.Right{wrap: true},
-                margin: Inset{top: 9}
-                draw_text +: {
-                    color: (MESSAGE_TEXT_COLOR),
-                    text_style: MESSAGE_TEXT_STYLE { font_size: 11.5 },
-                }
-                text: "You are not logged in."
-            }
-        }
-
-        SubsectionLabel {
-            text: "Other Actions"
-        }
-
-        View {
-            // margin: Inset{top: 20},
-            width: Fill, height: Fit
-            flow: Flow.Right{wrap: true},
-            align: Align{y: 0.5},
-            spacing: 10,
-            wrap_spacing: 10
-
-            manage_account_button := RobrixIconButton {
-                height: mod.widgets.SETTINGS_BUTTON_HEIGHT,
-                padding: Inset{left: 12, right: 15}
-                margin: Inset{left: 5}
-                draw_icon.svg: (ICON_EXTERNAL_LINK)
-                icon_walk: Walk{width: 16, height: 16}
-                text: "Manage Account"
-            }
-
-            logout_button := RobrixNegativeIconButton {
-                height: mod.widgets.SETTINGS_BUTTON_HEIGHT,
-                padding: Inset{top: 10, bottom: 10, left: 12, right: 15}
-                margin: Inset{left: 5}
-                draw_icon.svg: (ICON_LOGOUT)
-                icon_walk: Walk{ width: 16, height: 16, margin: Inset{right: -2} }
-                text: "Log out"
             }
         }
     }
@@ -818,6 +829,7 @@ impl AccountSettings {
         };
         self.view.view(cx, ids!(verification_banner_verified)).set_visible(cx, verified);
         self.view.view(cx, ids!(verification_banner_unverified)).set_visible(cx, unverified);
+        self.view.widget(cx, ids!(device_verification_setting)).set_visible(cx, verified || unverified);
 
         // Refill the session info even if the banner is hidden, so it's
         // already right if it shows up later.

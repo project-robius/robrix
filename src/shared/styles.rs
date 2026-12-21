@@ -17,6 +17,7 @@ script_mod! {
     mod.widgets.ICON_FORBIDDEN        = crate_resource("self://resources/icons/forbidden.svg")
     mod.widgets.ICON_CHECKMARK        = crate_resource("self://resources/icons/checkmark.svg")
     mod.widgets.ICON_CHEVRON_DOWN     = crate_resource("self://resources/icons/chevron_down.svg")
+    mod.widgets.ICON_CHAT             = crate_resource("self://resources/icons/double_chat.svg")
     mod.widgets.ICON_CHEVRON_UP       = crate_resource("self://resources/icons/chevron_up.svg")
     mod.widgets.ICON_CHEVRON_RIGHT    = crate_resource("self://resources/icons/chevron_right.svg")
     mod.widgets.ICON_CLOSE            = crate_resource("self://resources/icons/close.svg")
@@ -41,6 +42,7 @@ script_mod! {
     mod.widgets.ICON_MUTE             = crate_resource("self://resources/icons/microphone_off.svg")
     mod.widgets.ICON_NOTIFICATIONS    = crate_resource("self://resources/icons/notifications.svg")
     mod.widgets.ICON_LINK             = crate_resource("self://resources/icons/link.svg")
+    mod.widgets.ICON_LOCK             = crate_resource("self://resources/icons/lock.svg")
     mod.widgets.ICON_MORE             = crate_resource("self://resources/icons/more.svg")
     mod.widgets.ICON_PIN              = crate_resource("self://resources/icons/pin.svg")
     mod.widgets.ICON_POLL             = crate_resource("self://resources/icons/poll.svg")
@@ -67,6 +69,7 @@ script_mod! {
     mod.widgets.ICON_PANE_TO_TOP      = crate_resource("self://resources/icons/square_chevron_up.svg")
     mod.widgets.ICON_PANE_TO_BOTTOM   = crate_resource("self://resources/icons/square_chevron_down.svg")
     mod.widgets.ICON_UPLOAD           = crate_resource("self://resources/icons/upload.svg")
+    mod.widgets.ICON_USER             = crate_resource("self://resources/icons/user.svg")
     mod.widgets.ICON_VIEW_SOURCE      = crate_resource("self://resources/icons/view_source.svg")
     mod.widgets.ICON_WARNING          = crate_resource("self://resources/icons/warning.svg")
     mod.widgets.ICON_ZOOM_IN          = crate_resource("self://resources/icons/zoom_in.svg")
@@ -499,6 +502,11 @@ script_mod! {
     mod.widgets.COLOR_NO_PREVIEW_ICON_ACCENT = #x7AA8E8
 
     mod.widgets.COLOR_SETTINGS_LIST_BG = #xF6F8F9
+    // Each card that groups related settings together.
+    mod.widgets.COLOR_SETTINGS_CARD_BG = #xF5F7FA
+    // The lines around each card and between its settings, and beneath each category's title,
+    // dark enough to see against the card.
+    mod.widgets.COLOR_SETTINGS_CARD_BORDER = #xC9CED6
 
     // Code view syntax colors, one per kind of code token.
     mod.widgets.COLOR_CODE_TEXT = #x24292E

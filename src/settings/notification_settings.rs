@@ -11,37 +11,37 @@ use tokio::{runtime::Handle, sync::{broadcast::{self, error::RecvError}, mpsc::U
 use crate::{
     app::{AppState, ConfirmDeleteAction},
     notifications::{self, NotificationsAction, PermissionState, SessionState},
-    settings::{is_settings_screen_shown, set_input_enabled, set_toggle_enabled, update_toggle_description, app_preferences::{AppPreferences, AppPreferencesGlobal}},
+    settings::{is_settings_screen_shown, set_input_enabled, set_toggle_enabled, update_toggle_description, app_preferences::{AppPreferences, AppPreferencesGlobal}, settings_widgets::SettingsItemWidgetExt},
     shared::{confirmation_modal::ConfirmationModalContent, icon_button::set_icon_button_enabled, popup_list::{enqueue_popup_notification, PopupKind}},
     sliding_sync::{MatrixRequest, submit_async_request},
 };
 
 // The descriptions beneath each on/off toggle, as `(on, off)` pairs.
 const SHOW_SYSTEM_NOTIFICATIONS_DESC: (&str, &str) = (
-    "<ul><li>Currently: notifications are shown while Robrix is open (based on each room's setting).</li></ul>",
-    "<ul><li>Currently: Robrix won't show notifications.</li></ul>",
+    "Currently: notifications are shown while Robrix is open (based on each room's setting).",
+    "Currently: Robrix won't show notifications.",
 );
 const SHOW_NOTIFICATION_CONTENT_DESC: (&str, &str) = (
-    "<ul><li>Currently: notifications show the sender and content of a new message.</li></ul>",
-    "<ul><li>Currently: notifications only show who sent a new message.</li></ul>",
+    "Currently: notifications show the sender and content of a new message.",
+    "Currently: notifications only show who sent a new message.",
 );
 const NOTIFY_ROOM_MENTIONS_DESC: (&str, &str) = (
-    "<ul><li>Currently: a message that mentions @room notifies you.</li></ul>",
-    "<ul><li>Currently: @room mentions don't notify you.</li></ul>",
+    "Currently: a message that mentions @room notifies you.",
+    "Currently: @room mentions don't notify you.",
 );
 const NOTIFY_INVITES_DESC: (&str, &str) = (
-    "<ul><li>Currently: you're notified when someone invites you to a room.</li></ul>",
-    "<ul><li>Currently: invites don't notify you.</li></ul>",
+    "Currently: you're notified when someone invites you to a room.",
+    "Currently: invites don't notify you.",
 );
 const NOTIFY_KEYWORDS_DESC: (&str, &str) = (
-    "<ul><li>Currently: a message with any of the keywords below notifies you.</li></ul>",
-    "<ul><li>Currently: keywords don't notify you.</li></ul>",
+    "Currently: a message with any of the keywords below notifies you.",
+    "Currently: keywords don't notify you.",
 );
 
 const NOTIFICATIONS_STATUS_DESC_DENIED: &str =
-    "<ul><li>Notifications are disabled for Robrix in your system settings. Please enable them!</li></ul>";
+    "Notifications are disabled for Robrix in your system settings. Please enable them!";
 const NOTIFICATIONS_STATUS_DESC_UNAVAILABLE: &str =
-    "<ul><li>Robrix can't show notifications here.</li></ul>";
+    "Robrix can't show notifications here.";
 
 /// The radio buttons of the choices in [`NotifyFor::ALL`], in the same order.
 const NOTIFY_FOR_RADIOS: &[&[LiveId]] = ids_array!(notify_all_messages_radio, notify_direct_messages_radio, notify_mentions_only_radio);
@@ -70,171 +70,177 @@ script_mod! {
         add_keyword_icon_color: (COLOR_FG_ACCEPT_GREEN)
         add_keyword_icon_color_disabled: (COLOR_FG_DISABLED)
 
-        TitleLabel {
-            text: "Notification Settings"
-        }
-
-        View {
-            width: Fill, height: Fit
-            flow: Down,
-            margin: Inset{left: 6},
-
-            show_system_notifications_toggle := mod.widgets.RobrixSettingsToggle {
-                active: true,
-                text: "Show notifications for new messages"
-            }
-            show_system_notifications_description := mod.widgets.SettingsSectionDescription {
-                body: "" // set dynamically, see `SHOW_SYSTEM_NOTIFICATIONS_DESC`
-            }
-            // Shown when the system won't let Robrix show notifications and `show_system_notifications_toggle` is on.
-            notifications_status := View {
-                visible: false
-                width: Fill, height: Fit
-                flow: Down,
-
-                notifications_status_description := mod.widgets.SettingsSectionDescription {
-                    font_color: (COLOR_TEXT_WARNING_NOT_FOUND)
-                    body: "" // set dynamically, see `NOTIFICATIONS_STATUS_DESC_*`
+        mod.widgets.SettingsGroupTitle { text: "This device" }
+        mod.widgets.SettingsCard {
+            show_notifications_setting := mod.widgets.SettingsItem {
+                show_system_notifications_toggle := mod.widgets.RobrixSettingsToggle {
+                    active: true,
+                    text: "Show notifications for new messages"
                 }
-                // Its left margin lines it up with the bullet text above.
-                open_system_notification_settings_button := RobrixIconButton {
-                    height: mod.widgets.SETTINGS_BUTTON_HEIGHT,
-                    padding: Inset{left: 12, right: 15}
-                    margin: Inset{left: 28.5, top: 5, bottom: 5}
-                    draw_icon.svg: (ICON_EXTERNAL_LINK)
-                    icon_walk: Walk{width: 16, height: 16}
-                    text: "Open system settings"
+                show_system_notifications_description := mod.widgets.SettingsSectionDescription {
+                    body: "" // set dynamically, see `SHOW_SYSTEM_NOTIFICATIONS_DESC`
+                }
+                // Shown when the system won't let Robrix show notifications and `show_system_notifications_toggle` is on.
+                notifications_status := View {
+                    visible: false
+                    width: Fill, height: Fit
+                    flow: Down,
+
+                    notifications_status_description := mod.widgets.SettingsSectionDescription {
+                        font_color: (COLOR_TEXT_WARNING_NOT_FOUND)
+                        body: "" // set dynamically, see `NOTIFICATIONS_STATUS_DESC_*`
+                    }
+                    // Its left margin lines it up with the description above.
+                    open_system_notification_settings_button := RobrixIconButton {
+                        height: mod.widgets.SETTINGS_BUTTON_HEIGHT,
+                        padding: Inset{left: 12, right: 15}
+                        margin: Inset{left: 42.5, top: 5, bottom: 5}
+                        draw_icon.svg: (ICON_EXTERNAL_LINK)
+                        icon_walk: Walk{width: 16, height: 16}
+                        text: "Open system settings"
+                    }
                 }
             }
 
             // Disabled while `show_system_notifications_toggle` is off.
-            show_notification_content_toggle := mod.widgets.RobrixSettingsToggle {
-                active: true,
-                text: "Show message content in notifications"
-            }
-            show_notification_content_description := mod.widgets.SettingsSectionDescription {
-                body: "" // set dynamically, see `SHOW_NOTIFICATION_CONTENT_DESC`
+            notification_content_setting := mod.widgets.SettingsItem {
+                show_notification_content_toggle := mod.widgets.RobrixSettingsToggle {
+                    active: true,
+                    text: "Show message content in notifications"
+                }
+                show_notification_content_description := mod.widgets.SettingsSectionDescription {
+                    body: "" // set dynamically, see `SHOW_NOTIFICATION_CONTENT_DESC`
+                }
             }
         }
 
         View {
             width: Fill, height: Fit
             flow: Right,
-            margin: Inset{top: 20}
             align: Align{y: 0.5}
             spacing: 8
+            // A `Label` applies its margin twice, so these are twice a lone `SettingsGroupTitle`'s margins.
+            margin: Inset{top: 24, bottom: 14, left: 18.5}
 
-            SubsectionLabel {
-                width: Fit{max: "100% - 24px"}
+            mod.widgets.SettingsGroupTitle {
+                width: Fit
                 margin: 0
-                // No right padding, so the spinner sits `spacing` away from the text.
-                padding: Inset{left: 3, top: 3, bottom: 3}
-                text: "Account default notification rules"
+                text: "Account default rules"
             }
             // Shown while we're saving our changes to the account's notification rules.
             account_rules_spinner := LoadingSpinner {
-                width: 16, height: 16
+                width: 13, height: 13
                 visible: false
                 draw_bg.color: (COLOR_ACTIVE_PRIMARY)
             }
         }
-        mod.widgets.SettingsSectionDescription {
-            body: "<ul><li>Room-specific notification settings will override these.</li></ul>"
+        mod.widgets.SettingsGroupDescription {
+            body: "Room-specific notification settings will override these."
         }
 
         // Disabled until we know the account's notification rules.
-        View {
-            width: Fill, height: Fit
-            flow: Down,
-            margin: Inset{left: 6},
-
-            View {
-                width: Fill, height: Fit
-                flow: Down,
-                margin: Inset{bottom: 4},
-                spacing: 4,
-
-                notify_all_messages_radio := mod.widgets.RobrixSettingsRadioButton {
-                    text: "All messages"
+        mod.widgets.SettingsCard {
+            default_notifications_setting := mod.widgets.SettingsItem {
+                mod.widgets.SettingsItemLabel {
+                    margin: Inset{top: 8, bottom: 5}
+                    text: "Notify me about:"
                 }
-                notify_direct_messages_radio := mod.widgets.RobrixSettingsRadioButton {
-                    text: "People (DMs), mentions, and keywords"
-                }
-                notify_mentions_only_radio := mod.widgets.RobrixSettingsRadioButton {
-                    text: "Mentions and keywords only"
-                }
-            }
-            notify_room_mentions_toggle := mod.widgets.RobrixSettingsToggle {
-                active: true,
-                text: "Notify me about @room mentions"
-            }
-            notify_room_mentions_description := mod.widgets.SettingsSectionDescription {
-                body: "" // set dynamically, see `NOTIFY_ROOM_MENTIONS_DESC`
-            }
-
-            notify_invites_toggle := mod.widgets.RobrixSettingsToggle {
-                active: true,
-                text: "Notify me about invites"
-            }
-            notify_invites_description := mod.widgets.SettingsSectionDescription {
-                body: "" // set dynamically, see `NOTIFY_INVITES_DESC`
-            }
-
-            notify_keywords_toggle := mod.widgets.RobrixSettingsToggle {
-                active: true,
-                text: "Notify me when someone uses a keyword"
-            }
-            notify_keywords_description := mod.widgets.SettingsSectionDescription {
-                body: "" // set dynamically, see `NOTIFY_KEYWORDS_DESC`
-            }
-
-            no_keywords_label := mod.widgets.SettingsEmptyListLabel {
-                visible: false
-                label +: { text: "No keywords yet." }
-            }
-
-            mod.widgets.SettingsListBox {
-                keywords_list := FlatList {
+                View {
                     width: Fill, height: Fit
                     flow: Down,
-                    scroll_bars: ScrollBars { show_scroll_x: false, show_scroll_y: false },
+                    margin: Inset{bottom: 4},
+                    spacing: 4,
 
-                    keyword_entry := View {
-                        width: Fill, height: Fit
-                        flow: Down
-
-                        View {
-                            width: Fill, height: Fit
-                            flow: Right,
-                            padding: Inset{left: 12, right: 10, top: 5, bottom: 5}
-                            align: Align{y: 0.5}
-                            spacing: 8
-
-                            remove_button := RobrixNegativeIconButton {
-                                spacing: 0
-                                padding: 10
-                                draw_icon.svg: (ICON_TRASH)
-                                icon_walk: Walk{width: 16, height: 16}
-                            }
-
-                            keyword_label := Label {
-                                width: Fill, height: Fit
-                                flow: Flow.Right{wrap: true}
-                                padding: 0
-                                draw_text +: {
-                                    color: (MESSAGE_TEXT_COLOR),
-                                    text_style: mod.widgets.SETTINGS_REGULAR_TEXT_STYLE {},
-                                }
-                            }
-                        }
-
-                        LineH { padding: 10, margin: Inset{left: 5, right: 5} }
+                    notify_all_messages_radio := mod.widgets.RobrixSettingsRadioButton {
+                        text: "All messages"
+                    }
+                    notify_direct_messages_radio := mod.widgets.RobrixSettingsRadioButton {
+                        text: "People (DMs), mentions, and keywords"
+                    }
+                    notify_mentions_only_radio := mod.widgets.RobrixSettingsRadioButton {
+                        text: "Mentions and keywords only"
                     }
                 }
             }
 
-            add_keyword_row := mod.widgets.SettingsAddRow {
-                input +: { empty_text: "Add a keyword" }
+            room_mentions_setting := mod.widgets.SettingsItem {
+                notify_room_mentions_toggle := mod.widgets.RobrixSettingsToggle {
+                    active: true,
+                    text: "Notify me about @room mentions"
+                }
+                notify_room_mentions_description := mod.widgets.SettingsSectionDescription {
+                    body: "" // set dynamically, see `NOTIFY_ROOM_MENTIONS_DESC`
+                }
+            }
+
+            invite_notifications_setting := mod.widgets.SettingsItem {
+                notify_invites_toggle := mod.widgets.RobrixSettingsToggle {
+                    active: true,
+                    text: "Notify me about invites"
+                }
+                notify_invites_description := mod.widgets.SettingsSectionDescription {
+                    body: "" // set dynamically, see `NOTIFY_INVITES_DESC`
+                }
+            }
+
+            keywords_setting := mod.widgets.SettingsItem {
+                notify_keywords_toggle := mod.widgets.RobrixSettingsToggle {
+                    active: true,
+                    text: "Notify me when someone uses a keyword"
+                }
+                notify_keywords_description := mod.widgets.SettingsSectionDescription {
+                    body: "" // set dynamically, see `NOTIFY_KEYWORDS_DESC`
+                }
+
+                no_keywords_label := mod.widgets.SettingsEmptyListLabel {
+                    visible: false
+                    label +: { text: "No keywords yet." }
+                }
+
+                mod.widgets.SettingsListBox {
+                    keywords_list := FlatList {
+                        width: Fill, height: Fit
+                        flow: Down,
+                        scroll_bars: ScrollBars { show_scroll_x: false, show_scroll_y: false },
+
+                        keyword_entry := View {
+                            width: Fill, height: Fit
+                            flow: Down
+
+                            View {
+                                width: Fill, height: Fit
+                                flow: Right,
+                                padding: Inset{left: 12, right: 10, top: 5, bottom: 5}
+                                align: Align{y: 0.5}
+                                spacing: 8
+
+                                remove_button := RobrixNegativeIconButton {
+                                    spacing: 0
+                                    padding: 10
+                                    draw_icon.svg: (ICON_TRASH)
+                                    icon_walk: Walk{width: 16, height: 16}
+                                }
+
+                                keyword_label := Label {
+                                    width: Fill, height: Fit
+                                    flow: Flow.Right{wrap: true}
+                                    padding: 0
+                                    draw_text +: {
+                                        color: (MESSAGE_TEXT_COLOR),
+                                        text_style: mod.widgets.SETTINGS_REGULAR_TEXT_STYLE {},
+                                    }
+                                }
+                            }
+
+                            // Hidden beneath the last entry, which sits on the list's border.
+                            separator := LineH { padding: 10, margin: Inset{left: 5, right: 5} }
+                        }
+                    }
+                }
+
+                add_keyword_row := mod.widgets.SettingsAddRow {
+                    input +: { empty_text: "Add a keyword" }
+                }
             }
         }
     }
@@ -369,8 +375,10 @@ impl Widget for NotificationSettings {
             // Here, we only need to handle drawing the list of keywords.
             let list_ref = step.as_flat_list();
             let Some(mut list) = list_ref.borrow_mut() else { continue };
-            for keyword in self.account_rules.iter().flat_map(|rules| &rules.keywords) {
+            let mut keywords = self.account_rules.iter().flat_map(|rules| &rules.keywords).peekable();
+            while let Some(keyword) = keywords.next() {
                 let Some(item) = list.item(cx, LiveId::from_str(keyword), id!(keyword_entry)) else { continue };
+                item.view(cx, ids!(separator)).set_visible(cx, keywords.peek().is_some());
                 item.label(cx, ids!(keyword_label)).set_text(cx, keyword);
                 item.draw_all(cx, &mut Scope::empty());
             }
@@ -394,7 +402,7 @@ impl NotificationSettings {
             update_toggle_description(cx, &self.view, ids!(show_system_notifications_description), show, SHOW_SYSTEM_NOTIFICATIONS_DESC);
             let permission = notifications::get_permission_state(cx);
             Self::update_notifications_status(cx, &self.view, permission, show);
-            set_toggle_enabled(cx, &self.view, ids!(show_notification_content_toggle), show, Animate::Yes);
+            set_toggle_enabled(cx, &self.view, ids!(notification_content_setting), ids!(show_notification_content_toggle), show, Animate::Yes);
             app_state.app_prefs.on_show_system_notifications_changed(cx);
             if show {
                 notifications::request_permission(cx);
@@ -548,7 +556,7 @@ impl NotificationSettings {
     fn populate_safe(cx: &mut Cx, view: &View, prefs: &AppPreferences) {
         update_toggle_description(cx, view, ids!(show_system_notifications_description), prefs.show_system_notifications, SHOW_SYSTEM_NOTIFICATIONS_DESC);
         update_toggle_description(cx, view, ids!(show_notification_content_description), prefs.show_notification_content, SHOW_NOTIFICATION_CONTENT_DESC);
-        set_toggle_enabled(cx, view, ids!(show_notification_content_toggle), prefs.show_system_notifications, Animate::No);
+        set_toggle_enabled(cx, view, ids!(notification_content_setting), ids!(show_notification_content_toggle), prefs.show_system_notifications, Animate::No);
         let permission = notifications::get_permission_state(cx);
         Self::update_notifications_status(cx, view, permission, prefs.show_system_notifications);
     }
@@ -597,18 +605,19 @@ impl NotificationSettings {
             }
             radio.set_disabled(cx, !is_known);
         }
+        self.view.settings_item(cx, ids!(default_notifications_setting)).set_enabled(cx, is_known);
 
         // Until we know them, these show the server's defaults.
-        for (toggle, description, is_on, descriptions) in [
-            (ids!(notify_room_mentions_toggle), ids!(notify_room_mentions_description), rules.is_none_or(|rules| rules.notify_room_mentions), NOTIFY_ROOM_MENTIONS_DESC),
-            (ids!(notify_invites_toggle), ids!(notify_invites_description), rules.is_none_or(|rules| rules.notify_invites), NOTIFY_INVITES_DESC),
-            (ids!(notify_keywords_toggle), ids!(notify_keywords_description), rules.is_none_or(|rules| rules.notify_keywords), NOTIFY_KEYWORDS_DESC),
+        for (setting, toggle, description, is_on, descriptions) in [
+            (ids!(room_mentions_setting), ids!(notify_room_mentions_toggle), ids!(notify_room_mentions_description), rules.is_none_or(|rules| rules.notify_room_mentions), NOTIFY_ROOM_MENTIONS_DESC),
+            (ids!(invite_notifications_setting), ids!(notify_invites_toggle), ids!(notify_invites_description), rules.is_none_or(|rules| rules.notify_invites), NOTIFY_INVITES_DESC),
+            (ids!(keywords_setting), ids!(notify_keywords_toggle), ids!(notify_keywords_description), rules.is_none_or(|rules| rules.notify_keywords), NOTIFY_KEYWORDS_DESC),
         ] {
             let toggle_ref = self.view.check_box(cx, toggle);
             if toggle_ref.active(cx) != is_on {
                 toggle_ref.set_active(cx, is_on, Animate::No);
             }
-            set_toggle_enabled(cx, &self.view, toggle, is_known, Animate::No);
+            set_toggle_enabled(cx, &self.view, setting, toggle, is_known, Animate::No);
             update_toggle_description(cx, &self.view, description, is_on, descriptions);
         }
 

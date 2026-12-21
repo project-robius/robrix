@@ -9,6 +9,7 @@ use matrix_sdk::{media::{MediaFormat, MediaThumbnailSettings}, ruma::{api::clien
 use matrix_sdk_ui::{spaces::SpaceRoom, timeline::{EventTimelineItem, PaginationError, TimelineDetails}};
 
 use crate::{
+    settings::{settings_catalog::parse_settings_link, settings_screen::open_settings},
     shared::popup_list::{enqueue_popup_notification, PopupKind},
     sliding_sync::{submit_async_request, MatrixRequest, TimelineKind},
     space_service_sync::SpaceRoomExt,
@@ -19,6 +20,11 @@ pub const GEO_URI_SCHEME: &str = "geo:";
 
 /// Opens the given URL or shows an error popup.
 pub fn open_url(url: &str) {
+    // Links to the settings screen, like `robrix://settings/appearance/theme`, open it right here.
+    if let Some(target) = parse_settings_link(url) {
+        open_settings(target);
+        return;
+    }
     log!("Opening URL \"{}\"", url);
     let on_late_failure = {
         let url = url.to_owned();

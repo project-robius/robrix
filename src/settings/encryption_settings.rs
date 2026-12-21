@@ -23,15 +23,17 @@ script_mod! {
     mod.widgets.EncryptionSettingsButton = mod.widgets.RobrixIconButton {
         width: Fit, height: mod.widgets.SETTINGS_BUTTON_HEIGHT
         padding: Inset{top: 10, bottom: 10, left: 15, right: 15}
-        margin: Inset{top: 10, left: 5, bottom: 4}
+        margin: Inset{top: 10, bottom: 5}
         icon_walk: Walk{width: 0, height: 0, margin: 0}
         spacing: 0
     }
 
     mod.widgets.EncryptionSettingsText = Label {
-        width: Fill {max: 478}, height: Fit
+        width: Fill, height: Fit
         flow: Flow.Right{wrap: true}
         margin: Inset{top: 4}
+        // No padding, so it lines up with the buttons beneath it.
+        padding: 0
         draw_text +: {
             color: (MESSAGE_TEXT_COLOR),
             text_style: theme.font_regular { font_size: 11.5 },
@@ -62,76 +64,79 @@ script_mod! {
         width: Fill, height: Fit
         flow: Down
 
-        TitleLabel { text: "Encryption Settings" }
-
-        SubsectionLabel { text: "Encryption warnings" }
-
-        View {
-            width: Fill, height: Fit
-            flow: Down,
-            margin: Inset{left: 6},
-
-            show_message_shields_toggle := mod.widgets.RobrixSettingsToggle {
-                active: false,
-                text: "Show warning shields on messages"
-            }
-            show_message_shields_description := mod.widgets.SettingsSectionDescription {
-                body: "" // set dynamically, see `populate_inner()`
+        mod.widgets.SettingsGroupTitle { text: "Warnings" }
+        mod.widgets.SettingsCard {
+            message_shields_setting := mod.widgets.SettingsItem {
+                show_message_shields_toggle := mod.widgets.RobrixSettingsToggle {
+                    active: false,
+                    text: "Show warning shields on messages"
+                }
+                show_message_shields_description := mod.widgets.SettingsSectionDescription {
+                    body: "" // set dynamically, see `populate_inner()`
+                }
             }
         }
 
-        SubsectionLabel { text: "Key backup & recovery" }
+        mod.widgets.SettingsGroupTitle { text: "Key backup & recovery" }
+        mod.widgets.SettingsCard {
+            key_backup_setting := mod.widgets.SettingsItem {
+                padding: Inset{left: 16.5, right: 16.5, top: 4, bottom: 11.5}
+                View {
+                    width: Fill, height: Fit
+                    flow: Flow.Right{wrap: false}
+                    align: Align{y: 0.5}
+                    margin: Inset{top: 8}
+                    spacing: 6
 
-        View {
-            width: Fill, height: Fit
-            flow: Flow.Right{wrap: false}
-            align: Align{y: 0.5}
-            margin: Inset{top: 4}
-            spacing: 6
+                    recovery_status_spinner := LoadingSpinner {
+                        width: 13, height: 13
+                        draw_bg.color: (COLOR_ACTIVE_PRIMARY)
+                    }
 
-            recovery_status_spinner := LoadingSpinner {
-                width: 13, height: 13
-                margin: Inset{left: 5}
-                draw_bg.color: (COLOR_ACTIVE_PRIMARY)
-            }
+                    recovery_status_label := mod.widgets.EncryptionSettingsText {
+                        margin: 0
+                        text: "Checking your key backup..."
+                    }
+                }
 
-            recovery_status_label := mod.widgets.EncryptionSettingsText {
-                margin: 0
-                text: "Checking your key backup..."
+                View {
+                    width: Fill, height: Fit
+                    flow: Flow.Right{wrap: true}
+                    spacing: 5
+
+                    enable_recovery_button := mod.widgets.EncryptionSettingsButton {
+                        visible: false
+                        text: "Set up key backup"
+                    }
+                    recover_button := mod.widgets.EncryptionSettingsButton {
+                        visible: false
+                        text: "Enter recovery key"
+                    }
+                    change_key_button := mod.widgets.EncryptionSettingsButton {
+                        visible: false
+                        text: "Change recovery key"
+                    }
+                }
             }
         }
 
-        View {
-            width: Fill, height: Fit
-            flow: Flow.Right{wrap: true}
+        mod.widgets.SettingsGroupTitle { text: "Encryption identity" }
+        mod.widgets.SettingsCard {
+            reset_identity_setting := mod.widgets.SettingsItem {
+                padding: Inset{left: 16.5, right: 16.5, top: 4, bottom: 11.5}
+                mod.widgets.EncryptionSettingsText {
+                    text: "If you've lost your recovery key and have no other verified devices, you can reset your encryption identity. This deletes your key backup, so you'll lose any encrypted message history that isn't already on this device. Other users will need to verify your new identity again."
+                }
 
-            enable_recovery_button := mod.widgets.EncryptionSettingsButton {
-                visible: false
-                text: "Set up key backup"
+                reset_identity_button := RobrixNegativeIconButton {
+                    width: Fit, height: mod.widgets.SETTINGS_BUTTON_HEIGHT
+                    padding: Inset{top: 10, bottom: 10, left: 15, right: 15}
+                    margin: Inset{top: 10, bottom: 5}
+                    icon_walk: Walk{width: 0, height: 0, margin: 0}
+                    spacing: 0
+                    text: "Reset encryption identity"
+                }
             }
-            recover_button := mod.widgets.EncryptionSettingsButton {
-                visible: false
-                text: "Enter recovery key"
-            }
-            change_key_button := mod.widgets.EncryptionSettingsButton {
-                visible: false
-                text: "Change recovery key"
-            }
-        }
-
-        SubsectionLabel { text: "Encryption identity" }
-
-        mod.widgets.EncryptionSettingsText {
-            text: "If you've lost your recovery key and have no other verified devices, you can reset your encryption identity. This deletes your key backup, so you'll lose any encrypted message history that isn't already on this device. Other users will need to verify your new identity again."
-        }
-
-        reset_identity_button := RobrixNegativeIconButton {
-            width: Fit, height: mod.widgets.SETTINGS_BUTTON_HEIGHT
-            padding: Inset{top: 10, bottom: 10, left: 15, right: 15}
-            margin: Inset{top: 10, left: 5, bottom: 4}
-            icon_walk: Walk{width: 0, height: 0, margin: 0}
-            spacing: 0
-            text: "Reset encryption identity"
         }
     }
 
@@ -627,9 +632,9 @@ impl EncryptionSettings {
 
     fn populate_inner(&mut self, cx: &mut Cx) {
         let shields_description = if cx.global::<AppPreferencesGlobal>().0.show_message_shields {
-            "<ul><li>Currently: messages show a red or gray shield if they're not encrypted or may not be authentic.</li></ul>"
+            "Currently: messages show a red or gray shield if they're not encrypted or may not be authentic."
         } else {
-            "<ul><li>Currently: messages don't show encryption warnings.</li></ul>"
+            "Currently: messages don't show encryption warnings."
         };
         self.view.html(cx, ids!(show_message_shields_description)).set_text(cx, shields_description);
 
