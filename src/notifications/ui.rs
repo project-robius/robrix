@@ -276,6 +276,12 @@ pub fn open_system_settings() {
     }
 }
 
+/// Shows the test notification for a test push that the user asked for, which came through `provider_name`.
+pub fn show_test_notification(cx: &mut Cx, provider_name: &str) {
+    cx.global::<NotificationsUiState>()
+        .send_request(NotificationsRequest::ShowTestNotification { provider_name: provider_name.to_owned() });
+}
+
 /// Opens what a tap or the settings link asks for, or holds it until a session starts.
 fn route_interaction(cx: &mut Cx, parsed: ParsedInteraction) {
     let state = cx.global::<NotificationsUiState>();

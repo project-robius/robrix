@@ -639,6 +639,7 @@ impl NotificationsTaskState {
                 self.finish_push_work(id).await;
                 let _ = ack.send(());
             }
+            NotificationsRequest::ShowTestNotification { provider_name } => self.show_test_notification(&provider_name),
         }
     }
 
@@ -767,6 +768,8 @@ impl NotificationsTaskState {
                 NotificationKey::ReplyStatus { .. } => self.on_status_notice_shown(key),
                 // The first sync response takes it down.
                 NotificationKey::Placeholder { .. } => {}
+                // It stays until the user dismisses it.
+                NotificationKey::Test { .. } => {}
             }
         }
         // Whatever else an earlier run posted isn't showing anymore.

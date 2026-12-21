@@ -12,9 +12,10 @@ shows "New message" until its next sync.
 | Google Play services | Android | Robrix's gateway, else UnifiedPush's public FCM gateway |
 | APNs | iOS, macOS | Robrix's gateway; without one, push is unavailable |
 
-After Robrix sets a new pusher, and when the user taps Test in the notification settings, it sends
-the pusher's gateway a test push from the device. It only does that while it's the active app, so
-the test push doesn't show, and while the OS lets it show notifications. If the push doesn't come
+After Robrix sets a new pusher, and when the user taps Send Test Notification in the notification
+settings, it sends the pusher's gateway a test push from the device. It only does that while it's the
+active app, so the test push doesn't show, and while the OS lets it show notifications. Once a test
+push that the user asked for comes back, Robrix shows a test notification. If the push doesn't come
 back, or registering with a push service fails, Robrix moves to the next push service on the device.
 With none left, it registers with the same one once more. It skips a failed one for a day, and after
 that until it can test it again.

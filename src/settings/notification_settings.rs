@@ -144,14 +144,14 @@ script_mod! {
                     spacing: 5
                     margin: Inset{bottom: 5.5}
 
-                    // Sends a test push; disabled while push is busy.
+                    // Sends a test push, which shows a test notification once it comes back; disabled while push is busy.
                     push_test_button := RobrixIconButton {
                         height: mod.widgets.SETTINGS_BUTTON_HEIGHT,
                         padding: Inset{left: 12, right: 15}
                         margin: Inset{top: 5, bottom: 5}
-                        draw_icon.svg: (ICON_SEND)
+                        draw_icon.svg: (ICON_NOTIFICATIONS)
                         icon_walk: Walk{width: 16, height: 16}
-                        text: "Test"
+                        text: "Send Test Notification"
                     }
                     // Shown while push is being set up or tested.
                     push_test_spinner := LoadingSpinner {

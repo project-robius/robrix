@@ -122,11 +122,14 @@ async fn get_answer(payload: &[u8], can_hide: bool, placeholder: &mut Option<Not
     let PushPayload { room_id, event_id, robrix_account } = serde_json::from_slice(payload).context("Couldn't parse the push")?;
     // Gateways only push events to us, so anything else has nothing more to show.
     let (Some(room_id), Some(event_id)) = (room_id, event_id) else { return Ok(Answer::Placeholder) };
-    // Robrix's test push only has to say that it came.
-    if record_test_push_arrival(room_id.as_str(), event_id.as_str()) { return Ok(Answer::Hide) }
+    let app_activity = get_marked_app_activity();
+    // Robrix's test push only has to say that it came, and whether the OS shows it anyway, so Robrix doesn't
+    // show the test notification too.
+    let is_shown = !can_hide && app_activity != Some(AppActivity::Active);
+    if record_test_push_arrival(room_id.as_str(), event_id.as_str(), is_shown) { return Ok(Answer::Hide) }
     // While Robrix runs, it shows what it should itself. A push that we can't hide shows its message anyway,
     // which Robrix takes over.
-    match get_marked_app_activity() {
+    match app_activity {
         Some(AppActivity::Active) => return Ok(Answer::Hide),
         Some(AppActivity::Running) if can_hide => return Ok(Answer::Hide),
         Some(AppActivity::Running) | None => {}

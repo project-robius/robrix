@@ -65,10 +65,12 @@ pub enum NotificationKey {
     ReplyStatus { user_id: OwnedUserId, room_id: OwnedRoomId, entry_id: Uuid },
     /// Stands in for new messages that we couldn't get when their pushes came, until a sync brings them in.
     Placeholder { user_id: OwnedUserId },
+    /// Shows that a test push the user asked for came through.
+    Test { user_id: OwnedUserId },
 }
 
 impl NotificationKey {
-    /// Returns `m <user> <room>`, `i <user>`, `r <user> <room> <entry>` or `p <user>`.
+    /// Returns `m <user> <room>`, `i <user>`, `r <user> <room> <entry>`, `p <user>` or `t <user>`.
     ///
     /// The crate keeps U+001F for its message ids, so an id with one (only a hostile server makes such ids)
     /// gets its U+001F and `%` escaped behind an `e`, which no unescaped id starts with.
@@ -78,6 +80,7 @@ impl NotificationKey {
             Self::Invites { user_id } => format!("i {user_id}"),
             Self::ReplyStatus { user_id, room_id, entry_id } => format!("r {user_id} {room_id} {entry_id}"),
             Self::Placeholder { user_id } => format!("p {user_id}"),
+            Self::Test { user_id } => format!("t {user_id}"),
         };
         if id.contains('\u{1F}') { format!("e{}", id.replace('%', "%25").replace('\u{1F}', "%1F")) } else { id }
     }
@@ -104,6 +107,7 @@ impl NotificationKey {
                 })
             }
             "p" if rest.is_empty() => Some(Self::Placeholder { user_id }),
+            "t" if rest.is_empty() => Some(Self::Test { user_id }),
             _ => None,
         }
     }
@@ -113,14 +117,15 @@ impl NotificationKey {
             Self::Room { user_id, .. }
                 | Self::Invites { user_id }
                 | Self::ReplyStatus { user_id, .. }
-                | Self::Placeholder { user_id } => user_id,
+                | Self::Placeholder { user_id }
+                | Self::Test { user_id } => user_id,
         }
     }
 
     pub fn room_id(&self) -> Option<&RoomId> {
         match self {
             Self::Room { room_id, .. } | Self::ReplyStatus { room_id, .. } => Some(room_id),
-            Self::Invites { .. } | Self::Placeholder { .. } => None,
+            Self::Invites { .. } | Self::Placeholder { .. } | Self::Test { .. } => None,
         }
     }
 }

@@ -85,6 +85,7 @@ impl ParsedInteraction {
                     None => ParsedInteractionKind::OpenApp,
                 }
             }
+            (InteractionKind::Activated, Some(NotificationKey::Test { .. })) => ParsedInteractionKind::OpenApp,
             (InteractionKind::Activated, Some(key)) => ParsedInteractionKind::OpenRoom {
                 room_id: key.room_id()?.to_owned(),
                 thread_root_event_id: get_thread_root_event_id(),
