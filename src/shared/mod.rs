@@ -39,6 +39,7 @@ pub mod speech_text_input;
 pub mod styles;
 pub mod styles_dark;
 pub mod text_or_image;
+pub mod text_with_names;
 pub mod timestamp;
 pub mod bouncing_dots;
 pub mod unread_badge;

@@ -939,6 +939,11 @@ struct ReadReceiptState {
     last_moved_at: Option<Instant>,
     /// Whether the user last scrolled down, and the timeline hasn't come to rest since.
     is_scrolling_down: bool,
+    /// The timeline's `user_scroll_travel` when the user pressed on it, until that press ends.
+    ///
+    /// A press only counts as the user looking at what's on screen once it turns out to be a tap or a click,
+    /// since it might start a drag that scrolls up, which doesn't mean the user read anything.
+    press_travel: Option<f64>,
 }
 
 impl ReadReceiptState {
@@ -953,6 +958,18 @@ impl ReadReceiptState {
         self.from_user_input = true;
         if !was_already_pending {
             self.user_scroll_travel_at_timer_start = portal_list.user_scroll_travel();
+        }
+    }
+
+    /// Call this when the user presses on the timeline, which only starts the timer once it ends without scrolling.
+    fn on_press(&mut self, portal_list: &PortalListRef) {
+        self.press_travel = Some(portal_list.user_scroll_travel());
+    }
+
+    /// Call this when the user stops pressing on the timeline. Starts the timer if the press was a tap or a click.
+    fn on_press_ended(&mut self, cx: &mut Cx, portal_list: &PortalListRef) {
+        if self.press_travel.take() == Some(portal_list.user_scroll_travel()) {
+            self.start_timer(cx, portal_list);
         }
     }
 
@@ -1184,12 +1201,23 @@ impl Widget for RoomScreen {
             if self.read_receipt_state.is_timeline_at_rest() && let Some(tl) = self.tl_state.as_mut() {
                 tl.unread_jumps.mark_on_screen_as_seen();
             }
-            // Pressing a pill that jumps to an unread message isn't about the messages that are on screen now.
-            let is_jumping = !matches!(event, Event::Scroll(_))
-                && interaction_pos.is_some_and(|pos| unread_pills.jumps_at(cx, pos));
-            if !is_jumping {
+            if let Event::Scroll(_) = event {
                 self.read_receipt_state.start_timer(cx, &portal_list);
             }
+            // Pressing a pill that jumps to an unread message isn't about the messages that are on screen now.
+            else if !interaction_pos.is_some_and(|pos| unread_pills.jumps_at(cx, pos)) {
+                self.read_receipt_state.on_press(&portal_list);
+            }
+        }
+        match event {
+            Event::MouseUp(_) => self.read_receipt_state.on_press_ended(cx, &portal_list),
+            Event::TouchUpdate(e) => match e.touches.first().map(|t| t.state) {
+                Some(TouchState::Stop) => self.read_receipt_state.on_press_ended(cx, &portal_list),
+                // The system took the touch over, so it's no tap.
+                Some(TouchState::Cancel) => self.read_receipt_state.press_travel = None,
+                _ => {}
+            },
+            _ => {}
         }
         // we wanna make sure to check that direct user input occurred to avoid
         // sending read receipts for auto-tailed messages that appeared on screen
@@ -3636,11 +3664,9 @@ impl RoomScreen {
         }
         tl.scroll_anchors = Some(anchors);
         let is_unread_target = self.unread_target.as_ref().is_some_and(|target| target.event_id == event_id);
-        let first_unread = tl.unread_jumps.first_unread()
-            .filter(|first_unread| first_unread.event_id.as_ref() == Some(&event_id));
-        if is_unread_target || first_unread.is_some_and(|first_unread| first_unread.is_below) {
+        if is_unread_target {
             // Whatever the user sees after tapping a notification or jumping to a mention counts as read,
-            // and after jumping down to new messages too, just like when they scroll down to those.
+            // but not after jumping to new messages, which the user still has to read.
             self.start_read_receipt_timer_on_draw = true;
         }
         // Some of the pills that jump to unread messages may only show up once we're there.

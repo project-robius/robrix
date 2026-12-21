@@ -88,6 +88,9 @@ impl PaneSide {
     }
 }
 
+/// The size of a pane until the user resizes one, unless that's more than half of its room.
+pub const DEFAULT_EDGE_SIZE: f64 = 275.0;
+
 /// Where and how large a docked pane is.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 pub struct PaneLayout {
@@ -95,11 +98,30 @@ pub struct PaneLayout {
     /// The pane's extent along its resizable axis:
     /// its width if docked to the left/right, its height if docked to the top/bottom.
     pub edge_size: f64,
+    /// Whether the user chose `edge_size` by resizing a pane, in which case every pane they open has that size.
+    /// Otherwise, an opening pane takes up at most half of its room.
+    ///
+    /// This is `None` in a layout saved by an older version, which also saved it when a pane was only moved.
+    #[serde(default)]
+    is_size_chosen: Option<bool>,
+}
+
+impl PaneLayout {
+    /// See [`PaneLayout::is_size_chosen`].
+    pub fn is_size_chosen(&self) -> bool {
+        self.is_size_chosen.unwrap_or(self.edge_size != DEFAULT_EDGE_SIZE)
+    }
+
+    /// Sets the size that the user chose for this pane.
+    pub fn set_chosen_size(&mut self, size: f64) {
+        self.edge_size = size;
+        self.is_size_chosen = Some(true);
+    }
 }
 
 impl Default for PaneLayout {
     fn default() -> Self {
-        Self { side: PaneSide::Right, edge_size: 275.0 }
+        Self { side: PaneSide::Right, edge_size: DEFAULT_EDGE_SIZE, is_size_chosen: Some(false) }
     }
 }
 

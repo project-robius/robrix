@@ -22,8 +22,10 @@ const PILL_HEIGHT: f64 = 30.0;
 /// The space between two pills on the same line, and between two lines.
 const PILL_SPACING: f64 = 10.0;
 const PILL_LINE_SPACING: f64 = 6.0;
-/// The least space between the pills and the edges of the timeline.
+/// The least space between the pills and the sides of the timeline.
 const PILL_MARGIN: f64 = 8.0;
+/// The space between the top of the timeline and the pills, which keeps them clear of the shadow of the header above it.
+const PILL_TOP_MARGIN: f64 = 16.0;
 /// Each pill, with how much wider than its text it is, which is the sum of all other widths in it.
 const PILLS: [(LiveId, f64); 2] = [
     (id!(mentions_pill), 46.0),
@@ -194,7 +196,7 @@ impl UnreadPills {
         self.viewport = viewport;
         let left_edge = viewport.pos.x + PILL_MARGIN;
         let right_edge = viewport.pos.x + viewport.size.x - PILL_MARGIN;
-        let first_line = viewport.pos.y + PILL_MARGIN;
+        let first_line = viewport.pos.y + PILL_TOP_MARGIN;
         let second_line = first_line + PILL_HEIGHT + PILL_LINE_SPACING;
         let place = |x: f64, y: f64, width: f64| Rect { pos: dvec2(x, y), size: dvec2(width, PILL_HEIGHT) };
         let centered = |y: f64, width: f64| place((viewport.pos.x + (viewport.size.x - width) / 2.0).round(), y, width);
@@ -369,6 +371,8 @@ pub(super) struct UnreadJumps {
     is_first_unread_on_screen: bool,
     /// The first unread message, if it was on screen or below that when the timeline was last drawn.
     first_unread_ahead: Option<OwnedEventId>,
+    /// Whether the timeline was at its end when it was last drawn.
+    was_at_end: bool,
     /// Whether the user left this timeline while it stayed open, and isn't back yet.
     is_away: bool,
 }
@@ -401,8 +405,12 @@ pub(super) struct FirstUnread {
 enum FirstUnreadState {
     #[default]
     Unseen,
-    /// The user has seen it, so there's no need to go back up to it.
+    /// The user has seen it, e.g., by jumping there, so the pill only goes back there from more than a viewport away.
+    /// If they skipped further ahead from there, it keeps going back there until they scroll down to the end or send a message.
     Seen,
+    /// The user scrolled down to the end or sent a message after seeing it, so they're done with the new messages,
+    /// and the next ones start after wherever the read marker moves to next.
+    ReadThrough,
     /// The user dismissed the pill that goes there, so it stays hidden until they've read everything.
     Dismissed,
 }
@@ -460,6 +468,10 @@ impl UnreadJumps {
     pub fn on_message_sent(&mut self, timeline_kind: &TimelineKind, items: &Vector<Arc<TimelineItem>>) {
         self.mark_on_screen_as_seen();
         self.remember_skipped_mentions(timeline_kind, items, items.len());
+        // Answering means that the user is done with the new messages that they've seen, so the pill doesn't go back to them.
+        if self.first_unread_state == FirstUnreadState::Seen {
+            self.first_unread_state = FirstUnreadState::ReadThrough;
+        }
         // Anything that comes after this is new again, unless the first unread message is right below what's on screen,
         // or isn't loaded yet, since we couldn't jump back there.
         let can_move_on = self.first_unread_state != FirstUnreadState::Unseen
@@ -471,12 +483,14 @@ impl UnreadJumps {
 
     /// Call this when the user has read everything up to the given event, e.g., when moving the room's read marker there.
     ///
-    /// If they haven't seen the first unread message yet, the pill still goes there.
+    /// If the pill goes to the first unread message right now, e.g., because the user scrolled far past it,
+    /// they skipped the messages after it, so the pill still goes there. Otherwise, the next message is the new first one.
     pub fn on_read_up_to(&mut self, event_id: &OwnedEventId) {
-        self.skipped_from = self.first_unread.as_ref()
-            .filter(|_| self.first_unread_state == FirstUnreadState::Unseen)
-            .map(|first_unread| first_unread.last_read_event_id.clone());
-        if self.first_unread_state == FirstUnreadState::Seen {
+        self.skipped_from = match self.first_unread_state {
+            FirstUnreadState::Unseen | FirstUnreadState::Seen => self.first_unread.as_ref().map(|first_unread| first_unread.last_read_event_id.clone()),
+            FirstUnreadState::ReadThrough | FirstUnreadState::Dismissed => None,
+        };
+        if self.skipped_from.is_none() && self.first_unread_state != FirstUnreadState::Dismissed {
             self.first_unread_state = FirstUnreadState::Unseen;
         }
         self.read_marker = Some(event_id.clone());
@@ -574,8 +588,7 @@ impl UnreadJumps {
             entry.mark_as_seen();
         }
         self.mentions.retain(|entry| entry.is_unread || entry.is_skipped);
-        // If the read marker has moved past the first unread message, the first one after its new place is up next.
-        if std::mem::take(&mut self.is_first_unread_on_screen) && self.skipped_from.take().is_none() {
+        if std::mem::take(&mut self.is_first_unread_on_screen) {
             self.first_unread_state = FirstUnreadState::Seen;
         }
     }
@@ -615,6 +628,12 @@ impl UnreadJumps {
         if did_scroll_down {
             // Everything that the user scrolls down past counts as seen.
             self.mark_on_screen_as_seen();
+        }
+        // Scrolling down to the end means that the user has read all of the new messages, so the pill doesn't go back to them anymore.
+        let was_at_end = std::mem::replace(&mut self.was_at_end, portal_list.is_at_end());
+        if did_scroll_down && self.was_at_end && !was_at_end && self.first_unread_state == FirstUnreadState::Seen {
+            self.first_unread_state = FirstUnreadState::ReadThrough;
+            self.skipped_from = None;
         }
         self.mentions_on_screen.clear();
         self.edited_in_view.clear();
@@ -679,10 +698,26 @@ impl UnreadJumps {
             let index = groups.last_drawn_at_or_before(index);
             portal_list.drawn_slot(index).map_or(index > portal_list.first_id(), |slot| slot.start >= viewport_height)
         });
+        // Once the user has been there, it's easy enough for them to scroll back from less than a viewport away,
+        // like for the jump to bottom button.
+        let far_direction = || {
+            let start = portal_list.item_start(index)?;
+            let end = portal_list.item_start(index + 1)?;
+            if end < -viewport_height {
+                Some(false)
+            } else if start > 2.0 * viewport_height {
+                Some(true)
+            } else {
+                None
+            }
+        };
         match self.first_unread_state {
-            FirstUnreadState::Dismissed => {}
-            FirstUnreadState::Unseen if is_above => self.first_unread = Some(first_unread),
-            _ if first_unread.is_below => self.first_unread = Some(first_unread),
+            FirstUnreadState::Dismissed | FirstUnreadState::ReadThrough => {}
+            FirstUnreadState::Unseen if is_above || first_unread.is_below => self.first_unread = Some(first_unread),
+            FirstUnreadState::Seen if let Some(is_below) = far_direction() => {
+                first_unread.is_below = is_below;
+                self.first_unread = Some(first_unread);
+            }
             _ => self.is_first_unread_on_screen = slot.is_some_and(is_on_screen),
         }
     }

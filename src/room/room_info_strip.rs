@@ -2,7 +2,7 @@
 //!
 //! While someone is typing, the typing notice takes its place.
 
-use std::{collections::{HashMap, HashSet}, sync::Arc};
+use std::{collections::{HashMap, HashSet}, sync::Arc, time::Instant};
 
 use chrono::{DateTime, Duration, Local};
 use imbl::Vector;
@@ -19,9 +19,10 @@ use crate::{
     notifications::get_message_type_text,
     room::{input_bar_glow::INPUT_BAR_GLOW_HEIGHT, message_list::RoomDataSubscription, room_pane::RoomPaneKind, threads_list::ThreadsListAction},
     settings::app_preferences::AppPreferencesGlobal,
+    shared::text_with_names::TextWithNames,
     sliding_sync::{RoomDataKind, TimelineEndpointsRecreated, current_user_id, get_client},
     threads_list_sync::{ThreadListItem, get_latest_activity},
-    utils::{distinct_user_labels, human_readable_list, time_ago, unix_time_millis_to_datetime},
+    utils::{distinct_user_labels, time_ago, unix_time_millis_to_datetime, unwrapped_text_width},
 };
 
 /// How often the next info takes the place of the current one, which includes fading from one to the other.
@@ -32,6 +33,19 @@ const FADE_SECS: f64 = 0.5;
 const FADE_STEP_SECS: f64 = 0.03;
 /// How often we update an info that we keep showing, since it might say how long ago something was.
 const PAUSED_UPDATE_SECS: f64 = 30.0;
+/// How long the first info in a room waits for us to know who's in that room, since most infos are about people.
+const MEMBERS_WAIT_SECS: f64 = 1.0;
+
+/// The space between our sides and the pause button on the left, or the current info on the right.
+const SIDE_MARGIN: f64 = 12.0;
+/// The furthest left that an info can start, which is right after the pause button.
+const INFO_MIN_LEFT: f64 = 40.0;
+/// The space between an info's text and the edges of its highlight.
+const INFO_PADDING: f64 = 8.0;
+/// The space between an info's icon and its text.
+const INFO_SPACING: f64 = 5.0;
+/// The width and height of an info's icon.
+const ICON_SIZE: f64 = 12.0;
 
 /// How recently people must have done something here to be around now.
 const AROUND_NOW: Duration = Duration::minutes(5);
@@ -61,7 +75,7 @@ script_mod! {
             draw_icon +: {
                 color: (SMALL_STATE_TEXT_COLOR)
             }
-            icon_walk: Walk{width: Fit, height: 12}
+            icon_walk: Walk{width: #(ICON_SIZE), height: #(ICON_SIZE)}
         }
     }
 
@@ -97,18 +111,20 @@ script_mod! {
         color: (SMALL_STATE_TEXT_COLOR)
         color_hover: (COLOR_TEXT_MUTED)
 
-        View {
+        // An info is centered on us if there's room for that, and otherwise it starts right after the pause button.
+        // `fit_info()` sets how it's aligned.
+        info_row := View {
             width: Fill, height: Fill
             align: Align{x: 0.5, y: 0.5}
-            padding: Inset{left: 40, right: 40}
+            padding: Inset{left: #(INFO_MIN_LEFT), right: #(SIDE_MARGIN)}
 
             // If there's a pane with more about the current info, clicking this opens it.
             info := View {
                 width: Fit, height: 22
                 flow: Right
                 align: Align{y: 0.5}
-                padding: Inset{left: 8, right: 8}
-                spacing: 5
+                padding: Inset{left: #(INFO_PADDING), right: #(INFO_PADDING)}
+                spacing: #(INFO_SPACING)
                 show_bg: true
                 draw_bg +: {
                     color: (COLOR_BG_NEUTRAL_HOVER)
@@ -158,7 +174,7 @@ script_mod! {
         buttons := View {
             width: Fit, height: Fill
             align: Align{y: 0.5}
-            margin: Inset{left: 12}
+            margin: Inset{left: #(SIDE_MARGIN)}
             pause_button := RotationButton { draw_icon.svg: (ICON_PAUSE) }
             play_button := RotationButton { visible: false, draw_icon.svg: (ICON_PLAY) }
         }
@@ -168,7 +184,6 @@ script_mod! {
 /// The kinds of info that a room info strip can show.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum RoomInfoKind {
-    Encryption,
     WhoIsAround,
     WhoIsCaughtUp,
     ActiveThreads,
@@ -177,12 +192,12 @@ pub enum RoomInfoKind {
     PinnedMessages,
     NewestMember,
     FavoriteReaction,
+    Encryption,
 }
 
 impl RoomInfoKind {
-    /// All kinds of info, in the order that they're shown.
+    /// All kinds of info, in the order that they're shown, starting with the first one in a room.
     const ALL: [Self; 9] = [
-        Self::Encryption,
         Self::WhoIsAround,
         Self::WhoIsCaughtUp,
         Self::ActiveThreads,
@@ -191,6 +206,7 @@ impl RoomInfoKind {
         Self::PinnedMessages,
         Self::NewestMember,
         Self::FavoriteReaction,
+        Self::Encryption,
     ];
 
     /// Returns every kind of info in order, starting with this one.
@@ -199,14 +215,12 @@ impl RoomInfoKind {
         Self::ALL.into_iter().cycle().skip(start).take(Self::ALL.len())
     }
 
-    /// Returns the kind of pane that shows more about this info, if there is one.
+    /// Returns the kind of pane that shows more about this info, which clicking it opens, if there is one.
     fn pane(self) -> Option<RoomPaneKind> {
         match self {
-            Self::WhoIsAround | Self::WhoIsCaughtUp | Self::Homeservers | Self::NewestMember => Some(RoomPaneKind::Members),
             Self::ActiveThreads => Some(RoomPaneKind::Threads),
-            Self::Topic => Some(RoomPaneKind::RoomInfo),
             Self::PinnedMessages => Some(RoomPaneKind::PinnedMessages),
-            Self::Encryption | Self::FavoriteReaction => None,
+            _ => None,
         }
     }
 }
@@ -217,7 +231,7 @@ struct RoomInfo {
     kind: RoomInfoKind,
     /// Which of the `RoomInfoStrip`'s icons goes with the text.
     icon: LiveId,
-    text: String,
+    text: TextWithNames,
 }
 
 /// Where the info about a room comes from.
@@ -269,21 +283,21 @@ impl RoomInfoSource<'_> {
         Some(RoomInfo { kind, icon, text })
     }
 
-    fn encryption(&self) -> (LiveId, String) {
+    fn encryption(&self) -> (LiveId, TextWithNames) {
         if !self.is_encrypted {
-            return (id!(lock_open), String::from("Unencrypted"));
+            return (id!(lock_open), "Unencrypted".into());
         }
         let readers = match (self.num_members(), self.other_people().as_deref()) {
-            (0, _) => String::from("members"),
-            (1, _) => String::from("you"),
-            (2, Some([other])) => format!("you and {}", names(&[other])),
-            (count, _) => format!("the {count} members"),
+            (0, _) => "members".into(),
+            (1, _) => "you".into(),
+            (2, Some([other])) => TextWithNames::from("you and ") + names(&[other]),
+            (count, _) => format!("the {count} members").into(),
         };
-        (id!(lock), format!("Encrypted: only {readers} can read"))
+        (id!(lock), TextWithNames::from("Encrypted: only ") + readers + " can read")
     }
 
     /// Who has recently sent, reacted to, or read something.
-    fn who_is_around(&self) -> Option<String> {
+    fn who_is_around(&self) -> Option<TextWithNames> {
         let others = self.other_people()?;
         let mut last_seen: HashMap<&UserId, MilliSecondsSinceUnixEpoch> = HashMap::new();
         let mut saw = |user_id, at: MilliSecondsSinceUnixEpoch| {
@@ -318,23 +332,23 @@ impl RoomInfoSource<'_> {
         };
         if now - latest_at < AROUND_NOW {
             let people = since(&|at| now - at < AROUND_NOW);
-            return Some(format!("{} {} around now", names(&people), if people.len() == 1 { "is" } else { "are" }));
+            return Some(names(&people) + if people.len() == 1 { " is around now" } else { " are around now" });
         }
         if others.len() == 1 {
-            return Some(format!("{} was here {}", names(&[latest_member]), time_ago(latest)?));
+            return Some(names(&[latest_member]) + format!(" was here {}", time_ago(latest)?));
         }
         if latest_at.date_naive() == now.date_naive() {
             let people = since(&|at| at.date_naive() == now.date_naive());
-            return Some(format!("{} {} here today", names(&people), if people.len() == 1 { "was" } else { "were" }));
+            return Some(names(&people) + if people.len() == 1 { " was here today" } else { " were here today" });
         }
         Some(match (now.date_naive() - latest_at.date_naive()).num_days() {
-            1 => String::from("Quiet since yesterday"),
-            days => format!("Quiet for {days} days"),
+            1 => "Quiet since yesterday".into(),
+            days => format!("Quiet for {days} days").into(),
         })
     }
 
     /// Who has read the latest message.
-    fn who_is_caught_up(&self) -> Option<String> {
+    fn who_is_caught_up(&self) -> Option<TextWithNames> {
         if !self.show_read_receipts {
             return None;
         }
@@ -356,16 +370,16 @@ impl RoomInfoSource<'_> {
             .collect();
         Some(match (caught_up.as_slice(), others.as_slice()) {
             (_, []) => return None,
-            ([], [other]) => format!("{} hasn't read the latest message yet", names(&[other])),
-            ([], _) => String::from("Nobody else has read the latest message yet"),
-            ([one], _) => format!("{} is all caught up", names(&[one])),
-            (caught_up, _) if caught_up.len() + 1 == self.num_members() => String::from("Everyone's all caught up"),
-            (caught_up, _) => format!("{} are all caught up", names(caught_up)),
+            ([], [other]) => names(&[other]) + " hasn't read the latest message yet",
+            ([], _) => "Nobody else has read the latest message yet".into(),
+            ([one], _) => names(&[one]) + " is all caught up",
+            (caught_up, _) if caught_up.len() + 1 == self.num_members() => "Everyone's all caught up".into(),
+            (caught_up, _) => names(caught_up) + " are all caught up",
         })
     }
 
     /// Which thread people have recently replied in, or how many if there's more than one.
-    fn active_threads(&self, threads: &RoomThreads) -> Option<String> {
+    fn active_threads(&self, threads: &RoomThreads) -> Option<TextWithNames> {
         let now = Local::now();
         let num_active = threads.list.iter()
             .take_while(|thread| unix_time_millis_to_datetime(get_latest_activity(thread)).is_some_and(|at| now - at < ACTIVE_THREAD))
@@ -378,19 +392,19 @@ impl RoomInfoSource<'_> {
             .collect();
         Some(match active.as_slice() {
             [] => return None,
-            [only] if !has_more && let Some(title) = thread_title(only) => format!("Active thread: {title}"),
+            [only] if !has_more && let Some(title) = thread_title(only) => format!("Active thread: {title}").into(),
             [latest, ..] => format!(
                 "{}{} active {}, last reply {}",
                 active.len(),
                 if has_more { "+" } else { "" },
                 if active.len() == 1 && !has_more { "thread" } else { "threads" },
                 time_ago(get_latest_activity(latest))?.to_lowercase(),
-            ),
+            ).into(),
         })
     }
 
     /// How many people there are, and how many homeservers they're on.
-    fn homeservers(&self) -> Option<String> {
+    fn homeservers(&self) -> Option<TextWithNames> {
         let own_user_id = current_user_id()?;
         let others = self.other_people()?;
         let servers: HashSet<_> = others.iter()
@@ -399,30 +413,32 @@ impl RoomInfoSource<'_> {
             .collect();
         Some(match (self.num_members(), others.as_slice(), servers.len()) {
             (_, [], _) => return None,
-            (2, [_], 1) => format!("You're both on {}", own_user_id.server_name()),
-            (2, [other], _) => format!("You're on {}, and {} is on {}", own_user_id.server_name(), names(&[other]), other.user_id().server_name()),
+            (2, [_], 1) => format!("You're both on {}", own_user_id.server_name()).into(),
+            (2, [other], _) => TextWithNames::from(format!("You're on {}, and ", own_user_id.server_name()))
+                + names(&[other])
+                + format!(" is on {}", other.user_id().server_name()),
             // We don't know yet which homeserver someone who just joined is on.
             (count, others, 1) if count > others.len() + 1 => return None,
-            (count, _, 1) => format!("{count} people, all on {}", own_user_id.server_name()),
-            (count, _, servers) => format!("{count} people across {servers} homeservers"),
+            (count, _, 1) => format!("{count} people, all on {}", own_user_id.server_name()).into(),
+            (count, _, servers) => format!("{count} people across {servers} homeservers").into(),
         })
     }
 
-    fn topic(&self) -> Option<String> {
+    fn topic(&self) -> Option<TextWithNames> {
         let topic = get_client()?.get_room(self.room_id)?.topic()?;
-        Some(format!("Topic: {}", first_line(&topic)?))
+        Some(format!("Topic: {}", first_line(&topic)?).into())
     }
 
-    fn pinned_messages(&self) -> Option<String> {
+    fn pinned_messages(&self) -> Option<TextWithNames> {
         match self.num_pinned_messages {
             0 => None,
-            1 => Some(String::from("1 pinned message")),
-            n => Some(format!("{n} pinned messages")),
+            1 => Some("1 pinned message".into()),
+            n => Some(format!("{n} pinned messages").into()),
         }
     }
 
     /// Who joined last, if that wasn't long ago.
-    fn newest_member(&self) -> Option<String> {
+    fn newest_member(&self) -> Option<TextWithNames> {
         let own_user_id = current_user_id()?;
         let mut seen = HashSet::new();
         let (user_id, name, joined_at) = self.recent_events().find_map(|event| {
@@ -440,10 +456,10 @@ impl RoomInfoSource<'_> {
         let member = self.members.and_then(|members| members.iter().find(|member| member.user_id() == user_id));
         let name = member.map_or(name.as_deref(), |member| member.display_name());
         let label = distinct_user_labels(&[(user_id.as_str(), name)]).concat();
-        Some(format!("{label} joined {}", time_ago(joined_at)?.to_lowercase()))
+        Some(TextWithNames::name(label) + format!(" joined {}", time_ago(joined_at)?.to_lowercase()))
     }
 
-    fn favorite_reaction(&self) -> Option<String> {
+    fn favorite_reaction(&self) -> Option<TextWithNames> {
         let mut counts: HashMap<&str, usize> = HashMap::new();
         for event in self.recent_events() {
             for (reaction, senders) in event.reactions().iter() {
@@ -455,7 +471,7 @@ impl RoomInfoSource<'_> {
         }
         // Settle a tie the same way every time, so we don't go back and forth.
         let (favorite, count) = counts.into_iter().max_by_key(|&(reaction, count)| (count, reaction))?;
-        (count >= MIN_FAVORITE_REACTIONS).then(|| format!("Favorite reaction lately: {favorite}"))
+        (count >= MIN_FAVORITE_REACTIONS).then(|| format!("Favorite reaction lately: {favorite}").into())
     }
 
     /// Returns the latest events in the timeline, starting with the newest one.
@@ -482,15 +498,19 @@ impl RoomInfoSource<'_> {
 }
 
 /// Names the given people, e.g., "Alice, Bob, and 3 others".
-fn names(people: &[&RoomMember]) -> String {
+fn names(people: &[&RoomMember]) -> TextWithNames {
     let named: Vec<(&str, Option<&str>)> = people.iter()
         .take(MAX_NAMES)
         .map(|member| (member.user_id().as_str(), member.display_name()))
         .collect();
-    let mut labels = distinct_user_labels(&named);
+    let mut items: Vec<TextWithNames> = distinct_user_labels(&named).into_iter().map(TextWithNames::name).collect();
     // Everyone else just gets counted.
-    labels.resize(people.len(), String::new());
-    human_readable_list(&labels, MAX_NAMES)
+    match people.len() - items.len() {
+        0 => {}
+        1 => items.push("1 other".into()),
+        num_others => items.push(format!("{num_others} others").into()),
+    }
+    TextWithNames::join_with_and(items)
 }
 
 /// Returns what the message that started the given thread says, or `None` if it isn't just text.
@@ -545,6 +565,10 @@ pub struct RoomInfoStrip {
     #[rust] is_drawn: bool,
     /// What's being shown now.
     #[rust] info: Option<RoomInfo>,
+    /// When we were first shown for the current room, which may have been before we chose its first info.
+    #[rust] first_shown_at: Option<Instant>,
+    /// The width that `info` was last fitted into, if it still is.
+    #[rust] fitted_width: Option<f64>,
     /// Whether `info` might be out of date.
     #[rust] needs_update: bool,
     /// Whether it's time for the next info.
@@ -617,9 +641,9 @@ impl Widget for RoomInfoStrip {
     }
 
     fn draw_walk(&mut self, cx: &mut Cx2d, scope: &mut Scope, mut walk: Walk) -> DrawStep {
+        let timeline = cx.turtle().rect();
         if let Some(space) = self.space {
             // We go down along with our space in the timeline, but never up past our place right above the input bar.
-            let timeline = cx.turtle().rect();
             let hidden_height = space.rect(cx).pos.y + INPUT_BAR_GLOW_HEIGHT - (timeline.pos.y + timeline.size.y);
             self.offset = (hidden_height / INPUT_BAR_GLOW_HEIGHT).clamp(0.0, 1.0);
         }
@@ -632,6 +656,7 @@ impl Widget for RoomInfoStrip {
             }
             return DrawStep::done();
         }
+        self.fit_info(cx, timeline.size.x);
         walk.margin.bottom = -self.offset * INPUT_BAR_GLOW_HEIGHT;
         self.view.draw_walk(cx, scope, walk)
     }
@@ -658,6 +683,33 @@ impl RoomInfoStrip {
             }
             _ => {}
         }
+    }
+
+    /// Fits the current info into our `width`, shortening the names in it before the rest of it,
+    /// and centers it on us if there's room for that, or else has it start right after the pause button.
+    fn fit_info(&mut self, cx: &mut Cx, width: f64) {
+        if self.fitted_width == Some(width) { return }
+        let Some(info) = self.info.as_ref() else { return };
+        let row_width = width - INFO_MIN_LEFT - SIDE_MARGIN;
+        let max_text_width = row_width - 2.0 * INFO_PADDING - ICON_SIZE - INFO_SPACING;
+        let label = self.view.label(cx, ids!(label));
+        let Some((text, text_width)) = label.borrow().map(|label| {
+            let text = info.text.fit(cx, &label.draw_text, max_text_width);
+            let text_width = unwrapped_text_width(cx, &label.draw_text, &text).min(max_text_width);
+            (text, text_width)
+        }) else { return };
+        label.set_text(cx, &text);
+        let info_width = 2.0 * INFO_PADDING + ICON_SIZE + INFO_SPACING + text_width;
+        let free_width = row_width - info_width;
+        let align_x = if free_width > 0.0 {
+            (((width - info_width) / 2.0 - INFO_MIN_LEFT) / free_width).clamp(0.0, 1.0)
+        } else {
+            0.0
+        };
+        if let Some(mut row) = self.view.view(cx, ids!(info_row)).borrow_mut() {
+            row.layout.align.x = align_x;
+        }
+        self.fitted_width = Some(width);
     }
 
     fn set_hovered(&mut self, cx: &mut Cx, is_hovered: bool) {
@@ -755,13 +807,16 @@ impl RoomInfoStrip {
             self.update_child_widgets(cx);
             self.reset_button_hover(cx);
         }
+        if self.info.is_none() && !self.show_first_info(cx, source, paused) {
+            return;
+        }
         // We only load the room's threads once the user has stayed here for a bit, or if we keep showing those.
         if self.threads_subscription.is_none() && (self.is_next_due || paused == Some(RoomInfoKind::ActiveThreads)) {
             RoomDataSubscription::subscribe(&mut self.threads_subscription, source.room_id, RoomDataKind::Threads);
         }
-        if std::mem::take(&mut self.needs_update) || self.info.is_none() {
+        if std::mem::take(&mut self.needs_update) {
             let current = self.info.as_ref().map(|info| info.kind);
-            self.set_info(cx, source.get(paused.or(current).unwrap_or(RoomInfoKind::Encryption), self.threads.as_ref()));
+            self.set_info(cx, source.get(paused.or(current).unwrap_or(RoomInfoKind::ALL[0]), self.threads.as_ref()));
         }
         if std::mem::take(&mut self.is_next_due) && paused.is_none()
             && let Some(next) = self.info.as_ref().and_then(|info| source.get_after(info.kind, self.threads.as_ref()))
@@ -771,6 +826,31 @@ impl RoomInfoStrip {
         if self.timer.is_empty() && self.fade.is_none() && !self.is_covered {
             self.timer = cx.start_timeout(if paused.is_some() { PAUSED_UPDATE_SECS } else { ROTATION_SECS - 2.0 * FADE_SECS });
         }
+    }
+
+    /// Shows the first info in a room, unless we're still waiting to know who's in that room,
+    /// in which case this returns `false`.
+    fn show_first_info(&mut self, cx: &mut Cx, source: &RoomInfoSource, paused: Option<RoomInfoKind>) -> bool {
+        let was_shown = self.first_shown_at.is_some();
+        // Most infos are about people.
+        let waited_secs = self.first_shown_at.get_or_insert_with(Instant::now).elapsed().as_secs_f64();
+        if source.members.is_none() && waited_secs < MEMBERS_WAIT_SECS {
+            if self.timer.is_empty() {
+                self.timer = cx.start_timeout(MEMBERS_WAIT_SECS - waited_secs);
+            }
+            return false;
+        }
+        // Any timer was only for the wait.
+        self.stop_timer(cx);
+        self.is_next_due = false;
+        self.needs_update = false;
+        self.set_info(cx, source.get(paused.unwrap_or(RoomInfoKind::ALL[0]), self.threads.as_ref()));
+        if was_shown {
+            // The room has already been shown without this, so it fades in.
+            self.fade = Some(Fade { next: None, visibility: 0.0, last_step_at: None, next_frame: cx.new_next_frame() });
+            self.update_opacity(cx);
+        }
+        true
     }
 
     fn set_info(&mut self, cx: &mut Cx, info: Option<RoomInfo>) {
@@ -788,11 +868,14 @@ impl RoomInfoStrip {
     }
 
     /// Has our child widgets show the current info, and the button that goes with it.
+    ///
+    /// The info's text is only set once we know how much room there is for it, right before we're drawn.
     fn update_child_widgets(&mut self, cx: &mut Cx) {
+        self.fitted_width = None;
+        self.view.view(cx, ids!(info)).set_visible(cx, self.info.is_some());
         if let Some(info) = &self.info {
             self.view.view(cx, &[info.icon]).set_visible(cx, true);
             let mut label = self.view.label(cx, ids!(label));
-            label.set_text(cx, &info.text);
             let emoji_saturation = if info.kind == RoomInfoKind::FavoriteReaction { 1.0 } else { 0.0 };
             script_apply_eval!(cx, label, {
                 draw_text +: { emoji_saturation: #(emoji_saturation) }
@@ -887,6 +970,7 @@ impl RoomInfoStripRef {
         inner.space = None;
         inner.fade = None;
         inner.is_next_due = false;
+        inner.first_shown_at = None;
         inner.threads = None;
         inner.threads_subscription = None;
         inner.set_info(cx, None);
