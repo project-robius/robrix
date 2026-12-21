@@ -64,6 +64,7 @@ pub mod state_event_group;
 pub mod state_event_summary;
 pub mod scroll_anchors;
 pub mod read_marker;
+pub mod unread_jumps;
 pub mod room_creation_item;
 
 pub fn script_mod(vm: &mut ScriptVm) {
@@ -105,6 +106,7 @@ pub fn script_mod(vm: &mut ScriptVm) {
     room_pane_screen::script_mod(vm);
     state_event_group::script_mod(vm);
     read_marker::script_mod(vm);
+    unread_jumps::script_mod(vm);
     room_creation_item::script_mod(vm);
     create_room_modal::script_mod(vm);
     poll_editor_modal::script_mod(vm);

@@ -49,7 +49,7 @@ use crate::{
         user_verification_cache::{UserVerificationState, UserVerificationUpdate, enqueue_user_verification_update},
     }, push::{self, PushRequest}, room::{FetchedRoomPreview, RoomAvatar, RoomPreviewAction, membership::{JoinMethod, RemovedBy, RoomMembership, RoomMembershipUpdate, enqueue_room_membership_update}, pinned_messages_list::PinnedMessagesAction, room_members_list::{LISTED_MEMBERSHIPS, RoomMembersChanged, RoomMembersFetchAction}}, room_info_sync::{room_info_subscriber_handler, set_room_notification_mode}, room_preview_cache::{RoomPreviewUpdate, enqueue_room_preview_update}, settings::{account_settings::AccountManagementUrl, media_preview_config::{RoomMediaRules, get_room_media_rules, handle_media_preview_config_subscriber, observe_room_media_rules, spawn_media_preview_config_writer}, notification_settings::{AccountNotificationRulesChange, spawn_account_notification_rules_handler}}, shared::{
         attachment_download::{MediaDownloadResult, media_source_mxc}, avatar::AvatarState, file_upload_modal::{AttachmentUpload, FileUploadAttemptId, FileUploadMetadata}, jump_to_bottom_button::UnreadMessageCount, mention_popup::{MentionItem, RoomMentionCandidate}, mentionable_text_input::MentionMatches, popup_list::{PopupKind, enqueue_popup_notification}, recent_emojis::{handle_recent_emojis_subscriber, spawn_recent_emoji_writer}, slash_commands::NewMessage
-    }, space_service_sync::space_service_loop, threads_list_sync::{get_bundled_thread_summary, threads_list_subscriber_handler}, utils::{self, AVATAR_THUMBNAIL_FORMAT, MatchQuality, RoomNameId, VecDiff, alias_localpart, get_name_or_alias}, verification::{add_verification_event_handlers_and_sync_client, handle_user_devices_subscriber, handle_user_identities_subscriber}
+    }, space_service_sync::space_service_loop, threads_list_sync::{get_bundled_thread_summary, threads_list_subscriber_handler}, unreads_sync::unreads_subscriber_handler, utils::{self, AVATAR_THUMBNAIL_FORMAT, MatchQuality, RoomNameId, VecDiff, alias_localpart, get_name_or_alias}, verification::{add_verification_event_handlers_and_sync_client, handle_user_devices_subscriber, handle_user_identities_subscriber}
 };
 
 #[derive(Parser, Default)]
@@ -936,6 +936,26 @@ pub enum MatrixRequest {
         /// Whether to subscribe or unsubscribe.
         subscribe: bool,
     },
+    /// Move the given room's read marker to the given event after the user left the room,
+    /// unless they've marked the room as unread meanwhile, since a receipt would undo that.
+    MoveReadMarkerAfterLeaving {
+        room_id: OwnedRoomId,
+        event_id: OwnedEventId,
+    },
+    /// Stop counting the mentions in the given messages as unread, including the ones that edits added to them,
+    /// since the user has seen them, even though no read receipt covers those edits
+    /// (see [`crate::unreads_sync::UnreadMention::is_added_by_edit`]).
+    MarkMentionsAsSeen {
+        room_id: OwnedRoomId,
+        event_ids: Vec<OwnedEventId>,
+    },
+    /// Subscribe to what the user hasn't read yet in the given timeline,
+    /// which is sent to the UI via that timeline's update sender.
+    SubscribeToUnreads {
+        timeline_kind: TimelineKind,
+        /// Whether to subscribe or unsubscribe.
+        subscribe: bool,
+    },
     /// Subscribe to the identity resets of the given room's members,
     /// which are sent to the UI via the room's main timeline update sender.
     SubscribeToIdentityResets {
@@ -1287,6 +1307,8 @@ async fn matrix_worker_task(
     let mut subscribers_own_user_read_receipts: HashMap<OwnedRoomId, JoinHandle<()>> = HashMap::new();
     // The async tasks that are spawned to subscribe to changes in the pinned events for each room or thread timeline.
     let mut subscribers_pinned_events: HashMap<TimelineKind, JoinHandle<()>> = HashMap::new();
+    // The async tasks that are spawned to subscribe to what's unread in each room or thread timeline.
+    let mut subscribers_unreads: HashMap<TimelineKind, JoinHandle<()>> = HashMap::new();
     // Notifying this cancels the browser login currently in flight.
     let mut browser_login_cancel: Option<Arc<Notify>> = None;
     // The async tasks spawned to handle media downloads, keyed by MxcUri.
@@ -2922,6 +2944,19 @@ async fn matrix_worker_task(
                 }
             }
 
+            MatrixRequest::SubscribeToUnreads { timeline_kind, subscribe } => {
+                if let Some(old) = subscribers_unreads.remove(&timeline_kind) {
+                    old.abort();
+                }
+                if !subscribe { continue }
+                let Some((timeline, sender)) = get_timeline_and_sender(&timeline_kind) else {
+                    log!("BUG: skipping subscribe to unreads request for unknown timeline {timeline_kind}");
+                    continue;
+                };
+                let task = Handle::current().spawn(unreads_subscriber_handler(timeline, timeline_kind.clone(), sender));
+                subscribers_unreads.insert(timeline_kind, task);
+            }
+
             MatrixRequest::SubscribeToIdentityResets { room_id, subscribe } => {
                 let mut all_joined_rooms = ALL_JOINED_ROOMS.lock().unwrap();
                 let Some(jrd) = all_joined_rooms.get_mut(&room_id) else {
@@ -3429,6 +3464,34 @@ async fn matrix_worker_task(
                     }
                 });
             },
+
+            MatrixRequest::MoveReadMarkerAfterLeaving { room_id, event_id } => {
+                let Some(timeline) = get_room_timeline(&room_id) else {
+                    log!("BUG: skipping move read marker request for not-yet-known room {room_id}");
+                    continue;
+                };
+                let _move_marker_task = Handle::current().spawn(async move {
+                    if timeline.room().is_marked_unread() { return }
+                    match timeline.send_single_receipt(ReceiptType::FullyRead, event_id.clone()).await {
+                        Ok(_) => log!("Moved the read marker of room {room_id} to {event_id} after the user left it"),
+                        Err(e) => error!("Failed to move the read marker of room {room_id} to {event_id}: {e:?}"),
+                    }
+                });
+            }
+
+            MatrixRequest::MarkMentionsAsSeen { room_id, event_ids } => {
+                let Some(timeline) = get_room_timeline(&room_id) else {
+                    log!("BUG: skipping mark mentions as seen request for not-yet-known room {room_id}");
+                    continue;
+                };
+                let _mark_seen_task = Handle::current().spawn(async move {
+                    let room = timeline.room();
+                    let Some((event_cache, _drop_handles)) = get_room_event_cache(&room.client(), &room_id).await else { return };
+                    if let Err(e) = event_cache.mark_mentions_as_seen(event_ids).await {
+                        error!("Failed to mark mentions in room {room_id} as seen: {e:?}");
+                    }
+                });
+            }
 
             MatrixRequest::GetUserReadReceipt { timeline_kind, user_id } => {
                 let Some((timeline, sender)) = get_timeline_and_sender(&timeline_kind) else {

@@ -112,7 +112,9 @@ enum LoadingPaneState {
         /// The sender for timeline requests for the room that is showing this modal.
         /// This is used to inform the `timeline_subscriber_handler` that the user has
         /// cancelled the request, so that it can stop looking for the target event.
-        request_sender: TimelineRequestSender,
+        ///
+        /// This is `None` if it isn't looking for it, because the room screen itself does.
+        request_sender: Option<TimelineRequestSender>,
     },
     /// We're resolving a link to a room (or space); see [`RoomLink`] for more.
     ResolvingLink(RoomLink),
@@ -126,7 +128,7 @@ impl Drop for LoadingPaneState {
     fn drop(&mut self) {
         // upon drop, tell the background async task to stop looking for the target event,
         // because the UI side no longer cares about it (the user closed the room, thread, or loading pane).
-        let Self::BackwardsPaginateUntilEvent { target_event_id, request_sender, .. } = self else { return };
+        let Self::BackwardsPaginateUntilEvent { target_event_id, request_sender: Some(request_sender), .. } = self else { return };
         request_sender.send_if_modified(|req| {
             let initial_len = req.backwards_paginate.len();
             req.backwards_paginate.retain(|r| &r.target_event_id != target_event_id);
@@ -220,7 +222,7 @@ impl LoadingPane {
         target_event_id: OwnedEventId,
         description: String,
         timeline_noun: &'static str,
-        request_sender: TimelineRequestSender,
+        request_sender: Option<TimelineRequestSender>,
     ) {
         self.show(cx, LoadingPaneState::BackwardsPaginateUntilEvent {
             target_event_id,
@@ -267,7 +269,7 @@ impl LoadingPane {
     /// and we need to update them so that the loading pane can send requests
     /// back to the new backend task that's doing the searching.
     pub fn set_timeline_request_sender(&mut self, request_sender: TimelineRequestSender) {
-        let LoadingPaneState::BackwardsPaginateUntilEvent { request_sender: sender, .. } = &mut self.state else { return };
+        let LoadingPaneState::BackwardsPaginateUntilEvent { request_sender: Some(sender), .. } = &mut self.state else { return };
         *sender = request_sender;
     }
 
@@ -380,7 +382,7 @@ impl LoadingPaneRef {
         target_event_id: OwnedEventId,
         description: String,
         timeline_noun: &'static str,
-        request_sender: TimelineRequestSender,
+        request_sender: Option<TimelineRequestSender>,
     ) {
         let Some(mut inner) = self.borrow_mut() else { return };
         inner.start_search(cx, target_event_id, description, timeline_noun, request_sender);
