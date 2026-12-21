@@ -17,11 +17,11 @@ use tokio::{
 use uuid::Uuid;
 use crate::{persistence, sliding_sync::{SEND_QUEUE_RETRY_DELAY, get_send_retry_delay, has_own_timeline_item}};
 use super::{
-    ExecutorRequest, ExecutorSender, NotificationPrefs, NotificationsRequest, NotificationsRequestSender,
+    ExecutorRequest, ExecutorSender, NotificationKey, NotificationPrefs, NotificationsRequest, NotificationsRequestSender,
     PendingAction, SessionEnd, SessionState, ThreadReadTarget,
     actions::{build_quick_reply, send_notification_receipts},
     journal::{self, JournalEntry},
-    pushed::{PushedBadge, load_posted_read_targets, load_pushed_events},
+    pushed::{PushedBadge, get_active_notification_ids, load_posted_read_targets, load_pushed_events},
     render::get_room_name,
     status::{ReplyFailure, ReplyOutcome, ReplyStatus},
 };
@@ -179,7 +179,7 @@ impl Executor {
     async fn submit(&mut self, action: PendingAction, completion: Completion) {
         if let PendingAction::Reply { text, .. } = &action && text.is_empty() {
             // There's nothing to send, but this still stops the notification's reply spinner.
-            let notification_id = action.to_room_key().to_notification_id();
+            let notification_id = action.to_notification_key().to_notification_id();
             if let Err(e) = robius_notifications::update_after_reply(&notification_id, ReplyUpdate::default()) {
                 warning!("Couldn't update notification {notification_id} after an empty reply: {e}");
             }
@@ -533,6 +533,7 @@ async fn run_reply(
         action: PendingAction::MarkAsRead {
             user_id: user_id.clone(),
             room_id: room_id.clone(),
+            thread_root_event_id: thread_root_event_id.clone(),
             read_targets: sent_targets,
         },
         transaction_id: None,
@@ -562,10 +563,10 @@ async fn run_mark_as_read(
     link: &watch::Receiver<TaskLink>,
     saved_badge_lock: &Mutex<()>,
 ) -> bool {
-    let PendingAction::MarkAsRead { user_id, room_id, read_targets } = &entry.action else { return false };
+    let PendingAction::MarkAsRead { user_id, room_id, read_targets, .. } = &entry.action else { return false };
     // Marking an older message as read leaves the newer ones up.
     if should_cancel && is_from_newest_message {
-        let notification_id = entry.action.to_room_key().to_notification_id();
+        let notification_id = entry.action.to_notification_key().to_notification_id();
         if let Err(e) = robius_notifications::cancel(&notification_id) {
             warning!("Couldn't remove notification {notification_id}: {e}");
         }
@@ -607,9 +608,17 @@ async fn run_mark_as_read(
             Ok(()) = session.changed() => {}
         }
     }
-    // Once its newest message is read, the room leaves the saved badge, unless a notifications task keeps the badge.
+    // Once its newest message is read, the room leaves the saved badge, unless a notifications task keeps the badge
+    // or another of the room's notifications still shows, like one of its threads'.
     let has_task = link.borrow().get_task().is_some();
     if has_task || !is_from_newest_message { return false }
+    let timeline = entry.action.timeline();
+    let is_other_notification_shown = get_active_notification_ids().await.iter()
+        .filter_map(|id| NotificationKey::from_notification_id(id))
+        .filter(|key| key.user_id() == user_id)
+        .filter_map(|key| key.timeline())
+        .any(|shown| shown.room_id() == room_id && shown != timeline);
+    if is_other_notification_shown { return false }
     let _saved_badge_guard = saved_badge_lock.lock().await;
     // The rooms and invites the notification service extension showed since we saved the badge count too.
     let pushed_events: Vec<_> = load_pushed_events(user_id).await.into_iter().filter_map(|(_, pushed)| pushed).collect();
@@ -684,12 +693,11 @@ fn get_client_for(session: &SessionState, user_id: &UserId) -> Result<Client, Ro
     }
 }
 
-/// Returns whether an entry came from the newest message of its room's notification,
+/// Returns whether an entry came from the newest message of its notification,
 /// going by the saved state and what the notification service extension showed since.
 async fn is_from_newest_message(entry: &JournalEntry) -> bool {
-    let (PendingAction::Reply { user_id, room_id, read_targets, .. }
-        | PendingAction::MarkAsRead { user_id, room_id, read_targets }) = &entry.action;
-    let posted = load_posted_read_targets(user_id, room_id).await;
+    let (PendingAction::Reply { user_id, read_targets, .. } | PendingAction::MarkAsRead { user_id, read_targets, .. }) = &entry.action;
+    let posted = load_posted_read_targets(user_id, &entry.action.timeline()).await;
     entry.replied_read_targets.as_ref().unwrap_or(read_targets).is_from_newest_message(posted.as_ref())
 }
 

@@ -12,7 +12,7 @@ use matrix_sdk::{
 };
 use matrix_sdk_ui::notification_client::{NotificationClient, NotificationProcessSetup, NotificationStatus, RawNotificationEvent};
 use robius_notifications::{MAX_CONVERSATION_MESSAGES, Notification, PushedNotification};
-use ruma::{OwnedEventId, OwnedRoomId, OwnedUserId, RoomId, UserId, presence::PresenceState, push::Action};
+use ruma::{EventId, OwnedEventId, OwnedRoomId, OwnedUserId, RoomId, UserId, presence::PresenceState, push::Action};
 use rustc_hash::FxHashSet;
 use serde::Deserialize;
 use tokio::{sync::oneshot, time::Instant};
@@ -22,15 +22,18 @@ use crate::{
         load_notifications_state, load_saved_app_prefs, most_recent_user_id,
     },
     push::record_test_push_arrival,
-    sliding_sync::is_listed_joined_room,
+    sliding_sync::{TimelineKind, is_listed_joined_room},
 };
 use super::{
-    NotificationKey, NotificationPrefs, ReadTargets,
+    NotificationKey, NotificationPrefs,
     avatars::get_or_fetch_avatar_files,
     images::get_images_dir,
     pipeline::{build_shown_message, get_notifying_message},
-    pushed::{AppActivity, PushedBadge, PushedEvent, PushedShown, delete_pushed_event_files, get_marked_app_activity, load_pushed_events, save_pushed_event},
-    render::{NotificationFiles, ShownMessage, build_invites_notification, build_placeholder_notification, build_room_notification, get_avatar_uris, get_invite_details},
+    pushed::{
+        AppActivity, PushedBadge, PushedEvent, PushedShown, delete_pushed_event_files, get_active_notification_ids,
+        get_marked_app_activity, load_pushed_events, save_pushed_event,
+    },
+    render::{NotificationFiles, ShownMessage, build_invites_notification, build_placeholder_notification, build_timeline_notification, get_avatar_uris, get_invite_details},
     task::RenderKind,
 };
 
@@ -42,8 +45,6 @@ const PUSH_TIME_LIMIT: Duration = Duration::from_secs(24);
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(10);
 /// How long a notification waits for the avatars that aren't saved yet.
 const AVATAR_FETCH_TIMEOUT: Duration = Duration::from_secs(3);
-/// How long we wait for the OS to say which notifications are showing.
-const ACTIVE_IDS_TIMEOUT: Duration = Duration::from_secs(2);
 
 /// What we use of a push from a Matrix push gateway: the event it's about, and the account it's for.
 #[derive(Deserialize)]
@@ -170,16 +171,17 @@ impl PushContext {
     async fn get_answer(&self, room_id: OwnedRoomId, event_id: OwnedEventId, can_hide: bool) -> anyhow::Result<Answer> {
         let is_handled = self.saved.handled_events.get(&room_id).is_some_and(|events| events.contains(&event_id))
             || self.pushed_events.iter().any(|pushed| pushed.event_id == event_id);
-        let shown_messages = self.get_shown_messages(&room_id);
-        // Robrix or an earlier push already showed it or chose not to.
-        if is_handled && (can_hide || shown_messages.is_empty()) { return Ok(Answer::Hide) }
+        if is_handled {
+            // Robrix or an earlier push already showed it or chose not to.
+            if can_hide { return Ok(Answer::Hide) }
+            let Some((timeline, shown_messages)) = self.get_notification_to_show_again(&room_id, &event_id) else { return Ok(Answer::Hide) };
+            // The push has to show something, so it quietly takes the place of the newest message.
+            let client = build_client(&self.user_id, &room_id).await?;
+            let room = client.get_room(&room_id).filter(is_listed_joined_room).context("Robrix doesn't know the room")?;
+            return self.answer_room(&client, &room, &timeline, shown_messages, None).await;
+        }
 
         let client = build_client(&self.user_id, &room_id).await?;
-        if is_handled {
-            // The push has to show something, so it quietly takes the place of the newest message.
-            let room = client.get_room(&room_id).filter(is_listed_joined_room).context("Robrix doesn't know the room")?;
-            return self.answer_room(&client, &room, shown_messages, None).await;
-        }
         let notification_client = NotificationClient::new(client.clone(), NotificationProcessSetup::MultipleProcesses).await?;
         let item = match notification_client.get_notification(&room_id, &event_id).await? {
             NotificationStatus::Event(item) => *item,
@@ -216,17 +218,21 @@ impl PushContext {
             Some(fetched_room) if !matches!(room.get_member_no_sync(event.sender()).await, Ok(Some(_))) => fetched_room,
             _ => &room,
         };
-        let new_message = build_shown_message(profile_room, &event, extract_thread_root(&raw_event), &actions, None).await;
+        let thread_root_event_id = extract_thread_root(&raw_event);
+        let timeline = TimelineKind::new(room_id, thread_root_event_id.clone());
+        let new_message = build_shown_message(profile_room, &event, thread_root_event_id, &actions, None).await;
         let Some(new_message) = new_message else { return Ok(Answer::Hide) };
-        self.answer_room(&client, &room, shown_messages, Some(new_message)).await
+        let shown_messages = self.get_shown_messages(&timeline);
+        self.answer_room(&client, &room, &timeline, shown_messages, Some(new_message)).await
     }
 
-    /// Answers with the room's notification, with `new_message` after the messages it shows now if there's one,
+    /// Answers with the timeline's notification, with `new_message` after the messages it shows now if there's one,
     /// or else quietly with just those.
     async fn answer_room(
         &self,
         client: &Client,
         room: &Room,
+        timeline: &TimelineKind,
         shown_messages: Vec<SavedMessage>,
         new_message: Option<(ShownMessage, Option<String>)>,
     ) -> anyhow::Result<Answer> {
@@ -238,16 +244,13 @@ impl PushContext {
             let image_file = saved.image_file.as_ref()
                 .map(|file_name| get_images_dir().join(file_name))
                 .filter(|path| self.prefs.is_content_shown && path.exists());
-            let Some((message, session_id)) = ShownMessage::from_saved(saved, ReadTargets::default()) else { continue };
+            let Some((message, session_id)) = ShownMessage::from_saved(saved) else { continue };
             if client.is_user_ignored(&message.sender_id).await { continue }
             messages.push(message);
             session_ids.push(session_id);
             image_files.push(image_file);
         }
-        let render = if let Some((mut message, session_id)) = new_message {
-            // Its read targets cover it and the messages before it.
-            let read_targets = messages.last().map(|newest| newest.read_targets.clone()).unwrap_or_default();
-            message.read_targets = read_targets.with_newest_event(message.thread_root_event_id.as_deref(), message.event_id.clone());
+        let render = if let Some((message, session_id)) = new_message {
             messages.push(message);
             session_ids.push(session_id);
             image_files.push(None);
@@ -263,7 +266,8 @@ impl PushContext {
         let (room_avatar_uri, avatar_uris) = get_avatar_uris(room, &messages, &self.prefs).await;
         let avatar_files = get_or_fetch_avatar_files(client, &avatar_uris, AVATAR_FETCH_TIMEOUT).await;
         let files = NotificationFiles { room_avatar_uri: room_avatar_uri.as_ref(), avatar_files: &avatar_files, image_files: &image_files };
-        let built = build_room_notification(room, &self.user_id, &messages, &self.prefs, &files, render).await;
+        let thread_root_event_id = timeline.thread_root_event_id().map(|root| &**root);
+        let built = build_timeline_notification(room, thread_root_event_id, &self.user_id, &messages, &self.prefs, &files, render).await;
         let Some((notification, _, shown_image_files)) = built else { return Ok(Answer::Hide) };
         // A quiet answer changes nothing that Robrix has to take over.
         if render == RenderKind::Quiet {
@@ -308,29 +312,52 @@ impl PushContext {
     }
 
     /// Returns what the app badge counts now, where a room that only an earlier push showed counts
-    /// while its notification shows, since the user may have marked it as read from there.
+    /// while one of its notifications shows, since the user may have marked it as read from there.
     fn get_badge(&self) -> PushedBadge {
         let mut badge = PushedBadge::new(&self.saved, &self.pushed_events);
-        badge.rooms.retain(|room_id| self.saved.badge_rooms.contains(room_id) || self.is_room_notification_shown(room_id));
+        badge.rooms.retain(|room_id| self.saved.badge_rooms.contains(room_id) || !self.get_shown_timelines(room_id).is_empty());
         badge
     }
 
-    fn is_room_notification_shown(&self, room_id: &RoomId) -> bool {
-        let key = NotificationKey::Room { user_id: self.user_id.clone(), room_id: room_id.to_owned() };
-        self.active_ids.contains(&key.to_notification_id())
+    /// Returns the timelines of the room whose notifications show now.
+    fn get_shown_timelines(&self, room_id: &RoomId) -> Vec<TimelineKind> {
+        self.active_ids.iter()
+            .filter_map(|id| NotificationKey::from_notification_id(id))
+            .filter(|key| key.user_id() == self.user_id && key.room_id() == Some(room_id))
+            .filter_map(|key| key.timeline())
+            .collect()
     }
 
-    /// Returns the messages the room's notification shows now, oldest first: what the newest push showed there,
-    /// or else what Robrix last showed there, or none if it isn't showing.
-    fn get_shown_messages(&self, room_id: &RoomId) -> Vec<SavedMessage> {
-        if !self.is_room_notification_shown(room_id) { return Vec::new() }
-        self.pushed_events.iter().rev()
-            .find_map(|pushed| match &pushed.shown {
-                PushedShown::Room { messages } if pushed.room_id == room_id => Some(messages.clone()),
-                _ => None,
+    /// Returns the timeline and messages of the notification that a push about the room's handled event `event_id`
+    /// shows again, which is the one that shows that event, or else another of the room's that shows now.
+    fn get_notification_to_show_again(&self, room_id: &RoomId, event_id: &EventId) -> Option<(TimelineKind, Vec<SavedMessage>)> {
+        let shown_notifications: Vec<(TimelineKind, Vec<SavedMessage>)> = self.get_shown_timelines(room_id).into_iter()
+            .map(|timeline| {
+                let messages = self.get_shown_messages(&timeline);
+                (timeline, messages)
             })
-            .or_else(|| self.saved.posted_messages.get(room_id).cloned())
-            .unwrap_or_default()
+            .filter(|(_, messages)| !messages.is_empty())
+            .collect();
+        let index = shown_notifications.iter()
+            .position(|(_, messages)| messages.iter().any(|message| message.event_id == event_id))
+            .unwrap_or(0);
+        shown_notifications.into_iter().nth(index)
+    }
+
+    /// Returns the messages the timeline's notification shows now, oldest first: what the newest push showed there,
+    /// or else what Robrix last showed there, or none if it isn't showing.
+    fn get_shown_messages(&self, timeline: &TimelineKind) -> Vec<SavedMessage> {
+        let key = NotificationKey::for_timeline(&self.user_id, timeline);
+        if !self.active_ids.contains(&key.to_notification_id()) { return Vec::new() }
+        let messages = self.pushed_events.iter().rev()
+            .filter_map(PushedEvent::get_timeline_messages)
+            .find_map(|(pushed_timeline, messages)| (pushed_timeline == *timeline).then(|| messages.to_vec()))
+            .or_else(|| self.saved.get_posted_messages().remove(timeline))
+            .unwrap_or_default();
+        // A room's notification from before threads had their own also showed its threads' messages, which go now.
+        messages.into_iter()
+            .filter(|message| message.thread_root_event_id.as_ref() == timeline.thread_root_event_id())
+            .collect()
     }
 }
 
@@ -353,25 +380,4 @@ async fn build_client(user_id: &UserId, room_id: &RoomId) -> anyhow::Result<Clie
         warning!("Couldn't keep the notification's sync from changing the user's presence: {e}");
     }
     Ok(client)
-}
-
-/// Returns the ids of the notifications showing now, or none if the OS doesn't say.
-async fn get_active_notification_ids() -> FxHashSet<String> {
-    let (sender, receiver) = oneshot::channel();
-    let result = robius_notifications::get_active_notification_ids(move |result| { let _ = sender.send(result); });
-    if let Err(e) = result {
-        warning!("Couldn't ask which notifications are showing: {e}");
-        return FxHashSet::default();
-    }
-    match tokio::time::timeout(ACTIVE_IDS_TIMEOUT, receiver).await {
-        Ok(Ok(Ok(ids))) => ids.into_iter().collect(),
-        Ok(Ok(Err(e))) => {
-            warning!("Couldn't get the notifications showing: {e}");
-            FxHashSet::default()
-        }
-        Ok(Err(_)) | Err(_) => {
-            warning!("The OS didn't say which notifications are showing in time.");
-            FxHashSet::default()
-        }
-    }
 }

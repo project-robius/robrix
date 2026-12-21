@@ -305,10 +305,10 @@ impl NotificationsTaskState {
     pub(crate) async fn on_image_fetched(&mut self, fetched: FetchedImage) {
         let mut is_shown = false;
         if let Some(prefs) = &self.prefs {
-            for (room_id, state) in &self.rooms {
+            for (timeline, state) in &self.timelines {
                 let has_image = |image: &MessageImage| image.file_stem == fetched.file_stem;
                 if !state.messages.iter().any(|message| message.image.as_ref().is_some_and(has_image)) { continue }
-                let Some(room) = self.client.get_room(room_id) else { continue };
+                let Some(room) = self.client.get_room(timeline.room_id()) else { continue };
                 // The same rules as at render, so the prefs and the room's media rules can hide it.
                 if self.get_shown_images(&room, state, prefs).await.iter().flatten().any(has_image) {
                     is_shown = true;
@@ -317,9 +317,7 @@ impl NotificationsTaskState {
             }
         }
         for room_id in self.images.save_fetched_image(fetched, is_shown).await {
-            if self.rooms.get(&room_id).is_some_and(|room| !room.messages.is_empty()) {
-                self.mark_room_for_render(&room_id);
-            }
+            self.mark_room_for_render(&room_id);
         }
     }
 
@@ -333,9 +331,9 @@ impl NotificationsTaskState {
             .flatten()
             .filter_map(|message| message.image_file.as_deref())
             .map(|file_name| file_name.rsplit_once('.').map_or(file_name, |(file_stem, _)| file_stem));
-        let pending_file_stems = self.rooms.values()
-            .filter(|room| room.needs_render)
-            .flat_map(|room| &room.messages)
+        let pending_file_stems = self.timelines.values()
+            .filter(|notification| notification.needs_render)
+            .flat_map(|notification| &notification.messages)
             .filter_map(|message| Some(message.image.as_ref()?.file_stem.as_str()));
         let used: FxHashSet<&str> = posted_file_stems.chain(pending_file_stems).collect();
         self.images.delete_files_except(&used).await;

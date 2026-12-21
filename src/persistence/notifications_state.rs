@@ -8,6 +8,7 @@ use serde::{Deserialize, Serialize};
 use crate::{
     notifications::{MessageBody, MessageImage, ReadTargets},
     persistence::{persistent_state_dir, write_file_atomically},
+    sliding_sync::TimelineKind,
 };
 
 const NOTIFICATIONS_STATE_FILE_NAME: &str = "notifications.json";
@@ -25,15 +26,80 @@ pub struct SavedNotificationsState {
     /// The pending invites in the order we keep them, along with whether the user has seen each one.
     #[serde(default)]
     pub invites: Vec<(OwnedRoomId, bool)>,
-    /// What each room's notification showed when it was last posted.
+    /// What each room's notifications showed when they were last posted, together.
     #[serde(default)]
     pub posted_events: FxHashMap<OwnedRoomId, ReadTargets>,
-    /// The messages each room's notification showed when it was last posted, oldest first.
+    /// The messages each room's notifications showed when they were last posted, each one's oldest first.
     #[serde(default)]
     pub posted_messages: FxHashMap<OwnedRoomId, Vec<SavedMessage>>,
+    /// Whether each thread had a notification of its own. Before that, a room's notification showed its threads'
+    /// messages too, so all that a room's notifications showed belongs to the one of its main timeline.
+    #[serde(default)]
+    pub has_thread_notifications: bool,
 }
 
-/// A message a room's notification showed, saved so a later run can show it again.
+impl SavedNotificationsState {
+    /// Returns what each timeline's notification showed when it was last posted.
+    pub fn get_posted_events(&self) -> FxHashMap<TimelineKind, ReadTargets> {
+        let mut posted_events = FxHashMap::default();
+        for (room_id, read_targets) in &self.posted_events {
+            let main_timeline = TimelineKind::MainRoom { room_id: room_id.clone() };
+            if !self.has_thread_notifications {
+                posted_events.insert(main_timeline, read_targets.clone());
+                continue;
+            }
+            if read_targets.main.is_some() {
+                posted_events.insert(main_timeline, read_targets.for_timeline(None));
+            }
+            for thread in &read_targets.threads {
+                let timeline = TimelineKind::new(room_id.clone(), Some(thread.root_event_id.clone()));
+                posted_events.insert(timeline, read_targets.for_timeline(Some(&thread.root_event_id)));
+            }
+        }
+        posted_events
+    }
+
+    /// Returns the messages each timeline's notification showed when it was last posted, oldest first.
+    pub fn get_posted_messages(&self) -> FxHashMap<TimelineKind, Vec<SavedMessage>> {
+        let mut posted_messages: FxHashMap<TimelineKind, Vec<SavedMessage>> = FxHashMap::default();
+        for (room_id, messages) in &self.posted_messages {
+            for message in messages {
+                let thread_root_event_id = message.thread_root_event_id.clone().filter(|_| self.has_thread_notifications);
+                let timeline = TimelineKind::new(room_id.clone(), thread_root_event_id);
+                posted_messages.entry(timeline).or_default().push(message.clone());
+            }
+        }
+        posted_messages
+    }
+
+    /// Sets what each timeline's notification showed when it was last posted.
+    pub fn set_posted(
+        &mut self,
+        posted_events: &FxHashMap<TimelineKind, ReadTargets>,
+        posted_messages: &FxHashMap<TimelineKind, Vec<SavedMessage>>,
+    ) {
+        self.posted_events.clear();
+        // A main timeline's notification from before threads had their own can show threads too,
+        // so the threads' own notifications go last, which replace what that showed of them.
+        let mut timelines: Vec<(&TimelineKind, &ReadTargets)> = posted_events.iter().collect();
+        timelines.sort_by_key(|(timeline, _)| timeline.thread_root_event_id().is_some());
+        for (timeline, read_targets) in timelines {
+            let room_targets = self.posted_events.entry(timeline.room_id().clone()).or_default();
+            room_targets.main = room_targets.main.take().or_else(|| read_targets.main.clone());
+            for thread in &read_targets.threads {
+                room_targets.threads.retain(|room_thread| room_thread.root_event_id != thread.root_event_id);
+                room_targets.threads.push(thread.clone());
+            }
+        }
+        self.posted_messages.clear();
+        for (timeline, messages) in posted_messages {
+            self.posted_messages.entry(timeline.room_id().clone()).or_default().extend(messages.iter().cloned());
+        }
+        self.has_thread_notifications = true;
+    }
+}
+
+/// A message a notification showed, saved so a later run can show it again.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SavedMessage {
     pub event_id: OwnedEventId,
@@ -43,8 +109,6 @@ pub struct SavedMessage {
     pub is_mention: bool,
     #[serde(default)]
     pub is_noisy: bool,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub read_targets: Option<ReadTargets>,
     /// The name of the image file the notification showed with it, which we keep while the OS may still show it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub image_file: Option<String>,
@@ -54,7 +118,7 @@ pub struct SavedMessage {
     pub content: Option<SavedMessageContent>,
 }
 
-/// What a room's notification showed for one of its messages.
+/// What a notification showed for one of its messages.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SavedMessageContent {
     #[serde(default, skip_serializing_if = "Option::is_none")]

@@ -1,4 +1,4 @@
-//! How a candidate event becomes a shown message, and how reads, dismissals and replies change rooms.
+//! How a candidate event becomes a shown message, and how reads, dismissals and replies change notifications.
 
 use std::{collections::BTreeSet, mem};
 use matrix_sdk::{
@@ -27,11 +27,11 @@ use crate::{
     sliding_sync::{TimelineKind, get_room_event_cache, is_listed_joined_room, is_outdated_room},
 };
 use super::{
-    NotificationKey, NotificationPrefs, OwnReceipt, PendingAction, ReadTargets, VisibleScreens,
+    NotificationKey, NotificationPrefs, OwnReceipt, PendingAction, VisibleScreens, get_conversation_id,
     images::{MessageImage, get_strictness},
     read_state::{ReadCheck, get_read_events},
     render::{MessageBody, ShownMessage, get_message_content, get_message_type_text, get_sender_profile, get_tap_event_id},
-    task::{NotificationsTaskState, RoomNotification, RoomNotificationKind},
+    task::{NotificationKind, NotificationsTaskState, TimelineNotification},
 };
 
 /// An event that may notify, once its room's event cache holds it.
@@ -172,7 +172,7 @@ impl NotificationsTaskState {
     }
 
     pub(crate) async fn on_room_event_cache_updated(&mut self, room_id: &RoomId) {
-        if self.rooms.contains_key(room_id) && let Some(room) = self.client.get_room(room_id) {
+        if self.get_room_notifications(room_id).next().is_some() && let Some(room) = self.client.get_room(room_id) {
             self.apply_redactions_and_edits(&room).await;
             // The user posting from another device counts as reading.
             self.remove_read_messages(&room).await;
@@ -192,12 +192,21 @@ impl NotificationsTaskState {
             }
             // The user left the room, or was kicked or banned from it.
             if !matches!(state, Some(RoomState::Joined | RoomState::Invited | RoomState::Knocked)) {
-                self.remove_room_notification(room_id);
+                // Its threads that we know of are conversations of their own.
+                let thread_conversation_ids: FxHashSet<String> = self.timelines.keys()
+                    .chain(self.posted_messages.keys())
+                    .filter(|timeline| timeline.room_id() == room_id && timeline.thread_root_event_id().is_some())
+                    .map(get_conversation_id)
+                    .collect();
+                self.remove_room_notifications(room_id);
                 self.cancel_status_notices(room_id);
                 self.waiting.remove(room_id);
                 self.undecrypted.remove(room_id);
                 self.handled.remove_room(room_id);
                 self.handle_crate_result(robius_notifications::remove_conversation(room_id.as_str()));
+                for conversation_id in thread_conversation_ids {
+                    self.handle_crate_result(robius_notifications::remove_conversation(&conversation_id));
+                }
             }
         }
         let Some(room) = room else { return };
@@ -208,13 +217,13 @@ impl NotificationsTaskState {
             && let Some(predecessor) = room.predecessor_room()
             && self.client.get_room(&predecessor.room_id).is_some_and(|old_room| is_outdated_room(&old_room))
         {
-            self.remove_room_notification(&predecessor.room_id);
+            self.remove_room_notifications(&predecessor.room_id);
             self.update_badge_for_room(&predecessor.room_id);
         }
         // Once the user joins a room's successor, the old room is hidden,
-        // so its notification and badge count go too.
-        if (self.rooms.contains_key(room_id) || self.badge.rooms.contains(room_id)) && is_outdated_room(&room) {
-            self.remove_room_notification(room_id);
+        // so its notifications and badge count go too.
+        if (self.get_room_notifications(room_id).next().is_some() || self.badge.rooms.contains(room_id)) && is_outdated_room(&room) {
+            self.remove_room_notifications(room_id);
             self.update_badge_for_room(room_id);
         }
         if reasons.contains(RoomInfoNotableUpdateReasons::READ_RECEIPT) {
@@ -230,7 +239,8 @@ impl NotificationsTaskState {
 
     /// Checks every room again, after an update stream lagged and may have dropped updates.
     pub(crate) async fn recheck_all_rooms(&mut self) {
-        let room_ids: FxHashSet<OwnedRoomId> = self.rooms.keys()
+        let room_ids: FxHashSet<OwnedRoomId> = self.timelines.keys()
+            .map(TimelineKind::room_id)
             .chain(self.waiting.keys())
             .chain(self.invites.pending.iter().map(|invite| &invite.room_id))
             .cloned()
@@ -275,7 +285,9 @@ impl NotificationsTaskState {
                         Some(decrypted) => get_tap_event_id(&room, decrypted).await,
                         None => None,
                     };
-                    let is_updated = self.rooms.get_mut(&room_id)
+                    let timeline = self.find_shown_message(&room_id, &event_id);
+                    let is_updated = timeline.as_ref()
+                        .and_then(|timeline| self.timelines.get_mut(timeline))
                         .and_then(|state| state.messages.iter_mut().find(|message| message.event_id == event_id))
                         .and_then(|message| {
                             (message.body, message.image) = get_message_content(decrypted.as_ref()?, edit.as_ref(), &message.sender_name)?;
@@ -285,10 +297,9 @@ impl NotificationsTaskState {
                             Some(())
                         })
                         .is_some();
-                    if is_updated {
-                        self.mark_room_for_render(&room_id);
-                    } else {
-                        self.remove_shown_messages(&room_id, |message| message.event_id == event_id);
+                    match timeline {
+                        Some(timeline) if is_updated => self.mark_for_render(&timeline),
+                        _ => self.remove_shown_messages(&room_id, |message| message.event_id == event_id),
                     }
                 }
             }
@@ -307,7 +318,7 @@ impl NotificationsTaskState {
 
     /// Removes the shown messages of users the user now ignores, and hides their invites.
     pub(crate) fn on_ignored_users_changed(&mut self, ignored_user_ids: &[OwnedUserId]) {
-        let room_ids: Vec<OwnedRoomId> = self.rooms.keys().cloned().collect();
+        let room_ids: FxHashSet<OwnedRoomId> = self.timelines.keys().map(|timeline| timeline.room_id().clone()).collect();
         for room_id in room_ids {
             self.remove_shown_messages(&room_id, |message| ignored_user_ids.contains(&message.sender_id));
         }
@@ -331,9 +342,9 @@ impl NotificationsTaskState {
         if old_prefs.as_ref() == Some(&prefs) { return }
         if !prefs.is_enabled {
             // Nothing shown before comes back once they're turned on again.
-            let room_ids: Vec<OwnedRoomId> = self.rooms.keys().cloned().collect();
-            for room_id in room_ids {
-                self.remove_room_notification(&room_id);
+            let timelines: Vec<TimelineKind> = self.timelines.keys().cloned().collect();
+            for timeline in timelines {
+                self.remove_timeline_notification(&timeline);
             }
             self.invites.mark_all_invites_as_seen();
             self.invites.needs_render = true;
@@ -342,9 +353,9 @@ impl NotificationsTaskState {
             let has_look_changed = old_prefs.is_content_shown != prefs.is_content_shown
                 || old_prefs.are_user_avatars_hidden != prefs.are_user_avatars_hidden
                 || old_prefs.are_room_avatars_hidden != prefs.are_room_avatars_hidden;
-            for room in self.rooms.values_mut() {
+            for notification in self.timelines.values_mut() {
                 // A replied or leftover notification has no messages to re-render, so hiding content takes it down.
-                room.needs_render |= is_hiding_content || (has_look_changed && !room.messages.is_empty());
+                notification.needs_render |= is_hiding_content || (has_look_changed && !notification.messages.is_empty());
             }
             self.on_auto_show_media_changed(self.get_auto_show_media(&old_prefs));
         }
@@ -367,88 +378,98 @@ impl NotificationsTaskState {
         // While notifications hide what messages say, they show no images either way.
         if auto_show_media == old_auto_show_media || !prefs.is_content_shown { return }
         let is_hiding_images = get_strictness(auto_show_media) > get_strictness(old_auto_show_media);
-        for (room_id, room) in &mut self.rooms {
-            room.needs_render |= if room.messages.is_empty() {
+        for (timeline, notification) in &mut self.timelines {
+            notification.needs_render |= if notification.messages.is_empty() {
                 // A replied or leftover notification has no messages to re-render, so hiding its images takes it down.
-                is_hiding_images && self.posted_messages.get(room_id).is_some_and(|posted|
+                is_hiding_images && self.posted_messages.get(timeline).is_some_and(|posted|
                     posted.iter().any(|message| message.image_file.is_some())
                 )
             } else {
-                room.messages.iter().any(|message| message.image.is_some())
+                notification.messages.iter().any(|message| message.image.is_some())
             };
         }
     }
 
-    /// Re-renders the room's notification if its images may show or hide now, after a sync brought
+    /// Re-renders the room's notifications whose images may show or hide now, after a sync brought
     /// the room's join rule or the user's media preview config for it.
     pub(crate) async fn on_room_media_rules_changed(&mut self, room_id: &RoomId) {
         // While notifications hide what messages say, they show no images either way.
         let Some(prefs) = self.prefs.as_ref().filter(|prefs| prefs.is_content_shown) else { return };
-        let Some(state) = self.rooms.get(room_id) else { return };
-        let has_posted_images = self.posted_messages.get(room_id).is_some_and(|posted|
-            posted.iter().any(|message| message.image_file.is_some())
-        );
-        let needs_render = if !state.messages.is_empty() {
-            state.messages.iter().any(|message| message.image.is_some())
-        } else if has_posted_images && let Some(room) = self.client.get_room(room_id) {
-            // A replied or leftover notification has no messages to re-render, so hiding its images takes it down.
-            // A sync can also bring rules that didn't change, so it only goes if they hide others' images now.
-            !get_room_media_rules(&room).await.should_show_others_media_with(self.get_auto_show_media(prefs))
-        } else {
-            false
-        };
-        if needs_render {
-            self.mark_room_for_render(room_id);
+        let auto_show_media = self.get_auto_show_media(prefs);
+        let mut are_others_images_hidden = None;
+        for timeline in self.get_room_timelines(room_id) {
+            let Some(state) = self.timelines.get(&timeline) else { continue };
+            let has_posted_images = self.posted_messages.get(&timeline).is_some_and(|posted|
+                posted.iter().any(|message| message.image_file.is_some())
+            );
+            let needs_render = if !state.messages.is_empty() {
+                state.messages.iter().any(|message| message.image.is_some())
+            } else if has_posted_images && let Some(room) = self.client.get_room(room_id) {
+                // A replied or leftover notification has no messages to re-render, so hiding its images takes it down.
+                // A sync can also bring rules that didn't change, so it only goes if they hide others' images now.
+                match are_others_images_hidden {
+                    Some(are_hidden) => are_hidden,
+                    None => *are_others_images_hidden.insert(
+                        !get_room_media_rules(&room).await.should_show_others_media_with(auto_show_media)
+                    ),
+                }
+            } else {
+                false
+            };
+            if needs_render {
+                self.mark_for_render(&timeline);
+            }
         }
     }
 
-    /// Updates a room's notification for a Reply or Mark as read that the executor took on.
+    /// Updates a timeline's notification for a Reply or Mark as read that the executor took on.
     ///
     /// Returns whether we took care of that notification ourselves.
     pub(crate) async fn on_action_submitted(&mut self, action: &PendingAction) -> bool {
         let (PendingAction::Reply { user_id, room_id, read_targets, .. }
             | PendingAction::MarkAsRead { user_id, room_id, read_targets, .. }) = action;
         if *user_id != self.own_user_id { return false }
-        self.take_over_room_notification(room_id).await;
+        let timeline = action.timeline();
+        self.take_over_room_notifications(room_id).await;
         // The action's receipts cover each timeline up to the newest message it showed there.
         self.remove_covered_messages(room_id, read_targets.iter()).await;
         // A reply on the newest message covers all of its own timeline, while one on an older message
         // leaves the newer ones up until the sent reply covers them.
         if let PendingAction::Reply { thread_root_event_id, .. } = action
-            && action.is_from_newest_message(self.posted_events.get(room_id))
+            && action.is_from_newest_message(self.posted_events.get(&timeline))
         {
             self.remove_shown_messages(room_id, |message| message.thread_root_event_id == *thread_root_event_id);
         }
 
-        if let Some(room) = self.rooms.get_mut(room_id).filter(|room| !room.messages.is_empty()) {
+        if let Some(notification) = self.timelines.get_mut(&timeline).filter(|notification| !notification.messages.is_empty()) {
             // What's left shows again, even where the action took the notification down.
-            room.needs_render = true;
-            room.needs_repost = true;
+            notification.needs_render = true;
+            notification.needs_repost = true;
             if self.can_render() {
-                self.render_room_notification(room_id).await;
+                self.render_timeline_notification(&timeline).await;
             }
             // An older message's action leaves the newer ones up, and the next render takes down just what it covered.
-            else if action.is_from_newest_message(self.posted_events.get(room_id)) {
+            else if action.is_from_newest_message(self.posted_events.get(&timeline)) {
                 // That waits for the next render, but the notification the user acted on has to go now.
-                self.cancel_notification(&action.to_room_key());
+                self.cancel_notification(&action.to_notification_key());
             }
             return true;
         }
         match action {
             // It keeps no messages, so the next message starts a fresh history, and so nothing
-            // re-renders over the reply's status. It waits for the room to be opened.
+            // re-renders over the reply's status. It waits for its timeline to be opened.
             PendingAction::Reply { .. } => {
-                self.rooms.insert(room_id.clone(), RoomNotification::new(RoomNotificationKind::Replied));
+                self.timelines.insert(timeline, TimelineNotification::new(NotificationKind::Replied));
                 false
             }
             PendingAction::MarkAsRead { .. } => {
                 // A leftover notification may still show newer messages we don't know, so an older message's action leaves it up.
-                if self.rooms.get(room_id).is_some_and(|room| room.kind != RoomNotificationKind::Legacy)
-                    || action.is_from_newest_message(self.posted_events.get(room_id))
+                if self.timelines.get(&timeline).is_some_and(|notification| notification.kind != NotificationKind::Legacy)
+                    || action.is_from_newest_message(self.posted_events.get(&timeline))
                 {
-                    self.remove_room_notification(room_id);
+                    self.remove_timeline_notification(&timeline);
                     // That waits for the next render, but the notification the user acted on has to go now.
-                    self.cancel_notification(&action.to_room_key());
+                    self.cancel_notification(&action.to_notification_key());
                 }
                 true
             }
@@ -459,14 +480,14 @@ impl NotificationsTaskState {
     pub(crate) async fn on_own_receipt_sent(&mut self, receipt: OwnReceipt) {
         match receipt {
             OwnReceipt::Timeline { timeline, event_id } => {
-                self.take_over_room_notification(timeline.room_id()).await;
+                self.take_over_room_notifications(timeline.room_id()).await;
                 let thread_root_event_id = timeline.thread_root_event_id().map(|root| &**root);
                 self.remove_covered_messages(timeline.room_id(), [(&*event_id, thread_root_event_id)]).await;
             }
             OwnReceipt::Room { room_id } => {
-                self.take_over_room_notification(&room_id).await;
-                // That covers everything, even a notification we took over from an earlier run.
-                self.remove_room_notification(&room_id);
+                self.take_over_room_notifications(&room_id).await;
+                // That covers everything, even the notifications we took over from an earlier run.
+                self.remove_room_notifications(&room_id);
             }
         }
     }
@@ -486,18 +507,19 @@ impl NotificationsTaskState {
     pub(crate) fn on_dismissed(&mut self, key: NotificationKey) {
         if self.own_user_id != key.user_id() { return }
         match &key {
-            // Dismissing a room's notification also clears its history.
-            NotificationKey::Room { room_id, .. } => {
+            // Dismissing a timeline's notification also clears its history.
+            NotificationKey::Room { .. } | NotificationKey::Thread { .. } => {
+                let Some(timeline) = key.timeline() else { return };
                 // If an earlier run left it and we haven't taken it over yet, we drop what it saved so the takeover can't bring it back.
-                if !self.rooms.contains_key(room_id) {
+                if !self.timelines.contains_key(&timeline) {
                     let id = key.to_notification_id();
                     if let Some(surviving_ids) = &mut self.surviving_ids {
                         surviving_ids.retain(|surviving_id| *surviving_id != id);
                     }
-                    self.has_unsaved_posted_events |= self.posted_events.remove(room_id).is_some();
-                    self.has_unsaved_posted_events |= self.posted_messages.remove(room_id).is_some();
+                    self.has_unsaved_posted_events |= self.posted_events.remove(&timeline).is_some();
+                    self.has_unsaved_posted_events |= self.posted_messages.remove(&timeline).is_some();
                 }
-                self.remove_room_notification(room_id);
+                self.remove_timeline_notification(&timeline);
             }
             NotificationKey::Invites { .. } => self.invites.mark_all_invites_as_seen(),
             // These don't ask to report dismissals.
@@ -505,53 +527,60 @@ impl NotificationsTaskState {
         }
     }
 
-    /// Takes down a room's notification at the next render, dropping whatever it showed.
-    pub(crate) fn remove_room_notification(&mut self, room_id: &RoomId) {
-        self.clear_shown_messages(room_id);
-        self.mark_room_for_render(room_id);
+    /// Takes down a timeline's notification at the next render, dropping whatever it showed.
+    pub(crate) fn remove_timeline_notification(&mut self, timeline: &TimelineKind) {
+        self.clear_shown_messages(timeline);
+        self.mark_for_render(timeline);
     }
 
-    /// Drops all of a room's shown messages and what we track for them, keeping its entry.
-    pub(crate) fn clear_shown_messages(&mut self, room_id: &RoomId) {
-        let Some(room) = self.rooms.get_mut(room_id) else { return };
-        for message in room.messages.drain(..) {
+    /// Takes down the notifications of the room's main timeline and threads at the next render.
+    pub(crate) fn remove_room_notifications(&mut self, room_id: &RoomId) {
+        for timeline in self.get_room_timelines(room_id) {
+            self.remove_timeline_notification(&timeline);
+        }
+    }
+
+    /// Drops all of a timeline's shown messages and what we track for them, keeping its entry.
+    pub(crate) fn clear_shown_messages(&mut self, timeline: &TimelineKind) {
+        let room_id = timeline.room_id();
+        let Some(notification) = self.timelines.get_mut(timeline) else { return };
+        for message in notification.messages.drain(..) {
             remove_undecrypted_event(&mut self.undecrypted, room_id, &message.event_id);
         }
         self.update_thread_watchers(room_id);
     }
 
-    /// Returns whether a notification an earlier run left still shows something the user hasn't read.
+    /// Returns whether the notification of `timeline` that an earlier run left still shows something the user hasn't read.
     ///
     /// We only know the newest event it showed in each timeline, and without those the room's count decides.
-    pub(crate) async fn is_legacy_notification_unread(&self, room: &Room) -> bool {
-        let Some(posted_events) = self.posted_events.get(room.room_id()) else {
+    pub(crate) async fn is_legacy_notification_unread(&self, room: &Room, timeline: &TimelineKind) -> bool {
+        let Some(posted_events) = self.posted_events.get(timeline) else {
             return room.num_unread_notifications() > 0;
         };
         let read_events = get_read_events(room, posted_events.iter(), ReadCheck::ShownMessage).await;
         posted_events.iter().any(|(event_id, _)| !read_events.contains(event_id))
     }
 
-    /// Brings back the messages an earlier run's notification in this room showed, minus the ones read since.
+    /// Brings back the messages that an earlier run's notification of `timeline` showed, minus the ones read since.
+    ///
+    /// A room's notification from before threads had their own also showed its threads' messages,
+    /// which go back into their threads' notifications, and those show again.
     ///
     /// Returns `false` without changing anything if none were saved or an unread one can't be loaded.
-    pub(crate) async fn restore_room_notification(&mut self, room: &Room) -> bool {
+    pub(crate) async fn restore_timeline_notification(&mut self, room: &Room, timeline: &TimelineKind) -> bool {
         let room_id = room.room_id();
-        let Some(saved_messages) = self.posted_messages.get(room_id).cloned() else { return false };
+        let Some(saved_messages) = self.posted_messages.get(timeline).cloned() else { return false };
         let saved_events = saved_messages.iter().map(|saved| (&*saved.event_id, saved.thread_root_event_id.as_deref()));
         let read_events = get_read_events(room, saved_events, ReadCheck::ShownMessage).await;
         let Some((event_cache, _drop_handles)) = get_room_event_cache(&self.client, room_id).await else { return false };
         let mut messages = Vec::new();
         let mut undecrypted_events = FxHashMap::default();
-        // A message saved without its read targets gets the ones its notification carried,
-        // which covered it and the messages saved before it.
-        let mut read_targets = ReadTargets::default();
         for saved in saved_messages {
-            read_targets = read_targets.with_newest_event(saved.thread_root_event_id.as_deref(), saved.event_id.clone());
             if read_events.contains(&saved.event_id) { continue }
             let found = event_cache.find_event_with_relations(&saved.event_id, Some(vec![RelationType::Replacement])).await;
             let Ok(Some((event, edits))) = found else {
                 // What the notification service extension showed may not be in our event cache yet, but it's saved.
-                let Some((message, session_id)) = ShownMessage::from_saved(saved, read_targets.clone()) else { return false };
+                let Some((message, session_id)) = ShownMessage::from_saved(saved) else { return false };
                 if self.client.is_user_ignored(&message.sender_id).await { continue }
                 if let Some(session_id) = session_id {
                     let thread_root_event_id = message.thread_root_event_id.clone();
@@ -583,35 +612,67 @@ impl NotificationsTaskState {
                 is_mention: actions.map_or(saved.is_mention, |actions| actions.iter().any(Action::is_highlight)),
                 is_noisy: actions.map_or(saved.is_noisy, |actions| actions.iter().any(|action| action.sound().is_some())),
                 is_new: false,
-                read_targets: saved.read_targets.unwrap_or_else(|| read_targets.clone()),
             });
         }
         if !undecrypted_events.is_empty() {
             self.undecrypted.entry(room_id.to_owned()).or_default().extend(undecrypted_events);
         }
-        let state = RoomNotification { messages, needs_render: true, ..RoomNotification::new(RoomNotificationKind::Live) };
-        self.rooms.insert(room_id.to_owned(), state);
+        // Each message goes back into the notification of its own timeline,
+        // which shows again unless it's the notification that showed it.
+        let mut restored = FxHashMap::default();
+        restored.insert(timeline.clone(), Vec::new());
+        for message in messages {
+            let message_timeline = TimelineKind::new(room_id.to_owned(), message.thread_root_event_id.clone());
+            restored.entry(message_timeline).or_insert_with(Vec::new).push(message);
+        }
+        for (restored_timeline, messages) in restored {
+            let needs_repost = restored_timeline != *timeline;
+            let notification = self.timelines.entry(restored_timeline)
+                .or_insert_with(|| TimelineNotification::new(NotificationKind::Live));
+            // A thread's own notification may be up already, with newer messages.
+            let messages: Vec<ShownMessage> = messages.into_iter()
+                .filter(|message| !notification.messages.iter().any(|shown| shown.event_id == message.event_id))
+                .collect();
+            notification.messages.splice(0..0, messages);
+            let num_dropped = notification.messages.len().saturating_sub(MAX_CONVERSATION_MESSAGES);
+            for dropped in notification.messages.drain(..num_dropped) {
+                remove_undecrypted_event(&mut self.undecrypted, room_id, &dropped.event_id);
+            }
+            notification.kind = NotificationKind::Live;
+            notification.needs_render = true;
+            notification.needs_repost |= needs_repost;
+        }
         self.update_thread_watchers(room_id);
         true
     }
 
-    /// Takes over an earlier run's notification in this room without waiting for the initial sync,
-    /// so what the user just did covers its messages.
-    async fn take_over_room_notification(&mut self, room_id: &RoomId) {
-        if self.posted_messages.contains_key(room_id)
-            && !self.rooms.contains_key(room_id)
-            && let Some(room) = self.client.get_room(room_id).filter(is_listed_joined_room)
-        {
-            self.restore_room_notification(&room).await;
+    /// Takes over an earlier run's notifications in this room without waiting for the initial sync,
+    /// so what the user just did covers their messages.
+    async fn take_over_room_notifications(&mut self, room_id: &RoomId) {
+        let Some(room) = self.client.get_room(room_id).filter(is_listed_joined_room) else { return };
+        let timelines: Vec<TimelineKind> = self.posted_messages.keys()
+            .filter(|timeline| timeline.room_id() == room_id)
+            .cloned()
+            .collect();
+        for timeline in timelines {
+            // Restoring a room's notification from before threads had their own can bring back a thread's.
+            if !self.timelines.contains_key(&timeline) {
+                self.restore_timeline_notification(&room, &timeline).await;
+            }
         }
+    }
+
+    /// Returns whether an earlier run's notification in this room still waits to be taken over.
+    fn has_unrestored_notifications(&self, room_id: &RoomId) -> bool {
+        self.posted_messages.keys().any(|timeline| timeline.room_id() == room_id && !self.timelines.contains_key(timeline))
     }
 
     async fn judge_waiting_candidates_in_room(&mut self, room_id: &RoomId) {
         // Nothing is judged without a UI or a push we're handling,
         // and a fresh login doesn't know what's history before its first sync.
         if !(self.is_ui_attached || self.has_push_work()) || self.handled.is_waiting_for_first_sync() { return }
-        // A room an earlier run showed waits until we take that notification over, so its new messages join the old ones.
-        if !self.rooms.contains_key(room_id) && self.posted_messages.contains_key(room_id) { return }
+        // A room an earlier run showed waits until we take its notifications over, so its new messages join the old ones.
+        if self.has_unrestored_notifications(room_id) { return }
         let Some(candidates) = self.waiting.remove(room_id) else { return };
         let mut still_waiting = Vec::new();
         for candidate in candidates {
@@ -690,7 +751,7 @@ impl NotificationsTaskState {
         None
     }
 
-    /// Judges a timeline event whose push rules say to notify, adding it to its room's notification if it should show.
+    /// Judges a timeline event whose push rules say to notify, adding it to its timeline's notification if it should show.
     async fn judge_timeline_event(
         &mut self,
         room: &Room,
@@ -700,8 +761,7 @@ impl NotificationsTaskState {
         edit: Option<MessageType>,
     ) {
         let room_id = room.room_id();
-        let is_shown = self.rooms.get(room_id).is_some_and(|state| state.messages.iter().any(|message| message.event_id == event_id));
-        if is_shown || self.handled.is_handled(room_id, event_id) { return }
+        if self.find_shown_message(room_id, event_id).is_some() || self.handled.is_handled(room_id, event_id) { return }
         let message = self.get_message_to_show(room, event, actions, edit.as_ref()).await;
         self.handled.mark_event_as_handled(room_id, event_id);
         match message {
@@ -736,11 +796,7 @@ impl NotificationsTaskState {
         if !get_read_events(room, [(event.event_id(), thread_root_event_id.as_deref())], ReadCheck::Candidate).await.is_empty() {
             return None;
         }
-        let room_id = room.room_id().to_owned();
-        let timeline = match thread_root_event_id.clone() {
-            Some(thread_root_event_id) => TimelineKind::Thread { room_id, thread_root_event_id },
-            None => TimelineKind::MainRoom { room_id },
-        };
+        let timeline = TimelineKind::new(room.room_id().to_owned(), thread_root_event_id.clone());
         if self.is_app_active && self.visible.timelines.contains(&timeline) { return None }
 
         build_shown_message(room, &event, thread_root_event_id, actions, edit).await
@@ -777,12 +833,13 @@ impl NotificationsTaskState {
         }
     }
 
-    /// Adds a message to its room's notification, in timeline order.
+    /// Adds a message to its timeline's notification, in timeline order.
     ///
     /// It alerts if it's the newest, while an older one the server sent late only alerts if it's the first mention.
     async fn add_shown_message(&mut self, room_id: &RoomId, mut message: ShownMessage, session_id: Option<String>) {
-        let (num_newer_messages, _) = self.count_newer_messages(room_id, &message.event_id).await;
-        let state = self.rooms.entry(room_id.to_owned()).or_insert_with(|| RoomNotification::new(RoomNotificationKind::Live));
+        let timeline = TimelineKind::new(room_id.to_owned(), message.thread_root_event_id.clone());
+        let (num_newer_messages, _) = self.count_newer_messages(&timeline, &message.event_id).await;
+        let state = self.timelines.entry(timeline).or_insert_with(|| TimelineNotification::new(NotificationKind::Live));
         let index = state.messages.len().saturating_sub(num_newer_messages);
         // It would be the first message the cap drops.
         if index == 0 && state.messages.len() >= MAX_CONVERSATION_MESSAGES {
@@ -800,31 +857,23 @@ impl NotificationsTaskState {
             self.undecrypted.entry(room_id.to_owned()).or_default().insert(message.event_id.clone(), undecrypted);
         }
         // A new message replaces what a quick reply or an earlier run left.
-        state.kind = RoomNotificationKind::Live;
+        state.kind = NotificationKind::Live;
         state.needs_render = true;
         state.messages.insert(index, message);
         let num_dropped = state.messages.len().saturating_sub(MAX_CONVERSATION_MESSAGES);
         for dropped in state.messages.drain(..num_dropped) {
             remove_undecrypted_event(&mut self.undecrypted, room_id, &dropped.event_id);
         }
-        // It gets read targets that cover it and the messages before it, and the newer messages' targets now cover it too.
-        let mut read_targets = ReadTargets::default();
-        for (shown_index, shown) in state.messages.iter_mut().enumerate() {
-            read_targets = read_targets.with_newest_event(shown.thread_root_event_id.as_deref(), shown.event_id.clone());
-            if shown_index + num_dropped >= index {
-                shown.read_targets = read_targets.clone();
-            }
-        }
         self.update_thread_watchers(room_id);
     }
 
-    /// Returns how many of the room's shown messages come after `event_id` in its event cache's timeline,
+    /// Returns how many of the timeline's shown messages come after `event_id` in its room's event cache,
     /// and whether `event_id` is in memory at all.
     ///
     /// A shown message that isn't in memory is older than any that is, so it doesn't count.
-    async fn count_newer_messages(&self, room_id: &RoomId, event_id: &EventId) -> (usize, bool) {
-        let Some(state) = self.rooms.get(room_id).filter(|state| !state.messages.is_empty()) else { return (0, false) };
-        let Some((event_cache, _drop_handles)) = get_room_event_cache(&self.client, room_id).await else { return (0, false) };
+    async fn count_newer_messages(&self, timeline: &TimelineKind, event_id: &EventId) -> (usize, bool) {
+        let Some(state) = self.timelines.get(timeline).filter(|state| !state.messages.is_empty()) else { return (0, false) };
+        let Some((event_cache, _drop_handles)) = get_room_event_cache(&self.client, timeline.room_id()).await else { return (0, false) };
         let shown_event_ids: FxHashSet<&EventId> = state.messages.iter().map(|shown| &*shown.event_id).collect();
         let mut num_newer_messages = 0;
         let found = event_cache.rfind_map_event_in_memory_by(|event| {
@@ -838,19 +887,32 @@ impl NotificationsTaskState {
         (num_newer_messages, matches!(found, Ok(Some(()))))
     }
 
-    /// Removes the room's shown messages that `should_remove` picks, and re-renders it if any went.
-    fn remove_shown_messages(&mut self, room_id: &RoomId, should_remove: impl FnMut(&mut ShownMessage) -> bool) {
-        let Some(room) = self.rooms.get_mut(room_id) else { return };
-        let removed: Vec<ShownMessage> = room.messages.extract_if(.., should_remove).collect();
-        if removed.is_empty() { return }
-        let posted_messages = self.posted_messages.get(room_id).map_or(&[][..], Vec::as_slice);
-        room.has_removed_posted_messages |= removed.iter()
-            .any(|message| posted_messages.iter().any(|posted| posted.event_id == message.event_id));
-        for message in removed {
-            remove_undecrypted_event(&mut self.undecrypted, room_id, &message.event_id);
+    /// Returns the timeline whose notification shows the room's message `event_id`, if one does.
+    fn find_shown_message(&self, room_id: &RoomId, event_id: &EventId) -> Option<TimelineKind> {
+        self.get_room_notifications(room_id)
+            .find(|(_, notification)| notification.messages.iter().any(|message| message.event_id == event_id))
+            .map(|(timeline, _)| timeline.clone())
+    }
+
+    /// Removes the shown messages in the room's notifications that `should_remove` picks,
+    /// and re-renders those that any went from.
+    fn remove_shown_messages(&mut self, room_id: &RoomId, mut should_remove: impl FnMut(&mut ShownMessage) -> bool) {
+        let mut is_any_removed = false;
+        for (timeline, notification) in self.timelines.iter_mut().filter(|(timeline, _)| timeline.room_id() == room_id) {
+            let removed: Vec<ShownMessage> = notification.messages.extract_if(.., &mut should_remove).collect();
+            if removed.is_empty() { continue }
+            let posted_messages = self.posted_messages.get(timeline).map_or(&[][..], Vec::as_slice);
+            notification.has_removed_posted_messages |= removed.iter()
+                .any(|message| posted_messages.iter().any(|posted| posted.event_id == message.event_id));
+            notification.needs_render = true;
+            for message in removed {
+                remove_undecrypted_event(&mut self.undecrypted, room_id, &message.event_id);
+            }
+            is_any_removed = true;
         }
-        self.mark_room_for_render(room_id);
-        self.update_thread_watchers(room_id);
+        if is_any_removed {
+            self.update_thread_watchers(room_id);
+        }
     }
 
     /// Removes the room's shown messages that come up to one of `targets` in that target's timeline.
@@ -861,43 +923,37 @@ impl NotificationsTaskState {
         room_id: &RoomId,
         targets: impl IntoIterator<Item = (&'a EventId, Option<&'a EventId>)>,
     ) {
-        let messages = self.rooms.get(room_id).map_or(&[][..], |room| room.messages.as_slice());
-        // The key is a timeline's thread root, and the value is how many shown messages come up to that one.
-        let mut num_covered_messages: FxHashMap<Option<&EventId>, usize> = FxHashMap::default();
-        for (event_id, timeline) in targets {
+        let mut read_event_ids: FxHashSet<OwnedEventId> = FxHashSet::default();
+        for (event_id, thread_root_event_id) in targets {
+            let timeline = TimelineKind::new(room_id.to_owned(), thread_root_event_id.map(ToOwned::to_owned));
+            let messages = self.timelines.get(&timeline).map_or(&[][..], |notification| notification.messages.as_slice());
             let num_covered = match messages.iter().position(|message| message.event_id == event_id) {
                 Some(index) => index + 1,
                 // It isn't a shown message, like one that was read or redacted, so the event cache says where it is,
                 // and if it can't, the receipt's echo from the server removes what it covers.
-                None => match self.count_newer_messages(room_id, event_id).await {
+                None => match self.count_newer_messages(&timeline, event_id).await {
                     (num_newer_messages, true) => messages.len().saturating_sub(num_newer_messages),
                     (_, false) => continue,
                 },
             };
-            num_covered_messages.insert(timeline, num_covered);
+            read_event_ids.extend(messages[..num_covered].iter().map(|message| message.event_id.clone()));
         }
-        let read_event_ids: FxHashSet<OwnedEventId> = messages.iter()
-            .enumerate()
-            .filter(|(index, message)|
-                num_covered_messages.get(&message.thread_root_event_id.as_deref()).is_some_and(|num_covered| index < num_covered)
-            )
-            .map(|(_, message)| message.event_id.clone())
-            .collect();
         self.remove_shown_messages(room_id, |message| read_event_ids.contains(&message.event_id));
     }
 
     /// Removes the room's shown messages the user read, here or on another device.
     pub(crate) async fn remove_read_messages(&mut self, room: &Room) {
         let room_id = room.room_id();
-        let room_kind = self.rooms.get(room_id).map(|state| state.kind);
-        if room_kind == Some(RoomNotificationKind::Legacy) && !self.is_legacy_notification_unread(room).await {
-            self.remove_room_notification(room_id);
+        for timeline in self.get_room_timelines(room_id) {
+            let is_legacy = self.timelines.get(&timeline).is_some_and(|notification| notification.kind == NotificationKind::Legacy);
+            if is_legacy && !self.is_legacy_notification_unread(room, &timeline).await {
+                self.remove_timeline_notification(&timeline);
+            }
         }
-        // A replied room has no messages, which keeps the reply's own receipt from taking it down.
-        let shown_messages = self.rooms.get(room_id)
-            .filter(|state| state.kind == RoomNotificationKind::Live)
-            .map_or(&[][..], |state| state.messages.as_slice())
-            .iter()
+        // A replied timeline has no messages, which keeps the reply's own receipt from taking it down.
+        let shown_messages = self.get_room_notifications(room_id)
+            .filter(|(_, notification)| notification.kind == NotificationKind::Live)
+            .flat_map(|(_, notification)| &notification.messages)
             .map(|message| (&*message.event_id, message.thread_root_event_id.as_deref()));
         let unshown_events = self.undecrypted.get(room_id)
             .into_iter()
@@ -916,11 +972,10 @@ impl NotificationsTaskState {
     async fn apply_redactions_and_edits(&mut self, room: &Room) {
         let room_id = room.room_id();
         let Some((event_cache, _drop_handles)) = get_room_event_cache(&self.client, room_id).await else { return };
-        let Some(room_state) = self.rooms.get(room_id) else { return };
         let mut redacted_event_ids = FxHashSet::default();
         // The key is an edited message's event ID, and the value is its new body and image.
         let mut edited_contents = FxHashMap::default();
-        for message in &room_state.messages {
+        for message in self.get_room_notifications(room_id).flat_map(|(_, notification)| &notification.messages) {
             let Ok(Some((event, edits))) = event_cache.find_event_with_relations(&message.event_id, Some(vec![RelationType::Replacement])).await else { continue };
             if event.raw().deserialize().is_ok_and(|event| event.is_redacted()) {
                 redacted_event_ids.insert(message.event_id.clone());
@@ -932,14 +987,16 @@ impl NotificationsTaskState {
                 edited_contents.insert(message.event_id.clone(), (body, image));
             }
         }
-        if !edited_contents.is_empty() && let Some(room_state) = self.rooms.get_mut(room_id) {
-            for message in &mut room_state.messages {
+        for (timeline, notification) in &mut self.timelines {
+            if edited_contents.is_empty() { break }
+            if timeline.room_id() != room_id { continue }
+            for message in &mut notification.messages {
                 if let Some((body, image)) = edited_contents.remove(&message.event_id) {
                     message.body = body;
                     message.image = image;
+                    notification.needs_render = true;
                 }
             }
-            self.mark_room_for_render(room_id);
         }
         self.remove_shown_messages(room_id, |message| redacted_event_ids.contains(&message.event_id));
     }
@@ -954,8 +1011,8 @@ impl NotificationsTaskState {
         for timeline in timelines {
             let room_id = timeline.room_id();
             // Replying already read what a replied notification shows, but other notifications stay until they're read.
-            if self.rooms.get(room_id).is_some_and(|state| state.kind == RoomNotificationKind::Replied) {
-                self.remove_room_notification(room_id);
+            if self.timelines.get(&timeline).is_some_and(|state| state.kind == NotificationKind::Replied) {
+                self.remove_timeline_notification(&timeline);
             }
             // A new message that hasn't alerted yet, like one waiting for avatars or images, goes like it would if it came in now.
             self.remove_shown_messages(room_id, |message|
@@ -978,23 +1035,36 @@ impl NotificationsTaskState {
         }
     }
 
-    pub(crate) fn mark_room_for_render(&mut self, room_id: &RoomId) {
-        if let Some(room) = self.rooms.get_mut(room_id) {
-            room.needs_render = true;
+    pub(crate) fn mark_for_render(&mut self, timeline: &TimelineKind) {
+        if let Some(notification) = self.timelines.get_mut(timeline) {
+            notification.needs_render = true;
         }
     }
 
-    /// Watches the threads the room's notification shows, and only those.
+    /// Re-renders the room's notifications that show messages, like once an avatar or image they can show is saved.
+    pub(crate) fn mark_room_for_render(&mut self, room_id: &RoomId) {
+        for (timeline, notification) in &mut self.timelines {
+            if timeline.room_id() == room_id && !notification.messages.is_empty() {
+                notification.needs_render = true;
+            }
+        }
+    }
+
+    /// Watches the threads that the room's notifications show, and only those.
     pub(crate) fn update_thread_watchers(&mut self, room_id: &RoomId) {
-        let thread_roots: FxHashSet<&EventId> = match self.rooms.get(room_id) {
-            Some(state) if state.kind == RoomNotificationKind::Legacy => self.posted_events.get(room_id)
-                .into_iter()
-                .flat_map(|posted_events| &posted_events.threads)
-                .map(|thread| &*thread.root_event_id)
-                .collect(),
-            Some(state) => state.messages.iter().filter_map(|message| message.thread_root_event_id.as_deref()).collect(),
-            None => FxHashSet::default(),
-        };
+        let mut thread_roots: FxHashSet<&EventId> = FxHashSet::default();
+        for (timeline, notification) in self.timelines.iter().filter(|(timeline, _)| timeline.room_id() == room_id) {
+            match notification.kind {
+                NotificationKind::Legacy => thread_roots.extend(self.posted_events.get(timeline)
+                    .into_iter()
+                    .flat_map(|posted_events| &posted_events.threads)
+                    .map(|thread| &*thread.root_event_id)
+                ),
+                NotificationKind::Live | NotificationKind::Replied => thread_roots.extend(
+                    notification.messages.iter().filter_map(|message| message.thread_root_event_id.as_deref())
+                ),
+            }
+        }
         self.thread_watchers.set_watched_threads(&self.client, room_id, &thread_roots);
     }
 }
@@ -1038,7 +1108,6 @@ pub(crate) async fn build_shown_message(
         is_mention: actions.iter().any(Action::is_highlight),
         is_noisy: actions.iter().any(|action| action.sound().is_some()),
         is_new: true,
-        read_targets: ReadTargets::default(),
     };
     Some((message, get_session_id(event)))
 }

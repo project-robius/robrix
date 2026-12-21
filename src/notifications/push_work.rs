@@ -128,9 +128,9 @@ impl NotificationsTaskState {
         let (Some(room_id), Some(event_id)) = (work.room_id.clone(), work.event_id.clone()) else {
             return self.num_sync_responses > work.num_sync_responses_at_start
                 && self.is_initial_sync_done
-                && !self.rooms.values().any(|room| room.needs_render);
+                && !self.timelines.values().any(|notification| notification.needs_render);
         };
-        if self.rooms.get(&room_id).is_some_and(|room| room.needs_render) { return false }
+        if self.get_room_notifications(&room_id).any(|(_, notification)| notification.needs_render) { return false }
         if self.handled.is_handled(&room_id, &event_id) || self.invites.contains(&room_id) { return true }
         let is_waiting = self.waiting.get(&room_id).is_some_and(|candidates|
             candidates.iter().any(|candidate| candidate.event_id().as_deref() == Some(&*event_id))
