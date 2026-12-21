@@ -6,10 +6,11 @@ use makepad_widgets::{scroll_motion::critically_damped_spring, *};
 use crate::{app::AppState, home::rooms_sidebar::{RoomsSideBarRef, RoomsSideBarWidgetRefExt}, room::room_action_bar::RoomActionTooltip};
 
 /// The decay rate of the spring that moves the sidebar, which is the same spring
-/// that finishes a swipe back to the previous room in mobile view mode.
-const SPRING_DECAY_RATE: f64 = 18.257_418_583_505_537;
+/// that finishes a swipe back to the previous room in mobile view mode,
+/// and that slides the settings screen's sidebar in and out.
+pub const SPRING_DECAY_RATE: f64 = 18.257_418_583_505_537;
 /// The spring is within a fraction of a pixel of resting after this long.
-const ANIMATION_DURATION_SECS: f64 = 0.55;
+pub const ANIMATION_DURATION_SECS: f64 = 0.55;
 
 script_mod! {
     use mod.prelude.widgets.*

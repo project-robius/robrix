@@ -13,7 +13,11 @@ use crate::{
     },
     login::login_screen::LoginAction,
     logout::logout_confirm_modal::LogoutAction,
-    settings::{app_preferences::{AppPreferencesAction, AppPreferencesGlobal}, settings_screen::SettingsScreenAction},
+    settings::{
+        app_preferences::{AppPreferencesAction, AppPreferencesGlobal},
+        settings_catalog::{SettingsCategory, SettingsTarget},
+        settings_screen::open_settings,
+    },
     shared::popup_list::{PopupKind, enqueue_popup_notification},
     sliding_sync::{TimelineKind, block_on_async_with_timeout},
 };
@@ -304,9 +308,8 @@ fn route_interaction(cx: &mut Cx, parsed: ParsedInteraction) {
             });
         }
         ParsedInteractionKind::OpenSettings => {
-            // Both go through the queue, so they land after LoginSuccess's GoToHome.
-            Cx::post_action(NavigationBarAction::OpenSettings);
-            Cx::post_action(SettingsScreenAction::RevealNotificationSettings);
+            // Both actions go through the queue, so they land after LoginSuccess's GoToHome.
+            open_settings(Some(SettingsTarget::Category(SettingsCategory::Notifications)));
         }
         // Raising the window was all that opening the app asked for.
         ParsedInteractionKind::OpenApp => {}

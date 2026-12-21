@@ -677,11 +677,11 @@ impl Widget for HomeScreen {
                                 error!("BUG: failed to set active page to show settings screen.");
                             }
                         }
-                        // Tapping Settings while it's already open scrolls it back up to its top.
+                        // Tapping Settings while it's already open goes back up to its top.
                         else if let Some(settings_page) = self.view.page_flip(cx, ids!(home_screen_page_flip))
                             .page(cx, page_for_tab(&SelectedTab::Settings))
                         {
-                            settings_page.settings_screen(cx, ids!(settings_screen)).scroll_to_top(cx);
+                            settings_page.settings_screen(cx, ids!(settings_screen)).return_to_top(cx);
                         }
                     }
                     Some(NavigationBarAction::CloseSettings) => {

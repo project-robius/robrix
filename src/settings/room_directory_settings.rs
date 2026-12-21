@@ -25,85 +25,86 @@ script_mod! {
         width: Fill, height: Fit
         flow: Down
 
-        LineH { width: 425, padding: 10, margin: Inset{top: 20, bottom: 5} }
+        mod.widgets.SettingsGroupTitle { text: "Room directories" }
+        mod.widgets.SettingsCard {
+            room_directories_setting := mod.widgets.SettingsItem {
+                mod.widgets.SettingsInfoList {
+                    margin: Inset{left: 0, top: 8, bottom: 2, right: 5}
+                    body: "<ul><li>We search your homeserver's room directory and each checked one below.</li><li>Searches are anonymous and go through your homeserver.</li></ul>"
+                }
 
-        TitleLabel {
-            text: "Room Directories"
-        }
+                no_room_directories_label := mod.widgets.SettingsEmptyListLabel {
+                    label +: { text: "You're only searching your homeserver's room directory." }
+                }
 
-        mod.widgets.SettingsSectionDescription {
-            body: "<ul><li>We search your homeserver's room directory and each checked one below.</li><li>Searches are anonymous and go through your homeserver.</li></ul>"
-        }
-
-        no_room_directories_label := mod.widgets.SettingsEmptyListLabel {
-            label +: { text: "You're only searching your homeserver's room directory." }
-        }
-
-        mod.widgets.SettingsListBox {
-            room_directories_list := FlatList {
-                width: Fill, height: Fit
-                flow: Down,
-                scroll_bars: ScrollBars { show_scroll_x: false, show_scroll_y: false },
-
-                room_directory_entry := View {
-                    width: Fill, height: Fit
-                    flow: Down
-
-                    View {
+                mod.widgets.SettingsListBox {
+                    room_directories_list := FlatList {
                         width: Fill, height: Fit
-                        flow: Right,
-                        padding: Inset{left: 12, right: 10, top: 5, bottom: 5}
-                        align: Align{y: 0.5}
-                        spacing: 8
+                        flow: Down,
+                        scroll_bars: ScrollBars { show_scroll_x: false, show_scroll_y: false },
 
-                        // The box is drawn at its left edge, so the rest of its width is a gap before the server name.
-                        enabled_checkbox := CheckBoxFlat {
-                            width: 28, height: 36
-                            padding: 0
-                            label_walk: Walk{width: 0, height: 0}
-                            draw_bg +: { size: 20.0 }
-                        }
-
-                        // This takes up the space between the checkbox and remove button, so a long server name gets cut off.
-                        View {
+                        room_directory_entry := View {
                             width: Fill, height: Fit
-                            server_link := LinkLabel {
-                                width: Fit { max: FitBound.Rel{base: Base.Full, factor: 1.0} }
-                                margin: 0
-                                draw_text +: {
-                                    text_style: mod.widgets.SETTINGS_REGULAR_TEXT_STYLE {},
-                                    color: (COLOR_LINK),
-                                    color_hover: (COLOR_LINK_HOVER),
-                                    color_down: (COLOR_LINK_HOVER),
-                                    color_focus: (COLOR_LINK),
-                                    max_lines: 1,
-                                    text_overflow: TextOverflow.Ellipsis,
+                            flow: Down
+
+                            View {
+                                width: Fill, height: Fit
+                                flow: Right,
+                                padding: Inset{left: 12, right: 10, top: 5, bottom: 5}
+                                align: Align{y: 0.5}
+                                spacing: 8
+
+                                // The box is drawn at its left edge, so the rest of its width is a gap before the server name.
+                                enabled_checkbox := CheckBoxFlat {
+                                    width: 28, height: 36
+                                    padding: 0
+                                    label_walk: Walk{width: 0, height: 0}
+                                    draw_bg +: { size: 20.0 }
                                 }
-                                // This draws the link's underline.
-                                draw_bg +: {
-                                    color: (COLOR_LINK),
-                                    color_hover: (COLOR_LINK_HOVER),
-                                    color_down: (COLOR_LINK_HOVER),
-                                    color_focus: (COLOR_LINK),
+
+                                // This takes up the space between the checkbox and remove button, so a long server name gets cut off.
+                                View {
+                                    width: Fill, height: Fit
+                                    server_link := LinkLabel {
+                                        width: Fit { max: FitBound.Rel{base: Base.Full, factor: 1.0} }
+                                        margin: 0
+                                        draw_text +: {
+                                            text_style: mod.widgets.SETTINGS_REGULAR_TEXT_STYLE {},
+                                            color: (COLOR_LINK),
+                                            color_hover: (COLOR_LINK_HOVER),
+                                            color_down: (COLOR_LINK_HOVER),
+                                            color_focus: (COLOR_LINK),
+                                            max_lines: 1,
+                                            text_overflow: TextOverflow.Ellipsis,
+                                        }
+                                        // This draws the link's underline.
+                                        draw_bg +: {
+                                            color: (COLOR_LINK),
+                                            color_hover: (COLOR_LINK_HOVER),
+                                            color_down: (COLOR_LINK_HOVER),
+                                            color_focus: (COLOR_LINK),
+                                        }
+                                    }
+                                }
+
+                                remove_button := RobrixNegativeIconButton {
+                                    spacing: 0
+                                    padding: 10
+                                    draw_icon.svg: (ICON_TRASH)
+                                    icon_walk: Walk{width: 16, height: 16}
                                 }
                             }
-                        }
 
-                        remove_button := RobrixNegativeIconButton {
-                            spacing: 0
-                            padding: 10
-                            draw_icon.svg: (ICON_TRASH)
-                            icon_walk: Walk{width: 16, height: 16}
+                            // Hidden beneath the last entry, which sits on the list's border.
+                            separator := LineH { padding: 10, margin: Inset{left: 5, right: 5} }
                         }
                     }
+                }
 
-                    LineH { padding: 10, margin: Inset{left: 5, right: 5} }
+                add_room_directory_row := mod.widgets.SettingsAddRow {
+                    input +: { empty_text: "Add a server, like example.org" }
                 }
             }
-        }
-
-        add_room_directory_row := mod.widgets.SettingsAddRow {
-            input +: { empty_text: "Add a server, like example.org" }
         }
     }
 }
@@ -239,8 +240,10 @@ impl Widget for RoomDirectorySettings {
             let list_ref = step.as_flat_list();
             let Some(mut list) = list_ref.borrow_mut() else { continue };
             let Some(app_state) = scope.data.get::<AppState>() else { continue };
-            for directory in app_state.app_prefs.room_directories.iter_except(self.own_server.as_deref()) {
+            let mut directories = app_state.app_prefs.room_directories.iter_except(self.own_server.as_deref()).peekable();
+            while let Some(directory) = directories.next() {
                 let Some(item) = list.item(cx, LiveId::from_str(directory.server.as_str()), id!(room_directory_entry)) else { continue };
+                item.view(cx, ids!(separator)).set_visible(cx, directories.peek().is_some());
                 item.link_label(cx, ids!(server_link)).set_text(cx, directory.server.as_str());
                 let checkbox = item.check_box(cx, ids!(enabled_checkbox));
                 if checkbox.active(cx) != directory.is_enabled {

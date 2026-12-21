@@ -41,129 +41,122 @@ script_mod! {
         body: ""
     }
 
-    // The About / Help section: version info and external links.
+    // The About category of the settings screen: version info and external links.
     mod.widgets.AboutSettings = #(AboutSettings::register_widget(vm)) {
         width: Fill, height: Fit
         flow: Down
 
-        TitleLabel {
-            text: "About Robrix"
-        }
+        mod.widgets.SettingsGroupTitle { text: "Version" }
+        mod.widgets.SettingsCard {
+            version_setting := mod.widgets.SettingsItem {
+                padding: Inset{left: 16.5, right: 16.5, top: 8, bottom: 8}
 
-        SubsectionLabel {
-            text: "Version Info"
-        }
+                robrix_version_row := View {
+                    width: Fill, height: Fit
+                    flow: Right,
+                    spacing: 10
+                    margin: Inset{top: 3, bottom: 3}
 
-        robrix_version_row := View {
-            width: Fill, height: Fit
-            flow: Right,
-            spacing: 10
-            margin: Inset{top: 3, bottom: 3, left: 10}
+                    copy_robrix_version_button := mod.widgets.SmallCopyButton { enable_long_press: true }
+                    robrix_version_html := mod.widgets.VersionHtml {}
+                }
 
-            copy_robrix_version_button := mod.widgets.SmallCopyButton { enable_long_press: true }
-            robrix_version_html := mod.widgets.VersionHtml {}
-        }
+                testflight_row := View {
+                    visible: false,
+                    width: Fill, height: Fit
+                    flow: Right,
+                    spacing: 10
+                    margin: Inset{top: 3, bottom: 3}
 
-        testflight_row := View {
-            visible: false,
-            width: Fill, height: Fit
-            flow: Right,
-            spacing: 10
-            margin: Inset{top: 3, bottom: 3, left: 10}
+                    copy_testflight_button := mod.widgets.SmallCopyButton { enable_long_press: true }
+                    testflight_html := mod.widgets.VersionHtml {}
+                }
 
-            copy_testflight_button := mod.widgets.SmallCopyButton { enable_long_press: true }
-            testflight_html := mod.widgets.VersionHtml {}
-        }
+                sdk_version_row := View {
+                    width: Fill, height: Fit
+                    flow: Right,
+                    spacing: 10
+                    margin: Inset{top: 3, bottom: 3}
 
-        sdk_version_row := View {
-            width: Fill, height: Fit
-            flow: Right,
-            spacing: 10
-            margin: Inset{top: 3, bottom: 3, left: 10}
-
-            copy_sdk_version_button := mod.widgets.SmallCopyButton { enable_long_press: true }
-            sdk_version_html := mod.widgets.VersionHtml {}
-        }
-
-
-        SubsectionLabel {
-            text: "Privacy & Legal"
-        }
-
-        privacy_policy_button := RobrixIconButton {
-            height: mod.widgets.SETTINGS_BUTTON_HEIGHT,
-            padding: Inset{left: 12, right: 15}
-            margin: Inset{left: 5, top: 5, bottom: 5}
-            draw_icon.svg: (ICON_EXTERNAL_LINK)
-            icon_walk: Walk{width: 16, height: 16}
-            text: "View Privacy Policy"
-        }
-
-
-        SubsectionLabel {
-            text: "Project & Support"
-        }
-
-        View {
-            width: Fill, height: Fit
-            flow: Flow.Right{wrap: true},
-            align: Align{y: 0.5},
-            spacing: 10,
-            wrap_spacing: 2
-
-            homepage_button := RobrixIconButton {
-                height: mod.widgets.SETTINGS_BUTTON_HEIGHT,
-                padding: Inset{left: 12, right: 15}
-                margin: Inset{left: 5, top: 5, bottom: 5}
-                draw_icon.svg: (ICON_EXTERNAL_LINK)
-                icon_walk: Walk{width: 16, height: 16}
-                text: "Robrix Homepage"
-            }
-
-            source_button := RobrixIconButton {
-                height: mod.widgets.SETTINGS_BUTTON_HEIGHT,
-                padding: Inset{left: 12, right: 15}
-                margin: Inset{left: 5, top: 5, bottom: 5}
-                draw_icon.svg: (ICON_EXTERNAL_LINK)
-                icon_walk: Walk{width: 16, height: 16}
-                text: "Source Code (GitHub)"
-            }
-
-            issues_button := RobrixNegativeIconButton {
-                height: mod.widgets.SETTINGS_BUTTON_HEIGHT,
-                padding: Inset{left: 12, right: 15}
-                margin: Inset{left: 5, top: 5, bottom: 5}
-                draw_icon.svg: (ICON_EXTERNAL_LINK)
-                icon_walk: Walk{width: 16, height: 16}
-                text: "Report an Issue"
+                    copy_sdk_version_button := mod.widgets.SmallCopyButton { enable_long_press: true }
+                    sdk_version_html := mod.widgets.VersionHtml {}
+                }
             }
         }
 
-
-        SubsectionLabel {
-            text: "Troubleshooting"
-        }
-
-        View {
-            width: Fill, height: Fit
-            margin: Inset{bottom: 5}
-            flow: Flow.Right{wrap: true},
-            align: Align{y: 0.5},
-            spacing: 10,
-            wrap_spacing: 2
-
-            clear_cache_button := RobrixNegativeIconButton {
-                height: mod.widgets.SETTINGS_BUTTON_HEIGHT,
-                padding: Inset{left: 12, right: 15}
-                margin: Inset{left: 5, top: 5, bottom: 5}
-                draw_icon.svg: (ICON_TRASH)
-                icon_walk: Walk{width: 16, height: 16}
-                text: "Clear Cache and Reload"
+        mod.widgets.SettingsGroupTitle { text: "Privacy & legal" }
+        mod.widgets.SettingsCard {
+            privacy_policy_setting := mod.widgets.SettingsItem {
+                padding: Inset{left: 16.5, right: 16.5, top: 11.5, bottom: 11.5}
+                privacy_policy_button := RobrixIconButton {
+                    height: mod.widgets.SETTINGS_BUTTON_HEIGHT,
+                    padding: Inset{left: 12, right: 15}
+                    margin: Inset{top: 5, bottom: 5}
+                    draw_icon.svg: (ICON_EXTERNAL_LINK)
+                    icon_walk: Walk{width: 16, height: 16}
+                    text: "View Privacy Policy"
+                }
             }
         }
 
-        troubleshooting_description := mod.widgets.SettingsSectionDescription {
-            body: "" // see TROUBLESHOOTING_DESCRIPTION
+        mod.widgets.SettingsGroupTitle { text: "Project & support" }
+        mod.widgets.SettingsCard {
+            project_links_setting := mod.widgets.SettingsItem {
+                padding: Inset{left: 16.5, right: 16.5, top: 11.5, bottom: 11.5}
+                View {
+                    width: Fill, height: Fit
+                    flow: Flow.Right{wrap: true},
+                    align: Align{y: 0.5},
+                    spacing: 15,
+                    wrap_spacing: 2
+
+                    homepage_button := RobrixIconButton {
+                        height: mod.widgets.SETTINGS_BUTTON_HEIGHT,
+                        padding: Inset{left: 12, right: 15}
+                        margin: Inset{top: 5, bottom: 5}
+                        draw_icon.svg: (ICON_EXTERNAL_LINK)
+                        icon_walk: Walk{width: 16, height: 16}
+                        text: "Robrix Homepage"
+                    }
+
+                    source_button := RobrixIconButton {
+                        height: mod.widgets.SETTINGS_BUTTON_HEIGHT,
+                        padding: Inset{left: 12, right: 15}
+                        margin: Inset{top: 5, bottom: 5}
+                        draw_icon.svg: (ICON_EXTERNAL_LINK)
+                        icon_walk: Walk{width: 16, height: 16}
+                        text: "Source Code (GitHub)"
+                    }
+
+                    issues_button := RobrixNegativeIconButton {
+                        height: mod.widgets.SETTINGS_BUTTON_HEIGHT,
+                        padding: Inset{left: 12, right: 15}
+                        margin: Inset{top: 5, bottom: 5}
+                        draw_icon.svg: (ICON_EXTERNAL_LINK)
+                        icon_walk: Walk{width: 16, height: 16}
+                        text: "Report an Issue"
+                    }
+                }
+            }
+        }
+
+        mod.widgets.SettingsGroupTitle { text: "Troubleshooting" }
+        mod.widgets.SettingsCard {
+            clear_cache_setting := mod.widgets.SettingsItem {
+                padding: Inset{left: 16.5, right: 16.5, top: 11.5, bottom: 6}
+                clear_cache_button := RobrixNegativeIconButton {
+                    height: mod.widgets.SETTINGS_BUTTON_HEIGHT,
+                    padding: Inset{left: 12, right: 15}
+                    margin: Inset{top: 5, bottom: 5}
+                    draw_icon.svg: (ICON_TRASH)
+                    icon_walk: Walk{width: 16, height: 16}
+                    text: "Clear Cache and Reload"
+                }
+
+                troubleshooting_description := mod.widgets.SettingsInfoList {
+                    body: "" // see TROUBLESHOOTING_DESCRIPTION
+                }
+            }
         }
     }
 }

@@ -359,6 +359,8 @@ script_mod! {
     mod.widgets.COLOR_NO_PREVIEW_ICON_ACCENT = #x7AA8E8
 
     mod.widgets.COLOR_SETTINGS_LIST_BG = #x242424
+    mod.widgets.COLOR_SETTINGS_CARD_BG = #x252525
+    mod.widgets.COLOR_SETTINGS_CARD_BORDER = #x444444
 
     // Code view syntax colors, one per kind of code token.
     mod.widgets.COLOR_CODE_TEXT = #xE1E4E8

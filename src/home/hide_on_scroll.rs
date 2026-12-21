@@ -17,7 +17,7 @@ use crate::{
     },
     logout::logout_confirm_modal::LogoutAction,
     profile::user_profile::{UserProfileSlidingPaneRef, UserProfileSlidingPaneWidgetExt},
-    settings::app_preferences::AppPreferencesGlobal,
+    settings::{app_preferences::AppPreferencesGlobal, settings_screen::{SettingsScreenRef, SettingsScreenWidgetExt}},
 };
 
 /// How far the header's shadow reaches below it, which also has to slide out of view.
@@ -283,6 +283,9 @@ impl Widget for HideOnScrollView {
             None => None,
         };
         let position_before = scroller.as_ref().map(Scroller::position);
+        let settings_screen = (self.drawn_page == Some(Page::Settings))
+            .then(|| self.settings_page.as_ref().and_then(|refs| refs.settings_screen.clone()))
+            .flatten();
 
         // A press on the header or the bottom bars doesn't go to the content beneath them,
         // since the content would also start scrolling from that press.
@@ -390,8 +393,11 @@ impl Widget for HideOnScrollView {
                 let delta = clamp_to_top(position_before) - clamp_to_top(position_after);
                 if delta > 0.0 && rooms_list.is_some_and(|list| list.is_at_end()) { 0.0 } else { delta }
             };
-            // E.g., the rooms list scrolling to a room the user navigated to, or a page to what got key focus.
-            let is_scrolling_by_itself = is_focus_scrolling || rooms_list.is_some_and(|list| list.is_smooth_scrolling().is_some());
+            // E.g., the rooms list scrolling to a room the user navigated to, a page to what got key focus,
+            // or the settings to a category or setting that the user went to.
+            let is_scrolling_by_itself = is_focus_scrolling
+                || rooms_list.is_some_and(|list| list.is_smooth_scrolling().is_some())
+                || settings_screen.is_some_and(|screen| screen.is_scrolling_by_itself());
             // Only the rooms list's header has a filter bar, which keeps the bars shown while the user types into it
             // (on a phone without a hardware keyboard, that's only while the soft keyboard is up).
             let is_filtering = rooms_list.is_some() && filter_input.key_focus(cx)
@@ -694,6 +700,7 @@ impl HideOnScrollView {
                     bottom_bars_space: scroll_view.view(cx, ids!(bottom_bars_space)),
                     profile_pane: (page == Page::AddRoom)
                         .then(|| self.view.user_profile_sliding_pane(cx, &[page_id, id!(user_profile_sliding_pane)])),
+                    settings_screen: (page == Page::Settings).then(|| self.view.settings_screen(cx, &[page_id])),
                     scroll_view,
                 });
             }
@@ -734,6 +741,8 @@ struct PageRefs {
     bottom_bars_space: ViewRef,
     /// The AddRoom page's profile pane, which covers the whole page.
     profile_pane: Option<UserProfileSlidingPaneRef>,
+    /// The Settings page itself, which scrolls by itself to a category or setting that the user went to.
+    settings_screen: Option<SettingsScreenRef>,
 }
 
 /// The scrolling content of the page we drew last, which the bars move along with.
