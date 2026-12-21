@@ -2,7 +2,7 @@
 //!
 //! One runs per session from its first UI on, and each later UI in the same process takes it over.
 
-use std::{fmt::Display, mem, pin::pin, sync::Arc};
+use std::{fmt::Display, mem, path::PathBuf, pin::pin, sync::Arc};
 use futures_util::{StreamExt, stream};
 use makepad_widgets::{Cx, error, log, warning};
 use matrix_sdk::{
@@ -37,6 +37,7 @@ use tokio::{
 };
 use crate::{
     app::AppStateAction,
+    is_app_data_shared,
     persistence::{self, SavedMessage, SavedNotificationsState, delete_notifications_state, load_notifications_state},
     room::BasicRoomDetails,
     settings::app_preferences::AutoShowMedia,
@@ -45,11 +46,13 @@ use crate::{
 };
 use super::{
     ExecutorRequest, ExecutorSender, NotificationKey, NotificationPrefs, NotificationsAction, NotificationsRequest,
-    NotificationsRequestSender, NotificationsTask, PermissionState, ReadTargets, SessionEnd, VisibleScreens,
+    NotificationsRequestSender, NotificationsTask, PermissionState, ReadTargets, SessionEnd, TappedTimeline, VisibleScreens,
     avatars::{AvatarCache, delete_avatar_files, get_avatars_dir},
     handled::HandledEvents,
     images::{ImageCache, delete_image_files},
     pipeline::{Candidate, Invites, UndecryptedEvent},
+    push_work::PushWork,
+    pushed::delete_pushed_events,
     read_state::ThreadWatchers,
     render::ShownMessage,
     status::show_reply_update,
@@ -120,15 +123,27 @@ pub(crate) struct NotificationsTaskState {
     pub surviving_ids: Option<Vec<String>>,
     /// The background write of the saved state, while it runs.
     pub state_write: Option<JoinHandle<()>>,
+    /// The pushes we're handling, which let us judge and show new messages without a UI.
+    pub push_works: Vec<PushWork>,
+    /// How many sync responses we saw while we watched them (see `is_watching_syncs`).
+    pub num_sync_responses: u64,
+    /// Whether only the sync responses that come after this pass count, e.g., since the one we last saw is older
+    /// than the newest one, as we stop watching them in between pushes.
+    pub is_sync_watch_stale: bool,
+    /// Whether a placeholder may be showing, from us, an earlier run or the notification service extension,
+    /// which the next sync response takes down.
+    pub may_have_placeholder: bool,
+    /// The files of the pushed events we took over, which go once the state they went into is saved.
+    pub pushed_event_files: Vec<PathBuf>,
     /// This task's own request sender, which each new UI gets.
     requests: NotificationsRequestSender,
     /// Whether we told a new UI about this task and wait for it to say what it shows.
     is_waiting_for_ui: bool,
     /// Whether the waiting candidates can be judged now, after a UI attached, the first sync came in,
-    /// or we took over what an earlier run left showing.
-    should_judge_waiting_candidates: bool,
+    /// we took over what an earlier run left showing, or a push came.
+    pub should_judge_waiting_candidates: bool,
     /// Whether the room list service started running, a sync or more after the first sync (`has_seen_first_sync`).
-    is_initial_sync_done: bool,
+    pub is_initial_sync_done: bool,
     has_requested_permission: bool,
     has_permission_answer: bool,
     has_session_ended: bool,
@@ -188,7 +203,8 @@ pub(crate) enum RenderKind {
     Repost,
 }
 
-/// What the app badge counts: rooms with unread notifications or a notification up, plus pending invites.
+/// What the app badge counts: rooms with unread notifications, unread mentions in threads, or a notification up,
+/// plus pending invites.
 #[derive(Default)]
 pub(crate) struct BadgeCount {
     /// The joined rooms it counts.
@@ -333,6 +349,11 @@ async fn run_notifications_task(
         has_seen_first_sync: false,
         surviving_ids: None,
         state_write: None,
+        push_works: Vec::new(),
+        num_sync_responses: 0,
+        is_sync_watch_stale: false,
+        may_have_placeholder: true,
+        pushed_event_files: Vec::new(),
         requests,
         is_waiting_for_ui: true,
         should_judge_waiting_candidates: false,
@@ -345,6 +366,8 @@ async fn run_notifications_task(
     if !is_fresh_login {
         state.invites.add_known_invites(&client);
     }
+    // What the notification service extension showed while we weren't running joins what we saved.
+    state.import_pushed_events().await;
     if is_account_switch {
         // The old account's notifications are still up if its token expired before its notifications task started.
         state.handle_crate_result(robius_notifications::cancel_all());
@@ -369,6 +392,8 @@ async fn run_notifications_task(
 
     loop {
         let media_deadline = state.rooms.values().filter_map(|room| room.media_deadline).min();
+        let push_deadline = state.get_push_deadline();
+        let is_watching_syncs = state.is_watching_syncs();
         let state_write = &mut state.state_write;
         tokio::select! {
             Some(request) = request_receiver.recv() => state.handle_request(request).await,
@@ -388,20 +413,25 @@ async fn run_notifications_task(
                 state.on_decryption_report(report.unwrap_or(RedecryptorReport::Lagging)).await;
             }
             Some(ignored_user_ids) = ignored_users.next() => state.on_ignored_users_changed(&ignored_user_ids),
-            Some(list_state) = room_list_state.next(), if !state.is_initial_sync_done => {
-                if matches!(list_state, RoomListState::SettingUp | RoomListState::Running) {
+            // Each sync response sets a new state, also when it's the same as before.
+            Some(list_state) = room_list_state.next(), if is_watching_syncs => {
+                if matches!(list_state, RoomListState::SettingUp | RoomListState::Recovering | RoomListState::Running) {
                     // Each sync sends its candidates before its new state, so they're all here already.
                     while let Ok(candidate) = candidates.try_recv() {
                         state.judge_candidate(candidate).await;
                     }
-                    if !state.has_seen_first_sync {
+                    state.num_sync_responses += 1;
+                    state.remove_placeholder();
+                }
+                if !state.is_initial_sync_done {
+                    if matches!(list_state, RoomListState::SettingUp | RoomListState::Running) && !state.has_seen_first_sync {
                         state.on_first_sync();
                     }
-                }
-                // Taking over what an earlier run left showing waits for this, so startup stays light.
-                if matches!(list_state, RoomListState::Running) {
-                    state.is_initial_sync_done = true;
-                    state.reconcile_surviving_notifications().await;
+                    // Taking over what an earlier run left showing waits for this, so startup stays light.
+                    if matches!(list_state, RoomListState::Running) {
+                        state.is_initial_sync_done = true;
+                        state.reconcile_surviving_notifications().await;
+                    }
                 }
             }
             Some(answer) = crate_answers.recv() => state.handle_crate_answer(answer).await,
@@ -424,12 +454,19 @@ async fn run_notifications_task(
             Some(config) = media_preview_configs.next() => state.on_media_preview_config_changed(config),
             // A room that waited long enough for its avatars and images shows without the ones that aren't saved yet.
             _ = async { if let Some(deadline) = media_deadline { sleep_until(deadline).await } }, if media_deadline.is_some() => {}
+            // A push whose time is up ends at the end of this pass.
+            _ = async { if let Some(deadline) = push_deadline { sleep_until(deadline).await } }, if push_deadline.is_some() => {}
             _ = async { if let Some(write) = state_write { let _ = write.await; } }, if state_write.is_some() => {
                 state.state_write = None;
             }
         }
         if state.has_session_ended { return }
 
+        // While Robrix isn't active, the notification service extension shows pushes, which we take over
+        // before we judge their events, unless the files we took over last are still being deleted.
+        if state.is_extension_active() && state.state_write.is_none() {
+            state.import_pushed_events().await;
+        }
         // Whatever else already arrived goes into this pass too, so a burst renders each room just once.
         while let Ok(request) = request_receiver.try_recv() {
             state.handle_request(request).await;
@@ -457,9 +494,15 @@ async fn run_notifications_task(
         state.render_pending_notifications(true).await;
         state.delete_unused_images().await;
         state.apply_badge();
-        // A UI tells us when to save, but without one the OS can stop us at any time.
-        if !state.is_ui_attached {
+        // A UI tells us when to save, but without one the OS can stop us at any time,
+        // and the notification service extension goes by what we saved, also after a crash.
+        if !state.is_ui_attached || state.is_extension_active() || state.has_unsaved_posted_events {
             state.save_state_if_changed();
+        }
+        state.update_push_works().await;
+        // The sync responses we didn't see yet don't count, e.g., since only those after a push can bring what it's about.
+        if mem::take(&mut state.is_sync_watch_stale) {
+            let _ = room_list_state.next_now();
         }
     }
     error!("BUG: the notifications task of {} stopped getting its client's updates.", state.own_user_id);
@@ -476,6 +519,7 @@ impl NotificationsTaskState {
             NotificationsRequest::UiReady { is_app_active, visible } => {
                 // A UI that's already gone can still have this on its way to us.
                 if !self.is_ui_attached && !self.is_waiting_for_ui { return }
+                self.import_pushed_events().await;
                 if mem::take(&mut self.is_waiting_for_ui) {
                     self.is_ui_attached = true;
                     self.should_judge_waiting_candidates = true;
@@ -484,6 +528,9 @@ impl NotificationsTaskState {
                 self.handle_app_active_changed(is_app_active).await;
             }
             NotificationsRequest::SetAppActive { is_app_active } => {
+                if is_app_active {
+                    self.import_pushed_events().await;
+                }
                 if self.is_ui_attached {
                     self.handle_app_active_changed(is_app_active).await;
                 }
@@ -503,7 +550,10 @@ impl NotificationsTaskState {
                 });
                 self.handle_crate_result(result);
             }
-            NotificationsRequest::OpenRoom { room_id, thread_root_event_id, is_notification_tap } => {
+            NotificationsRequest::ImportPushed => self.import_pushed_events().await,
+            NotificationsRequest::OpenRoom { room_id, thread_root_event_id, event_id, is_notification_tap } => {
+                // A tap can be on what the notification service extension showed.
+                self.import_pushed_events().await;
                 let Some(room) = self.client.get_room(&room_id) else { return };
                 let is_joined_room = room.state() == RoomState::Joined && !room.is_space();
                 if !is_joined_room && room.state() != RoomState::Invited { return }
@@ -514,7 +564,7 @@ impl NotificationsTaskState {
                         Some(thread_root_event_id) => TimelineKind::Thread { room_id, thread_root_event_id },
                         None => TimelineKind::MainRoom { room_id },
                     };
-                    Cx::post_action(NotificationsAction::OpenedFromTap(timeline_kind));
+                    Cx::post_action(NotificationsAction::OpenedFromTap(TappedTimeline { timeline_kind, event_id }));
                 }
                 Cx::post_action(AppStateAction::NavigateToRoom { room_to_close: None, destination_room, thread_root_event_id });
             }
@@ -537,6 +587,8 @@ impl NotificationsTaskState {
                 self.finish_saving_state().await;
             }
             NotificationsRequest::ActionSubmitted { action, ack } => {
+                // The action can be on what the notification service extension showed, which it then covers too.
+                self.import_pushed_events().await;
                 let is_handled_here = self.on_action_submitted(&action).await;
                 let _ = ack.send(is_handled_here);
             }
@@ -561,7 +613,16 @@ impl NotificationsTaskState {
                 }
                 let _ = ack.send(());
             }
-            NotificationsRequest::Dismissed { key } => self.on_dismissed(key),
+            NotificationsRequest::Dismissed { key, completion } => {
+                // What the notification service extension showed goes with it.
+                self.import_pushed_events().await;
+                self.on_dismissed(key);
+                // Without a UI, the process can end once the completion drops, so the cleared state is saved first.
+                if !self.is_ui_attached {
+                    self.finish_saving_state().await;
+                }
+                drop(completion);
+            }
             NotificationsRequest::OwnReceiptSent { user_id, receipt } => {
                 if user_id == self.own_user_id {
                     self.on_own_receipt_sent(receipt).await;
@@ -569,6 +630,13 @@ impl NotificationsTaskState {
             }
             NotificationsRequest::EndSession { end, ack } => {
                 self.end_session(end).await;
+                let _ = ack.send(());
+            }
+            NotificationsRequest::PushReceived { id, room_id, event_id, deadline, done } => {
+                self.on_push_received(id, room_id, event_id, deadline, done);
+            }
+            NotificationsRequest::FinishPushWork { id, ack } => {
+                self.finish_push_work(id).await;
                 let _ = ack.send(());
             }
         }
@@ -585,6 +653,11 @@ impl NotificationsTaskState {
         }
         if !was_app_active {
             self.clear_viewed_screens(&VisibleScreens::default());
+            // The notification service extension may have shown a placeholder meanwhile.
+            if is_app_data_shared() {
+                self.is_sync_watch_stale |= !self.is_watching_syncs();
+                self.may_have_placeholder = true;
+            }
         }
         self.request_permission_if_needed();
     }
@@ -604,6 +677,7 @@ impl NotificationsTaskState {
                     let _ = write.await;
                 }
                 delete_notifications_state(&self.own_user_id).await;
+                delete_pushed_events(&self.own_user_id).await;
                 delete_avatar_files().await;
             }
             // The same account can sign in again, so it keeps the events it handled.
@@ -691,6 +765,8 @@ impl NotificationsTaskState {
                 NotificationKey::Invites { .. } => self.cancel_notification(&key),
                 // Opening its room clears it from now on.
                 NotificationKey::ReplyStatus { .. } => self.on_status_notice_shown(key),
+                // The first sync response takes it down.
+                NotificationKey::Placeholder { .. } => {}
             }
         }
         // Whatever else an earlier run posted isn't showing anymore.
@@ -706,6 +782,22 @@ impl NotificationsTaskState {
         if has_other_account {
             self.handle_crate_result(robius_notifications::remove_all_conversations());
         }
+    }
+
+    /// Returns whether we watch each sync response: until the initial sync is done, while we handle pushes,
+    /// and while a placeholder may be showing.
+    fn is_watching_syncs(&self) -> bool {
+        !self.is_initial_sync_done || self.has_push_work() || self.may_have_placeholder
+    }
+
+    /// Returns whether the notification service extension shows pushes now, which it does while Robrix isn't active.
+    fn is_extension_active(&self) -> bool {
+        !self.is_app_active && is_app_data_shared()
+    }
+
+    /// Returns whether we took over what an earlier run left showing, or are about to, once we know what that is.
+    pub(crate) fn has_reconciled_surviving_notifications(&self) -> bool {
+        self.is_initial_sync_done && self.surviving_ids.is_none()
     }
 
     pub(crate) fn cancel_notification(&mut self, key: &NotificationKey) {
@@ -731,7 +823,7 @@ impl NotificationsTaskState {
         self.badge.rooms = rooms;
     }
 
-    /// A joined room counts while it has unread notifications or a notification up,
+    /// A joined room counts while it has unread notifications, unread mentions in threads, or a notification up,
     /// unless the rooms list hides it.
     fn is_counted_in_badge(&self, room: &Room) -> bool {
         let has_unread_messages = self.rooms.get(room.room_id()).is_some_and(|notification| match notification.kind {
@@ -739,7 +831,8 @@ impl NotificationsTaskState {
             RoomNotificationKind::Legacy => true,
             RoomNotificationKind::Replied => false,
         });
-        is_listed_joined_room(room) && (room.num_unread_notifications() > 0 || has_unread_messages)
+        is_listed_joined_room(room)
+            && (room.num_unread_notifications() > 0 || room.num_unread_thread_mentions() > 0 || has_unread_messages)
     }
 
     /// Gives the OS the badge count if it changed, which is 0 while notifications are off.

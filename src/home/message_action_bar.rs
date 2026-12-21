@@ -212,6 +212,12 @@ impl MessageActionBar {
         }
     }
 
+    /// Returns how wide this bar is if there's room for all of its buttons.
+    fn full_width(&self) -> f64 {
+        let num_actions = self.actions.len() as f64;
+        (num_actions + 1.0) * BUTTON_SIZE + num_actions * BUTTON_SPACING + 2.0 * BAR_PADDING
+    }
+
     /// Shows as many of our `actions` as fit within the given `max_width`, along with the "more" button.
     ///
     /// Any room to spare spreads the buttons apart, by up to `BUTTON_SPACING`.
@@ -286,7 +292,7 @@ impl MessageActionBarRef {
     /// this bar is vertically centered over the message instead.
     ///
     /// This bar always stays within the `viewport`, even if most of the message isn't.
-    /// It moves to the left of any of the `avoid` rects that it would otherwise cover,
+    /// It moves to the left of any of the `avoid` rects that it would otherwise cover, which must go from right to left,
     /// e.g., the jump to bottom button or the message's read receipts, so that they can still be clicked.
     /// If that leaves too little room for all of its buttons, it hides the least important ones.
     pub fn draw_over_message(&self, cx: &mut Cx2d, scope: &mut Scope, message_rect: Rect, viewport: Rect, avoid: &[Rect]) {
@@ -300,8 +306,11 @@ impl MessageActionBarRef {
         let y = y.min(viewport.pos.y + viewport.size.y - BAR_HEIGHT).max(viewport.pos.y);
         let left = message_rect.pos.x + MESSAGE_EDGE_INSET;
         let mut right = message_rect.pos.x + message_rect.size.x - MESSAGE_RIGHT_INSET;
+        let full_width = self.borrow().map_or(0.0, |inner| inner.full_width());
         for rect in avoid {
-            if y < rect.pos.y + rect.size.y && y + BAR_HEIGHT > rect.pos.y {
+            if y < rect.pos.y + rect.size.y && y + BAR_HEIGHT > rect.pos.y
+                && right - full_width < rect.pos.x + rect.size.x + AVOID_GAP
+            {
                 right = right.min(rect.pos.x - AVOID_GAP);
             }
         }

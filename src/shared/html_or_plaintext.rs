@@ -80,6 +80,10 @@ script_mod! {
             color: (COLOR_LINK)
             hover_color: (COLOR_LINK_HOVER)
             pressed_color: (COLOR_LINK_PRESSED)
+            // On a notification keyword's mark (see `mark_text_color` below).
+            color_in_mark: (COLOR_KEYWORD_HIGHLIGHT_LINK)
+            hover_color_in_mark: (COLOR_KEYWORD_HIGHLIGHT_LINK_HOVER)
+            pressed_color_in_mark: (COLOR_KEYWORD_HIGHLIGHT_LINK_PRESSED)
             grab_key_focus: false,
             padding: Inset{left: 1.0, right: 1.5},
         }
@@ -141,6 +145,9 @@ script_mod! {
             quote_fg_color: (MESSAGE_TEXT_COLOR)
             table_header_bg_color: (COLOR_MESSAGE_TABLE_HEADER_BG)
             table_border_color: (COLOR_MESSAGE_TABLE_BORDER)
+            // The mark behind a notification keyword (see `mark_padding` below).
+            mark_color: (COLOR_KEYWORD_HIGHLIGHT)
+            mark_radius: 2.0
         }
 
         // Specific all the parts of these sizes/flows/layouts, since they get reset to default upon a reload apply.
@@ -166,6 +173,12 @@ script_mod! {
         inline_code_padding: Inset{top: 2.5, bottom: 1.5, left: 5, right: 5 }
         inline_code_margin: Inset{ left: 0, right: 0, bottom: 2, top: 2 }
         fixed_font_size_scale: 0.9 // 90% of the normal font size (slightly smaller)
+
+        // A `<mark>` is a notification keyword, marked as if with a highlighter (see `keyword_highlights`).
+        // The mark spans its text's full height and no more, so a line with a keyword is no taller than others.
+        mark_padding: Inset{ left: 4.5, right: 4.5, top: 0, bottom: 0 }
+        // Marked text with a color of its own, like a link, keeps it.
+        mark_text_color: (COLOR_KEYWORD_HIGHLIGHT_TEXT)
 
         font := mod.widgets.MatrixHtmlSpan { }
         span := mod.widgets.MatrixHtmlSpan { }
@@ -776,11 +789,12 @@ impl Widget for MatrixHtmlSpan {
                     tf.inline_code.pop();
 
                 } else {
-                    tf.draw_text(cx, self.text.as_ref());
+                    // This marks the keywords in our text (see `keyword_highlights`).
+                    tf.draw_label(cx, self.text.as_ref());
                 }
             }
             SpoilerDisplay::None => {
-                tf.draw_text(cx, self.text.as_ref());
+                tf.draw_label(cx, self.text.as_ref());
             }
         }
 

@@ -34,15 +34,6 @@ script_mod! {
     use mod.prelude.widgets.*
     use mod.widgets.*
 
-    mod.widgets.SmallCopyButton = RobrixNeutralIconButton {
-        enable_long_press: true,
-        margin: 0,
-        padding: 5,
-        spacing: 0,
-        draw_icon.svg: (ICON_COPY)
-        icon_walk: Walk{width: 13, height: 13, margin: 0}
-    }
-
     mod.widgets.VersionHtml = mod.widgets.MessageHtml {
         width: Fill, height: Fit
         font_size: 11.5
@@ -66,7 +57,7 @@ script_mod! {
                     spacing: 10
                     margin: Inset{top: 3, bottom: 3}
 
-                    copy_robrix_version_button := mod.widgets.SmallCopyButton {}
+                    copy_robrix_version_button := mod.widgets.SmallCopyButton { enable_long_press: true }
                     robrix_version_html := mod.widgets.VersionHtml {}
                 }
 
@@ -77,7 +68,7 @@ script_mod! {
                     spacing: 10
                     margin: Inset{top: 3, bottom: 3}
 
-                    copy_testflight_button := mod.widgets.SmallCopyButton {}
+                    copy_testflight_button := mod.widgets.SmallCopyButton { enable_long_press: true }
                     testflight_html := mod.widgets.VersionHtml {}
                 }
 
@@ -87,7 +78,7 @@ script_mod! {
                     spacing: 10
                     margin: Inset{top: 3, bottom: 3}
 
-                    copy_sdk_version_button := mod.widgets.SmallCopyButton {}
+                    copy_sdk_version_button := mod.widgets.SmallCopyButton { enable_long_press: true }
                     sdk_version_html := mod.widgets.VersionHtml {}
                 }
             }

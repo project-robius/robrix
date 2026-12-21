@@ -26,7 +26,8 @@ use matrix_sdk::utils::local_server::{LocalServerBuilder, LocalServerResponse};
 use matrix_sdk_ui::{
     RoomListService, Timeline, encryption_sync_service, room_list_service::{self, RoomListItem, RoomListLoadingState, filters}, sync_service::{self, SyncService}, timeline::{AttachmentSource, EventSendState, LatestEventValue, RedactError, RoomExt, TimelineEventItemId, TimelineFocus, TimelineItem, TimelineItemContent, TimelineReadReceiptTracking, TimelineDetails}
 };
-use robius_notifications::Completion;
+use robius_notifications::{Completion, ProcessHold};
+use robius_push::PushMessage;
 #[cfg(not(target_os = "ios"))]
 use robius_open::Uri;
 use ruma::{EventId, OwnedRoomAliasId, OwnedRoomOrAliasId, RoomId, events::{fully_read::FullyReadEventContent, tag::Tags}, room::JoinRuleSummary};
@@ -36,19 +37,19 @@ use tokio::{
     sync::{broadcast, mpsc::{Sender, UnboundedReceiver, UnboundedSender}, oneshot, watch, Notify}, task::JoinHandle, time::{Instant, error::Elapsed},
 };
 use url::Url;
-use std::{borrow::Cow, cmp::{max, min}, future::Future, iter::Peekable, ops::{Deref, DerefMut, Not}, path::{Path, PathBuf}, sync::{Arc, LazyLock, Mutex, atomic::{AtomicBool, AtomicU64, Ordering}}, time::{Duration, SystemTime}};
+use std::{borrow::Cow, cmp::{max, min}, future::Future, iter::Peekable, ops::{Deref, DerefMut, Not}, path::{Path, PathBuf}, sync::{Arc, LazyLock, Mutex, atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering}}, time::{Duration, SystemTime}};
 use std::io;
 use hashbrown::{HashMap, HashSet};
 use crate::{
     app::AppStateAction, app_data_dir, cache_dir, avatar_cache::AvatarUpdate, event_preview::{BeforeText, TextPreview, text_preview_of_poll_with_votes, text_preview_of_raw_timeline_event, text_preview_of_timeline_item}, home::{
-        add_room::KnockResultAction, create_room_modal::{CreateRoomAction, NewRoomDetails, create_room}, editing_pane::MessageEdit, invite_screen::{JoinRoomResultAction, LeaveRoomResultAction}, link_preview::LinkPreviewData, main_desktop_ui::MainDesktopUiAction, navigation_tab_bar::NavigationBarAction, poll::{ChosenPollVote, PollData, PollVoteStatus, poll_end_fallback_text}, poll_editor_modal::{PollEditError, PollEditorModalAction, PollVoters}, room_screen::{InviteResultAction, RoomLink, RoomLinkDestination, RoomLinkResolved, TimelineUpdate}, rooms_list::{self, InvitedRoomInfo, InviterInfo, JoinedRoomInfo, LatestEventPreview, RoomsListUpdate, enqueue_rooms_list_update}, rooms_list_header::{RoomListSyncStatus, RoomsListHeaderAction}, send_status_indicator::{stringify_send_error, stringify_timeline_send_error, upload_percent}, timeline_items::index_of_event, tombstone_footer::SuccessorRoomDetails
-    }, login::login_screen::LoginAction, logout::{logout_confirm_modal::LogoutAction, logout_state_machine::{LogoutConfig, is_logout_in_progress, is_logout_past_point_of_no_return, logout_with_state_machine}}, media_cache::{MediaCacheEntry, MediaCacheEntryRef}, moderation::{self, MemberModeration, ReportTarget, UserMessage}, notifications::{self, ExecutorRequest, ExecutorSender, NotificationKey, NotificationPrefs, NotificationsRequestSender, NotificationsTask, OwnReceipt, PendingAction, SessionEnd, SessionState}, persistence::{self, ClientSessionPersisted, load_app_state}, profile::{
+        add_room::KnockResultAction, create_room_modal::{CreateRoomAction, NewRoomDetails, create_room}, editing_pane::MessageEdit, invite_screen::{JoinRoomResultAction, LeaveRoomResultAction}, keyword_highlights::observe_keyword_rules, link_preview::LinkPreviewData, main_desktop_ui::MainDesktopUiAction, navigation_tab_bar::NavigationBarAction, poll::{ChosenPollVote, PollData, PollVoteStatus, poll_end_fallback_text}, poll_editor_modal::{PollEditError, PollEditorModalAction, PollVoters}, room_screen::{InviteResultAction, RoomLink, RoomLinkDestination, RoomLinkResolved, TimelineUpdate}, rooms_list::{self, InvitedRoomInfo, InviterInfo, JoinedRoomInfo, LatestEventPreview, RoomsListUpdate, enqueue_rooms_list_update}, rooms_list_header::{RoomListSyncStatus, RoomsListHeaderAction}, send_status_indicator::{stringify_send_error, stringify_timeline_send_error, upload_percent}, timeline_items::index_of_event, tombstone_footer::SuccessorRoomDetails
+    }, image_utils::{ImageUploadInfo, get_image_upload_info}, login::login_screen::LoginAction, logout::{logout_confirm_modal::LogoutAction, logout_state_machine::{LogoutConfig, is_logout_in_progress, is_logout_past_point_of_no_return, logout_with_state_machine}}, media_cache::{MediaCacheEntry, MediaCacheEntryRef}, moderation::{self, MemberModeration, ReportTarget, UserMessage}, notifications::{self, ExecutorRequest, ExecutorSender, NotificationKey, NotificationPrefs, NotificationsRequestSender, NotificationsTask, OwnReceipt, PendingAction, SessionEnd, SessionState}, persistence::{self, ClientSessionPersisted, load_app_state}, profile::{
         user_profile::UserProfile,
         user_profile_cache::{UserProfileUpdate, enqueue_user_profile_update},
         user_verification_cache::{UserVerificationState, UserVerificationUpdate, enqueue_user_verification_update},
-    }, room::{FetchedRoomPreview, RoomAvatar, RoomPreviewAction, membership::{JoinMethod, RemovedBy, RoomMembership, RoomMembershipUpdate, enqueue_room_membership_update}, pinned_messages_list::PinnedMessagesAction, room_members_list::{LISTED_MEMBERSHIPS, RoomMembersChanged, RoomMembersFetchAction}}, room_info_sync::{room_info_subscriber_handler, set_room_notification_mode}, room_preview_cache::{RoomPreviewUpdate, enqueue_room_preview_update}, settings::{account_settings::AccountManagementUrl, media_preview_config::{RoomMediaRules, get_room_media_rules, handle_media_preview_config_subscriber, observe_room_media_rules, spawn_media_preview_config_writer}, notification_settings::{AccountNotificationRulesChange, spawn_account_notification_rules_handler}}, shared::{
+    }, push::{self, PushRequest}, room::{FetchedRoomPreview, RoomAvatar, RoomPreviewAction, membership::{JoinMethod, RemovedBy, RoomMembership, RoomMembershipUpdate, enqueue_room_membership_update}, pinned_messages_list::PinnedMessagesAction, room_members_list::{LISTED_MEMBERSHIPS, RoomMembersChanged, RoomMembersFetchAction}}, room_info_sync::{room_info_subscriber_handler, set_room_notification_mode}, room_preview_cache::{RoomPreviewUpdate, enqueue_room_preview_update}, settings::{account_settings::AccountManagementUrl, media_preview_config::{RoomMediaRules, get_room_media_rules, handle_media_preview_config_subscriber, observe_room_media_rules, spawn_media_preview_config_writer}, notification_settings::{AccountNotificationRulesChange, spawn_account_notification_rules_handler}}, shared::{
         attachment_download::{MediaDownloadResult, media_source_mxc}, avatar::AvatarState, file_upload_modal::{AttachmentUpload, FileUploadAttemptId, FileUploadMetadata}, jump_to_bottom_button::UnreadMessageCount, mention_popup::{MentionItem, RoomMentionCandidate}, mentionable_text_input::MentionMatches, popup_list::{PopupKind, enqueue_popup_notification}, recent_emojis::{handle_recent_emojis_subscriber, spawn_recent_emoji_writer}, slash_commands::NewMessage
-    }, space_service_sync::space_service_loop, threads_list_sync::{get_bundled_thread_summary, threads_list_subscriber_handler}, utils::{self, AVATAR_THUMBNAIL_FORMAT, MatchQuality, RoomNameId, VecDiff, alias_localpart, get_name_or_alias}, verification::{add_verification_event_handlers_and_sync_client, handle_user_devices_subscriber, handle_user_identities_subscriber}
+    }, space_service_sync::space_service_loop, threads_list_sync::{get_bundled_thread_summary, threads_list_subscriber_handler}, unreads_sync::unreads_subscriber_handler, utils::{self, AVATAR_THUMBNAIL_FORMAT, MatchQuality, RoomNameId, VecDiff, alias_localpart, get_name_or_alias}, verification::{add_verification_event_handlers_and_sync_client, handle_user_devices_subscriber, handle_user_identities_subscriber}
 };
 
 #[derive(Parser, Default)]
@@ -204,14 +205,15 @@ async fn build_client(
     let mut builder = base_client_builder(&db_path, &passphrase)
         .server_name_or_homeserver_url(homeserver_url)
         // The sliding sync proxy has now been deprecated in favor of native sliding sync.
-        .sliding_sync_version_builder(VersionBuilder::DiscoverUnstable);
+        .sliding_sync_version_builder(VersionBuilder::DiscoverUnstable)
+        .cross_process_store_config(matrix_sdk::cross_process_lock::CrossProcessLockConfig::multi_process(persistence::MAIN_PROCESS_NAME));
 
     if let Some(proxy) = cli.proxy.as_ref() {
         builder = builder.proxy(proxy.clone());
     }
 
     let client = builder.build().await?;
-    persistence::set_session_callbacks(&client);
+    persistence::prepare_session_client(&client, persistence::MAIN_PROCESS_NAME).await;
     let homeserver_url =  client.homeserver().to_string();
     Ok((
         client,
@@ -532,11 +534,26 @@ pub enum MatrixRequest {
     /// The user dismissed the given notification.
     NotificationDismissed {
         key: NotificationKey,
+        /// Dropping this tells the OS that we're done with this dismissal, which we do once its state is saved.
+        completion: Completion,
     },
     /// Request to finish the notification work that the OS started Robrix for.
     ResumeNotificationWork {
         /// Dropping this tells the OS that we're done with this work.
         completion: Completion,
+    },
+    /// A request for the pusher manager, e.g. a new endpoint from the push service.
+    Push(PushRequest),
+    /// A push arrived, so the session syncs until the notifications task has handled what it's about.
+    PushReceived {
+        /// The room of the event the push is about, if it says.
+        room_id: Option<OwnedRoomId>,
+        /// The event the push is about, if it says; a push without one only brings new unread counts.
+        event_id: Option<OwnedEventId>,
+        /// Dropping this gives the OS back the time it gave us for this push.
+        hold: PushMessage,
+        /// Keeps a process without a UI running until the pusher manager is done with this push.
+        process_hold: Option<ProcessHold>,
     },
     /// Request to paginate the older (or newer) events of a room or thread timeline.
     PaginateTimeline {
@@ -919,6 +936,26 @@ pub enum MatrixRequest {
         /// Whether to subscribe or unsubscribe.
         subscribe: bool,
     },
+    /// Move the given room's read marker to the given event after the user left the room,
+    /// unless they've marked the room as unread meanwhile, since a receipt would undo that.
+    MoveReadMarkerAfterLeaving {
+        room_id: OwnedRoomId,
+        event_id: OwnedEventId,
+    },
+    /// Stop counting the mentions in the given messages as unread, including the ones that edits added to them,
+    /// since the user has seen them, even though no read receipt covers those edits
+    /// (see [`crate::unreads_sync::UnreadMention::is_added_by_edit`]).
+    MarkMentionsAsSeen {
+        room_id: OwnedRoomId,
+        event_ids: Vec<OwnedEventId>,
+    },
+    /// Subscribe to what the user hasn't read yet in the given timeline,
+    /// which is sent to the UI via that timeline's update sender.
+    SubscribeToUnreads {
+        timeline_kind: TimelineKind,
+        /// Whether to subscribe or unsubscribe.
+        subscribe: bool,
+    },
     /// Subscribe to the identity resets of the given room's members,
     /// which are sent to the UI via the room's main timeline update sender.
     SubscribeToIdentityResets {
@@ -1061,6 +1098,14 @@ pub enum MatrixRequest {
         user_id: OwnedUserId,
         fetch_id: u64,
         stop: oneshot::Receiver<()>,
+    },
+    /// Requests the edit history of the given message: its original content and each edit of it.
+    ///
+    /// See [`edit_history_modal::fetch_edit_history()`](crate::home::edit_history_modal::fetch_edit_history).
+    GetEditHistory {
+        room_id: OwnedRoomId,
+        event_id: OwnedEventId,
+        fetch_id: u64,
     },
     /// Removes the given messages from the given room.
     ///
@@ -1254,6 +1299,7 @@ async fn matrix_worker_task(
     identity_reset: IdentityResetSlot,
     e2ee_ready: watch::Receiver<bool>,
     session_state: watch::Receiver<SessionState>,
+    push_requests: UnboundedSender<PushRequest>,
 ) -> Result<()> {
     log!("Started matrix_worker_task.");
 
@@ -1261,6 +1307,8 @@ async fn matrix_worker_task(
     let mut subscribers_own_user_read_receipts: HashMap<OwnedRoomId, JoinHandle<()>> = HashMap::new();
     // The async tasks that are spawned to subscribe to changes in the pinned events for each room or thread timeline.
     let mut subscribers_pinned_events: HashMap<TimelineKind, JoinHandle<()>> = HashMap::new();
+    // The async tasks that are spawned to subscribe to what's unread in each room or thread timeline.
+    let mut subscribers_unreads: HashMap<TimelineKind, JoinHandle<()>> = HashMap::new();
     // Notifying this cancels the browser login currently in flight.
     let mut browser_login_cancel: Option<Arc<Notify>> = None;
     // The async tasks spawned to handle media downloads, keyed by MxcUri.
@@ -1306,12 +1354,25 @@ async fn matrix_worker_task(
                 let _ = executor.send(ExecutorRequest::Submit { action, completion });
             }
 
-            MatrixRequest::NotificationDismissed { key } => {
-                let _ = executor.send(ExecutorRequest::Dismissed { key });
+            MatrixRequest::NotificationDismissed { key, completion } => {
+                let _ = executor.send(ExecutorRequest::Dismissed { key, completion });
             }
 
             MatrixRequest::ResumeNotificationWork { completion } => {
                 let _ = executor.send(ExecutorRequest::Replay { completion: Some(completion) });
+            }
+
+            MatrixRequest::Push(request) => {
+                let _ = push_requests.send(request);
+            }
+
+            MatrixRequest::PushReceived { room_id, event_id, hold, process_hold } => {
+                let _ = push_requests.send(PushRequest::Received(push::ReceivedPush {
+                    room_id,
+                    event_id,
+                    message: hold,
+                    process_hold,
+                }));
             }
 
             MatrixRequest::PaginateTimeline {timeline_kind, num_events, direction} => {
@@ -1737,9 +1798,9 @@ async fn matrix_worker_task(
                 let _get_members_task = Handle::current().spawn(async move {
                     fetch_room_members(timeline.room(), memberships, local_only, |result| {
                         let update = match result {
-                            Ok(members) => {
+                            Ok((members, is_complete)) => {
                                 log!("Got {} members for {timeline_kind}", members.len());
-                                TimelineUpdate::RoomMembersListFetched { members }
+                                TimelineUpdate::RoomMembersListFetched { members, is_complete }
                             }
                             Err(error) => {
                                 error!("Failed to get members for {timeline_kind}: {error}");
@@ -1767,7 +1828,7 @@ async fn matrix_worker_task(
                     fetch_room_members(&room, LISTED_MEMBERSHIPS, local_only, |result| {
                         let room_id = room_id.clone();
                         Cx::post_action(match result {
-                            Ok(members) => RoomMembersFetchAction::Fetched { room_id, members: Arc::new(members) },
+                            Ok((members, _)) => RoomMembersFetchAction::Fetched { room_id, members: Arc::new(members) },
                             Err(error) => RoomMembersFetchAction::Failed { room_id, error },
                         });
                     }).await;
@@ -2051,7 +2112,7 @@ async fn matrix_worker_task(
                             room_id,
                             is_marked_unread: None,
                             unread_messages: UnreadMessageCount::Known(timeline.room().num_unread_messages()),
-                            unread_mentions: timeline.room().num_unread_mentions(),
+                            unread_mentions: get_num_unread_mentions(timeline.room()),
                         });
                     }
                 });
@@ -2084,12 +2145,20 @@ async fn matrix_worker_task(
                 };
                 let executor = executor.clone();
                 let _mark_read_task = Handle::current().spawn(async move {
+                    let room = main_timeline.room();
                     let Some(latest_event_id) = main_timeline.latest_event_id().await else {
-                        if main_timeline.room().num_unread_messages() > 0 {
+                        if room.num_unread_messages() > 0 {
                             warning!("Room {room_id} has unread messages but no timeline events, so we can only clear its unread flag.");
                         }
+                        // Any events we do have are in threads, so a receipt on the newest one covers the unread mentions in them.
+                        if let Some((event_cache, _drop_handles)) = get_room_event_cache(&room.client(), &room_id).await
+                            && let Ok(Some(event_id)) = event_cache.rfind_map_event_in_memory_by(|event| event.event_id().map(ToOwned::to_owned)).await
+                            && let Err(e) = room.send_single_receipt(receipt_type, ReceiptThread::Unthreaded, event_id).await
+                        {
+                            error!("Failed to mark the threads in room {room_id} as read: {e:?}");
+                        }
                         // If we can't get the latest event, just mark it as read.
-                        match main_timeline.room().set_unread_flag(false).await {
+                        match room.set_unread_flag(false).await {
                             Ok(_) => enqueue_rooms_list_update(RoomsListUpdate::UpdateMarkedUnread {
                                 room_id,
                                 is_marked_unread: false,
@@ -2099,26 +2168,33 @@ async fn matrix_worker_task(
                         return;
                     };
 
-                    // The room (unlike the timeline) always puts the main receipt on that event, which covers older thread
-                    // replies, so only threads with newer replies need their own, at their newest reply from someone else.
-                    let room = main_timeline.room();
+                    // The room (unlike the timeline) always puts the main receipt on that event, which covers older events in
+                    // threads, so only threads with newer events need their own, at their newest event from someone else.
+                    let mut main_receipt_event_id = latest_event_id.clone();
                     let mut thread_targets: Vec<(OwnedEventId, OwnedEventId)> = Vec::new();
-                    if let Some((event_cache, _drop_handles)) = get_room_event_cache(&room.client(), &room_id).await {
-                        let own_user_id = room.own_user_id();
-                        let _ = event_cache.rfind_map_event_in_memory_by(|event| {
-                            let event_id = event.event_id()?;
-                            if latest_event_id == event_id { return Some(()) }
-                            if let Some(root_event_id) = extract_thread_root(event.raw())
-                                && event.sender().as_deref() != Some(own_user_id)
-                                && !thread_targets.iter().any(|(root, _)| *root == root_event_id)
-                            {
-                                thread_targets.push((root_event_id, event_id.to_owned()));
-                            }
-                            None
-                        }).await;
+                    for (event_id, root_event_id) in get_newest_events(room).await {
+                        let Some(root_event_id) = root_event_id else {
+                            main_receipt_event_id = event_id;
+                            break;
+                        };
+                        if !thread_targets.iter().any(|(root, _)| *root == root_event_id) {
+                            thread_targets.push((root_event_id, event_id));
+                        }
                     }
 
-                    match room.send_multiple_receipts(build_read_receipts(latest_event_id, &receipt_type)).await {
+                    // The threads go first, or else their unread mentions would show up again after the room's badge was cleared.
+                    join_all(thread_targets.into_iter().map(|(root_event_id, event_id)| {
+                        let (receipt_type, room_id) = (receipt_type.clone(), &room_id);
+                        async move {
+                            if let Err(e) = room.send_single_receipt(receipt_type, ReceiptThread::Thread(root_event_id), event_id).await {
+                                error!("Failed to mark a thread in room {room_id} as read: {e:?}");
+                            }
+                        }
+                    })).await;
+
+                    // The fully-read marker has to stay on an event that the timeline shows.
+                    let receipts = build_read_receipts(main_receipt_event_id, &receipt_type).fully_read_marker(latest_event_id);
+                    match room.send_multiple_receipts(receipts).await {
                         Ok(()) => {
                             log!("Marked room {room_id} as fully read");
                             let user_id = room.own_user_id().to_owned();
@@ -2132,12 +2208,6 @@ async fn matrix_worker_task(
                             });
                         }
                         Err(e) => error!("Failed to mark room {room_id} as fully read: {e:?}"),
-                    }
-
-                    for (root_event_id, event_id) in thread_targets {
-                        if let Err(e) = room.send_single_receipt(receipt_type.clone(), ReceiptThread::Thread(root_event_id), event_id).await {
-                            error!("Failed to mark a thread in room {room_id} as read: {e:?}");
-                        }
                     }
                 });
             }
@@ -2593,8 +2663,8 @@ async fn matrix_worker_task(
                             let _ = writeln!(text, "creators: {:?}, own user: {}", room.creators(), room.own_user_id());
                             let _ = writeln!(text, "successor (tombstone): {:?}", room.successor_room());
                             let _ = writeln!(text, "tags: {:?}", room.tags().await);
-                            let _ = writeln!(text, "unread: {} messages, {} mentions, {} notifications, marked unread: {}",
-                                room.num_unread_messages(), room.num_unread_mentions(),
+                            let _ = writeln!(text, "unread: {} messages, {} mentions, {} mentions in threads, {} notifications, marked unread: {}",
+                                room.num_unread_messages(), room.num_unread_mentions(), room.num_unread_thread_mentions(),
                                 room.num_unread_notifications(), room.is_marked_unread(),
                             );
                             let _ = writeln!(text, "latest event timestamp: {:?}, recency stamp: {:?}",
@@ -2816,7 +2886,7 @@ async fn matrix_worker_task(
 
                     while update_receiver.next().await.is_some() {
                         let unread_count = timeline.room().num_unread_messages();
-                        let unread_mentions = timeline.room().num_unread_mentions();
+                        let unread_mentions = get_num_unread_mentions(timeline.room());
                         match sender.send(TimelineUpdate::NewUnreadMessagesCount(
                             UnreadMessageCount::Known(unread_count)
                         )) {
@@ -2872,6 +2942,19 @@ async fn matrix_worker_task(
                 if let Some(old) = subscribers_pinned_events.insert(timeline_kind, subscribe_pinned_events_task) {
                     old.abort();
                 }
+            }
+
+            MatrixRequest::SubscribeToUnreads { timeline_kind, subscribe } => {
+                if let Some(old) = subscribers_unreads.remove(&timeline_kind) {
+                    old.abort();
+                }
+                if !subscribe { continue }
+                let Some((timeline, sender)) = get_timeline_and_sender(&timeline_kind) else {
+                    log!("BUG: skipping subscribe to unreads request for unknown timeline {timeline_kind}");
+                    continue;
+                };
+                let task = Handle::current().spawn(unreads_subscriber_handler(timeline, timeline_kind.clone(), sender));
+                subscribers_unreads.insert(timeline_kind, task);
             }
 
             MatrixRequest::SubscribeToIdentityResets { room_id, subscribe } => {
@@ -3201,14 +3284,29 @@ async fn matrix_worker_task(
                         };
                         let matrix_file_size = || matrix_sdk::ruma::UInt::try_from(file_data.size).ok();
 
+                        // Decoding a big image takes a while, so we get its blurhash and thumbnail on a blocking thread.
+                        let bytes = Arc::new(bytes);
+                        let image_upload_info = if content_type.type_() == mime::IMAGE {
+                            let bytes = Arc::clone(&bytes);
+                            let file_name = file_data.file_name();
+                            tokio::task::spawn_blocking(move || get_image_upload_info(&bytes).unwrap_or_else(|e| {
+                                warning!("Couldn't get a blurhash or thumbnail of {file_name}: {e:?}");
+                                ImageUploadInfo::default()
+                            })).await.unwrap_or_default()
+                        } else {
+                            ImageUploadInfo::default()
+                        };
+                        // That thread is done with the bytes by now, so this doesn't copy them.
+                        let bytes = Arc::try_unwrap(bytes).unwrap_or_else(|bytes| bytes.as_ref().clone());
+
                         // Create AttachmentInfo based on the MIME type
                         let info = match content_type.type_() {
                             mime::IMAGE => AttachmentInfo::Image(BaseImageInfo {
                                 width: image_dimensions.map(|(width, _height)| width.into()),
                                 height: image_dimensions.map(|(_width, height)| height.into()),
                                 size: matrix_file_size(),
-                                blurhash: None,
-                                is_animated: None,
+                                blurhash: image_upload_info.blurhash,
+                                is_animated: image_upload_info.is_animated,
                             }),
                             mime::VIDEO => AttachmentInfo::Video(BaseVideoInfo {
                                 // TODO: Extract actual dimensions and duration from video
@@ -3235,6 +3333,7 @@ async fn matrix_worker_task(
                             TimelineAttachmentConfig {
                                 txn_id: Some(txn_id.clone()),
                                 info: Some(info),
+                                thumbnail: image_upload_info.thumbnail,
                                 caption: file_data.caption.as_ref().map(TextMessageEventContent::plain),
                                 in_reply_to: upload.in_reply_to.clone(),
                                 ..Default::default()
@@ -3336,11 +3435,23 @@ async fn matrix_worker_task(
                 // Unread counts get refreshed by the own_user_read_receipts subscriber,
                 // so we don't need to send any updates to the UI here.
                 let _send_rr_task = Handle::current().spawn(async move {
-                    match timeline.send_single_receipt(receipt_type.clone(), event_id.clone()).await {
+                    // The fully-read marker has to stay on an event that the timeline shows.
+                    let newest_event_id = match receipt_type {
+                        ReceiptType::FullyRead => None,
+                        _ => get_newest_seen_event_id(&timeline, &timeline_kind, &event_id).await,
+                    };
+                    let mut target_event_id = newest_event_id.unwrap_or_else(|| event_id.clone());
+                    let mut result = timeline.send_single_receipt(receipt_type.clone(), target_event_id.clone()).await;
+                    // The homeserver rejects an event that it thinks is in another timeline, but not one that the timeline shows.
+                    if result.is_err() && target_event_id != event_id {
+                        target_event_id = event_id.clone();
+                        result = timeline.send_single_receipt(receipt_type.clone(), target_event_id.clone()).await;
+                    }
+                    match result {
                         Ok(sent) => {
-                            log!("{} {receipt_type} read receipt to {timeline_kind} for event {event_id}", if sent { "Sent" } else { "Already sent" });
+                            log!("{} {receipt_type} read receipt to {timeline_kind} for event {target_event_id}", if sent { "Sent" } else { "Already sent" });
                             let user_id = timeline.room().own_user_id().to_owned();
-                            let receipt = OwnReceipt::Timeline { timeline: timeline_kind, event_id };
+                            let receipt = OwnReceipt::Timeline { timeline: timeline_kind, event_id: target_event_id };
                             let _ = executor.send(ExecutorRequest::OwnReceiptSent { user_id, receipt });
                         }
                         Err(_e) => {
@@ -3353,6 +3464,34 @@ async fn matrix_worker_task(
                     }
                 });
             },
+
+            MatrixRequest::MoveReadMarkerAfterLeaving { room_id, event_id } => {
+                let Some(timeline) = get_room_timeline(&room_id) else {
+                    log!("BUG: skipping move read marker request for not-yet-known room {room_id}");
+                    continue;
+                };
+                let _move_marker_task = Handle::current().spawn(async move {
+                    if timeline.room().is_marked_unread() { return }
+                    match timeline.send_single_receipt(ReceiptType::FullyRead, event_id.clone()).await {
+                        Ok(_) => log!("Moved the read marker of room {room_id} to {event_id} after the user left it"),
+                        Err(e) => error!("Failed to move the read marker of room {room_id} to {event_id}: {e:?}"),
+                    }
+                });
+            }
+
+            MatrixRequest::MarkMentionsAsSeen { room_id, event_ids } => {
+                let Some(timeline) = get_room_timeline(&room_id) else {
+                    log!("BUG: skipping mark mentions as seen request for not-yet-known room {room_id}");
+                    continue;
+                };
+                let _mark_seen_task = Handle::current().spawn(async move {
+                    let room = timeline.room();
+                    let Some((event_cache, _drop_handles)) = get_room_event_cache(&room.client(), &room_id).await else { return };
+                    if let Err(e) = event_cache.mark_mentions_as_seen(event_ids).await {
+                        error!("Failed to mark mentions in room {room_id} as seen: {e:?}");
+                    }
+                });
+            }
 
             MatrixRequest::GetUserReadReceipt { timeline_kind, user_id } => {
                 let Some((timeline, sender)) = get_timeline_and_sender(&timeline_kind) else {
@@ -3608,6 +3747,13 @@ async fn matrix_worker_task(
             MatrixRequest::GetUserMessages { room_id, user_id, fetch_id, stop } => {
                 let Some(client) = get_client() else { continue };
                 let _fetch_task = Handle::current().spawn(moderation::fetch_user_messages(client, room_id, user_id, fetch_id, stop));
+            },
+
+            MatrixRequest::GetEditHistory { room_id, event_id, fetch_id } => {
+                let Some(client) = get_client() else { continue };
+                let _fetch_task = Handle::current().spawn(
+                    crate::home::edit_history_modal::fetch_edit_history(client, room_id, event_id, fetch_id)
+                );
             },
 
             MatrixRequest::RemoveUserMessages { room_id, messages, reason, stop } => {
@@ -3881,6 +4027,10 @@ pub fn start_matrix_core() -> Handle {
 /// Returns a handle to the Tokio runtime that is used to run async background tasks.
 pub fn start_matrix_tokio() -> Result<Handle> {
     let rt = start_matrix_core();
+    // A sync that ran only for pushes starts again for the first UI, which wants it running.
+    if !HAS_UI_STARTED.swap(true, Ordering::AcqRel) {
+        request_sync_service_lifecycle("UI started");
+    }
     submit_async_request(MatrixRequest::AttachUi);
     Ok(rt)
 }
@@ -4423,7 +4573,14 @@ async fn own_display_name(client: &Client) -> Option<String> {
 
 /// The singleton sync service.
 static SYNC_SERVICE: Mutex<Option<Arc<SyncService>>> = Mutex::new(None);
+/// Whether the UI wants sync running, which it doesn't while it's in the background.
 static SYNC_SERVICE_DESIRED_RUNNING: AtomicBool = AtomicBool::new(true);
+/// Whether a UI started in this process; until one does, only pushes run the sync service.
+/// It lives with the other sync lifecycle statics, which the UI thread and the Matrix tasks share.
+static HAS_UI_STARTED: AtomicBool = AtomicBool::new(false);
+/// How many pushes are keeping the sync service running, see [`BackgroundSyncHold`].
+/// A static because the UI thread's synchronous start and stop calls read it next to `SYNC_SERVICE_DESIRED_RUNNING`.
+static NUM_BACKGROUND_SYNC_HOLDS: AtomicUsize = AtomicUsize::new(0);
 static SYNC_SERVICE_ASSUMED_RUNNING: AtomicBool = AtomicBool::new(false);
 static SYNC_SERVICE_LIFECYCLE_LOCK: LazyLock<tokio::sync::Mutex<()>> =
     LazyLock::new(|| tokio::sync::Mutex::new(()));
@@ -4483,15 +4640,34 @@ pub async fn wait_to_retry_if_offline(request_error: &matrix_sdk::Error) -> bool
 }
 
 pub fn sync_service_desired_running() -> bool {
-    SYNC_SERVICE_DESIRED_RUNNING.load(Ordering::Acquire)
+    SYNC_SERVICE_DESIRED_RUNNING.load(Ordering::Acquire) || NUM_BACKGROUND_SYNC_HOLDS.load(Ordering::Acquire) > 0
+}
+
+/// Returns whether the sync service should run now: while a UI in the foreground wants it, or a push holds it.
+fn should_sync_service_run() -> bool {
+    is_foreground_sync_desired() || NUM_BACKGROUND_SYNC_HOLDS.load(Ordering::Acquire) > 0
+}
+
+/// Returns whether a UI wants sync running, which then brings in whatever a push is about.
+pub fn is_foreground_sync_desired() -> bool {
+    HAS_UI_STARTED.load(Ordering::Acquire) && SYNC_SERVICE_DESIRED_RUNNING.load(Ordering::Acquire)
 }
 
 pub fn set_sync_service_desired_running(running: bool, reason: &'static str) {
-    let previous = SYNC_SERVICE_DESIRED_RUNNING.swap(running, Ordering::AcqRel);
-    if previous == running && SYNC_SERVICE_ASSUMED_RUNNING.load(Ordering::Acquire) == running {
+    SYNC_SERVICE_DESIRED_RUNNING.store(running, Ordering::Release);
+    request_sync_service_lifecycle(reason);
+}
+
+/// Starts or stops the sync service in the background, unless it's already how it should be.
+///
+/// Without a sync service there's nothing to do, since whoever sets one up applies this state then.
+fn request_sync_service_lifecycle(reason: &'static str) {
+    let should_run = should_sync_service_run();
+    if get_sync_service().is_none() { return }
+    if SYNC_SERVICE_ASSUMED_RUNNING.load(Ordering::Acquire) == should_run {
         log!(
-            "Matrix sync service already desired {}; skipping lifecycle request ({reason}).",
-            if running { "running" } else { "stopped" }
+            "Matrix sync service already {}; skipping lifecycle request ({reason}).",
+            if should_run { "running" } else { "stopped" }
         );
         return;
     }
@@ -4499,10 +4675,31 @@ pub fn set_sync_service_desired_running(running: bool, reason: &'static str) {
     get_or_create_tokio_runtime().spawn(apply_sync_service_desired_state(reason));
 }
 
+/// Keeps the sync service running while it lives, even without a UI or while the UI is in the background,
+/// so the event a push is about can come in.
+pub struct BackgroundSyncHold {
+    reason: &'static str,
+}
+
+impl BackgroundSyncHold {
+    pub fn new(reason: &'static str) -> Self {
+        NUM_BACKGROUND_SYNC_HOLDS.fetch_add(1, Ordering::AcqRel);
+        request_sync_service_lifecycle(reason);
+        Self { reason }
+    }
+}
+
+impl Drop for BackgroundSyncHold {
+    fn drop(&mut self) {
+        NUM_BACKGROUND_SYNC_HOLDS.fetch_sub(1, Ordering::AcqRel);
+        request_sync_service_lifecycle(self.reason);
+    }
+}
+
 async fn apply_sync_service_desired_state(reason: &'static str) {
     let _guard = SYNC_SERVICE_LIFECYCLE_LOCK.lock().await;
     loop {
-        let desired = SYNC_SERVICE_DESIRED_RUNNING.load(Ordering::Acquire);
+        let desired = should_sync_service_run();
         if SYNC_SERVICE_ASSUMED_RUNNING.load(Ordering::Acquire) == desired {
             break;
         }
@@ -4525,6 +4722,10 @@ async fn apply_sync_service_desired_state(reason: &'static str) {
 
 pub fn stop_sync_service_for_shutdown(timeout: Duration) -> Result<(), Elapsed> {
     SYNC_SERVICE_DESIRED_RUNNING.store(false, Ordering::Release);
+    // Where only the UI goes away (Android), a push that's still being handled stops sync once it's done.
+    if NUM_BACKGROUND_SYNC_HOLDS.load(Ordering::Acquire) > 0 {
+        return Ok(());
+    }
     let Some(sync_service) = get_sync_service() else {
         SYNC_SERVICE_ASSUMED_RUNNING.store(false, Ordering::Release);
         return Ok(());
@@ -4724,7 +4925,7 @@ impl RoomListServiceRoomInfo {
             latest_event_timestamp: room.latest_event_timestamp(),
             latest_event_is_unsent: room.latest_event_is_unsent(),
             num_unread_messages: room.num_unread_messages(),
-            num_unread_mentions: room.num_unread_mentions(),
+            num_unread_mentions: get_num_unread_mentions(&room),
             display_name,
             room_avatar,
             canonical_alias,
@@ -4812,9 +5013,20 @@ impl UiTasks {
     }
 }
 
+/// A push's request that the session sync, which it does even without a UI.
+pub(crate) struct BackgroundSyncRequest {
+    /// The account the push is for.
+    pub user_id: OwnedUserId,
+    /// The room of the event the push is about, which a sync without a UI subscribes to so the event comes in.
+    pub room_id: Option<OwnedRoomId>,
+    /// Gets the session's notifications task once sync is starting, or `None` if this session can't sync for the push.
+    pub reply: oneshot::Sender<Option<NotificationsRequestSender>>,
+}
+
 /// Performs the Matrix client login or session restore, and then runs that session until it ends.
 ///
 /// Its core (send queue, token refreshes) runs with or without a UI, but its UI phase (sync, rooms list, notifications) waits for one.
+/// A push can start sync and notifications without a UI, which a UI that attaches later takes over.
 async fn start_matrix_client_login_and_sync(rt: Handle, requests: UnboundedReceiver<MatrixRequest>) {
     let (login_sender, mut login_receiver) = tokio::sync::mpsc::channel(1);
     let identity_reset: IdentityResetSlot = Arc::new(Mutex::new(None));
@@ -4824,11 +5036,13 @@ async fn start_matrix_client_login_and_sync(rt: Handle, requests: UnboundedRecei
     let (ui_generation_sender, mut ui_generation) = watch::channel(0_u64);
     let (session_sender, session_receiver) = watch::channel(SessionState::Restoring);
     let executor = notifications::spawn_executor(session_receiver);
+    let (background_sync_sender, mut background_sync_requests) = tokio::sync::mpsc::unbounded_channel::<BackgroundSyncRequest>();
+    let push_requests = push::spawn_pusher_manager(session_sender.subscribe(), background_sync_sender);
 
     // Spawn the async worker task that handles matrix requests.
     // We must do this now such that the matrix worker task can listen for incoming login requests
     // from the UI, and forward them to this task (via the login_sender --> login_receiver).
-    let mut matrix_worker_task_handle = rt.spawn(matrix_worker_task(requests, login_sender, ui_generation_sender, executor.clone(), identity_reset.clone(), e2ee_ready, session_sender.subscribe()));
+    let mut matrix_worker_task_handle = rt.spawn(matrix_worker_task(requests, login_sender, ui_generation_sender, executor.clone(), identity_reset.clone(), e2ee_ready, session_sender.subscribe(), push_requests));
 
     let most_recent_user_id = persistence::most_recent_user_id().await;
     log!("Most recent user ID: {most_recent_user_id:?}");
@@ -5033,11 +5247,18 @@ async fn start_matrix_client_login_and_sync(rt: Handle, requests: UnboundedRecei
 
         // The session's UI phase: the first UI to attach sets up sync and notifications,
         // and each UI after it gets its own `UiTasks` on the same client and sync service.
+        // A push that comes before any UI sets up sync and notifications without one, which the first UI takes over.
         let mut ui_generation_started = 0;
         let mut sync_service: Option<Arc<SyncService>> = None;
         let mut notifications_sender: Option<NotificationsRequestSender> = None;
         let mut ui_tasks = UiTasks::default();
         let mut has_sync_service_failed = false;
+        // Whether this session's verification and membership handlers are set up, which happens once.
+        let mut has_session_handlers = false;
+        // The tasks that keep a sync without a UI going, until a UI's own `UiTasks` replace them.
+        let mut headless_task_handles: Vec<JoinHandle<()>> = Vec::new();
+        // The rooms of the events that pushes were about, which a sync without a UI subscribes to.
+        let mut push_room_ids: Vec<OwnedRoomId> = Vec::new();
 
         // Now, this task becomes an infinite loop that starts the UI phase whenever a UI attaches,
         // and monitors the state of the core matrix-related background tasks.
@@ -5053,6 +5274,12 @@ async fn start_matrix_client_login_and_sync(rt: Handle, requests: UnboundedRecei
                     && let Some(notifications_sender) = &notifications_sender
                 {
                     log!("A new UI attached; restarting the tasks that keep it up to date.");
+                    // The UI's own tasks replace those of a sync that ran for pushes, and its rooms list subscribes to every room.
+                    abort_and_await_handles(&mut headless_task_handles).await;
+                    push_room_ids.clear();
+                    if let Some(cleanup) = cleanup_orphan_db_dirs.take() {
+                        cleanup.await;
+                    }
                     ui_tasks.abort_and_await().await;
                     Cx::post_action(LoginAction::LoginSuccess);
                     notifications_sender.notify_ui_attached();
@@ -5062,28 +5289,17 @@ async fn start_matrix_client_login_and_sync(rt: Handle, requests: UnboundedRecei
                     if let Some(cleanup) = cleanup_orphan_db_dirs.take() {
                         cleanup.await;
                     }
-                    // Eagerly fetch the homeserver's supported versions such that it gets cached locally.
-                    if let Err(e) = client.supported_versions().await {
-                        warning!("Couldn't cache the homeserver's supported versions: {e:?}");
+                    if !has_session_handlers {
+                        has_session_handlers = true;
+                        add_session_handlers(&client, &mut session_task_handles).await;
                     }
-                    session_task_handles.extend([
-                        // Listen for changes to our verification status and incoming verification requests.
-                        add_verification_event_handlers_and_sync_client(client.clone()),
-                        // Listen for changes to our membership in any room, e.g., when we get kicked or banned.
-                        handle_room_membership_subscriber(client.clone()),
-                    ]);
-                    add_room_member_event_handlers(&client);
 
                     Cx::post_action(LoginAction::Status {
                         title: "Connecting".into(),
                         status: "Setting up sync service...".into(),
                     });
-                    let new_sync_service = match SyncService::builder(client.clone())
-                        .with_offline_mode()
-                        .build()
-                        .await
-                    {
-                        Ok(ss) => Arc::new(ss),
+                    let new_sync_service = match build_sync_service(&client).await {
+                        Ok(ss) => ss,
                         Err(e) => {
                             error!("Failed to create SyncService: {e:?}");
                             let err_msg = if is_invalid_token_error(&e) {
@@ -5147,6 +5363,66 @@ async fn start_matrix_client_login_and_sync(rt: Handle, requests: UnboundedRecei
                 }
                 // The next iteration starts the UI phase for the UI that just attached.
                 Ok(()) = ui_generation.changed() => continue,
+                Some(BackgroundSyncRequest { user_id, room_id, reply }) = background_sync_requests.recv() => {
+                    // A push for another account or one that already gave up gets nothing, and so does a session that's ending.
+                    if user_id != logged_in_user_id
+                        || reply.is_closed()
+                        || is_logout_in_progress()
+                        || TOKEN_EXPIRED.load(Ordering::Acquire)
+                    {
+                        let _ = reply.send(None);
+                        continue;
+                    }
+                    if sync_service.is_none() {
+                        log!("A push came before any UI attached; starting sync and notifications without one.");
+                        if !has_session_handlers {
+                            has_session_handlers = true;
+                            add_session_handlers(&client, &mut session_task_handles).await;
+                        }
+                        let new_sync_service = match build_sync_service(&client).await {
+                            Ok(ss) => ss,
+                            Err(e) => {
+                                error!("Failed to create SyncService for a push: {e:?}");
+                                let _ = reply.send(None);
+                                // A UI would end the session for this too, and its login screen says why.
+                                if is_invalid_token_error(&e) {
+                                    login_failure = Some(INVALID_TOKEN_TEXT.to_string());
+                                    has_sync_service_failed = true;
+                                    break;
+                                }
+                                continue;
+                            }
+                        };
+                        // The notifications task must be ready before the first sync, so it sees every message in it.
+                        let NotificationsTask { join_handle, requests } = notifications::spawn_notifications_task(
+                            &client,
+                            new_sync_service.room_list_service(),
+                            &executor,
+                            is_account_switch,
+                        ).await;
+                        session_task_handles.push(join_handle);
+                        // Without a UI, the saved app state has the user's prefs.
+                        requests.set_prefs(persistence::load_saved_notification_prefs(&logged_in_user_id).await);
+                        headless_task_handles.push(handle_sync_service_state_subscriber(new_sync_service.state(), executor.clone()));
+                        if let Some(_existing) = SYNC_SERVICE.lock().unwrap().replace(new_sync_service.clone()) {
+                            error!("BUG: unexpectedly replaced an existing sync service when syncing for a push.");
+                        }
+                        sync_service = Some(new_sync_service);
+                        notifications_sender = Some(requests);
+                    }
+                    // Without a UI, nothing else subscribes to rooms, so the push's room gets a subscription that brings its event in.
+                    if ui_generation_started == 0
+                        && let Some(room_id) = room_id
+                        && !push_room_ids.contains(&room_id)
+                        && let Some(sync_service) = &sync_service
+                    {
+                        push_room_ids.push(room_id);
+                        let room_ids: Vec<&RoomId> = push_room_ids.iter().map(|room_id| room_id.as_ref()).collect();
+                        sync_service.room_list_service().set_room_subscriptions(&room_ids).await;
+                    }
+                    apply_sync_service_desired_state("push received").await;
+                    let _ = reply.send(notifications_sender.clone());
+                }
                 result = &mut matrix_worker_task_handle => {
                     match result {
                         Ok(Ok(())) => {
@@ -5240,6 +5516,7 @@ async fn start_matrix_client_login_and_sync(rt: Handle, requests: UnboundedRecei
                 notifications_sender.end_session(end).await;
             }
             ui_tasks.abort_and_await().await;
+            abort_and_await_handles(&mut headless_task_handles).await;
             abort_and_await_handles(&mut session_task_handles).await;
             // An identity reset still waiting on approval belongs to the old session.
             if let Some(reset) = identity_reset.lock().unwrap().take() {
@@ -5257,9 +5534,33 @@ async fn start_matrix_client_login_and_sync(rt: Handle, requests: UnboundedRecei
             notifications_sender.notify_ui_detached().await;
         }
         ui_tasks.abort_and_await().await;
+        abort_and_await_handles(&mut headless_task_handles).await;
         abort_and_await_handles(&mut session_task_handles).await;
         return;
     }
+}
+
+/// Sets up what a session needs once before its first sync, with or without a UI.
+async fn add_session_handlers(client: &Client, session_task_handles: &mut Vec<JoinHandle<()>>) {
+    // Eagerly fetch the homeserver's supported versions such that it gets cached locally.
+    if let Err(e) = client.supported_versions().await {
+        warning!("Couldn't cache the homeserver's supported versions: {e:?}");
+    }
+    session_task_handles.extend([
+        // Listen for changes to our verification status and incoming verification requests.
+        add_verification_event_handlers_and_sync_client(client.clone()),
+        // Listen for changes to our membership in any room, e.g., when we get kicked or banned.
+        handle_room_membership_subscriber(client.clone()),
+    ]);
+    add_room_member_event_handlers(client);
+}
+
+async fn build_sync_service(client: &Client) -> Result<Arc<SyncService>, sync_service::Error> {
+    SyncService::builder(client.clone())
+        .with_offline_mode()
+        .build()
+        .await
+        .map(Arc::new)
 }
 
 
@@ -5362,7 +5663,7 @@ async fn room_list_service_loop(
                                 let result = match old_room {
                                     // We may have missed updates to a room we already have, so we check it for changes.
                                     Some(old_room) => update_room(&old_room, &room_info, &room_list_service).await,
-                                    None => add_new_room(&room_info, &room_list_service).await,
+                                    None => add_new_room(&room_info).await,
                                 };
                                 if let Err(e) = result {
                                     error!("Failed to add new room: {:?} ({}); error: {:?}", room_info.display_name, room_info.room_id, e);
@@ -5403,7 +5704,7 @@ async fn room_list_service_loop(
                     if LOG_ROOM_LIST_DIFFS { log!("room_list: diff PushFront"); }
                     let new_room = RoomListServiceRoomInfo::from_room(new_room.into_inner(), &current_user_id, true).await;
                     let room_id = new_room.room_id.clone();
-                    add_new_room(&new_room, &room_list_service).await?;
+                    add_new_room(&new_room).await?;
                     enqueue_rooms_list_update(RoomsListUpdate::RoomOrderUpdate(
                         VecDiff::PushFront { value: room_id }
                     ));
@@ -5413,7 +5714,7 @@ async fn room_list_service_loop(
                     if LOG_ROOM_LIST_DIFFS { log!("room_list: diff PushBack"); }
                     let new_room = RoomListServiceRoomInfo::from_room(new_room.into_inner(), &current_user_id, true).await;
                     let room_id = new_room.room_id.clone();
-                    add_new_room(&new_room, &room_list_service).await?;
+                    add_new_room(&new_room).await?;
                     enqueue_rooms_list_update(RoomsListUpdate::RoomOrderUpdate(
                         VecDiff::PushBack { value: room_id }
                     ));
@@ -5451,7 +5752,7 @@ async fn room_list_service_loop(
                     if LOG_ROOM_LIST_DIFFS { log!("room_list: diff Insert at {index}"); }
                     let new_room = RoomListServiceRoomInfo::from_room(new_room.into_inner(), &current_user_id, true).await;
                     let room_id = new_room.room_id.clone();
-                    add_new_room(&new_room, &room_list_service).await?;
+                    add_new_room(&new_room).await?;
                     enqueue_rooms_list_update(RoomsListUpdate::RoomOrderUpdate(
                         VecDiff::Insert { index, value: room_id }
                     ));
@@ -5608,12 +5909,22 @@ async fn fetch_room_members(
     room: &Room,
     memberships: RoomMemberships,
     local_only: bool,
-    send: impl Fn(Result<Vec<matrix_sdk::room::RoomMember>, String>),
+    // Takes the members, and whether none are missing.
+    send: impl Fn(Result<(Vec<matrix_sdk::room::RoomMember>, bool), String>),
 ) {
-    send(room.members_no_sync(memberships).await.map_err(|e| e.to_string()));
+    let get_local_members = async || {
+        // Check this first, as the missing members might arrive while we're getting the others.
+        let were_synced = room.are_members_synced();
+        let members = room.members_no_sync(memberships).await.map_err(|e| e.to_string())?;
+        // After a gap in the sync, the SDK assumes that some are missing even if we've just fetched all of them.
+        let num_joined = members.iter().filter(|member| *member.membership() == MembershipState::Join).count() as u64;
+        let is_complete = were_synced || (num_joined > 0 && num_joined == room.joined_members_count());
+        Ok((members, is_complete))
+    };
+    send(get_local_members().await);
     if !local_only && !room.are_members_synced() {
         match room.sync_members().await {
-            Ok(()) => send(room.members_no_sync(memberships).await.map_err(|e| e.to_string())),
+            Ok(()) => send(get_local_members().await),
             Err(e) => send(Err(e.to_string())),
         }
     }
@@ -5668,7 +5979,7 @@ async fn update_room(
                 }
                 RoomState::Joined => {
                     log!("update_room(): adding new Joined room: {:?} ({new_room_id})", new_room.display_name);
-                    return add_new_room(new_room, room_list_service).await;
+                    return add_new_room(new_room).await;
                 }
                 RoomState::Invited => {
                     log!("update_room(): adding new Invited room: {:?} ({new_room_id})", new_room.display_name);
@@ -5676,7 +5987,7 @@ async fn update_room(
                     if old_room.state == RoomState::Joined {
                         remove_room(old_room);
                     }
-                    return add_new_room(new_room, room_list_service).await;
+                    return add_new_room(new_room).await;
                 }
                 RoomState::Knocked => {
                     // TODO: handle Knocked rooms (e.g., can you re-knock? or cancel a prior knock?)
@@ -5690,7 +6001,7 @@ async fn update_room(
 
         // We haven't added this joined room yet, since we didn't know whether it was a space.
         if new_room.state == RoomState::Joined && !old_room.has_create_event {
-            return add_new_room(new_room, room_list_service).await;
+            return add_new_room(new_room).await;
         }
 
         // First, we check for changes to room data that is relevant to any room,
@@ -5902,7 +6213,7 @@ async fn update_room(
             old_room.room_id, new_room_id,
         );
         remove_room(old_room);
-        add_new_room(new_room, room_list_service).await
+        add_new_room(new_room).await
     }
 }
 
@@ -5968,10 +6279,7 @@ fn via_servers<'a>(
 
 
 /// Invoked when the room list service has received an update with a brand new room.
-async fn add_new_room(
-    new_room: &RoomListServiceRoomInfo,
-    room_list_service: &RoomListService,
-) -> Result<()> {
+async fn add_new_room(new_room: &RoomListServiceRoomInfo) -> Result<()> {
     match new_room.state {
         RoomState::Knocked => {
             log!("Got new Knocked room: {:?} ({})", new_room.display_name, new_room.room_id);
@@ -6080,7 +6388,7 @@ async fn add_new_room(
     Cx::post_action(TimelineEndpointsRecreated { room_id: new_room.room_id.clone() });
 
     let latest_event = new_room.room.latest_event().await;
-    let latest = get_latest_event_details(&latest_event, None, room_list_service.client()).await;
+    let latest = get_latest_event_details(&latest_event, None, &new_room.room).await;
     let room_name_id = RoomNameId::from((new_room.display_name.clone(), new_room.room_id.clone()));
     rooms_list::enqueue_rooms_list_update(RoomsListUpdate::AddJoinedRoom(JoinedRoomInfo {
         latest,
@@ -6163,11 +6471,11 @@ async fn load_outdated_room(room: &Room) -> bool {
     if room.is_space() || !is_outdated_room(room) || get_room_timeline(room.room_id()).is_some() {
         return false;
     }
-    let Some(sync_service) = get_sync_service() else { return false };
+    if get_sync_service().is_none() { return false }
     log!("Loading outdated room {}, which the rooms list hides.", room.room_id());
     enqueue_rooms_list_update(RoomsListUpdate::HideRoom { room_id: room.room_id().to_owned() });
     let room_info = RoomListServiceRoomInfo::from_room_ref(room, &current_user_id(), true).await;
-    add_new_room(&room_info, &sync_service.room_list_service()).await
+    add_new_room(&room_info).await
         .inspect_err(|e| error!("Failed to load outdated room {}: {e:?}", room.room_id()))
         .is_ok()
 }
@@ -6884,6 +7192,11 @@ pub async fn get_room_event_cache(client: &Client, room_id: &RoomId) -> Option<(
     client.event_cache()?.room(room_id).await.ok()
 }
 
+/// Returns the number of unread mentions in the given room, including the ones in its threads.
+fn get_num_unread_mentions(room: &Room) -> u64 {
+    room.num_unread_mentions() + room.num_unread_thread_mentions()
+}
+
 /// Returns the event cache of the given thread, if the client has an event cache.
 pub async fn get_thread_event_cache(client: &Client, room_id: &RoomId, thread_root_event_id: &EventId) -> Option<(ThreadEventCache, Arc<EventCacheDropHandles>)> {
     client.event_cache()?.thread(room_id, thread_root_event_id).await.ok()
@@ -6976,6 +7289,74 @@ async fn resolve_room_link(
     }
 }
 
+/// Returns the newest event from someone else that the user has seen in the given timeline,
+/// if the given event is the timeline's newest item.
+///
+/// Edits and reactions aren't timeline items, so seeing the newest item means seeing the ones that came after it, too.
+/// Otherwise, a mention that was added by such an edit would stay unread.
+async fn get_newest_seen_event_id(timeline: &Timeline, timeline_kind: &TimelineKind, seen_event_id: &EventId) -> Option<OwnedEventId> {
+    let is_newest_item = timeline.items().await.iter().rev()
+        .filter_map(|item| item.as_event())
+        .take_while(|event| event.event_id() != Some(seen_event_id))
+        .all(|event| event.event_id().is_none() || event.content().is_redacted());
+    if !is_newest_item { return None }
+
+    let room = timeline.room();
+    let Some(thread_root_event_id) = timeline_kind.thread_root_event_id() else {
+        return get_newest_events(room).await.into_iter()
+            .find_map(|(event_id, root_event_id)| root_event_id.is_none().then_some(event_id));
+    };
+    let (room_event_cache, _room_drop_handles) = get_room_event_cache(&room.client(), room.room_id()).await?;
+    let (thread_event_cache, _thread_drop_handles) = get_thread_event_cache(&room.client(), room.room_id(), thread_root_event_id).await?;
+    let (events, _subscriber) = thread_event_cache.subscribe().await.ok()?;
+    for event in events.iter().rev() {
+        if event.sender().as_deref() != Some(room.own_user_id())
+            && get_thread_root_event_id(&room_event_cache, extract_relation(event.raw())).await.is_some()
+        {
+            return event.event_id().map(ToOwned::to_owned);
+        }
+    }
+    None
+}
+
+/// Returns the newest events from other users in the given room, from newest to oldest, up to the newest message
+/// in the main timeline.
+///
+/// Each event comes with the root of the thread it's in, or `None` if it's in the main timeline.
+async fn get_newest_events(room: &Room) -> Vec<(OwnedEventId, Option<OwnedEventId>)> {
+    let Some((event_cache, _drop_handles)) = get_room_event_cache(&room.client(), room.room_id()).await else { return Vec::new() };
+    let own_user_id = room.own_user_id();
+    let mut events = Vec::new();
+    let _ = event_cache.rfind_map_event_in_memory_by(|event| {
+        if event.sender().as_deref() == Some(own_user_id) { return None }
+        let event_id = event.event_id()?.to_owned();
+        let relation = extract_relation(event.raw());
+        let is_main_message = relation.is_none();
+        events.push((event_id, relation));
+        is_main_message.then_some(())
+    }).await;
+
+    let mut newest_events = Vec::with_capacity(events.len());
+    for (event_id, relation) in events {
+        newest_events.push((event_id, get_thread_root_event_id(&event_cache, relation).await));
+    }
+    newest_events
+}
+
+/// Returns the root of the thread that an event with the given relation is in, or `None` if it's in the main timeline.
+///
+/// An edit or a reaction is in the same timeline as the event it's for. For homeservers, deleted messages and deletions
+/// are in the main timeline, so they reject read receipts for threads on those.
+async fn get_thread_root_event_id(
+    event_cache: &RoomEventCache,
+    relation: Option<(RelationType, OwnedEventId)>,
+) -> Option<OwnedEventId> {
+    match relation? {
+        (RelationType::Thread, root_event_id) => Some(root_event_id),
+        (_, related_event_id) => extract_thread_root(event_cache.find_event(&related_event_id).await.ok()??.raw()),
+    }
+}
+
 /// Resolves a receipt's target to the nearest event the timeline can display,
 /// since receipts can refer to non-visible events like reactions, edits, or redactions.
 async fn resolve_receipt_target(
@@ -7050,11 +7431,16 @@ async fn text_preview_of_latest_thread_reply(
 ///
 /// If the latest event is a poll, `timeline_poll` is that same poll from the room's timeline (if known),
 /// in which case the preview includes its votes. The `latest_event_value` doesn't have those.
+///
+/// A message in a thread gets a "[Thread]" prefix, to tell it apart from messages in the main timeline.
 async fn get_latest_event_details(
     latest_event_value: &LatestEventValue,
     timeline_poll: Option<&PollData>,
-    client: &Client,
+    room: &Room,
 ) -> Option<LatestEventPreview> {
+    let client = &room.client();
+    let is_in_thread = matches!(latest_event_value, LatestEventValue::Remote { .. } | LatestEventValue::Local { .. })
+        && is_latest_event_in_thread(room).await;
     macro_rules! get_sender_username {
         ($profile:expr, $sender:expr, $is_own:expr) => {{
             match $profile {
@@ -7074,7 +7460,8 @@ async fn get_latest_event_details(
             Some(poll) => text_preview_of_poll_with_votes(poll),
             None => text_preview_of_timeline_item(content, sender, sender_username),
         };
-        utils::collapse_html_line_breaks(preview.format_with(sender_username, true))
+        let text = utils::collapse_html_line_breaks(preview.format_with(sender_username, true));
+        if is_in_thread { format!("[Thread] {text}") } else { text }
     };
 
     match latest_event_value {
@@ -7109,13 +7496,44 @@ async fn get_latest_event_details(
     }    
 }
 
+/// Returns whether the given room's latest event is in a thread, which the SDK's `LatestEventValue` doesn't say.
+///
+/// The latest event of an edited message is its newest edit, which isn't in a thread itself,
+/// so for an edit we check the message it edits.
+async fn is_latest_event_in_thread(room: &Room) -> bool {
+    /// The `m.relates_to` field of an event's content.
+    #[derive(serde::Deserialize)]
+    struct RelatesTo {
+        rel_type: RelationType,
+        event_id: OwnedEventId,
+    }
+    let relation = match room.deref().latest_event() {
+        BaseLatestEventValue::Remote(event) => extract_relation(event.raw()),
+        BaseLatestEventValue::LocalIsSending(local)
+        | BaseLatestEventValue::LocalHasBeenSent { value: local, .. }
+        | BaseLatestEventValue::LocalCannotBeSent(local) => local.content.raw().0
+            .get_field::<RelatesTo>("m.relates_to").ok().flatten()
+            .map(|relates_to| (relates_to.rel_type, relates_to.event_id)),
+        _ => None,
+    };
+    match relation {
+        Some((RelationType::Thread, _)) => true,
+        Some((RelationType::Replacement, edited_event_id)) => {
+            let Some((event_cache, _drop_handles)) = get_room_event_cache(&room.client(), room.room_id()).await else { return false };
+            event_cache.find_event(&edited_event_id).await.ok().flatten()
+                .is_some_and(|edited_event| extract_thread_root(edited_event.raw()).is_some())
+        }
+        _ => false,
+    }
+}
+
 /// Handles the given updated latest event for the given room.
 ///
 /// This function sends a `RoomsListUpdate::UpdateLatestEvent`
 /// to update the latest event in the RoomsListEntry for the given room.
 async fn update_latest_event(room: &Room) {
     let latest_event = room.latest_event().await;
-    let latest = get_latest_event_details(&latest_event, None, &room.client()).await;
+    let latest = get_latest_event_details(&latest_event, None, room).await;
     if latest.is_none() {
         // Some latest events have no preview, like one from a blocked user, so we leave the current preview as is.
         if room.latest_event_timestamp().is_some() { return }
@@ -7195,7 +7613,7 @@ async fn latest_poll_subscriber_handler(
     let mut shown_text = None;
     loop {
         if let Some(poll) = polls.last()
-            && let Some(latest) = get_latest_event_details(&latest_event, Some(poll), &room.client()).await
+            && let Some(latest) = get_latest_event_details(&latest_event, Some(poll), room).await
             // Other things change the poll's timeline item too, like read receipts.
             && shown_text.as_ref() != Some(&latest.text)
         {
@@ -7679,6 +8097,11 @@ async fn timeline_subscriber_handler(
     if timeline_update_sender.send(TimelineUpdate::MediaRules(media_rules)).is_err() {
         return;
     }
+    // Likewise, a message that a keyword highlighted shows its keywords right away.
+    let (keyword_rules, mut new_keyword_rules) = observe_keyword_rules(&timeline.room().client()).await;
+    if timeline_update_sender.send(TimelineUpdate::KeywordRules(keyword_rules)).is_err() {
+        return;
+    }
     let (mut timeline_items, initial_subscriber) = timeline.subscribe().await;
     let mut subscriber: TimelineItemsStream = Box::pin(initial_subscriber);
     log!("Received initial timeline update of {} items for room {room_id}, thread {thread_root_event_id:?}.", timeline_items.len());
@@ -7822,6 +8245,13 @@ async fn timeline_subscriber_handler(
         Some(media_rules) = new_media_rules.next() => {
             enqueue_rooms_list_update(RoomsListUpdate::UpdateMediaRules { room_id: room_id.clone(), media_rules });
             if timeline_update_sender.send(TimelineUpdate::MediaRules(media_rules)).is_err() {
+                return;
+            }
+            SignalToUI::set_ui_signal();
+        }
+
+        Some(keyword_rules) = new_keyword_rules.next() => {
+            if timeline_update_sender.send(TimelineUpdate::KeywordRules(keyword_rules)).is_err() {
                 return;
             }
             SignalToUI::set_ui_signal();

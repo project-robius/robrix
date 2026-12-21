@@ -7,7 +7,7 @@ use matrix_sdk::ruma::api::client::receipt::create_receipt::v3::ReceiptType;
 use robius_theme::Theme;
 use serde::{Deserialize, Serialize};
 
-use crate::{directory_search::RoomDirectories, home::quick_reaction::QuickReaction, notifications::NotificationPrefs, persistence, settings::system_theme};
+use crate::{directory_search::RoomDirectories, home::quick_reaction::QuickReaction, notifications::NotificationPrefs, persistence, room::room_info_strip::RoomInfoKind, settings::system_theme};
 
 /// App-wide user preferences controlled by the App Settings UI.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -108,6 +108,13 @@ pub struct AppPreferences {
     /// Whether system notifications show what each message says, not just who sent it.
     #[serde(default = "default_true", deserialize_with = "deserialize_or_true")]
     pub show_notification_content: bool,
+    /// The ID of the push service the user picked to bring new messages while Robrix isn't running,
+    /// or `None` for the device's default one. Another one takes over while it fails.
+    #[serde(default, deserialize_with = "crate::utils::deserialize_or_default")]
+    pub push_provider: Option<String>,
+    /// The info that every room's info strip keeps showing, or `None` (default) if it shows them all in turn.
+    #[serde(default, deserialize_with = "crate::utils::deserialize_or_default")]
+    pub paused_room_info: Option<RoomInfoKind>,
 
     // Note: if you add a new preference here, be sure to add a new
     // function `on_<NEW_PREFERENCE>_changed` and update `broadcast_all()`.
@@ -144,6 +151,8 @@ impl Default for AppPreferences {
             show_invites_in_unread_filters: false,
             show_system_notifications: true,
             show_notification_content: true,
+            push_provider: None,
+            paused_room_info: None,
         }
     }
 }
@@ -391,6 +400,19 @@ impl AppPreferences {
         cx.action(AppPreferencesAction::ShowNotificationContentChanged(self.show_notification_content));
     }
 
+    /// Applies the current `push_provider` value.
+    pub fn on_push_provider_changed(&self, cx: &mut Cx) {
+        cx.global::<AppPreferencesGlobal>().0.push_provider = self.push_provider.clone();
+        cx.action(AppPreferencesAction::PushProviderChanged(self.push_provider.clone()));
+    }
+
+    /// Applies the current `paused_room_info` value.
+    pub fn on_paused_room_info_changed(&self, cx: &mut Cx) {
+        cx.global::<AppPreferencesGlobal>().0.paused_room_info = self.paused_room_info;
+        // Every open room has an info strip.
+        cx.redraw_all();
+    }
+
     /// Broadcasts every preference to listening widgets.
     ///
     /// Used upon app-state restore so every listener picks up the loaded
@@ -424,6 +446,8 @@ impl AppPreferences {
         self.on_show_invites_in_unread_filters_changed(cx);
         self.on_show_system_notifications_changed(cx);
         self.on_show_notification_content_changed(cx);
+        self.on_push_provider_changed(cx);
+        self.on_paused_room_info_changed(cx);
     }
 }
 
@@ -774,6 +798,7 @@ pub enum AppPreferencesAction {
     ReadReceiptsPrivacyChanged(ReadReceiptsPrivacy),
     ShowSystemNotificationsChanged(bool),
     ShowNotificationContentChanged(bool),
+    PushProviderChanged(Option<String>),
 }
 
 /// A `Cx` global mirror of the current [`AppPreferences`].

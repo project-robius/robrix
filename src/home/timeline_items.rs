@@ -362,6 +362,35 @@ pub(crate) fn index_of_event(
         .map(|position| max_idx.saturating_sub(position).saturating_sub(1))
 }
 
+/// Returns the message in the given timeline that was sent closest to the given time.
+pub(super) fn event_closest_to(timeline: TimelineInfo, sent_at: MilliSecondsSinceUnixEpoch) -> Option<OwnedEventId> {
+    let millis = |time: MilliSecondsSinceUnixEpoch| u64::from(time.0);
+    timeline.items.iter()
+        .filter_map(|item| match item_display_kind(item, timeline.kind) {
+            ItemDisplayKind::Message(event, _) => Some((event.event_id()?, event.timestamp())),
+            _ => None,
+        })
+        .min_by_key(|(_, timestamp)| millis(*timestamp).abs_diff(millis(sent_at)))
+        .map(|(event_id, _)| event_id.to_owned())
+}
+
+/// Returns whether the given items go back so far that they must include an event that was sent at the given time,
+/// if it's in the timeline at all.
+///
+/// Events aren't always in the order they were sent in, and the clocks of the servers that sent them can be off.
+/// So this is only `true` if all of the oldest few items are from at least a day before that.
+pub(super) fn goes_back_to(items: &Vector<Arc<TimelineItem>>, sent_at: MilliSecondsSinceUnixEpoch) -> bool {
+    const NUM_OLDEST_ITEMS: usize = 20;
+    const MILLIS_PER_DAY: u64 = 24 * 60 * 60 * 1000;
+    let mut num_older = 0;
+    items.iter()
+        .filter_map(|item| item.as_event())
+        .take(NUM_OLDEST_ITEMS)
+        .inspect(|_| num_older += 1)
+        .all(|event| u64::from(event.timestamp().0) + MILLIS_PER_DAY < u64::from(sent_at.0))
+        && num_older == NUM_OLDEST_ITEMS
+}
+
 /// Returns when the collapsed group right under the day divider at `index` ends, if it spans multiple days.
 ///
 /// This lets the divider show the group's whole date range.

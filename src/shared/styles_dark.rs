@@ -66,6 +66,12 @@ script_mod! {
     mod.widgets.COLOR_BG_FLOATING = #x282828
     mod.widgets.COLOR_FLOATING_ITEM_BG_HOVER = #x353535
     mod.widgets.COLOR_FLOATING_ITEM_BG_SELECTED = #x29344A
+    // A card within a floating surface, e.g., each version of a message in its edit history.
+    mod.widgets.COLOR_FLOATING_CARD_BG = #x161616
+    // A gray button on such a card, e.g., the button to copy one version of a message.
+    mod.widgets.COLOR_FLOATING_CARD_BUTTON_BG = #x333333
+    mod.widgets.COLOR_FLOATING_CARD_BUTTON_BG_HOVER = #x3E3E3E
+    mod.widgets.COLOR_FLOATING_CARD_BUTTON_BG_DOWN = #x484848
 
     // What a list item, e.g., a room, message, or menu item, lightens to on hover or press.
     mod.widgets.COLOR_LIST_ITEM_BG_HOVER = #x272727
@@ -142,6 +148,13 @@ script_mod! {
     mod.widgets.COLOR_MENTION_HIGHLIGHT_BG = #x2D2511
     mod.widgets.COLOR_MENTION_HIGHLIGHT_BG_HOVER = #x31280F
     mod.widgets.COLOR_MENTION_HIGHLIGHT_BAR = #xFFD54F
+    // A notification keyword in a message that it highlighted, marked as if with a highlighter.
+    mod.widgets.COLOR_KEYWORD_HIGHLIGHT = #xE0B13A
+    mod.widgets.COLOR_KEYWORD_HIGHLIGHT_TEXT = #x1F1800
+    // A link on that mark, which is light in both themes, so it has the light theme's link colors.
+    mod.widgets.COLOR_KEYWORD_HIGHLIGHT_LINK = #x0000EE
+    mod.widgets.COLOR_KEYWORD_HIGHLIGHT_LINK_HOVER = #x0F744A
+    mod.widgets.COLOR_KEYWORD_HIGHLIGHT_LINK_PRESSED = #xCC0000
 
     mod.widgets.COLOR_REACTION_BG = #x282828
     mod.widgets.COLOR_REACTION_BORDER = #x626262
@@ -239,7 +252,6 @@ script_mod! {
     mod.widgets.COLOR_READ_MARKER = #xFF6670
     mod.widgets.COLOR_MESSAGE_CODE_BG = #xFFFFFF12
     mod.widgets.COLOR_MESSAGE_QUOTE_BG = #xFFFFFF12
-    mod.widgets.COLOR_TYPING_NOTICE_BG = #x222C39
     mod.widgets.COLOR_FAILED_SEND_BANNER_BORDER = #xE34B4F
     mod.widgets.COLOR_IMAGE_PLACEHOLDER_BG = #x313131
     mod.widgets.COLOR_LINK_PILL_TEXT = #xFFFFFF

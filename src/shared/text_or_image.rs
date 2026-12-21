@@ -70,7 +70,8 @@ script_mod! {
                 downscale_to_drawn_size: true,
             }
         }
-        // Takes up the space of a hidden image, see `show_hidden_image()`.
+        // Takes up the space of an image that's hidden or still loading,
+        // see `show_hidden_image()` and `show_loading_image()`.
         hidden_view := LazyView {
             template: RoundedView {
                 width: Fill, height: Fit,
@@ -218,6 +219,24 @@ impl TextOrImage {
     /// The `aspect_ratio` of the image (its width divided by its height) lets the placeholder
     /// take up the same space as the image, so nothing moves once the image is shown.
     pub fn show_hidden_image(&mut self, cx: &mut Cx, aspect_ratio: f64) {
+        let placeholder = self.show_placeholder(cx, aspect_ratio);
+        placeholder.view(cx, ids!(show_image_label)).set_visible(cx, true);
+        placeholder.view(cx, ids!(loading_spinner)).set_visible(cx, false);
+        self.status = TextOrImageStatus::Hidden;
+    }
+
+    /// Shows the same placeholder as [`Self::show_hidden_image()`], but with a spinner,
+    /// for an image that's still being fetched.
+    pub fn show_loading_image(&mut self, cx: &mut Cx, aspect_ratio: f64) {
+        let placeholder = self.show_placeholder(cx, aspect_ratio);
+        placeholder.view(cx, ids!(show_image_label)).set_visible(cx, false);
+        placeholder.view(cx, ids!(loading_spinner)).set_visible(cx, true);
+        self.status = TextOrImageStatus::Loading;
+    }
+
+    /// Shows the placeholder that takes up the space of an image with the given `aspect_ratio`,
+    /// and returns it.
+    fn show_placeholder(&mut self, cx: &mut Cx, aspect_ratio: f64) -> ViewRef {
         self.view(cx, ids!(text_view)).set_visible(cx, false);
         self.view(cx, ids!(image_view)).set_visible(cx, false);
         let hidden_view = self.lazy_view(cx, ids!(hidden_view));
@@ -230,21 +249,7 @@ impl TextOrImage {
             hidden_view.walk.max_width = Some(FitBound::Abs(max_height * aspect_ratio));
             hidden_view.walk.max_height = Some(FitBound::Abs(max_height));
         }
-        hidden_view.view(cx, ids!(show_image_label)).set_visible(cx, true);
-        hidden_view.view(cx, ids!(loading_spinner)).set_visible(cx, false);
-        self.status = TextOrImageStatus::Hidden;
-    }
-
-    /// Shows a spinner in the placeholder of a hidden image, once the user has asked to see that image.
-    ///
-    /// Does nothing if this isn't showing the placeholder of a hidden image.
-    pub fn show_hidden_image_loading(&mut self, cx: &mut Cx) {
-        if !matches!(self.status, TextOrImageStatus::Hidden) {
-            return;
-        }
-        self.view(cx, ids!(hidden_view.show_image_label)).set_visible(cx, false);
-        self.view(cx, ids!(hidden_view.loading_spinner)).set_visible(cx, true);
-        self.status = TextOrImageStatus::Loading;
+        hidden_view
     }
 
     /// Returns whether this `TextOrImage` is currently displaying an image or text.
@@ -290,10 +295,10 @@ impl TextOrImageRef {
         }
     }
 
-    /// See [TextOrImage::show_hidden_image_loading()].
-    pub fn show_hidden_image_loading(&self, cx: &mut Cx) {
+    /// See [TextOrImage::show_loading_image()].
+    pub fn show_loading_image(&self, cx: &mut Cx, aspect_ratio: f64) {
         if let Some(mut inner) = self.borrow_mut() {
-            inner.show_hidden_image_loading(cx);
+            inner.show_loading_image(cx, aspect_ratio);
         }
     }
 
@@ -346,7 +351,7 @@ pub enum TextOrImageStatus {
     Image(Option<MediaSource>),
     /// A placeholder for an image that's hidden until the user clicks it.
     Hidden,
-    /// The same placeholder, but with a spinner, for a hidden image that the user has clicked.
+    /// The same placeholder, but with a spinner, for an image that's still being fetched.
     Loading,
 }
 impl TextOrImageStatus {
@@ -356,6 +361,10 @@ impl TextOrImageStatus {
 
     pub fn is_image(&self) -> bool {
         matches!(self, TextOrImageStatus::Image(_))
+    }
+
+    pub fn is_hidden(&self) -> bool {
+        matches!(self, TextOrImageStatus::Hidden)
     }
 }
 

@@ -10,7 +10,7 @@ use crate::{
         invite_screen::{InviteScreenWidgetRefExt, JoinRoomResultAction},
         navigation_tab_bar::{NavigationBarAction, SelectedTab},
         room_pane_screen::{RoomPaneScreenAction, RoomPaneScreenWidgetRefExt},
-        room_screen::{NavigateToLinkAction, RoomScreenWidgetRefExt},
+        room_screen::{NavigateToLinkAction, RoomScreenRef, RoomScreenWidgetRefExt},
         rooms_list::{AcceptedInviteKind, RoomsListAction, RoomsListRef, RoomsListUpdate, enqueue_rooms_list_update},
         rooms_list_header::RoomsListHeaderAction,
         space_lobby::SpaceLobbyScreenWidgetRefExt,
@@ -918,6 +918,14 @@ impl Widget for HomeScreen {
                                 self.jump_to_event_when_shown(cx, timeline_kind, event_id.clone(), description.clone());
                             }
                         }
+                        Some(NavigateToLinkAction::Mention { room_name_id, mention }) => {
+                            let timeline_kind = mention.timeline_kind(room_name_id.room_id());
+                            if self.navigate_to_screen(cx, app_state, room_pane::timeline_screen(room_name_id, &timeline_kind))
+                                && let Some(room_screen) = self.destination_room_screen(cx)
+                            {
+                                room_screen.jump_to_mention_when_shown(cx, &timeline_kind, mention.clone());
+                            }
+                        }
                         None => {}
                     }
                 }
@@ -1814,12 +1822,16 @@ impl HomeScreen {
 
     /// Jumps to the given event in the timeline screen that's shown (or being transitioned to).
     fn jump_to_event_when_shown(&self, cx: &mut Cx, timeline_kind: &TimelineKind, event_id: OwnedEventId, description: String) {
-        let stack_navigation = self.view.stack_navigation(cx, ids!(view_stack));
-        if let Some(view_id) = stack_navigation.destination_view() {
-            stack_navigation.view_by_id(cx, view_id)
-                .room_screen(cx, ids!(room_screen))
-                .jump_to_event_when_shown(cx, timeline_kind, event_id, description);
+        if let Some(room_screen) = self.destination_room_screen(cx) {
+            room_screen.jump_to_event_when_shown(cx, timeline_kind, event_id, description);
         }
+    }
+
+    /// Returns the timeline screen that's shown (or being transitioned to).
+    fn destination_room_screen(&self, cx: &mut Cx) -> Option<RoomScreenRef> {
+        let stack_navigation = self.view.stack_navigation(cx, ids!(view_stack));
+        let view_id = stack_navigation.destination_view()?;
+        Some(stack_navigation.view_by_id(cx, view_id).room_screen(cx, ids!(room_screen)))
     }
 
     /// Goes back N `steps` in the nav history, if there are that many.

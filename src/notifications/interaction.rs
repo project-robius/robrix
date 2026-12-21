@@ -5,14 +5,18 @@ use robius_notifications::{AppIdentity, Completion, Delivery, Interaction, Inter
 use ruma::{EventId, RoomId};
 use crate::sliding_sync::{MatrixRequest, start_matrix_core, submit_async_request};
 use super::{
-    MARK_AS_READ_ACTION_ID, META_READ_TARGETS, META_ROOM_ID, META_THREAD_ROOT_EVENT_ID, NotificationKey, NotificationsAction,
+    MARK_AS_READ_ACTION_ID, META_EVENT_ID, META_READ_TARGETS, META_ROOM_ID, META_THREAD_ROOT_EVENT_ID, NotificationKey, NotificationsAction,
     ParsedInteraction, ParsedInteractionKind, PendingAction, REPLY_ACTION_ID, ReadTargets,
 };
 
+/// Robrix's id with the OS's notifications and push services. Dev builds get their own,
+/// so they never take over a packaged Robrix's notifications or pushes.
+pub(crate) const APP_ID: &str = if cfg!(packaging_build) { "rs.robius.robrix" } else { "rs.robius.robrix.dev" };
+
 /// Registers Robrix with the OS's notifications; runs once per process, before any UI.
 pub fn init_process() {
-    let (id, name) = if cfg!(packaging_build) { ("rs.robius.robrix", "Robrix") } else { ("rs.robius.robrix.dev", "Robrix (dev)") };
-    let identity = AppIdentity::new(id, name)
+    let name = if cfg!(packaging_build) { "Robrix" } else { "Robrix (dev)" };
+    let identity = AppIdentity::new(APP_ID, name)
         .set_status_icon(include_bytes!("../../resources/icons/notification_small_icon.png"))
         .set_single_instance(true);
     match robius_notifications::register_app(identity) {
@@ -23,10 +27,12 @@ pub fn init_process() {
     if let Err(e) = robius_notifications::set_interaction_handler(handle_interaction) {
         error!("Couldn't set the notification interaction handler: {e}");
     }
-    // A process the OS started only for notifications ends once the crate says it's idle.
+    // A process the OS started without a UI, for notifications or pushes, ends once the crate says it's idle.
     if let Err(e) = robius_notifications::set_idle_handler(Cx::quit_background_launch) {
         error!("Couldn't set the notification idle handler: {e}");
     }
+    // While Robrix is active, it shows what each pushed message needs itself.
+    robius_notifications::set_present_pushed_while_active(false);
 }
 
 /// The crate's background handler: actions go to the executor, everything else waits for a UI.
@@ -42,7 +48,7 @@ pub(crate) fn handle_interaction(interaction: Interaction, completion: Completio
             submit_async_request(MatrixRequest::ResumeNotificationWork { completion });
         }
         // Only a running core has state to clear, so a dismissal never starts one.
-        ParsedInteractionKind::Dismissed { key } => submit_async_request(MatrixRequest::NotificationDismissed { key }),
+        ParsedInteractionKind::Dismissed { key } => submit_async_request(MatrixRequest::NotificationDismissed { key, completion }),
         // Taps and the settings link need a UI; this brings one up where the OS doesn't.
         _ => {
             Cx::request_ui();
@@ -72,16 +78,17 @@ impl ParsedInteraction {
                 ParsedInteractionKind::OpenConversation { room_id: RoomId::parse(conversation_id).ok()? }
             }
             (InteractionKind::Activated, None) if interaction.notification_id.is_empty() => ParsedInteractionKind::OpenApp,
-            // The invites notification opens the newest invite it shows.
-            (InteractionKind::Activated, Some(NotificationKey::Invites { .. })) => {
+            // These open the room of the newest invite or message they're about.
+            (InteractionKind::Activated, Some(NotificationKey::Invites { .. } | NotificationKey::Placeholder { .. })) => {
                 match get_metadata(META_ROOM_ID).and_then(|id| RoomId::parse(id).ok()) {
-                    Some(room_id) => ParsedInteractionKind::OpenRoom { room_id, thread_root_event_id: None },
+                    Some(room_id) => ParsedInteractionKind::OpenRoom { room_id, thread_root_event_id: None, event_id: None },
                     None => ParsedInteractionKind::OpenApp,
                 }
             }
             (InteractionKind::Activated, Some(key)) => ParsedInteractionKind::OpenRoom {
                 room_id: key.room_id()?.to_owned(),
                 thread_root_event_id: get_thread_root_event_id(),
+                event_id: get_metadata(META_EVENT_ID).and_then(|id| EventId::parse(id).ok()),
             },
             (InteractionKind::Reply { action_id, text }, Some(NotificationKey::Room { user_id, room_id }))
                 if action_id == REPLY_ACTION_ID =>

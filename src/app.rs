@@ -19,7 +19,7 @@ use crate::{
     moderation_modal::{ModerationModalAction, ModerationModalWidgetRefExt},
     remove_messages_modal::{RemoveMessagesModalAction, RemoveMessagesModalWidgetRefExt},
     avatar_cache::{self, clear_avatar_cache, process_avatar_updates}, room_preview_cache::{clear_room_preview_cache, process_room_preview_updates}, home::{
-        create_room_modal::{CreateRoomModalAction, CreateRoomModalWidgetRefExt}, poll_editor_modal::{PollEditorModalAction, PollEditorModalWidgetRefExt}, event_source_modal::{EventSourceModalAction, EventSourceModalWidgetRefExt}, home_screen::{MainViewVariantChangedAction, ScreenRestoredAction}, invite_modal::{InviteModalAction, InviteModalWidgetRefExt}, leave_space_modal::{LeaveSpaceModalAction, LeaveSpaceModalWidgetRefExt}, main_desktop_ui::MainDesktopUiAction, nav_history::{GoForwardAction, NavHistory, can_navigate_history}, nav_history_menu::{ShowNavHistoryMenuAction, show_nav_history_menu}, read_receipts_popup::{ShowReadReceiptsAction, show_read_receipts_popup}, navigation_tab_bar::{NavigationBarAction, SelectedTab}, new_message_context_menu::NewMessageContextMenuWidgetRefExt, room_context_menu::RoomContextMenuWidgetRefExt, room_screen::{DropDecodedImagesAction, InviteAction, MessageAction, clear_timeline_states, invalidate_single_timeline_state, drop_docked_pane_data}, rooms_list::{RoomsListAction, RoomsListRef, clear_all_invited_rooms}, rooms_list_header::{RoomsListHeaderAction, SyncStatusGlobal, get_last_synced_at}, space_lobby::clear_space_lobby_states, title_bar_buttons::enable_title_bar_buttons
+        create_room_modal::{CreateRoomModalAction, CreateRoomModalWidgetRefExt}, poll_editor_modal::{PollEditorModalAction, PollEditorModalWidgetRefExt}, event_source_modal::{EventSourceModalAction, EventSourceModalWidgetRefExt}, edit_history_modal::{EditHistoryModalAction, EditHistoryModalWidgetRefExt}, home_screen::{MainViewVariantChangedAction, ScreenRestoredAction}, invite_modal::{InviteModalAction, InviteModalWidgetRefExt}, leave_space_modal::{LeaveSpaceModalAction, LeaveSpaceModalWidgetRefExt}, main_desktop_ui::MainDesktopUiAction, nav_history::{GoForwardAction, NavHistory, can_navigate_history}, nav_history_menu::{ShowNavHistoryMenuAction, show_nav_history_menu}, read_receipts_popup::{ShowReadReceiptsAction, show_read_receipts_popup}, navigation_tab_bar::{NavigationBarAction, SelectedTab}, new_message_context_menu::NewMessageContextMenuWidgetRefExt, room_context_menu::RoomContextMenuWidgetRefExt, room_screen::{DropDecodedImagesAction, InviteAction, MessageAction, clear_timeline_states, invalidate_single_timeline_state, drop_docked_pane_data}, rooms_list::{RoomsListAction, RoomsListRef, clear_all_invited_rooms}, rooms_list_header::{RoomsListHeaderAction, SyncStatusGlobal, get_last_synced_at}, space_lobby::clear_space_lobby_states, title_bar_buttons::enable_title_bar_buttons
     }, join_leave_room_modal::{
         JoinLeaveRoomModalAction, JoinLeaveRoomModalWidgetRefExt
     }, login::login_screen::LoginAction, logout::logout_confirm_modal::{LogoutAction, LogoutConfirmModalAction, LogoutConfirmModalWidgetRefExt}, persistence::{self, WindowGeomTracker}, profile::{user_devices::{UserDevicesAction, clear_user_devices_cache, handle_user_devices_action}, user_profile_cache::{clear_user_profile_cache, process_user_profile_updates}, user_verification_cache::{clear_user_verification_cache, process_user_verification_updates}}, room::{BasicRoomDetails, membership::{clear_room_membership_cache, process_room_membership_updates}, room_pane::{self, PaneLayout, RoomPaneKind}}, settings::{app_preferences::{AppPreferences, AppPreferencesAction, AppPreferencesGlobal, AppearanceGlobal, UiZoom, set_img_msg_fit_max_height}, encryption_settings::{EncryptionModalAction, EncryptionModalWidgetRefExt}, media_preview_config::{MediaPreviewConfigAction, handle_media_preview_config_action, save_unsaved_changes}, system_theme::{self, SystemThemeAction}, text_rendering::apply_simpler_text_rendering}, shared::{confirmation_modal::{ConfirmationModalContent, ConfirmationModalWidgetRefExt}, context_menu::{ContextMenuClosed, close_context_menus, get_keyboard_height, is_context_menu_shown, menu_position_margin}, downloaded_files::{AttachmentSavedAction, DownloadedFiles}, image_viewer::{ImageViewerAction, LoadState}, inline_image::{self, clear_inline_image_cache}, popup_list::{PopupKind, enqueue_popup_notification}, recent_emojis::{RecentEmojis, RecentEmojisAction, clear_recent_emojis, handle_recent_emojis_action, restore_recent_emojis, save_recent_emojis}, speech_text_input::cancel_all_dictation}, sliding_sync::{DirectMessageRoomAction, MatrixRequest, RecoveryAction, TimelineKind, current_user_id, submit_async_request}, utils::{self, RoomNameId}, verification::{UserVerificationRequestAction, VerificationAction}, verification_modal::{
@@ -159,6 +159,11 @@ script_mod! {
                             content := EventSourceModal {}
                         }
 
+                        // Show a message's edit history, from clicking its "edited" indicator.
+                        edit_history_modal := Modal {
+                            content := EditHistoryModal {}
+                        }
+
                         // Show incoming verification requests in front of the aforementioned UI elements.
                         verification_modal := Modal {
                             can_dismiss: false,
@@ -258,6 +263,7 @@ impl ScriptHook for App {
 
 impl MatchEvent for App {
     fn handle_startup(&mut self, cx: &mut Cx) {
+        self.lifecycle.has_ui = true;
         let main_window = self.ui.window(cx, ids!(main_window));
         if let Err(e) = self.window_geom.restore(cx, main_window) {
             error!("Failed to load window state: {}", e);
@@ -271,6 +277,8 @@ impl MatchEvent for App {
         crate::notifications::init(cx);
         log!("App::Startup: starting matrix sdk loop");
         let _tokio_rt_handle = crate::sliding_sync::start_matrix_tokio().unwrap();
+        // No event says that the app starts out active.
+        crate::push::on_app_active_changed(cx.is_app_active());
 
         #[cfg(feature = "tsp")] {
             log!("App::Startup: initializing TSP (Trust Spanning Protocol) module.");
@@ -311,6 +319,9 @@ impl MatchEvent for App {
                 continue;
             }
             if crate::notifications::handle_action(cx, action, &self.app_state, &self.ui) {
+                continue;
+            }
+            if crate::push::handle_action(cx, action) {
                 continue;
             }
 
@@ -846,6 +857,20 @@ impl MatchEvent for App {
                 _ => {}
             }
 
+            // Handle EditHistoryModalAction to open/close the edit history modal.
+            match action.downcast_ref() {
+                Some(EditHistoryModalAction::Open(request)) => {
+                    self.ui.edit_history_modal(cx, ids!(edit_history_modal.content)).show(cx, request.clone());
+                    self.ui.modal(cx, ids!(edit_history_modal)).open(cx);
+                    continue;
+                }
+                Some(EditHistoryModalAction::Close) => {
+                    self.ui.modal(cx, ids!(edit_history_modal)).close(cx);
+                    continue;
+                }
+                _ => {}
+            }
+
             // Handle DirectMessageRoomActions
             match action.downcast_ref() {
                 Some(
@@ -931,6 +956,8 @@ struct AppLifecycle {
     is_active: bool,
     last_app_state_save: Option<AppStateSaveFingerprint>,
     shutdown_started: bool,
+    /// Whether this process started its UI, which a background launch, e.g., for a push, may never do.
+    has_ui: bool,
 }
 
 impl Default for AppLifecycle {
@@ -940,6 +967,7 @@ impl Default for AppLifecycle {
             is_active: true,
             last_app_state_save: None,
             shutdown_started: false,
+            has_ui: false,
         }
     }
 }
@@ -985,6 +1013,9 @@ impl AppMain for App {
         // such that background threads/tasks will be able to can access it.
         let _app_data_dir = crate::app_data_dir();
         log!("App::init_process(): app_data_dir: {:?}", _app_data_dir);
+
+        // A push can start the Matrix core right away, which needs the app data dir above.
+        crate::push::init_process();
     }
 
     fn script_mod(vm: &mut ScriptVm) -> makepad_widgets::ScriptValue {
@@ -1225,6 +1256,7 @@ impl App {
                     log!("App entered background; persisting state and stopping Matrix sync.");
                     self.lifecycle.is_foreground = false;
                 }
+                crate::notifications::on_background(cx);
                 self.persist_runtime_state(cx, "background");
                 crate::sliding_sync::set_sync_service_desired_running(false, "app background");
             }
@@ -1238,9 +1270,13 @@ impl App {
                     log!("App entered foreground; starting Matrix sync.");
                     self.lifecycle.is_foreground = true;
                 }
+                crate::notifications::on_foreground(cx);
                 crate::sliding_sync::set_sync_service_desired_running(true, "app foreground");
             }
-            Event::AppActiveChanged(is_active) => crate::notifications::on_app_active_changed(cx, *is_active),
+            Event::AppActiveChanged(is_active) => {
+                crate::notifications::on_app_active_changed(cx, *is_active);
+                crate::push::on_app_active_changed(*is_active);
+            }
             Event::Shutdown => {
                 cancel_all_dictation();
                 self.handle_shutdown(cx);
@@ -1294,7 +1330,14 @@ impl App {
             return;
         }
         self.lifecycle.shutdown_started = true;
+        // A process without a UI, like one started for a push, takes a later launch's hand-off until this,
+        // which would be lost while it shuts down, so that launch starts on its own instead.
+        if !self.lifecycle.has_ui {
+            robius_notifications::on_app_exit();
+        }
         crate::notifications::on_shutdown(cx);
+        // On some platforms, only this UI goes away.
+        crate::push::on_app_active_changed(false);
 
         self.persist_runtime_state(cx, "shutdown");
 
@@ -1321,7 +1364,9 @@ impl App {
             }
         }
 
-        robius_notifications::on_app_exit();
+        if self.lifecycle.has_ui {
+            robius_notifications::on_app_exit();
+        }
     }
 
     fn update_login_visibility(&self, cx: &mut Cx) {

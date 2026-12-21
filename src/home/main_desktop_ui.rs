@@ -5,7 +5,7 @@ use tokio::sync::Notify;
 use std::{collections::{HashMap, HashSet}, sync::Arc};
 
 use crate::{app::{AppState, AppStateAction, SavedDockState, SelectedRoom}, home::{home_screen::ScreenRestoredAction, nav_history::{GoBackAction, GoForwardAction, NavHistory, can_show}, navigation_tab_bar::{NavigationBarAction, SelectedTab}, rooms_list::RoomsListRef, space_lobby::SpaceLobbyScreenWidgetRefExt}, shared::speech_text_input::cancel_all_dictation, sliding_sync::TimelineKind, space_service_sync::SpaceRoomListAction, utils::RoomNameId};
-use super::{invite_screen::InviteScreenWidgetRefExt, room_pane_screen::{RoomPaneScreenAction, RoomPaneScreenWidgetRefExt}, room_screen::{NavigateToLinkAction, RoomScreenWidgetRefExt}, rooms_list::{AcceptedInviteKind, RoomsListAction}, rooms_sidebar_toggle::{CollapsibleRoomsSideBar, ToggleRoomsSideBarAction}, spaces_bar::SpacesBarAction};
+use super::{invite_screen::InviteScreenWidgetRefExt, room_pane_screen::{RoomPaneScreenAction, RoomPaneScreenWidgetRefExt}, room_screen::{NavigateToLinkAction, RoomScreenRef, RoomScreenWidgetRefExt}, rooms_list::{AcceptedInviteKind, RoomsListAction}, rooms_sidebar_toggle::{CollapsibleRoomsSideBar, ToggleRoomsSideBarAction}, spaces_bar::SpacesBarAction};
 use crate::{logout::logout_confirm_modal::LogoutAction, room::{pinned_messages_list::PinnedMessagesListAction, room_action_bar::RoomActionBarWidgetRefExt, room_pane, room_tabs::RoomTabs}};
 
 script_mod! {
@@ -197,7 +197,7 @@ impl MainDesktopUI {
         if room.as_ref().map_or(id!(home_tab), SelectedRoom::tab_id) != current_tab_id {
             self.previously_selected_tab = Some(current_tab_id);
             cancel_all_dictation();
-            dock.item(current_tab_id).as_room_screen().cancel_pending_focus_and_read_receipt_timer_start();
+            dock.item(current_tab_id).as_room_screen().cancel_pending_actions();
         }
         if let Some(room) = room {
             dock.select_tab(cx, room.tab_id());
@@ -371,13 +371,24 @@ impl MainDesktopUI {
         event_id: OwnedEventId,
         description: String,
     ) {
+        self.show_timeline(cx, nav_history, room_name_id, timeline_kind)
+            .jump_to_event_when_shown(cx, timeline_kind, event_id, description);
+    }
+
+    /// Focuses or creates the tab for the given timeline, and returns the screen in it.
+    fn show_timeline(
+        &mut self,
+        cx: &mut Cx,
+        nav_history: &mut NavHistory,
+        room_name_id: &RoomNameId,
+        timeline_kind: &TimelineKind,
+    ) -> RoomScreenRef {
         let screen = room_pane::timeline_screen(room_name_id, timeline_kind);
         // If the room is open already, use its existing tab (which knows the room name).
         let screen = self.open_rooms.get(&screen.tab_id()).cloned().unwrap_or(screen);
         let tab_id = screen.tab_id();
         self.navigate_to_screen(cx, nav_history, screen);
         self.view.dock(cx, ids!(dock)).item(tab_id).as_room_screen()
-            .jump_to_event_when_shown(cx, timeline_kind, event_id, description);
     }
 
     /// Closes a tab in the dock and selects the next most recently viewed tab.
@@ -521,9 +532,14 @@ impl MainDesktopUI {
     fn save_visible_rooms_to(&self, cx: &mut Cx, app_state: &mut AppState) {
         let dock = self.view.dock(cx, ids!(dock));
         let Some(mut dock) = dock.borrow_mut() else { return };
-        let visible_rooms = dock.visible_items()
+        let visible_rooms: Vec<_> = dock.visible_items()
             .filter_map(|(tab_id, _)| self.open_rooms.get(&tab_id).cloned())
             .collect();
+        for hidden_room in app_state.visible_dock_rooms.iter().filter(|room| !visible_rooms.contains(room)) {
+            if let Some(screen) = dock.item(hidden_room.tab_id()) {
+                screen.as_room_screen().on_timeline_left();
+            }
+        }
         app_state.set_visible_dock_rooms(cx, visible_rooms);
     }
 
@@ -1038,6 +1054,13 @@ impl WidgetMatchEvent for MainDesktopUI {
                 Some(NavigateToLinkAction::Event { room_name_id, timeline_kind, event_id, description }) => {
                     let app_state = scope.data.get_mut::<AppState>().unwrap();
                     self.show_timeline_and_jump_to_event(cx, &mut app_state.nav_history, room_name_id, timeline_kind, event_id.clone(), description.clone());
+                    continue;
+                }
+                Some(NavigateToLinkAction::Mention { room_name_id, mention }) => {
+                    let app_state = scope.data.get_mut::<AppState>().unwrap();
+                    let timeline_kind = mention.timeline_kind(room_name_id.room_id());
+                    self.show_timeline(cx, &mut app_state.nav_history, room_name_id, &timeline_kind)
+                        .jump_to_mention_when_shown(cx, &timeline_kind, mention.clone());
                     continue;
                 }
                 None => {}

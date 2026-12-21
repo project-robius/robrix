@@ -1,22 +1,22 @@
 //! Handles app persistence by saving and restoring client session data to/from the filesystem.
 
 use std::path::PathBuf;
-use anyhow::{anyhow, bail};
+use anyhow::bail;
 use makepad_widgets::{error, log, Cx};
 use matrix_sdk::{
     authentication::{matrix::MatrixSession, oauth::{ClientId, OAuthSession, UserSession}},
+    cross_process_lock::CrossProcessLockConfig,
     ruma::{OwnedUserId, UserId},
     sliding_sync,
-    AuthSession, Client,
+    AuthSession, Client, ClientBuilder,
 };
 use serde::{Deserialize, Serialize};
-use tokio::runtime::Handle;
 
 use crate::{
     app_data_dir,
     cache_dir,
     login::login_screen::LoginAction,
-    persistence::{delete_space_graph, write_file_atomically},
+    persistence::{delete_space_graph, write_file_atomically, write_file_atomically_blocking},
 };
 
 /// The data needed to re-build a client.
@@ -139,6 +139,47 @@ pub async fn most_recent_user_id() -> Option<OwnedUserId> {
     .trim()
     .try_into()
     .ok()
+}
+
+const PUSH_ACCOUNT_KEY_FILE_NAME: &str = "push_account_key";
+
+/// Returns the random key of the given user's account, made the first time.
+///
+/// Pushes carry it instead of the user ID, which Apple and the push gateway would see,
+/// so that the notification service extension knows which account a push is for.
+pub async fn get_or_create_push_account_key(user_id: &UserId) -> std::io::Result<String> {
+    let path = persistent_state_dir(user_id).join(PUSH_ACCOUNT_KEY_FILE_NAME);
+    match tokio::fs::read_to_string(&path).await {
+        Ok(key) if !key.trim().is_empty() => return Ok(key.trim().to_owned()),
+        Ok(_) => {}
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+        Err(e) => return Err(e),
+    }
+    let key = uuid::Uuid::new_v4().simple().to_string();
+    write_file_atomically(&path, key.as_bytes(), true).await?;
+    Ok(key)
+}
+
+/// Returns the user ID of the saved account whose push key is `key`, if there is one.
+pub async fn find_user_id_by_push_account_key(key: &str) -> Option<OwnedUserId> {
+    let mut entries = tokio::fs::read_dir(app_data_dir()).await.ok()?;
+    while let Ok(Some(entry)) = entries.next_entry().await {
+        let state_dir = entry.path().join("persistent_state");
+        let Ok(saved_key) = tokio::fs::read_to_string(state_dir.join(PUSH_ACCOUNT_KEY_FILE_NAME)).await else { continue };
+        if saved_key.trim() != key { continue }
+        let session = tokio::fs::read(state_dir.join("session")).await.ok()?;
+        let session: FullSessionPersisted = serde_json::from_slice(&session).ok()?;
+        return Some(session.user_session.meta.user_id);
+    }
+    None
+}
+
+/// Deletes the push key of the given user's account once it logged out, so pushes that still come for it show nothing.
+pub async fn delete_push_account_key(user_id: &UserId) {
+    let path = persistent_state_dir(user_id).join(PUSH_ACCOUNT_KEY_FILE_NAME);
+    if let Err(e) = tokio::fs::remove_file(&path).await && e.kind() != std::io::ErrorKind::NotFound {
+        error!("Failed to delete the push key at {}: {e}", path.display());
+    }
 }
 
 /// Resolves the path that `restore_session()` would actually open.
@@ -354,9 +395,9 @@ pub async fn restore_session(
         title: "Connecting to homeserver".into(),
         status: status_str,
     });
-    let original_stored = client_session.db_path.clone();
-    let db_path = resolve_db_path(client_session.db_path);
-    if db_path != original_stored {
+    let original_stored = &client_session.db_path;
+    let db_path = resolve_db_path(original_stored.clone());
+    if db_path != *original_stored {
         log!(
             "Stored db_path '{}' relocated to '{}'",
             original_stored.display(),
@@ -368,12 +409,7 @@ pub async fn restore_session(
         db_path.display(),
         original_stored.display(),
     );
-    let client = crate::sliding_sync::base_client_builder(&db_path, &client_session.passphrase)
-        .homeserver_url(client_session.homeserver)
-        .build()
-        .await?;
-    set_session_callbacks(&client);
-    client.set_sliding_sync_version(sliding_sync_version.into());
+    let client = build_session_client(&client_session, sliding_sync_version, MAIN_PROCESS_NAME, |builder| builder).await?;
     let status_str = format!("Authenticating previous login session for {}...", user_session.meta.user_id);
     log!("{status_str}");
     Cx::post_action(LoginAction::Status {
@@ -381,17 +417,63 @@ pub async fn restore_session(
         status: status_str,
     });
 
-    let auth_session = match oauth_client_id {
+    client.restore_session(to_auth_session(user_session, oauth_client_id)).await?;
+    save_latest_user_id(&user_id).await?;
+
+    Ok((client, sync_token))
+}
+
+/// The name this process gives the SDK's cross-process locks.
+///
+/// Every process that opens the same session needs a name of its own, like the notification service extension's.
+pub const MAIN_PROCESS_NAME: &str = "main";
+
+/// Loads the given user's saved session, without touching the UI.
+pub(crate) async fn load_session(user_id: &UserId) -> anyhow::Result<FullSessionPersisted> {
+    let serialized_session = tokio::fs::read_to_string(session_file_path(user_id)).await?;
+    Ok(serde_json::from_str(&serialized_session)?)
+}
+
+/// Builds a client for a saved session, ready for that session to be restored into it.
+///
+/// `process_name` names this process in the SDK's cross-process locks,
+/// and `customize` can change how the client is built.
+pub(crate) async fn build_session_client(
+    client_session: &ClientSessionPersisted,
+    sliding_sync_version: SlidingSyncVersion,
+    process_name: &str,
+    customize: impl FnOnce(ClientBuilder) -> ClientBuilder,
+) -> anyhow::Result<Client> {
+    let db_path = resolve_db_path(client_session.db_path.clone());
+    let builder = crate::sliding_sync::base_client_builder(&db_path, &client_session.passphrase)
+        .homeserver_url(&client_session.homeserver)
+        .cross_process_store_config(CrossProcessLockConfig::multi_process(process_name));
+    let client = customize(builder).build().await?;
+    prepare_session_client(&client, process_name).await;
+    client.set_sliding_sync_version(sliding_sync_version.into());
+    Ok(client)
+}
+
+/// Returns the session to restore for what we saved.
+pub(crate) fn to_auth_session(user_session: MatrixSession, oauth_client_id: Option<ClientId>) -> AuthSession {
+    match oauth_client_id {
         Some(client_id) => AuthSession::OAuth(Box::new(OAuthSession {
             client_id,
             user: UserSession { meta: user_session.meta, tokens: user_session.tokens },
         })),
         None => AuthSession::Matrix(user_session),
-    };
-    client.restore_session(auth_session).await?;
-    save_latest_user_id(&user_id).await?;
+    }
+}
 
-    Ok((client, sync_token))
+/// Gets a newly built client ready to log in or restore a session, in the process named `process_name`.
+///
+/// Another process with the same session, like the notification service extension, can refresh its tokens too,
+/// so an OAuth session coordinates refreshes with it through the SDK's cross-process lock.
+pub(crate) async fn prepare_session_client(client: &Client, process_name: &str) {
+    if let Err(e) = client.oauth().enable_cross_process_refresh_lock(process_name.to_owned()).await {
+        error!("Failed to enable the cross-process token refresh lock: {e}");
+    }
+    set_session_callbacks(client);
 }
 
 /// Persist a logged-in client session to the filesystem for later use.
@@ -433,29 +515,29 @@ pub async fn save_session(
     Ok(())
 }
 
-/// Makes the client save its tokens every time a refresh rotates them, before it uses the new ones.
+/// Makes the client save its tokens every time a refresh rotates them, before it uses the new ones,
+/// and load the ones another process saved after it refreshed them.
 ///
 /// That way, no exit or kill in between can lose a refresh token that the server already rotated.
+/// Both callbacks block briefly on the session file, since the SDK calls them synchronously on any runtime.
 pub fn set_session_callbacks(client: &Client) {
-    let rt = Handle::current();
     let result = client.set_session_callbacks(
-        // Only the cross-process refresh lock reloads tokens, and we don't use it.
-        Box::new(|client| client.session_tokens().ok_or_else(|| "the client has no session tokens".into())),
-        Box::new(move |client| {
-            tokio::task::block_in_place(|| rt.block_on(async {
-                let user_id = client.user_id()
-                    .ok_or_else(|| anyhow!("A logged-in client should have a user ID"))?;
-                let tokens = client.session_tokens()
-                    .ok_or_else(|| anyhow!("A logged-in client should have session tokens"))?;
-                let session_file = session_file_path(user_id);
-                let mut session: FullSessionPersisted = serde_json::from_str(
-                    &tokio::fs::read_to_string(&session_file).await?
-                )?;
-                session.user_session.tokens = tokens;
-                // We sync this to disk, since losing a refresh token that was just rotated would sign the user out.
-                write_file_atomically(&session_file, serde_json::to_string(&session)?.as_bytes(), true).await?;
-                Ok::<_, anyhow::Error>(())
-            })).map_err(Into::into)
+        // The cross-process refresh lock calls this once another process, like the notification
+        // service extension, refreshed the tokens, which it saved to the same session file.
+        Box::new(|client| {
+            let user_id = client.user_id().ok_or("the client has no user ID")?;
+            let session: FullSessionPersisted = serde_json::from_str(&std::fs::read_to_string(session_file_path(user_id))?)?;
+            Ok(session.user_session.tokens)
+        }),
+        Box::new(|client| {
+            let user_id = client.user_id().ok_or("A logged-in client should have a user ID")?;
+            let tokens = client.session_tokens().ok_or("A logged-in client should have session tokens")?;
+            let session_file = session_file_path(user_id);
+            let mut session: FullSessionPersisted = serde_json::from_str(&std::fs::read_to_string(&session_file)?)?;
+            session.user_session.tokens = tokens;
+            // We sync this to disk, since losing a refresh token that was just rotated would sign the user out.
+            write_file_atomically_blocking(&session_file, serde_json::to_string(&session)?.as_bytes(), true)?;
+            Ok(())
         }),
     );
     if let Err(e) = result {

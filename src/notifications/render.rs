@@ -1,32 +1,39 @@
 //! Turning a room's shown messages, or the pending invites, into a `Notification`.
 
-use std::{mem, time::{Duration, SystemTime}};
-use matrix_sdk::{Room, RoomState};
+use std::{mem, path::PathBuf, time::{Duration, SystemTime}};
+use matrix_sdk::{Room, RoomState, config::RequestConfig, serde_helpers::extract_thread_root};
+use matrix_sdk_ui::timeline::default_event_filter;
 use robius_notifications::{Action, Conversation, Message, MessageLayout, Notification, Person, SemanticAction, Sound, Urgency};
 use ruma::{
     MilliSecondsSinceUnixEpoch, OwnedEventId, OwnedMxcUri, OwnedRoomId, OwnedUserId, RoomId, UserId,
-    events::{AnySyncMessageLikeEvent, SyncMessageLikeEvent, room::message::{MessageFormat, MessageType, sanitize::remove_plain_reply_fallback}},
+    events::{AnySyncMessageLikeEvent, AnySyncTimelineEvent, SyncMessageLikeEvent, room::message::{MessageFormat, MessageType, sanitize::remove_plain_reply_fallback}},
 };
+use rustc_hash::FxHashMap;
+use serde::{Deserialize, Serialize};
 use tokio::time::Instant;
 use crate::{
     persistence::SavedMessage, room::RoomAvatar, settings::media_preview_config::get_room_media_rules,
     shared::avatar::AvatarKind, utils::{self, RoomNameId},
 };
 use super::{
-    INVITES_CHANNEL, MARK_AS_READ_ACTION_ID, MENTIONS_CHANNEL, MESSAGES_CHANNEL, META_READ_TARGETS, META_ROOM_ID, META_THREAD_ROOT_EVENT_ID,
+    INVITES_CHANNEL, MARK_AS_READ_ACTION_ID, MENTIONS_CHANNEL, MESSAGES_CHANNEL, META_EVENT_ID, META_READ_TARGETS, META_ROOM_ID, META_THREAD_ROOT_EVENT_ID,
     NotificationKey, NotificationPrefs, REPLY_ACTION_ID, ReadTargets,
-    actions::get_quick_reply_power_levels,
+    actions::get_quick_reply_power_levels, get_event_id_metadata,
     images::MessageImage,
     task::{CrateAnswer, NotificationsTaskState, RenderKind, RoomNotification},
 };
 
 /// How long a room's notification waits for the avatars and images it needs that aren't saved yet.
 const MEDIA_WAIT_TIMEOUT: Duration = Duration::from_secs(3);
+/// How long the notification for the end of a poll can wait to learn which timeline the poll is in, if it's not cached.
+const POLL_FETCH_TIMEOUT: Duration = Duration::from_secs(3);
 
 /// A message a room's notification shows.
 pub(crate) struct ShownMessage {
     pub event_id: OwnedEventId,
     pub thread_root_event_id: Option<OwnedEventId>,
+    /// The event that a tap on it goes to, if its timeline shows one (see `get_tap_event_id`).
+    pub tap_event_id: Option<OwnedEventId>,
     pub sender_id: OwnedUserId,
     pub sender_name: String,
     pub sender_avatar_uri: Option<OwnedMxcUri>,
@@ -45,16 +52,17 @@ pub(crate) struct ShownMessage {
     pub read_targets: ReadTargets,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) enum MessageBody {
     Text(String),
     Undecrypted,
 }
 
 impl NotificationsTaskState {
-    /// Returns whether we can post notifications: not until we know the user's prefs, nor while no UI is attached.
+    /// Returns whether we can post notifications: not until we know the user's prefs,
+    /// nor while no UI is attached, unless we're handling a push.
     pub(crate) fn can_render(&self) -> bool {
-        self.prefs.is_some() && self.is_ui_attached
+        self.prefs.is_some() && (self.is_ui_attached || self.has_push_work())
     }
 
     /// Posts or cancels every notification that changed since the last call, each one once.
@@ -75,7 +83,7 @@ impl NotificationsTaskState {
                 && let Some(room) = self.client.get_room(room_id)
                 && let Some(state) = self.rooms.get(room_id).filter(|state| !state.messages.is_empty() && !state.has_removed_posted_messages)
             {
-                let (_, avatar_uris) = get_avatar_uris(&room, state, prefs).await;
+                let (_, avatar_uris) = get_avatar_uris(&room, &state.messages, prefs).await;
                 let shown_images = self.get_shown_images(&room, state, prefs).await;
                 let images: Vec<&MessageImage> = shown_images.iter().flatten().collect();
                 self.avatars.fetch_avatars(&self.client, &avatar_uris, room_id).await;
@@ -137,16 +145,13 @@ impl NotificationsTaskState {
                 self.posted_events.insert(room_id.to_owned(), read_targets);
                 self.has_unsaved_posted_events = true;
             }
+            let undecrypted = self.undecrypted.get(room_id);
             let posted_messages: Vec<SavedMessage> = self.rooms.get(room_id).into_iter()
                 .flat_map(|state| &state.messages)
                 .zip(image_files)
-                .map(|(message, image_file)| SavedMessage {
-                    event_id: message.event_id.clone(),
-                    thread_root_event_id: message.thread_root_event_id.clone(),
-                    is_mention: message.is_mention,
-                    is_noisy: message.is_noisy,
-                    read_targets: Some(message.read_targets.clone()),
-                    image_file,
+                .map(|(message, image_file)| {
+                    let session_id = undecrypted.and_then(|events| Some(events.get(&message.event_id)?.session_id.clone()));
+                    message.to_saved(image_file, session_id)
                 })
                 .collect();
             if self.posted_messages.get(room_id) != Some(&posted_messages) {
@@ -172,92 +177,17 @@ impl NotificationsTaskState {
         render: RenderKind,
     ) -> Option<(Notification, ReadTargets, Vec<Option<String>>)> {
         let prefs = self.prefs.as_ref().filter(|prefs| prefs.is_enabled && self.is_available)?;
-        let newest_message = state.messages.last()?;
         let room_id = room.room_id();
-
-        // A DM with one other person is a one-to-one chat, and anything else is a group.
-        let is_direct = room.is_direct().await.unwrap_or(false);
-        let num_people = room.active_members_count().saturating_sub(room.active_service_members_count().unwrap_or(0));
-        let mut conversation = Conversation::new(room_id.as_str(), get_room_name(room).await)
-            .set_group_conversation(!(is_direct && num_people <= 2));
-        let (room_avatar_uri, avatar_uris) = get_avatar_uris(room, state, prefs).await;
+        let (room_avatar_uri, avatar_uris) = get_avatar_uris(room, &state.messages, prefs).await;
         let avatar_files = self.avatars.get_avatar_files(&self.client, &avatar_uris, room_id).await;
-        if let Some(path) = room_avatar_uri.as_ref().and_then(|uri| avatar_files.get(uri)) {
-            conversation = conversation.set_icon(path);
-        }
         let shown_images = self.get_shown_images(room, state, prefs).await;
         let images: Vec<&MessageImage> = shown_images.iter().flatten().collect();
         let image_files = self.images.get_image_files(&self.client, &images, room_id);
-
-        // The crate can't take an event ID with a NUL or U+001F as a message's ID, and only a hostile server
-        // sends those, so then the room gets one notification for all its messages instead.
-        let has_valid_message_ids = state.messages.iter().all(|message| !message.event_id.as_str().contains(['\0', '\u{1F}']));
-        let has_mention = state.messages.iter().any(|message| message.is_mention);
-        let channel = if has_mention { MENTIONS_CHANNEL } else { MESSAGES_CHANNEL };
-        // Android suggests buttons from the newest message's text, like "Open link" for anything that looks like
-        // a web address, even a room alias like `#robrix:matrix.org`, so it may only when that text has a real link.
-        let has_link = prefs.is_content_shown
-            && matches!(&newest_message.body, MessageBody::Text(text) if utils::has_link(text));
-        let mut notification = Notification::new()
-            .set_id(NotificationKey::Room { user_id: self.own_user_id.clone(), room_id: room_id.to_owned() }.to_notification_id())
-            .set_conversation(conversation)
-            .set_message_layout(if has_valid_message_ids { MessageLayout::Native } else { MessageLayout::Combined })
-            .set_channel(channel.into())
-            .set_timestamp(newest_message.timestamp.to_system_time().unwrap_or_else(SystemTime::now))
-            .set_reports_dismissal(true)
-            .set_suggested_actions(has_link);
-        let mut shown_image_files = Vec::with_capacity(state.messages.len());
-        for (message, image) in state.messages.iter().zip(&shown_images) {
-            let mut sender = Person::new(message.sender_id.as_str(), message.sender_name.as_str());
-            if !prefs.are_user_avatars_hidden
-                && let Some(path) = message.sender_avatar_uri.as_deref().and_then(|uri| avatar_files.get(uri))
-            {
-                sender = sender.set_icon(path);
-            }
-            let text = match &message.body {
-                _ if !prefs.is_content_shown => if message.is_mention { "Mentioned you" } else { "New message" },
-                MessageBody::Text(text) => text.as_str(),
-                MessageBody::Undecrypted => "Encrypted message",
-            };
-            let timestamp = message.timestamp.to_system_time().unwrap_or_else(SystemTime::now);
-            // Taps and quick replies on a message go to its thread, and its read targets cover it and the ones before it.
-            let thread_root_event_id = message.thread_root_event_id.as_deref();
-            let mut notification_message = Message::new(sender, text, timestamp)
-                .add_metadata(META_READ_TARGETS, message.read_targets.to_metadata(thread_root_event_id));
-            if has_valid_message_ids {
-                notification_message = notification_message.set_id(message.event_id.as_str());
-            }
-            if let Some(root) = thread_root_event_id {
-                notification_message = notification_message.add_metadata(META_THREAD_ROOT_EVENT_ID, root.as_str());
-            }
-            // The OS shows its image along with its text where it can.
-            let image_file = image.as_ref().and_then(|image| image_files.get(&image.file_stem));
-            if let Some(path) = image_file {
-                notification_message = notification_message.set_image(path);
-            }
-            shown_image_files.push(image_file.and_then(|path| path.file_name()?.to_str()).map(ToOwned::to_owned));
-            notification = notification.add_message(notification_message);
-        }
-
-        if get_quick_reply_power_levels(room).await.is_some() {
-            notification = notification.add_action(Action::reply(REPLY_ACTION_ID, "Reply").set_authentication_required(true));
-        }
-        notification = notification.add_action(
-            Action::button(MARK_AS_READ_ACTION_ID, "Mark as read")
-                .set_semantic_action(SemanticAction::MarkAsRead)
-                .set_authentication_required(true)
-        );
-        notification = match render {
-            RenderKind::Alert => {
-                let is_noisy = state.messages.iter().any(|message| message.is_new && message.is_noisy);
-                let is_mention = state.messages.iter().any(|message| message.is_new && message.is_mention);
-                let notification = notification.set_sound(if is_noisy { Sound::Default } else { Sound::Silent });
-                if is_mention { notification.set_urgency(Urgency::High) } else { notification }
-            }
-            RenderKind::Quiet => notification.set_only_alert_once(true).set_replace_only(true),
-            RenderKind::Repost => notification.set_only_alert_once(true).set_sound(Sound::Silent),
-        };
-        Some((notification, newest_message.read_targets.clone(), shown_image_files))
+        let image_files: Vec<Option<PathBuf>> = shown_images.iter()
+            .map(|image| image.as_ref().and_then(|image| image_files.get(&image.file_stem)).cloned())
+            .collect();
+        let files = NotificationFiles { room_avatar_uri: room_avatar_uri.as_ref(), avatar_files: &avatar_files, image_files: &image_files };
+        build_room_notification(room, &self.own_user_id, &state.messages, prefs, &files, render).await
     }
 
     /// Builds the notification that lists the invites the user hasn't seen, or returns `None` if there are none.
@@ -267,43 +197,27 @@ impl NotificationsTaskState {
         let mut is_noisy = false;
         for invite in self.invites.get_unseen_invites() {
             let Some(room) = self.client.get_room(&invite.room_id).filter(|room| room.state() == RoomState::Invited) else { continue };
-            let details = room.invite_details().await.ok();
-            if let Some(details) = &details && self.client.is_user_ignored(&details.inviter_id).await { continue }
-            // The inviter picks their own name in an invite, so we always show their user ID too.
-            let inviter = details.map(|details| match details.inviter.as_ref().and_then(|inviter| inviter.display_name()) {
-                Some(name) => format!("{name} ({})", details.inviter_id),
-                None => details.inviter_id.to_string(),
-            });
-            let room_name = get_room_name(&room).await;
-            let is_direct = room.is_direct().await.unwrap_or(false);
+            let Some(details) = get_invite_details(&room).await else { continue };
             is_noisy |= invite.is_new && invite.is_noisy;
-            invites.push((&invite.room_id, room_name, inviter, is_direct));
+            invites.push(details);
         }
+        let newest = invites.last()?;
+        Some(build_invites_notification(&self.own_user_id, invites.len(), newest, is_noisy, render))
+    }
 
-        let (newest_room_id, room_name, inviter, is_direct) = invites.last()?;
-        // With one invite the title is the room's name, so its line doesn't repeat it.
-        let room_suffix = if invites.len() == 1 { String::new() } else { format!(" {room_name}") };
-        let newest_line = match (inviter, is_direct) {
-            (Some(inviter), true) => format!("{inviter} wants to chat with you"),
-            (Some(inviter), false) => format!("{inviter} invited you to join{room_suffix}"),
-            (None, _) => format!("You were invited to join{room_suffix}"),
-        };
-        let (title, body) = match invites.len() {
-            1 => (room_name.clone(), newest_line),
-            num_invites => (format!("{num_invites} invitations"), format!("{newest_line}\nand {} more", num_invites - 1)),
-        };
-        let notification = Notification::new()
-            .set_id(NotificationKey::Invites { user_id: self.own_user_id.clone() }.to_notification_id())
-            .set_title(title)
-            .set_body(body)
-            .set_channel(INVITES_CHANNEL.into())
-            .set_reports_dismissal(true)
-            .add_metadata(META_ROOM_ID, newest_room_id.as_str());
-        Some(match render {
-            RenderKind::Alert => notification.set_sound(if is_noisy { Sound::Default } else { Sound::Silent }),
-            RenderKind::Quiet => notification.set_only_alert_once(true).set_replace_only(true),
-            RenderKind::Repost => notification.set_only_alert_once(true).set_sound(Sound::Silent),
-        })
+    /// Shows a placeholder for a new message in `room_id` that we couldn't get, which the next sync takes down.
+    pub(crate) fn show_placeholder(&mut self, room_id: &RoomId) {
+        if !self.is_available || !self.prefs.as_ref().is_some_and(|prefs| prefs.is_enabled) { return }
+        let key = NotificationKey::Placeholder { user_id: self.own_user_id.clone() };
+        let notification = build_placeholder_notification(&self.own_user_id, room_id);
+        self.show_notification(key, notification, RenderKind::Alert);
+        self.may_have_placeholder = true;
+    }
+
+    /// Takes down the placeholder for the messages that a sync just brought in.
+    pub(crate) fn remove_placeholder(&mut self) {
+        if !mem::take(&mut self.may_have_placeholder) { return }
+        self.cancel_notification(&NotificationKey::Placeholder { user_id: self.own_user_id.clone() });
     }
 
     /// Shows a notification, and sends the OS's answer back into the task's loop.
@@ -337,10 +251,194 @@ impl NotificationsTaskState {
     }
 }
 
+/// What the invites notification says about an invite.
+pub(crate) struct InviteDetails {
+    pub room_id: OwnedRoomId,
+    pub room_name: String,
+    pub inviter: Option<String>,
+    pub is_direct: bool,
+}
+
+/// Returns what the invites notification says about the invite to `room`, or `None` if someone the user ignores sent it.
+pub(crate) async fn get_invite_details(room: &Room) -> Option<InviteDetails> {
+    let details = room.invite_details().await.ok();
+    if let Some(details) = &details && room.client().is_user_ignored(&details.inviter_id).await { return None }
+    // The inviter picks their own name in an invite, so we always show their user ID too.
+    let inviter = details.map(|details| match details.inviter.as_ref().and_then(|inviter| inviter.display_name()) {
+        Some(name) => format!("{name} ({})", details.inviter_id),
+        None => details.inviter_id.to_string(),
+    });
+    Some(InviteDetails {
+        room_id: room.room_id().to_owned(),
+        room_name: get_room_name(room).await,
+        inviter,
+        is_direct: room.is_direct().await.unwrap_or(false),
+    })
+}
+
+/// Builds the notification for `num_invites` unseen invites, which tells about the `newest` one.
+pub(crate) fn build_invites_notification(
+    own_user_id: &UserId,
+    num_invites: usize,
+    newest: &InviteDetails,
+    is_noisy: bool,
+    render: RenderKind,
+) -> Notification {
+    let InviteDetails { room_id, room_name, inviter, is_direct } = newest;
+    // With one invite the title is the room's name, so its line doesn't repeat it.
+    let room_suffix = if num_invites == 1 { String::new() } else { format!(" {room_name}") };
+    let newest_line = match (inviter, is_direct) {
+        (Some(inviter), true) => format!("{inviter} wants to chat with you"),
+        (Some(inviter), false) => format!("{inviter} invited you to join{room_suffix}"),
+        (None, _) => format!("You were invited to join{room_suffix}"),
+    };
+    let (title, body) = match num_invites {
+        0 | 1 => (room_name.clone(), newest_line),
+        num_invites => (format!("{num_invites} invitations"), format!("{newest_line}\nand {} more", num_invites - 1)),
+    };
+    let notification = Notification::new()
+        .set_id(NotificationKey::Invites { user_id: own_user_id.to_owned() }.to_notification_id())
+        .set_title(title)
+        .set_body(body)
+        .set_channel(INVITES_CHANNEL.into())
+        .set_reports_dismissal(true)
+        .add_metadata(META_ROOM_ID, room_id.as_str());
+    match render {
+        RenderKind::Alert => notification.set_sound(if is_noisy { Sound::Default } else { Sound::Silent }),
+        RenderKind::Quiet => notification.set_only_alert_once(true).set_replace_only(true),
+        RenderKind::Repost => notification.set_only_alert_once(true).set_sound(Sound::Silent),
+    }
+}
+
+/// Builds the notification that stands in for a new message in `room_id` that we couldn't get in time.
+pub(crate) fn build_placeholder_notification(own_user_id: &UserId, room_id: &RoomId) -> Notification {
+    Notification::new()
+        .set_id(NotificationKey::Placeholder { user_id: own_user_id.to_owned() }.to_notification_id())
+        .set_body("New message")
+        .set_channel(MESSAGES_CHANNEL.into())
+        .add_metadata(META_ROOM_ID, room_id.as_str())
+}
+
+/// The files of the pictures a room's notification can show, which it shows without the ones it doesn't have yet.
+pub(crate) struct NotificationFiles<'a> {
+    /// The room's avatar, if the notification shows one.
+    pub room_avatar_uri: Option<&'a OwnedMxcUri>,
+    /// The saved file of each avatar it can show, by mxc URI.
+    pub avatar_files: &'a FxHashMap<OwnedMxcUri, PathBuf>,
+    /// The image file each message shows, if any, in the order of the messages.
+    pub image_files: &'a [Option<PathBuf>],
+}
+
+/// Builds a room's notification for its shown messages, along with the read targets it carries and the
+/// name of the image file it shows with each message, or returns `None` if it has no messages.
+///
+/// The notification service extension builds its notifications with this too, so they look the same as ours.
+pub(crate) async fn build_room_notification(
+    room: &Room,
+    own_user_id: &UserId,
+    messages: &[ShownMessage],
+    prefs: &NotificationPrefs,
+    files: &NotificationFiles<'_>,
+    render: RenderKind,
+) -> Option<(Notification, ReadTargets, Vec<Option<String>>)> {
+    let newest_message = messages.last()?;
+    let room_id = room.room_id();
+
+    // A DM with one other person is a one-to-one chat, and anything else is a group.
+    let is_direct = room.is_direct().await.unwrap_or(false);
+    let num_people = room.active_members_count().saturating_sub(room.active_service_members_count().unwrap_or(0));
+    let mut conversation = Conversation::new(room_id.as_str(), get_room_name(room).await)
+        .set_group_conversation(!(is_direct && num_people <= 2));
+    if let Some(path) = files.room_avatar_uri.and_then(|uri| files.avatar_files.get(uri)) {
+        conversation = conversation.set_icon(path);
+    }
+
+    // The crate can't take an event ID with a NUL or U+001F as a message's ID, and only a hostile server
+    // sends those, so then the room gets one notification for all its messages instead.
+    let has_valid_message_ids = messages.iter().all(|message| !message.event_id.as_str().contains(['\0', '\u{1F}']));
+    let has_mention = messages.iter().any(|message| message.is_mention);
+    let channel = if has_mention { MENTIONS_CHANNEL } else { MESSAGES_CHANNEL };
+    // Android suggests buttons from the newest message's text, like "Open link" for anything that looks like
+    // a web address, even a room alias like `#robrix:matrix.org`, so it may only when that text has a real link.
+    let has_link = prefs.is_content_shown
+        && matches!(&newest_message.body, MessageBody::Text(text) if utils::has_link(text));
+    let mut notification = Notification::new()
+        .set_id(NotificationKey::Room { user_id: own_user_id.to_owned(), room_id: room_id.to_owned() }.to_notification_id())
+        .set_conversation(conversation)
+        .set_message_layout(if has_valid_message_ids { MessageLayout::Native } else { MessageLayout::Combined })
+        .set_channel(channel.into())
+        .set_timestamp(newest_message.timestamp.to_system_time().unwrap_or_else(SystemTime::now))
+        .set_reports_dismissal(true)
+        .set_suggested_actions(has_link);
+    // Where the messages share one notification, a tap opens the newest one's timeline,
+    // so it goes to the earliest message that's in there.
+    let earliest_event_id = messages.iter()
+        .filter(|message| message.thread_root_event_id == newest_message.thread_root_event_id)
+        .find_map(|message| message.tap_event_id.as_deref());
+    if let Some(event_id) = earliest_event_id.and_then(get_event_id_metadata) {
+        notification = notification.add_combined_metadata(META_EVENT_ID, event_id);
+    }
+    let mut shown_image_files = Vec::with_capacity(messages.len());
+    for (index, message) in messages.iter().enumerate() {
+        let mut sender = Person::new(message.sender_id.as_str(), message.sender_name.as_str());
+        if !prefs.are_user_avatars_hidden
+            && let Some(path) = message.sender_avatar_uri.as_ref().and_then(|uri| files.avatar_files.get(uri))
+        {
+            sender = sender.set_icon(path);
+        }
+        let text = match &message.body {
+            _ if !prefs.is_content_shown => if message.is_mention { "Mentioned you" } else { "New message" },
+            MessageBody::Text(text) => text.as_str(),
+            MessageBody::Undecrypted => "Encrypted message",
+        };
+        let timestamp = message.timestamp.to_system_time().unwrap_or_else(SystemTime::now);
+        // Taps and quick replies on a message go to its thread, and its read targets cover it and the ones before it.
+        let thread_root_event_id = message.thread_root_event_id.as_deref();
+        let mut notification_message = Message::new(sender, text, timestamp)
+            .add_metadata(META_READ_TARGETS, message.read_targets.to_metadata(thread_root_event_id));
+        if has_valid_message_ids {
+            notification_message = notification_message.set_id(message.event_id.as_str());
+        }
+        if let Some(root) = thread_root_event_id {
+            notification_message = notification_message.add_metadata(META_THREAD_ROOT_EVENT_ID, root.as_str());
+        }
+        if let Some(event_id) = message.tap_event_id.as_deref().and_then(get_event_id_metadata) {
+            notification_message = notification_message.add_metadata(META_EVENT_ID, event_id);
+        }
+        // The OS shows its image along with its text where it can.
+        let image_file = files.image_files.get(index).and_then(Option::as_ref);
+        if let Some(path) = image_file {
+            notification_message = notification_message.set_image(path);
+        }
+        shown_image_files.push(image_file.and_then(|path| path.file_name()?.to_str()).map(ToOwned::to_owned));
+        notification = notification.add_message(notification_message);
+    }
+
+    if get_quick_reply_power_levels(room).await.is_some() {
+        notification = notification.add_action(Action::reply(REPLY_ACTION_ID, "Reply").set_authentication_required(true));
+    }
+    notification = notification.add_action(
+        Action::button(MARK_AS_READ_ACTION_ID, "Mark as read")
+            .set_semantic_action(SemanticAction::MarkAsRead)
+            .set_authentication_required(true)
+    );
+    notification = match render {
+        RenderKind::Alert => {
+            let is_noisy = messages.iter().any(|message| message.is_new && message.is_noisy);
+            let is_mention = messages.iter().any(|message| message.is_new && message.is_mention);
+            let notification = notification.set_sound(if is_noisy { Sound::Default } else { Sound::Silent });
+            if is_mention { notification.set_urgency(Urgency::High) } else { notification }
+        }
+        RenderKind::Quiet => notification.set_only_alert_once(true).set_replace_only(true),
+        RenderKind::Repost => notification.set_only_alert_once(true).set_sound(Sound::Silent),
+    };
+    Some((notification, newest_message.read_targets.clone(), shown_image_files))
+}
+
 /// Returns the room's avatar, if it has one, along with every avatar its notification shows.
 ///
 /// Both leave out the avatars that the user chose to hide, so we never fetch those.
-async fn get_avatar_uris(room: &Room, state: &RoomNotification, prefs: &NotificationPrefs) -> (Option<OwnedMxcUri>, Vec<OwnedMxcUri>) {
+pub(crate) async fn get_avatar_uris(room: &Room, messages: &[ShownMessage], prefs: &NotificationPrefs) -> (Option<OwnedMxcUri>, Vec<OwnedMxcUri>) {
     let room_avatar = RoomAvatar::new(&RoomNameId::from_room(room).await, room.avatar_url(), &room.heroes().await);
     let room_avatar_uri = room_avatar.image
         .filter(|image| match image.kind {
@@ -349,7 +447,7 @@ async fn get_avatar_uris(room: &Room, state: &RoomNotification, prefs: &Notifica
             AvatarKind::Room | AvatarKind::Space => !prefs.are_room_avatars_hidden,
         })
         .map(|image| image.uri);
-    let sender_avatar_uris = state.messages.iter()
+    let sender_avatar_uris = messages.iter()
         .filter(|_| !prefs.are_user_avatars_hidden)
         .filter_map(|message| message.sender_avatar_uri.clone());
     let avatar_uris = room_avatar_uri.iter().cloned().chain(sender_avatar_uris).collect();
@@ -376,6 +474,22 @@ pub(crate) async fn get_sender_profile(room: &Room, sender: &UserId) -> (String,
         name => name.to_owned(),
     };
     (name, member.avatar_url().map(ToOwned::to_owned))
+}
+
+/// Returns the event that a tap on the notification for `event` goes to, or `None` if its timeline doesn't show one.
+///
+/// That's `event` itself, except that a timeline only shows the end of a poll as part of that poll.
+pub(crate) async fn get_tap_event_id(room: &Room, event: &AnySyncMessageLikeEvent) -> Option<OwnedEventId> {
+    if let AnySyncMessageLikeEvent::UnstablePollEnd(SyncMessageLikeEvent::Original(poll_end)) = event {
+        let poll_event_id = &poll_end.content.relates_to.event_id;
+        // A poll in a thread ends outside of it, so a tap opens the room, which doesn't show that poll.
+        let request_config = RequestConfig::new().timeout(POLL_FETCH_TIMEOUT).disable_retry();
+        let poll = room.load_or_fetch_event(poll_event_id, Some(request_config)).await.ok()?;
+        return extract_thread_root(poll.raw()).is_none().then(|| poll_event_id.clone());
+    }
+    let room_version_rules = room.clone_info().room_version_rules_or_default();
+    default_event_filter(&AnySyncTimelineEvent::MessageLike(event.clone()), &room_version_rules)
+        .then(|| event.event_id().to_owned())
 }
 
 /// Returns what a notification says and shows for this message, or `None` if it was redacted.

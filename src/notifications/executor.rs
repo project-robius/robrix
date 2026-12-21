@@ -21,9 +21,9 @@ use super::{
     PendingAction, SessionEnd, SessionState, ThreadReadTarget,
     actions::{build_quick_reply, send_notification_receipts},
     journal::{self, JournalEntry},
+    pushed::{PushedBadge, load_posted_read_targets, load_pushed_events},
     render::get_room_name,
     status::{ReplyFailure, ReplyOutcome, ReplyStatus},
-    task::BadgeCount,
 };
 
 pub(crate) fn spawn_executor(session: watch::Receiver<SessionState>) -> ExecutorSender {
@@ -155,9 +155,10 @@ impl Executor {
                     self.held.clear();
                 }
             }
-            ExecutorRequest::Dismissed { key } => {
+            ExecutorRequest::Dismissed { key, completion } => {
+                // Without a task there's nothing to save, so the completion just drops.
                 if let Some(task) = self.link.borrow().get_task() {
-                    let _ = task.0.send(NotificationsRequest::Dismissed { key });
+                    let _ = task.0.send(NotificationsRequest::Dismissed { key, completion });
                 }
             }
             ExecutorRequest::OwnReceiptSent { user_id, receipt } => {
@@ -610,9 +611,19 @@ async fn run_mark_as_read(
     let has_task = link.borrow().get_task().is_some();
     if has_task || !is_from_newest_message { return false }
     let _saved_badge_guard = saved_badge_lock.lock().await;
-    let Some(state) = persistence::remove_room_from_saved_badge(user_id, room_id).await else { return false };
+    // The rooms and invites the notification service extension showed since we saved the badge count too.
+    let pushed_events: Vec<_> = load_pushed_events(user_id).await.into_iter().filter_map(|(_, pushed)| pushed).collect();
+    let state = match persistence::remove_room_from_saved_badge(user_id, room_id).await {
+        Some(state) => state,
+        None if pushed_events.iter().any(|pushed| pushed.room_id == *room_id) => {
+            persistence::load_notifications_state(user_id).await.unwrap_or_default()
+        }
+        None => return false,
+    };
     let is_enabled = get_prefs(link, user_id).await.is_enabled;
-    let count = BadgeCount::new(state.badge_rooms).get_count(state.invites.len(), is_enabled);
+    let mut badge = PushedBadge::new(&state, &pushed_events);
+    badge.rooms.remove(room_id);
+    let count = if is_enabled { badge.get_count() } else { 0 };
     if let Err(e) = robius_notifications::set_app_badge(count) {
         warning!("Couldn't set the app badge: {e}");
     }
@@ -673,12 +684,12 @@ fn get_client_for(session: &SessionState, user_id: &UserId) -> Result<Client, Ro
     }
 }
 
-/// Returns whether an entry came from the newest message of its room's notification, going by the saved state.
+/// Returns whether an entry came from the newest message of its room's notification,
+/// going by the saved state and what the notification service extension showed since.
 async fn is_from_newest_message(entry: &JournalEntry) -> bool {
     let (PendingAction::Reply { user_id, room_id, read_targets, .. }
         | PendingAction::MarkAsRead { user_id, room_id, read_targets }) = &entry.action;
-    let posted = persistence::load_notifications_state(user_id).await
-        .and_then(|mut state| state.posted_events.remove(room_id));
+    let posted = load_posted_read_targets(user_id, room_id).await;
     entry.replied_read_targets.as_ref().unwrap_or(read_targets).is_from_newest_message(posted.as_ref())
 }
 

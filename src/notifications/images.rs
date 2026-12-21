@@ -12,6 +12,7 @@ use ruma::{
     events::{AnySyncMessageLikeEvent, SyncMessageLikeEvent, room::{ImageInfo, MediaSource, message::MessageType}},
 };
 use rustc_hash::{FxHashMap, FxHashSet};
+use serde::{Deserialize, Serialize};
 use tokio::{sync::{Semaphore, mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel}}, task::AbortHandle};
 use uuid::Uuid;
 use crate::{cache_dir, persistence::write_file_atomically, settings::app_preferences::AutoShowMedia, utils::MEDIA_THUMBNAIL_FORMAT};
@@ -41,7 +42,7 @@ const MAX_IMAGE_SIDE: usize = 4096;
 const MAX_IMAGE_PIXELS: usize = 16_000_000;
 
 /// The image a shown message carries, like an image message's photo or a sticker.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub(crate) struct MessageImage {
     /// The timeline's request for a still image, which shares the timeline's entry in the SDK's media store
     /// only when the timeline shows the image still. It requests the original of an image it animates
@@ -578,7 +579,7 @@ fn get_webp_size(webp: &[u8]) -> Option<(usize, usize)> {
     }
 }
 
-fn get_images_dir() -> PathBuf {
+pub(crate) fn get_images_dir() -> PathBuf {
     cache_dir().join(IMAGES_DIR_NAME)
 }
 

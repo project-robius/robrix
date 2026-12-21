@@ -125,6 +125,15 @@ script_mod! {
             color_down: (COLOR_TEXT)
         }
     }
+
+    // A small gray button with just a copy icon.
+    mod.widgets.SmallCopyButton = mod.widgets.RobrixNeutralIconButton {
+        margin: 0,
+        padding: 5,
+        spacing: 0,
+        draw_icon.svg: (ICON_COPY)
+        icon_walk: Walk{width: 13, height: 13, margin: 0}
+    }
 }
 
 /// Sets whether the given icon button can be clicked, and makes it look that way too.

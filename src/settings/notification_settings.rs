@@ -5,12 +5,13 @@ use std::{borrow::Cow, cell::RefCell, collections::VecDeque};
 
 use indexmap::IndexSet;
 use makepad_widgets::*;
-use matrix_sdk::{NotificationSettingsError, notification_settings::{IsEncrypted, IsOneToOne, RoomNotificationMode}, ruma::{events::push_rules::PushRulesEventContent, push::{PredefinedOverrideRuleId, RuleKind}}};
+use matrix_sdk::{Client, NotificationSettingsError, config::RequestConfig, notification_settings::{IsEncrypted, IsOneToOne, RoomNotificationMode}, ruma::{api::client::push::set_pushrule_actions, events::push_rules::PushRulesEventContent, push::{Action, HighlightTweakValue, PredefinedOverrideRuleId, RuleKind, SoundTweakValue, Tweak}}};
 use tokio::{runtime::Handle, sync::{broadcast::{self, error::RecvError}, mpsc::UnboundedSender, watch}};
 
 use crate::{
     app::{AppState, ConfirmDeleteAction},
     notifications::{self, NotificationsAction, PermissionState, SessionState},
+    push::{self, PushAction, PushState, PushStatus, PushTest},
     settings::{is_settings_screen_shown, set_input_enabled, set_toggle_enabled, update_toggle_description, app_preferences::{AppPreferences, AppPreferencesGlobal}, settings_widgets::SettingsItemWidgetExt},
     shared::{confirmation_modal::ConfirmationModalContent, icon_button::set_icon_button_enabled, popup_list::{enqueue_popup_notification, PopupKind}},
     sliding_sync::{MatrixRequest, submit_async_request},
@@ -21,6 +22,9 @@ const SHOW_SYSTEM_NOTIFICATIONS_DESC: (&str, &str) = (
     "Currently: notifications are shown while Robrix is open (based on each room's setting).",
     "Currently: Robrix won't show notifications.",
 );
+/// The description of `show_system_notifications_toggle` while it's on and new messages are pushed to this device.
+const SHOW_SYSTEM_NOTIFICATIONS_DESC_WITH_PUSH: &str =
+    "<ul><li>Currently: notifications are shown even while Robrix is closed (based on each room's setting).</li></ul>";
 const SHOW_NOTIFICATION_CONTENT_DESC: (&str, &str) = (
     "Currently: notifications show the sender and content of a new message.",
     "Currently: notifications only show who sent a new message.",
@@ -69,6 +73,8 @@ script_mod! {
 
         add_keyword_icon_color: (COLOR_FG_ACCEPT_GREEN)
         add_keyword_icon_color_disabled: (COLOR_FG_DISABLED)
+        push_test_icon_color: (COLOR_TEXT_ON_ACCENT)
+        push_test_icon_color_disabled: (COLOR_FG_DISABLED)
 
         mod.widgets.SettingsGroupTitle { text: "This device" }
         mod.widgets.SettingsCard {
@@ -111,6 +117,41 @@ script_mod! {
                 show_notification_content_description := mod.widgets.SettingsSectionDescription {
                     body: "" // set dynamically, see `SHOW_NOTIFICATION_CONTENT_DESC`
                 }
+            }
+
+            View {
+                width: Fill, height: Fit
+                margin: Inset{top: 5, bottom: 5}
+                // `row_align` (not `align.y`) is what centers items within a wrapping row.
+                flow: Flow.Right{wrap: true, row_align: RowAlign.Center}
+
+                push_notifications_label := mod.widgets.SettingsItemLabel {
+                    text: "Push notifications" // set dynamically, see `show_push_status`
+                }
+                // Only shown while there's more than one push service to pick from.
+                push_provider_dropdown := mod.widgets.RobrixSettingsDropDown {
+                    visible: false
+                }
+                // Sends a test push; shown while push is set up or failed, and disabled while it's busy.
+                push_test_button := RobrixIconButton {
+                    visible: false
+                    height: mod.widgets.SETTINGS_BUTTON_HEIGHT,
+                    padding: Inset{left: 12, right: 15}
+                    margin: Inset{left: 5, top: 5, bottom: 5}
+                    draw_icon.svg: (ICON_SEND)
+                    icon_walk: Walk{width: 16, height: 16}
+                    text: "Test"
+                }
+                // Shown while push is being set up or tested.
+                push_test_spinner := LoadingSpinner {
+                    width: 16, height: 16
+                    margin: Inset{left: 8}
+                    visible: false
+                    draw_bg.color: (COLOR_ACTIVE_PRIMARY)
+                }
+            }
+            push_notifications_description := mod.widgets.SettingsSectionDescription {
+                body: "" // set dynamically, see `get_push_description`
             }
         }
 
@@ -332,6 +373,8 @@ pub struct NotificationSettings {
     #[deref] view: View,
     #[live] add_keyword_icon_color: Vec4f,
     #[live] add_keyword_icon_color_disabled: Vec4f,
+    #[live] push_test_icon_color: Vec4f,
+    #[live] push_test_icon_color_disabled: Vec4f,
     /// The account's notification rules with our changes made, once we know them.
     #[rust] account_rules: Option<AccountNotificationRules>,
     /// Our changes to the account's notification rules, of which we're making the first.
@@ -353,7 +396,7 @@ impl ScriptHook for NotificationSettings {
         }
         vm.with_cx_mut(|cx| {
             let prefs = cx.global::<AppPreferencesGlobal>().0.clone();
-            Self::populate_safe(cx, &self.view, &prefs);
+            self.populate_safe(cx, &prefs);
             self.show_account_rules(cx);
         });
     }
@@ -366,6 +409,8 @@ impl Widget for NotificationSettings {
         }
         if let Event::AppActiveChanged(true) = event && is_settings_screen_shown(scope) {
             notifications::check_permission(cx);
+            // The user may have installed or set up a push service meanwhile.
+            push::request_push_status();
         }
         self.view.handle_event(cx, event, scope);
     }
@@ -399,7 +444,8 @@ impl NotificationSettings {
             && show != app_state.app_prefs.show_system_notifications
         {
             app_state.app_prefs.show_system_notifications = show;
-            update_toggle_description(cx, &self.view, ids!(show_system_notifications_description), show, SHOW_SYSTEM_NOTIFICATIONS_DESC);
+            let push_status = push::get_push_status(cx);
+            Self::update_system_notifications_description(cx, &self.view, show, &push_status);
             let permission = notifications::get_permission_state(cx);
             Self::update_notifications_status(cx, &self.view, permission, show);
             set_toggle_enabled(cx, &self.view, ids!(notification_content_setting), ids!(show_notification_content_toggle), show, Animate::Yes);
@@ -430,6 +476,31 @@ impl NotificationSettings {
 
         if is_shown && self.view.button(cx, ids!(open_system_notification_settings_button)).clicked(actions) {
             notifications::open_system_settings();
+        }
+
+        if is_shown && self.view.button(cx, ids!(push_test_button)).clicked(actions) {
+            push::request_push_test();
+        }
+
+        if is_shown
+            && let Some(index) = self.view.drop_down2(cx, ids!(push_provider_dropdown)).changed(actions)
+            && let push_status = push::get_push_status(cx)
+            && let Some(provider_id) = push_status.get_choices().get(index).map(|provider| provider.id.clone())
+        {
+            // Even the device's default is saved by name, so it stays the pick if the device's default changes.
+            let push_provider = Some(provider_id);
+            if push_provider != app_state.app_prefs.push_provider {
+                app_state.app_prefs.push_provider = push_provider;
+                app_state.app_prefs.on_push_provider_changed(cx);
+                enqueue_popup_notification(
+                    "Updated push notifications.",
+                    PopupKind::Success,
+                    Some(3.0),
+                );
+            } else if push_status.provider.map(|provider| provider.id) != push_provider {
+                // The pick failed, and pushes come through another push service, so it gets another try.
+                push::request_push_test();
+            }
         }
 
         if is_shown
@@ -505,6 +576,9 @@ impl NotificationSettings {
             if let Some(NotificationsAction::PermissionChanged(permission)) = action.downcast_ref() {
                 Self::update_notifications_status(cx, &self.view, *permission, app_state.app_prefs.show_system_notifications);
             }
+            if let Some(PushAction::StatusChanged(status)) = action.downcast_ref() {
+                self.show_push_status(cx, status, app_state.app_prefs.show_system_notifications);
+            }
             if let Some(NotificationSettingsAction::RemoveKeyword(keyword)) = action.downcast_ref() {
                 self.change_account_rules(cx, AccountNotificationRulesChange::RemoveKeyword(keyword.clone()));
             }
@@ -543,7 +617,8 @@ impl NotificationSettings {
     /// Populates the widget from the given prefs and fetches the account's notification rules.
     fn populate(&mut self, cx: &mut Cx, prefs: &AppPreferences) {
         notifications::check_permission(cx);
-        Self::populate_safe(cx, &self.view, prefs);
+        push::request_push_status();
+        self.populate_safe(cx, prefs);
         self.view.check_box(cx, ids!(show_system_notifications_toggle))
             .set_active(cx, prefs.show_system_notifications, Animate::No);
         self.view.check_box(cx, ids!(show_notification_content_toggle))
@@ -553,12 +628,53 @@ impl NotificationSettings {
     }
 
     /// Shows the given prefs in the fields that an apply resets, so this is safe to call from `on_after_apply`.
-    fn populate_safe(cx: &mut Cx, view: &View, prefs: &AppPreferences) {
-        update_toggle_description(cx, view, ids!(show_system_notifications_description), prefs.show_system_notifications, SHOW_SYSTEM_NOTIFICATIONS_DESC);
+    fn populate_safe(&self, cx: &mut Cx, prefs: &AppPreferences) {
+        let view = &self.view;
         update_toggle_description(cx, view, ids!(show_notification_content_description), prefs.show_notification_content, SHOW_NOTIFICATION_CONTENT_DESC);
         set_toggle_enabled(cx, view, ids!(notification_content_setting), ids!(show_notification_content_toggle), prefs.show_system_notifications, Animate::No);
         let permission = notifications::get_permission_state(cx);
         Self::update_notifications_status(cx, view, permission, prefs.show_system_notifications);
+        let push_status = push::get_push_status(cx);
+        self.show_push_status(cx, &push_status, prefs.show_system_notifications);
+    }
+
+    /// Says when notifications are shown, which is even while Robrix is closed once new messages are pushed here.
+    fn update_system_notifications_description(cx: &mut Cx, view: &View, show_system_notifications: bool, push_status: &PushStatus) {
+        let description = ids!(show_system_notifications_description);
+        if show_system_notifications && push_status.state == PushState::On {
+            view.html(cx, description).set_text(cx, SHOW_SYSTEM_NOTIFICATIONS_DESC_WITH_PUSH);
+        } else {
+            update_toggle_description(cx, view, description, show_system_notifications, SHOW_SYSTEM_NOTIFICATIONS_DESC);
+        }
+    }
+
+    /// Shows whether new messages are pushed to this device, and which push service brings them.
+    fn show_push_status(&self, cx: &mut Cx, status: &PushStatus, show_system_notifications: bool) {
+        let view = &self.view;
+        Self::update_system_notifications_description(cx, view, show_system_notifications, status);
+        let is_set_up = matches!(status.state, PushState::SettingUp | PushState::On | PushState::Failed(_));
+        let is_busy = status.state == PushState::SettingUp || status.test == PushTest::Running;
+        let test_button = view.button(cx, ids!(push_test_button));
+        set_icon_button_enabled(cx, &test_button, !is_busy, self.push_test_icon_color, self.push_test_icon_color_disabled);
+        test_button.set_visible(cx, is_set_up);
+        view.widget(cx, ids!(push_test_spinner)).set_visible(cx, is_set_up && is_busy);
+        let choices = status.get_choices();
+        let can_pick_provider = choices.len() > 1 && is_set_up;
+        view.label(cx, ids!(push_notifications_label))
+            .set_text(cx, if can_pick_provider { "Push notifications through:" } else { "Push notifications" });
+        let dropdown = view.drop_down2(cx, ids!(push_provider_dropdown));
+        if can_pick_provider {
+            let labels = choices.iter().enumerate()
+                .map(|(index, provider)| if index == 0 { format!("{} (default)", provider.name) } else { provider.name.clone() })
+                .collect();
+            let selected = choices.iter()
+                .position(|choice| status.provider.as_ref().is_some_and(|provider| provider.id == choice.id))
+                .unwrap_or(0);
+            dropdown.set_labels(cx, labels);
+            dropdown.set_selected_item(cx, selected);
+        }
+        dropdown.set_visible(cx, can_pick_provider);
+        view.html(cx, ids!(push_notifications_description)).set_text(cx, &get_push_description(status));
     }
 
     /// Shows why the system won't let Robrix show notifications, if it won't and they're turned on.
@@ -639,6 +755,40 @@ impl NotificationSettingsRef {
 }
 
 
+/// Returns the description of whether new messages are pushed to this device, as one "Currently:" sentence.
+fn get_push_description(status: &PushStatus) -> String {
+    let provider_name = status.provider.as_ref().map(|provider| provider.name.as_str());
+    let is_testing = status.test == PushTest::Running;
+    let mut text = match (&status.state, provider_name) {
+        (PushState::Unknown, _) => "Currently: checking for a push service".to_owned(),
+        (PushState::Off, _) => "Currently: off, since notifications are off".to_owned(),
+        (PushState::SettingUp, Some(name)) => format!("Currently: setting up through {name}"),
+        (PushState::SettingUp, None) => "Currently: setting up".to_owned(),
+        (PushState::On, Some(name)) if is_testing => format!("Currently: sending a test push through {name}"),
+        (PushState::On, None) if is_testing => "Currently: sending a test push".to_owned(),
+        (PushState::On, Some(name)) => format!("Currently: on, through {name}"),
+        (PushState::On, None) => "Currently: on".to_owned(),
+        (PushState::Unavailable(reason), _) => format!("Currently: unavailable: {reason}"),
+        (PushState::Failed(error), _) => format!("Currently: failed: {error}"),
+    };
+    let is_on = matches!(status.state, PushState::SettingUp | PushState::On);
+    match (&status.fallback_reason, &status.test) {
+        (Some(reason), _) if is_on => {
+            text.push_str(", since ");
+            text.push_str(reason);
+        }
+        (_, PushTest::Passed) if is_on => text.push_str(", and the last test push came through"),
+        (_, PushTest::Inconclusive(reason)) if is_on => {
+            text.push_str(", but it couldn't be tested: ");
+            text.push_str(reason);
+        }
+        _ => {}
+    }
+    text.push('.');
+    format!("<ul><li>{}</li></ul>", htmlize::escape_text(text))
+}
+
+
 /// Spawns the task that makes each requested change to the account's notification rules in order, and returns
 /// the sender for those requests. It posts the rules after each one and whenever a sync changes them.
 pub(crate) fn spawn_account_notification_rules_handler(mut session_state: watch::Receiver<SessionState>) -> UnboundedSender<Option<AccountNotificationRulesChange>> {
@@ -646,7 +796,7 @@ pub(crate) fn spawn_account_notification_rules_handler(mut session_state: watch:
     Handle::current().spawn(async move {
         // We keep the session's notification settings and make every change with them, since they see
         // each change right away, whereas new ones only see it once the server sends it back.
-        let mut session_settings: Option<(matrix_sdk::notification_settings::NotificationSettings, broadcast::Receiver<()>)> = None;
+        let mut session_settings: Option<(Client, matrix_sdk::notification_settings::NotificationSettings, broadcast::Receiver<()>)> = None;
         // A new login's settings only have the SDK's defaults until its first sync brings the account's own rules.
         let mut has_account_rules = false;
         // Only keywords' own rules store whether keywords notify, so we remember it while there are none.
@@ -660,7 +810,7 @@ pub(crate) fn spawn_account_notification_rules_handler(mut session_state: watch:
                     Cx::post_action(AccountNotificationRulesAction::SessionChanged);
                     continue;
                 }
-                Some(Ok(()) | Err(RecvError::Lagged(_))) = async { Some(session_settings.as_mut()?.1.recv().await) } => {
+                Some(Ok(()) | Err(RecvError::Lagged(_))) = async { Some(session_settings.as_mut()?.2.recv().await) } => {
                     has_account_rules = true;
                     None
                 }
@@ -669,7 +819,7 @@ pub(crate) fn spawn_account_notification_rules_handler(mut session_state: watch:
                     None => break,
                 },
             };
-            let (notification_settings, _) = match &mut session_settings {
+            let (client, notification_settings, _) = match &mut session_settings {
                 Some(session_settings) => session_settings,
                 None => {
                     // This marks the session as seen, so only a later session makes `changed()` drop these settings.
@@ -692,7 +842,7 @@ pub(crate) fn spawn_account_notification_rules_handler(mut session_state: watch:
                             false
                         }
                     };
-                    session_settings.insert((notification_settings, rules_changes))
+                    session_settings.insert((client, notification_settings, rules_changes))
                 }
             };
             let Some(change) = change else {
@@ -724,11 +874,15 @@ pub(crate) fn spawn_account_notification_rules_handler(mut session_state: watch:
                     notify_keywords = *is_enabled;
                     set_keyword_rules_enabled(notification_settings, None, *is_enabled).await
                 }
-                AccountNotificationRulesChange::AddKeyword(keyword) => match notification_settings.add_keyword(keyword.clone()).await {
+                AccountNotificationRulesChange::AddKeyword(keyword) => async {
+                    notification_settings.add_keyword(keyword.clone()).await?;
+                    highlight_keyword(client, notification_settings, keyword).await?;
                     // A keyword's rule starts out on, so we turn it off while keywords don't notify.
-                    Ok(()) if !notify_keywords => set_keyword_rules_enabled(notification_settings, Some(keyword.as_str()), false).await,
-                    result => result,
-                },
+                    if !notify_keywords {
+                        set_keyword_rules_enabled(notification_settings, Some(keyword.as_str()), false).await?;
+                    }
+                    Ok::<_, NotificationSettingsError>(())
+                }.await,
                 AccountNotificationRulesChange::RemoveKeyword(keyword) => notification_settings.remove_keyword(keyword).await,
             };
             let (past_verb, verb, what): (_, _, Cow<str>) = match &change {
@@ -783,6 +937,26 @@ async fn get_account_notification_rules(notification_settings: &matrix_sdk::noti
         notify_keywords: *notify_keywords,
         keywords: keyword_rules.iter().map(|rule| rule.pattern.clone()).collect(),
     }
+}
+
+/// Makes the rules of the given keyword highlight the messages they apply to, as a mention's rule does.
+///
+/// The SDK makes a keyword's rule only notify with a sound.
+async fn highlight_keyword(client: &Client, notification_settings: &matrix_sdk::notification_settings::NotificationSettings, keyword: &str) -> Result<(), NotificationSettingsError> {
+    let ruleset = notification_settings.ruleset().await;
+    for rule in ruleset.content.iter().filter(|rule| !rule.default && rule.pattern == keyword && !rule.actions.iter().any(Action::is_highlight)) {
+        let actions = vec![
+            Action::Notify,
+            Action::SetTweak(Tweak::Sound(SoundTweakValue::Default)),
+            Action::SetTweak(Tweak::Highlight(HighlightTweakValue::Yes)),
+        ];
+        let request = set_pushrule_actions::v3::Request::new(RuleKind::Content, rule.rule_id.clone(), actions);
+        client.send(request).with_request_config(RequestConfig::short_retry()).await.map_err(|error| {
+            error!("Failed to make the rule for keyword \"{keyword}\" highlight messages: {error}");
+            NotificationSettingsError::UnableToUpdatePushRule
+        })?;
+    }
+    Ok(())
 }
 
 /// Turns the rules of the given keyword on or off, or of every keyword if it's `None`.
