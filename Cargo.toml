@@ -405,9 +405,35 @@ appdata_paths = [
     "$APPDATA/$PUBLISHER/$PRODUCTNAME",
     "$LOCALAPPDATA/$PRODUCTNAME",
 ]
-## cargo-packager has no uninstall hook, but uninstaller sections run in order, so this one runs before
-## its `Section Uninstall` deletes robrix.exe. An upgrade runs the old uninstaller with /P, so we skip it then.
+## cargo-packager has no uninstall hook, but uninstaller sections run in order, so `un.UnregisterNotifications` runs
+## before its `Section Uninstall` deletes robrix.exe. An upgrade runs the old uninstaller with /P, so we skip it then.
 preinstall_section = '''
+; Without admin rights, uninstalling from a folder that needs them would remove the shortcuts and the Settings > Apps
+; entry but leave the files, so this runs first and stops before anything is removed.
+Section "un.CheckInstallFolder"
+  StrCpy $0 "$LOCALAPPDATA\${PRODUCTNAME}"
+  ${If} $INSTDIR != $0
+    ClearErrors
+    GetTempFileName $1 "$INSTDIR"
+    ${If} ${Errors}
+      ClearErrors
+      ${GetOptions} $CMDLINE "/P" $R0
+      ${If} ${Errors}
+        MessageBox MB_OK|MB_ICONEXCLAMATION "You don't have permission to uninstall ${PRODUCTNAME} from $INSTDIR.$\r$\r\
+          To uninstall it, right-click $INSTDIR\uninstall.exe and choose Run as administrator." \
+          /SD IDOK
+      ${Else}
+        MessageBox MB_OK|MB_ICONEXCLAMATION "You don't have permission to update ${PRODUCTNAME} in $INSTDIR.$\r$\r\
+          To update it, close the installer, then right-click the installer file and choose Run as administrator." \
+          /SD IDOK
+      ${EndIf}
+      Abort
+    ${Else}
+      Delete $1
+    ${EndIf}
+  ${EndIf}
+SectionEnd
+
 Section "un.UnregisterNotifications"
   ClearErrors
   ${GetOptions} $CMDLINE "/P" $R0
