@@ -249,6 +249,34 @@ script_mod! {
     }
 
 
+    // A green circle with a white checkmark, which says that something was sent, like the newest message that the user sent.
+    mod.widgets.SentCheckmark = CircleView {
+        width: 15, height: 15,
+        align: Align{x: 0.5, y: 0.5}
+        show_bg: true,
+        draw_bg.color: (COLOR_BG_ACCEPT_GREEN_SOLID)
+
+        check := Icon {
+            draw_icon +: {
+                svg: (ICON_CHECKMARK),
+                color: (COLOR_TEXT_ON_ACCENT),
+            }
+            icon_walk: Walk{width: 8.5, height: Fit}
+        }
+    }
+
+    // The "Sent" that goes after a `SentCheckmark`.
+    mod.widgets.SentLabel = Label {
+        padding: 0,
+        margin: 0,
+        flow: Flow.Right { wrap: false },
+        draw_text +: {
+            text_style: theme.font_regular { font_size: 9.5 },
+            color: (COLOR_FG_ACCEPT_GREEN),
+        }
+        text: "Sent"
+    }
+
     // The margin around every modal, which also keeps it out of the device's unsafe areas.
     mod.widgets.MODAL_MARGIN = Inset {
         top: max(30, mod.widgets.SAFE_INSET_PAD_TOP),

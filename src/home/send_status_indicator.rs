@@ -44,20 +44,7 @@ script_mod! {
             icon_walk: Walk{width: 13.5, height: Fit}
         }
 
-        sent_icon: CircleView {
-            width: 15, height: 15,
-            align: Align{x: 0.5, y: 0.5}
-            show_bg: true,
-            draw_bg.color: (COLOR_BG_ACCEPT_GREEN_SOLID)
-
-            check := Icon {
-                draw_icon +: {
-                    svg: (ICON_CHECKMARK),
-                    color: (COLOR_TEXT_ON_ACCENT),
-                }
-                icon_walk: Walk{width: 8.5, height: Fit}
-            }
-        }
+        sent_icon: mod.widgets.SentCheckmark {}
 
         failed_icon: CircleView {
             width: 15, height: 15,
@@ -96,16 +83,7 @@ script_mod! {
             text: ""
         }
 
-        sent_label: Label {
-            padding: 0,
-            margin: 0,
-            flow: Flow.Right { wrap: false },
-            draw_text +: {
-                text_style: theme.font_regular { font_size: 9.5 },
-                color: (COLOR_FG_ACCEPT_GREEN),
-            }
-            text: "Sent"
-        }
+        sent_label: mod.widgets.SentLabel {}
 
         failed_label: Label {
             padding: 0,

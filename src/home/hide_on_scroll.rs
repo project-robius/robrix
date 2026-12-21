@@ -615,8 +615,10 @@ impl Widget for HideOnScrollView {
             if let Some(mut page_header) = refs.header.borrow_mut() {
                 page_header.walk.margin.top = status_bar_height - page_header_offset;
             }
-            if let Some(mut space) = refs.header_space.borrow_mut() {
-                space.walk.height = Size::Fixed(page_header_offset);
+            for space in [Some(&refs.header_space), refs.sidebar_header_space.as_ref()].into_iter().flatten() {
+                if let Some(mut space) = space.borrow_mut() {
+                    space.walk.height = Size::Fixed(page_header_offset);
+                }
             }
             if let Some(mut space) = refs.bottom_bars_space.borrow_mut() {
                 space.walk.height = Size::Fixed(self.bottom_bars_height);
@@ -632,7 +634,7 @@ impl Widget for HideOnScrollView {
                 if let Some(mut page_header) = refs.header.borrow_mut() {
                     page_header.walk.margin.top = 0.0;
                 }
-                for space in [&refs.header_space, &refs.bottom_bars_space] {
+                for space in [Some(&refs.header_space), Some(&refs.bottom_bars_space), refs.sidebar_header_space.as_ref()].into_iter().flatten() {
                     if let Some(mut space) = space.borrow_mut() {
                         space.walk.height = Size::Fixed(0.0);
                     }
@@ -698,6 +700,7 @@ impl HideOnScrollView {
                     header: self.view.view(cx, &[page_id, id!(page_header)]),
                     header_space: scroll_view.view(cx, ids!(header_space)),
                     bottom_bars_space: scroll_view.view(cx, ids!(bottom_bars_space)),
+                    sidebar_header_space: (page == Page::Settings).then(|| self.view.view(cx, &[page_id, id!(sidebar_header_space)])),
                     profile_pane: (page == Page::AddRoom)
                         .then(|| self.view.user_profile_sliding_pane(cx, &[page_id, id!(user_profile_sliding_pane)])),
                     settings_screen: (page == Page::Settings).then(|| self.view.settings_screen(cx, &[page_id])),
@@ -739,6 +742,8 @@ struct PageRefs {
     scroll_view: ViewRef,
     header_space: ViewRef,
     bottom_bars_space: ViewRef,
+    /// The same as `header_space` for the Settings page's sidebar, which is beside or over its scroll view.
+    sidebar_header_space: Option<ViewRef>,
     /// The AddRoom page's profile pane, which covers the whole page.
     profile_pane: Option<UserProfileSlidingPaneRef>,
     /// The Settings page itself, which scrolls by itself to a category or setting that the user went to.

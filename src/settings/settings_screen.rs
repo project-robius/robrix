@@ -192,6 +192,26 @@ script_mod! {
                         width: Fill, height: Fill
                         flow: Down
 
+                        // Like the settings' `header_space`, so the sidebar stays put while the header slides out of view.
+                        // Its bottom shows the left part of the header in the header's place: the sidebar's toggle and the title.
+                        sidebar_header_space := View {
+                            width: Fill, height: 0
+                            flow: Down
+                            align: Align{y: 1.0}
+
+                            sidebar_title := PageHeader {
+                                visible: false
+                                title_row +: {
+                                    leading_button +: {
+                                        visible: true
+                                        draw_icon.svg: (ICON_SIDEBAR_HIDE)
+                                    }
+                                    title +: { text: "All Settings" }
+                                    close_button +: { visible: false }
+                                }
+                            }
+                        }
+
                         search_bar := mod.widgets.SettingsSearchBar {
                             margin: Inset{left: #(PAGE_SIDE_PADDING), right: #(PAGE_SIDE_PADDING), top: 14, bottom: 6}
                         }
@@ -360,6 +380,8 @@ pub struct SettingsScreen {
     #[rust] is_docked_sidebar_hidden: bool,
     /// Whether the sidebar is shown, or sliding into view.
     #[rust(true)] is_sidebar_shown: bool,
+    /// How tall the header's close button was when it was last drawn, which the sidebar's copy of the header needs.
+    #[rust] header_close_button_height: f64,
     /// How much of the sidebar is in view, from 0 (none) to 1 (all of it).
     #[rust(1.0)] sidebar_shown_fraction: f64,
     /// The sidebar's slide into or out of view, while it's sliding.
@@ -526,6 +548,12 @@ impl Widget for SettingsScreen {
             list.items.retain_visible();
         }
 
+        // Only now that it's drawn again can we measure the header's close button, see `lay_out_sidebar()`.
+        let close_button_height = self.view.button(cx, ids!(page_header.close_button)).area().rect(cx).size.y;
+        if close_button_height > 0.0 {
+            self.header_close_button_height = close_button_height;
+        }
+
         if let Some(target) = self.pending_reveal.take() {
             self.start_scrolling_to(cx, target);
         }
@@ -587,7 +615,9 @@ impl SettingsScreen {
             }
         }
 
-        if self.view.button(cx, ids!(page_header.leading_button)).clicked(actions) {
+        if self.view.button(cx, ids!(page_header.leading_button)).clicked(actions)
+            || self.view.button(cx, ids!(sidebar_title.leading_button)).clicked(actions)
+        {
             let is_shown = !self.is_sidebar_shown;
             self.set_sidebar_shown(cx, is_shown);
         }
@@ -916,6 +946,18 @@ impl SettingsScreen {
             set_view_bg_color(cx, &scrim, color);
         }
 
+        // The sidebar shows its copy of the header's left part once the mobile root view has slid the header up a bit,
+        // which it does only while it draws us.
+        let header_offset = self.view.view(cx, ids!(sidebar_header_space)).borrow()
+            .map_or(0.0, |space| match space.walk.height { Size::Fixed(height) => height, _ => 0.0 });
+        self.view.view(cx, ids!(sidebar_title)).set_visible(cx, header_offset > 0.0);
+        // The copy leaves out the header's close button, which is a bit taller than the header's other buttons,
+        // so its row is at least as tall as that button, like the header's row.
+        // That puts its toggle and title right where the header's were.
+        if let Some(mut row) = self.view.view(cx, ids!(sidebar_title.title_row)).borrow_mut() {
+            row.walk.height = Size::Fit { min: Some(FitBound::Abs(self.header_close_button_height)), max: None };
+        }
+
         // The mobile root view only sets this while it draws us, so we copy it into the sidebar's list each time.
         let bottom_bars_height = self.view.view(cx, ids!(bottom_bars_space)).borrow()
             .map_or(0.0, |space| match space.walk.height { Size::Fixed(height) => height, _ => 0.0 });
@@ -946,11 +988,14 @@ impl SettingsScreen {
             }
         }
 
-        let mut sidebar_toggle = self.view.button(cx, ids!(page_header.leading_button));
-        if self.is_sidebar_shown {
-            script_apply_eval!(cx, sidebar_toggle, { draw_icon.svg: mod.widgets.ICON_SIDEBAR_HIDE });
-        } else {
-            script_apply_eval!(cx, sidebar_toggle, { draw_icon.svg: mod.widgets.ICON_SIDEBAR_SHOW });
+        // The sidebar's own copy of the toggle, which it shows while the header is out of view, looks the same.
+        for toggle in [ids!(page_header.leading_button), ids!(sidebar_title.leading_button)] {
+            let mut sidebar_toggle = self.view.button(cx, toggle);
+            if self.is_sidebar_shown {
+                script_apply_eval!(cx, sidebar_toggle, { draw_icon.svg: mod.widgets.ICON_SIDEBAR_HIDE });
+            } else {
+                script_apply_eval!(cx, sidebar_toggle, { draw_icon.svg: mod.widgets.ICON_SIDEBAR_SHOW });
+            }
         }
     }
 
@@ -971,6 +1016,7 @@ impl SettingsScreen {
         }
         self.view.button(cx, ids!(page_header.close_button)).reset_hover(cx);
         self.view.button(cx, ids!(page_header.leading_button)).reset_hover(cx);
+        self.view.button(cx, ids!(sidebar_title.leading_button)).reset_hover(cx);
         cx.set_key_focus(self.view.area());
         self.redraw(cx);
     }
