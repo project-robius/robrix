@@ -47,34 +47,20 @@ script_mod! {
                     width: Fill,
                     height: #(BUTTON_HEIGHT)
                     align: Align{y: 0.5}
-                    flow: Right,
+                    flow: Right, spacing: 6
                     visible: false, // will be shown once the text_reaction_button is clicked
 
                     reaction_text_input := RobrixTextInput {
                         width: Fill,
-                        height: Fit,
+                        height: Fill,
                         align: Align{x: 0, y: 0.5}
-                        padding: 7
-                        // TODO: we want the TextInput flow to show all text
-                        // within the single-line box by scrolling horizontally
-                        // when the text is too long, upon a user typing/pasting
-                        // or navigating with the mouse or arrow keys.
-                        // However, makepad doesn't yet support this feature,
-                        // so we just make the TextInput non-wrap.
-                        flow: Flow.Right{wrap: false}, // do not wrap
+                        padding: Inset{left: 10, right: 10}
                         keep_focus_on_submit: true
-                        draw_bg +: {
-                            border_size: 0.0
-                            color: (COLOR_BG_FLOATING)
-                            color_hover: (COLOR_BG_FLOATING)
-                            color_focus: (COLOR_BG_FLOATING)
-                            color_down: (COLOR_BG_FLOATING)
-                            color_empty: (COLOR_BG_FLOATING)
-                        }
                         empty_text: "Enter reaction..."
                     }
                     reaction_send_button := RobrixPositiveIconButton {
                         height: #(BUTTON_HEIGHT)
+                        margin: 0
                         align: Align{x: 0.5, y: 0.5}
                         padding: Inset{left: 10, right: 10, top: 8, bottom: 8}
                         spacing: 0,

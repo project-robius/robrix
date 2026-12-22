@@ -62,44 +62,32 @@ script_mod! {
     }
 
     mod.widgets.RoomFilterInputBar = set_type_default() do #(RoomFilterInputBar::register_widget(vm)) {
-        ..mod.widgets.RoundedView
+        ..mod.widgets.View
 
         width: Fill,
         height: 35,
 
-        show_bg: true,
-        draw_bg +: {
-            color: (COLOR_PRIMARY)
-            border_radius: 4.0
-            border_color: (COLOR_TEXT_INPUT_BORDER)
-            border_size: 1.0
-        }
-
-        padding: Inset{top: 3, bottom: 3, left: 10, right: 4.5}
         margin: 0
-        spacing: 4,
+        flow: Overlay
         align: Align{x: 0.0, y: 0.5},
 
-        Icon {
-            draw_icon +: {
-                svg: (ICON_SEARCH),
-                color: (COLOR_TEXT_INPUT_IDLE),
-            }
-            icon_walk: Walk{width: 14, height: 14}
-        }
-
+        // This fills the whole bar, so the bar has the same border and highlight as every other text input.
+        // Its paddings leave room for the search icon and the buttons, which are drawn on top of it.
         input := SpeechTextInput {
-            text_padding: 5
-            mic_gutter: 32
+            height: Fill
+            text_padding: Inset{top: 0, bottom: 0, left: 33, right: 9.5}
+            mic_gutter: 36.5
+            // The clear button plus the space between it and the mic.
+            extra_buttons_width: 32
+            are_extra_buttons_in_corner: true
             mic_tooltip: "Filter by voice"
             drop_trailing_punctuation: true
 
             text_input +: {
-                flow: Flow.Right { wrap: false },
+                height: Fill
                 empty_text: "Filter rooms & spaces..."
                 autocapitalize: None,
 
-                draw_bg.border_size: 0.0
                 draw_text +: {
                     text_style: theme.font_regular { font_size: 10 },
                 }
@@ -108,9 +96,14 @@ script_mod! {
             // A smaller microphone button, centred in the single-line bar.
             speech_overlay +: {
                 align: Align{x: 1.0, y: 0.5}
-                padding: Inset{top: 0, bottom: 0, left: 2, right: 2}
+                padding: Inset{top: 0, bottom: 0, left: 2, right: 4.5}
+                // Only shown while there's text to clear.
+                extra_buttons +: {
+                    visible: false
+                    clear_button := mod.widgets.ClearTextButton { visible: true, margin: Inset{left: 4} }
+                }
                 speech_button +: {
-                    margin: 0
+                    margin: Inset{right: 2}
                     width: 26, height: 26
                     padding: 5
                     icon_walk: Walk{width: 16, height: 16}
@@ -118,7 +111,14 @@ script_mod! {
             }
         }
 
-        clear_button := mod.widgets.ClearTextButton {}
+        Icon {
+            margin: Inset{left: 10}
+            draw_icon +: {
+                svg: (ICON_SEARCH),
+                color: (COLOR_TEXT_INPUT_IDLE),
+            }
+            icon_walk: Walk{width: 14, height: 14}
+        }
     }
 }
 
@@ -149,8 +149,8 @@ impl ScriptHook for RoomFilterInputBar {
             return;
         }
         let cx = _vm.cx_mut();
-        let has_text = !self.text_input(cx, ids!(input.text_input)).text().is_empty();
-        self.button(cx, ids!(clear_button)).set_visible(cx, has_text);
+        let input = self.speech_text_input(cx, ids!(input));
+        input.show_extra_buttons(cx, !input.text().is_empty());
     }
 }
 
@@ -223,8 +223,9 @@ impl RoomFilterInputBarRef {
     /// Sets the filter text (ending any dictation into it) without emitting a `Changed` action.
     pub fn set_text(&self, cx: &mut Cx, text: &str) {
         let Some(inner) = self.borrow() else { return };
-        inner.speech_text_input(cx, ids!(input)).set_text(cx, text);
-        inner.button(cx, ids!(clear_button)).set_visible(cx, !text.is_empty());
+        let input = inner.speech_text_input(cx, ids!(input));
+        input.set_text(cx, text);
+        input.show_extra_buttons(cx, !text.is_empty());
     }
 }
 
@@ -242,7 +243,7 @@ impl WidgetMatchEvent for RoomFilterInputBar {
             } else {
                 keywords
             };
-            clear_button.set_visible(cx, !keywords.is_empty());
+            self.speech_text_input(cx, ids!(input)).show_extra_buttons(cx, !keywords.is_empty());
             clear_button.reset_hover(cx);
             if self.is_main_filter {
                 cx.action(MainFilterAction::Changed(keywords.clone()));
@@ -257,8 +258,9 @@ impl WidgetMatchEvent for RoomFilterInputBar {
         let is_clear_requested = self.is_main_filter && actions.iter()
             .any(|action| matches!(action.downcast_ref(), Some(MainFilterAction::Clear)));
         if was_clear_button_clicked || is_clear_requested {
-            self.speech_text_input(cx, ids!(input)).set_text(cx, "");
-            clear_button.set_visible(cx, false);
+            let speech_text_input = self.speech_text_input(cx, ids!(input));
+            speech_text_input.set_text(cx, "");
+            speech_text_input.show_extra_buttons(cx, false);
             if was_clear_button_clicked {
                 input.set_key_focus(cx);
             }

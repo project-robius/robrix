@@ -426,7 +426,7 @@ impl SpeechTextInput {
     /// Once they stack, the top one sits in the top corner,
     /// and the input grows tall enough to fit both.
     fn apply_gutter(&mut self, cx: &mut Cx) {
-        let has_extra_buttons = self.extra_buttons_width > 0.0;
+        let has_extra_buttons = self.extra_buttons_width > 0.0 && self.view.view(cx, ids!(extra_buttons)).visible();
         let has_buttons = self.is_mic_shown || has_extra_buttons;
         let is_stacked = self.are_buttons_stacked;
         let is_left = self.are_buttons_on_left;
@@ -611,6 +611,17 @@ impl SpeechTextInputRef {
     /// Returns the inner text input, e.g., to check for its actions like `changed()` or `returned()`.
     pub fn text_input_ref(&self) -> TextInputRef {
         self.child_by_path(ids!(text_input)).as_text_input()
+    }
+
+    /// Shows or hides the `extra_buttons`, and the gutter they need.
+    pub fn show_extra_buttons(&self, cx: &mut Cx, show: bool) {
+        let Some(mut inner) = self.borrow_mut() else { return };
+        let extra_buttons = inner.view.view(cx, ids!(extra_buttons));
+        if extra_buttons.visible() != show {
+            extra_buttons.set_visible(cx, show);
+            inner.apply_gutter(cx);
+            inner.redraw(cx);
+        }
     }
 
     /// Stops dictation, discarding words not yet transcribed; words already in the text input stay.
