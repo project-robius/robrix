@@ -840,13 +840,13 @@ impl MatchEvent for App {
                 Some(PollEditorModalAction::Create(timeline_kind)) => {
                     // Opening a modal gives key focus to its content, so we show the form afterwards to focus its question input.
                     self.ui.modal(cx, ids!(poll_editor_modal)).open(cx);
-                    self.ui.poll_editor_modal(cx, ids!(poll_editor_modal.content)).show(cx, timeline_kind.clone(), None);
+                    self.ui.poll_editor_modal(cx, ids!(poll_editor_modal.content)).show(cx, timeline_kind.clone(), None, None);
                     continue;
                 }
-                Some(PollEditorModalAction::Edit { timeline_kind, timeline_event_item_id, poll }) => {
+                Some(PollEditorModalAction::Edit { timeline_kind, timeline_event_item_id, poll, rejected_edit }) => {
                     self.ui.modal(cx, ids!(poll_editor_modal)).open(cx);
                     self.ui.poll_editor_modal(cx, ids!(poll_editor_modal.content))
-                        .show(cx, timeline_kind.clone(), Some((timeline_event_item_id.clone(), poll.clone())));
+                        .show(cx, timeline_kind.clone(), Some((timeline_event_item_id.clone(), poll.clone())), rejected_edit.clone());
                     continue;
                 }
                 Some(PollEditorModalAction::EditResult { timeline_event_item_id, result }) => {

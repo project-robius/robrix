@@ -28,7 +28,7 @@ use ruma::{MilliSecondsSinceUnixEpoch, OwnedUserId, api::client::receipt::create
 
 use matrix_sdk_ui::sync_service::State;
 use crate::{
-    app::{AppState, AppStateAction, PositiveConfirmationModalAction, SelectedRoom}, event_preview::{plaintext_body_of_timeline_item, redactor_and_reason, text_preview_of_thread_reply, text_preview_of_timeline_item}, home::{edited_indicator::EditedIndicatorWidgetRefExt, invite_modal::InviteModalAction, link_preview::{LinkPreviewCache, LinkPreviewRef, LinkPreviewWidgetRefExt}, loading_pane::LoadingPaneWidgetExt, message_shield::MessageShieldWidgetRefExt, navigation_tab_bar::NavigationBarAction, read_receipts_popup::ShowReadReceiptsAction, room_image_viewer::{fetch_full_image_for_viewer, get_image_file_details, open_mxc_media}, rooms_list::{RoomsListAction, RoomsListRef, RoomsListUpdate, enqueue_rooms_list_update}, rooms_list_header::{RoomsListHeaderAction, SyncStatus, get_sync_status}, tombstone_footer::SuccessorRoomDetails}, media_cache::{get_image_cache_key, MediaCache, MediaCacheEntry}, moderation::ReportTarget, moderation_modal::{ModerationModalAction, ModerationRequest}, notifications::{TappedTimeline, TappedTimelineShown}, profile::{
+    app::{AppState, AppStateAction, PositiveConfirmationModalAction, SelectedRoom}, event_preview::{plaintext_body_of_timeline_item, redactor_and_reason, text_preview_of_thread_reply, text_preview_of_timeline_item}, home::{edited_indicator::EditedIndicatorWidgetRefExt, invite_modal::InviteModalAction, link_preview::{LinkPreviewCache, LinkPreviewRef, LinkPreviewWidgetRefExt}, loading_pane::LoadingPaneWidgetExt, message_shield::MessageShieldWidgetRefExt, navigation_tab_bar::NavigationBarAction, read_receipts_popup::ShowReadReceiptsAction, room_image_viewer::{fetch_full_image_for_viewer, get_image_file_details, open_mxc_media}, rooms_list::{RoomsListAction, RoomsListRef, RoomsListUpdate, enqueue_rooms_list_update}, rooms_list_header::{RoomsListHeaderAction, SyncStatus, get_sync_status}, tombstone_footer::SuccessorRoomDetails}, media_cache::{get_image_cache_key, MediaCache, MediaCacheEntry}, moderation::ReportTarget, moderation_modal::{ModerationModalAction, ModerationRequest}, notifications::{RejectedEdit, TappedTimeline, TappedTimelineShown}, profile::{
         user_profile::{RoomMembershipInfo, ShowUserProfileAction, UserProfile, UserProfileAndRoomId, UserProfilePaneAction, UserProfilePaneInfo, UserProfileSlidingPaneRef, UserProfileSlidingPaneWidgetExt},
         user_profile_cache,
         user_verification_cache::{UserVerificationStatesUpdated, get_or_fetch_user_verification_state},
@@ -2632,12 +2632,13 @@ impl RoomScreen {
                     self.view.room_input_bar(cx, ids!(room_input_bar))
                         .handle_edit_result(cx, timeline_event_id, result);
                 }
-                TimelineUpdate::EditSendFailed { event_id, edited_text } => {
-                    // The edited message can be far up the timeline, so we search all of it.
-                    let event_tl_item = index_of_event(&tl.items, &event_id, tl.items.len(), tl.items.len())
-                        .and_then(|index| tl.items.get(index)?.as_event().cloned());
-                    self.view.room_input_bar(cx, ids!(room_input_bar))
-                        .restore_failed_edit(cx, event_tl_item, tl.kind.clone(), edited_text);
+                TimelineUpdate::EditRejected(edit) => {
+                    // We get this again if this timeline gets loaded again.
+                    let is_known = tl.rejected_edits.iter().any(|known| known.transaction_id == edit.transaction_id)
+                        || self.view.room_input_bar(cx, ids!(room_input_bar)).has_rejected_edit(cx, &edit.transaction_id);
+                    if !is_known {
+                        tl.rejected_edits.push(edit);
+                    }
                 }
                 TimelineUpdate::TypingUsers { users } => {
                     // This update loop should be kept tight & fast, so all we do here is
@@ -2797,6 +2798,20 @@ impl RoomScreen {
             }
         }
         tl.forget_synced_poll_votes();
+
+        // Put a rejected edit back into the editing pane, once we've loaded the edited message and unless that pane is in use.
+        // A poll has its own editor, so an edit of one waits until the user edits that poll again.
+        if !tl.rejected_edits.is_empty() && !self.view.room_input_bar(cx, ids!(room_input_bar)).is_editing(cx) {
+            let loaded = tl.rejected_edits.iter().enumerate().filter(|(_, edit)| edit.poll.is_none()).find_map(|(edit_index, edit)| {
+                // The edited message can be far up the timeline, so we search all of it.
+                let index = index_of_event(&tl.items, &edit.event_id, tl.items.len(), tl.items.len())?;
+                Some((edit_index, tl.items.get(index)?.as_event()?.clone()))
+            });
+            if let Some((edit_index, event_tl_item)) = loaded {
+                let edit = tl.rejected_edits.remove(edit_index);
+                self.view.room_input_bar(cx, ids!(room_input_bar)).show_rejected_edit(cx, event_tl_item, edit);
+            }
+        }
 
         // If older items came in during a jump, its target is now at a different index,
         // so re-start the jump procedure that targets it (unless another jump is already waiting).
@@ -3237,9 +3252,9 @@ impl RoomScreen {
                     }
                 }
                 MessageAction::Edit(details) => {
-                    let Some(tl) = self.tl_state.as_ref() else { return };
+                    let Some(tl) = self.tl_state.as_mut() else { return };
                     if let Some(event_tl_item) = Self::find_event_in_timeline(&tl.items, details) {
-                        start_editing(cx, &self.view, event_tl_item.clone(), tl.kind.clone());
+                        start_editing(cx, &self.view, event_tl_item.clone(), tl.kind.clone(), &mut tl.rejected_edits);
                     }
                     else {
                         enqueue_popup_notification(
@@ -3258,14 +3273,14 @@ impl RoomScreen {
                     self.view.room_input_bar(cx, ids!(room_input_bar)).insert_mention(cx, user_id, name);
                 }
                 MessageAction::EditLatest => {
-                    let Some(tl) = self.tl_state.as_ref() else { return };
+                    let Some(tl) = self.tl_state.as_mut() else { return };
                     if let Some(latest_sent_msg) = tl.items
                         .iter()
                         .rev()
                         .take(MAX_ITEMS_TO_SEARCH_THROUGH)
                         .find_map(|item| item.as_event().filter(|ev| is_editable(ev)).cloned())
                     {
-                        start_editing(cx, &self.view, latest_sent_msg, tl.kind.clone());
+                        start_editing(cx, &self.view, latest_sent_msg, tl.kind.clone(), &mut tl.rejected_edits);
                     }
                     else {
                         enqueue_popup_notification(
@@ -4101,6 +4116,7 @@ impl RoomScreen {
                     expanded_link_previews: HashSet::new(),
                     shown_media: HashSet::new(),
                     poll_votes: HashMap::new(),
+                    rejected_edits: Vec::new(),
                     state_event_groups: StateEventGroups::default(),
                     pending_knocks: PendingKnocks::default(),
                     scroll_anchors: None,
@@ -5057,12 +5073,8 @@ pub enum TimelineUpdate {
         timeline_event_item_id: TimelineEventItemId,
         result: Result<(), matrix_sdk_ui::timeline::Error>,
     },
-    /// An edit that we had queued failed to send, so its text should go back into the editing pane.
-    EditSendFailed {
-        /// The message that was being edited.
-        event_id: OwnedEventId,
-        edited_text: String,
-    },
+    /// One of the user's edits was rejected, so what they typed should go back into its editor.
+    EditRejected(RejectedEdit),
     /// A notice that the room's members have been fetched from the server,
     /// though the success or failure of the request is not yet known until the client
     /// requests the member info via a timeline event's `sender_profile()` method.
@@ -5526,6 +5538,9 @@ struct TimelineUiState {
     /// The votes that the user chose last in this room's polls, keyed by each poll's start event,
     /// which those polls show until they've been sent and this timeline shows them too.
     poll_votes: HashMap<OwnedEventId, ChosenPollVote>,
+
+    /// The user's rejected edits that still have to go back into their editor, oldest first.
+    rejected_edits: Vec<RejectedEdit>,
 
     /// Contiguous groups of small state events that can be collapsed together.
     state_event_groups: StateEventGroups,
@@ -8530,19 +8545,33 @@ fn draw_message_swipe_icons(cx: &mut Cx2d, portal_list: &PortalListRef) {
     }
 }
 
-/// Lets the user edit the given message in the editing pane, or the given poll in the poll editor.
-fn start_editing(cx: &mut Cx, view: &View, event_tl_item: EventTimelineItem, timeline_kind: TimelineKind) {
+/// Lets the user edit the given message in the editing pane, or the given poll in the poll editor,
+/// which starts with their latest rejected edit of that poll, if any.
+fn start_editing(
+    cx: &mut Cx,
+    view: &View,
+    event_tl_item: EventTimelineItem,
+    timeline_kind: TimelineKind,
+    rejected_edits: &mut Vec<RejectedEdit>,
+) {
     if let Some(poll) = event_tl_item.content().as_poll() {
         // Like the message menu, which only offers to edit a poll once it's sent.
         if event_tl_item.is_local_echo() {
             enqueue_popup_notification("You can edit this poll once it has been sent.", PopupKind::Info, Some(4.0));
             return;
         }
+        // Each edit replaces the whole poll, so only the latest one matters.
+        let mut rejected_edit = None;
+        for edit in rejected_edits.extract_if(.., |edit| event_tl_item.event_id() == Some(&edit.event_id)) {
+            submit_async_request(MatrixRequest::ForgetRejectedEdit { transaction_id: edit.transaction_id });
+            rejected_edit = edit.poll;
+        }
         cx.action(PollEditorModalAction::Edit {
             timeline_kind,
             timeline_event_item_id: event_tl_item.identifier(),
             // Only the user's own polls can be edited, so the poll's sender is the user.
             poll: EditablePoll::new(poll, event_tl_item.sender()),
+            rejected_edit: rejected_edit.map(EditablePoll::from),
         });
     } else {
         view.room_input_bar(cx, ids!(room_input_bar)).show_editing_pane(cx, event_tl_item, timeline_kind);

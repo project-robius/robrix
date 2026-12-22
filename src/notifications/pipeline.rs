@@ -492,10 +492,10 @@ impl NotificationsTaskState {
         }
     }
 
-    /// Remembers the status notice of a reply or an unsent message, so it goes once the user opens that reply's room
-    /// or has that message on screen.
+    /// Remembers the status notice of a reply, an unsent message or a rejected edit, so it goes once the user opens
+    /// that reply's room or has that message on screen, or once they leave the room.
     pub(crate) fn on_status_notice_shown(&mut self, key: NotificationKey) {
-        let (NotificationKey::ReplyStatus { .. } | NotificationKey::UnsentMessage { .. }) = &key else { return };
+        let (NotificationKey::ReplyStatus { .. } | NotificationKey::UnsentMessage { .. } | NotificationKey::RejectedEdit { .. }) = &key else { return };
         let Some(room_id) = key.room_id() else { return };
         let notices = self.status_notices.entry(room_id.to_owned()).or_default();
         if !notices.contains(&key) {
@@ -533,6 +533,7 @@ impl NotificationsTaskState {
             // These don't ask to report dismissals.
             NotificationKey::ReplyStatus { .. }
             | NotificationKey::UnsentMessage { .. }
+            | NotificationKey::RejectedEdit { .. }
             | NotificationKey::Placeholder { .. }
             | NotificationKey::Test { .. } => {}
         }

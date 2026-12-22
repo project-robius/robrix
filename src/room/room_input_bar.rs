@@ -27,8 +27,8 @@ use matrix_sdk::room::RoomMember;
 use matrix_sdk::room::reply::{EnforceThread, Reply};
 use ruma::events::room::message::AddMentions;
 use matrix_sdk_ui::timeline::{EmbeddedEvent, EventTimelineItem, TimelineEventItemId};
-use ruma::{events::room::message::ReplyWithinThread, OwnedEventId, OwnedRoomId, OwnedTransactionId, UserId};
-use crate::{block_user_modal::{BlockUserModalAction, BlockUserRequest}, home::{editing_pane::{EditingPaneRef, EditingPaneState, EditingPaneWidgetExt, EditingPaneWidgetRefExt}, location_preview::{LocationPreviewWidgetExt, LocationPreviewWidgetRefExt}, room_screen::{MessageAction, display_name_or_user_id, populate_preview_of_timeline_item}, rooms_list::RoomsListRef, tombstone_footer::{SuccessorRoomDetails, TombstoneFooterWidgetExt}, upload_progress::{UploadProgressViewWidgetRefExt, UploadState}}, join_leave_room_modal::{JoinLeaveModalKind, JoinLeaveRoomModalAction}, location::init_location_subscriber, moderation::MemberModeration, moderation_modal::{ModerationModalAction, ModerationRequest}, profile::user_profile::{ShowUserProfileAction, UserProfile, UserProfileAndRoomId}, room::{BasicRoomDetails, attachment_buttons::{AttachmentButtonsRef, AttachmentButtonsWidgetExt}}, settings::{app_preferences::{AppPreferencesAction, AppPreferencesGlobal}, media_preview_config::RoomMediaRules}, shared::{avatar::{AvatarState, AvatarWidgetRefExt}, file_upload_modal::{AttachmentUpload, FileUploadAttemptId, PendingUpload, handle_picked_file, handle_picker_launch_errors}, html_or_plaintext::HtmlOrPlaintextWidgetRefExt, mentionable_text_input::{MentionableTextInputRef, MentionableTextInputWidgetExt, MentionableTextInputWidgetRefExt, MentionableTextInputState}, popup_list::{PopupKind, enqueue_popup_notification}, room_input_popup_menu::RoomInputPopupMenuAction, slash_commands::{SlashCommandAction, SlashCommandOutcome}, styles::{apply_positive_button_style, apply_primary_button_style}, username_label::UsernameLabelWidgetRefExt}, sliding_sync::{MatrixRequest, MessageToSend, TimelineKind, UserPowerLevels, submit_async_request}, utils};
+use ruma::{events::room::message::ReplyWithinThread, OwnedEventId, OwnedRoomId, OwnedTransactionId, TransactionId, UserId};
+use crate::{block_user_modal::{BlockUserModalAction, BlockUserRequest}, home::{editing_pane::{EditingPaneRef, EditingPaneState, EditingPaneWidgetExt, EditingPaneWidgetRefExt}, location_preview::{LocationPreviewWidgetExt, LocationPreviewWidgetRefExt}, room_screen::{MessageAction, display_name_or_user_id, populate_preview_of_timeline_item}, rooms_list::RoomsListRef, tombstone_footer::{SuccessorRoomDetails, TombstoneFooterWidgetExt}, upload_progress::{UploadProgressViewWidgetRefExt, UploadState}}, join_leave_room_modal::{JoinLeaveModalKind, JoinLeaveRoomModalAction}, location::init_location_subscriber, moderation::MemberModeration, moderation_modal::{ModerationModalAction, ModerationRequest}, notifications::RejectedEdit, profile::user_profile::{ShowUserProfileAction, UserProfile, UserProfileAndRoomId}, room::{BasicRoomDetails, attachment_buttons::{AttachmentButtonsRef, AttachmentButtonsWidgetExt}}, settings::{app_preferences::{AppPreferencesAction, AppPreferencesGlobal}, media_preview_config::RoomMediaRules}, shared::{avatar::{AvatarState, AvatarWidgetRefExt}, file_upload_modal::{AttachmentUpload, FileUploadAttemptId, PendingUpload, handle_picked_file, handle_picker_launch_errors}, html_or_plaintext::HtmlOrPlaintextWidgetRefExt, mentionable_text_input::{MentionableTextInputRef, MentionableTextInputWidgetExt, MentionableTextInputWidgetRefExt, MentionableTextInputState}, popup_list::{PopupKind, enqueue_popup_notification}, room_input_popup_menu::RoomInputPopupMenuAction, slash_commands::{SlashCommandAction, SlashCommandOutcome}, styles::{apply_positive_button_style, apply_primary_button_style}, username_label::UsernameLabelWidgetRefExt}, sliding_sync::{MatrixRequest, MessageToSend, TimelineKind, UserPowerLevels, submit_async_request}, utils};
 use crate::room::{membership::RoomMembership, room_membership_footer::RoomMembershipFooterWidgetExt};
 use crate::room::reply_preview::CollapsiblePreviewWidgetRefExt;
 
@@ -959,37 +959,12 @@ impl RoomInputBar {
             ShowEditingPaneBehavior::RestoreExisting { editing_pane_state } => {
                 editing_pane.restore_state(cx, editing_pane_state, timeline_kind);
             }
-            ShowEditingPaneBehavior::RestoreFailed { event_tl_item, edited_text } => {
-                editing_pane.show_failed_edit(cx, event_tl_item, timeline_kind, &edited_text);
+            ShowEditingPaneBehavior::ShowRejected { event_tl_item, edit } => {
+                editing_pane.show_rejected_edit(cx, event_tl_item, edit);
             }
         };
 
         self.redraw(cx);
-    }
-
-    /// Puts an edit that failed to send back into the editing pane, so the user doesn't lose what they typed.
-    ///
-    /// The `event_tl_item` is the message that was being edited, if this timeline still has it.
-    fn restore_failed_edit(
-        &mut self,
-        cx: &mut Cx,
-        event_tl_item: Option<EventTimelineItem>,
-        timeline_kind: TimelineKind,
-        edited_text: String,
-    ) {
-        let editing_pane = self.view.editing_pane(cx, ids!(editing_pane));
-        // We must not replace another edit that the user has started since then.
-        if let Some(event_tl_item) = event_tl_item.filter(|_| !editing_pane.is_editing()) {
-            let behavior = ShowEditingPaneBehavior::RestoreFailed { event_tl_item, edited_text: edited_text.clone() };
-            self.show_editing_pane(cx, behavior, timeline_kind);
-            if editing_pane.is_editing() { return; }
-        }
-        cx.copy_to_clipboard(&edited_text);
-        enqueue_popup_notification(
-            "Your edit couldn't be put back in the editor, so it was copied to the clipboard.",
-            PopupKind::Warning,
-            None,
-        );
     }
 
     /// This should be invoked after the EditingPane has been fully hidden.
@@ -1202,6 +1177,8 @@ impl RoomInputBarRef {
         timeline_kind: &TimelineKind,
     ) {
         let Some(mut inner) = self.borrow_mut() else { return };
+        // This closes the editing pane.
+        inner.editing_pane(cx, ids!(editing_pane)).forget_rejected_edit();
         inner.show_replying_to(cx, replying_to, timeline_kind, true);
     }
 
@@ -1297,16 +1274,21 @@ impl RoomInputBarRef {
         inner.show_current_location_preview(cx);
     }
 
-    /// See [`RoomInputBar::restore_failed_edit()`].
-    pub fn restore_failed_edit(
-        &self,
-        cx: &mut Cx,
-        event_tl_item: Option<EventTimelineItem>,
-        timeline_kind: TimelineKind,
-        edited_text: String,
-    ) {
+    /// Puts a rejected edit of the given message back into the editing pane, so the user doesn't lose what they typed.
+    pub fn show_rejected_edit(&self, cx: &mut Cx, event_tl_item: EventTimelineItem, edit: RejectedEdit) {
         let Some(mut inner) = self.borrow_mut() else { return };
-        inner.restore_failed_edit(cx, event_tl_item, timeline_kind, edited_text);
+        let timeline_kind = edit.timeline_kind.clone();
+        inner.show_editing_pane(cx, ShowEditingPaneBehavior::ShowRejected { event_tl_item, edit }, timeline_kind);
+    }
+
+    /// See [`EditingPaneRef::has_rejected_edit()`].
+    pub fn has_rejected_edit(&self, cx: &Cx, transaction_id: &TransactionId) -> bool {
+        self.borrow().is_some_and(|inner| inner.view.editing_pane(cx, ids!(editing_pane)).has_rejected_edit(transaction_id))
+    }
+
+    /// Returns whether the user is in the middle of an edit.
+    pub fn is_editing(&self, cx: &Cx) -> bool {
+        self.borrow().is_some_and(|inner| inner.view.editing_pane(cx, ids!(editing_pane)).is_editing())
     }
 
     /// Forwards the result of an edit request to the `EditingPane` widget
@@ -1556,9 +1538,9 @@ enum ShowEditingPaneBehavior {
     RestoreExisting {
         editing_pane_state: EditingPaneState,
     },
-    /// Show an edit that failed to send, so the user gets back what they had typed.
-    RestoreFailed {
+    /// Show an edit that was rejected, so the user gets back what they had typed.
+    ShowRejected {
         event_tl_item: EventTimelineItem,
-        edited_text: String,
+        edit: RejectedEdit,
     },
 }

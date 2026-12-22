@@ -32,6 +32,7 @@ use robius_push::PushMessage;
 use robius_open::Uri;
 use ruma::{EventId, OwnedRoomAliasId, OwnedRoomOrAliasId, RoomId, events::{fully_read::FullyReadEventContent, tag::Tags}, room::JoinRuleSummary};
 use rustc_hash::FxBuildHasher;
+use serde::{Deserialize, Serialize};
 use tokio::{
     runtime::Handle,
     sync::{broadcast, mpsc::{Sender, UnboundedReceiver, UnboundedSender}, oneshot, watch, Notify}, task::JoinHandle, time::{Instant, error::Elapsed},
@@ -492,7 +493,7 @@ pub enum DirectMessageRoomAction {
 }
 
 /// Either a main room timeline or a thread-focused timeline.
-#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum TimelineKind {
     MainRoom {
         room_id: OwnedRoomId,
@@ -588,6 +589,15 @@ pub enum MatrixRequest {
     ResumeNotificationWork {
         /// Dropping this tells the OS that we're done with this work.
         completion: Completion,
+    },
+    /// Request from a timeline that was just loaded to get its rejected edits,
+    /// each via a [`TimelineUpdate::EditRejected`].
+    GetRejectedEdits {
+        timeline_kind: TimelineKind,
+    },
+    /// The user has sent the rejected edit with the given ID again or given up on it, so we don't have to keep it.
+    ForgetRejectedEdit {
+        transaction_id: OwnedTransactionId,
     },
     /// A request for the pusher manager, e.g. a new endpoint from the push service.
     Push(PushRequest),
@@ -1424,6 +1434,14 @@ async fn matrix_worker_task(
 
             MatrixRequest::ResumeNotificationWork { completion } => {
                 let _ = executor.send(ExecutorRequest::Replay { completion: Some(completion) });
+            }
+
+            MatrixRequest::GetRejectedEdits { timeline_kind } => {
+                let _ = executor.send(ExecutorRequest::GetRejectedEdits { timeline_kind });
+            }
+
+            MatrixRequest::ForgetRejectedEdit { transaction_id } => {
+                let _ = executor.send(ExecutorRequest::ForgetRejectedEdit { transaction_id });
             }
 
             MatrixRequest::Push(request) => {
@@ -4585,7 +4603,7 @@ async fn edit_poll(
 }
 
 /// Obtains the lock on `ALL_JOINED_ROOMS` and returns the timeline and timeline update sender for the given timeline kind.
-fn get_timeline_and_sender(kind: &TimelineKind) -> Option<(Arc<Timeline>, crossbeam_channel::Sender<TimelineUpdate>)> {
+pub(crate) fn get_timeline_and_sender(kind: &TimelineKind) -> Option<(Arc<Timeline>, crossbeam_channel::Sender<TimelineUpdate>)> {
     get_per_timeline_details(ALL_JOINED_ROOMS.lock().unwrap().deref_mut(), kind)
         .map(|details| (details.timeline.clone(), details.timeline_update_sender.clone()))
 }
@@ -6839,21 +6857,49 @@ enum LocalSendKind {
     PollEnd,
 }
 
+impl LocalSendKind {
+    fn new(content: LocalEchoContent) -> Self {
+        match content {
+            LocalEchoContent::Event { serialized_event, .. } => match serialized_event.deserialize() {
+                Ok(content) if is_edit(&content) => Self::Edit,
+                Ok(AnyMessageLikeEventContent::RoomMessage(msg)) => match msg.msgtype {
+                    _ if matches!(msg.relates_to, Some(Relation::Thread(_))) => Self::ThreadMessage,
+                    MessageType::Image(_) | MessageType::Video(_)
+                    | MessageType::File(_) | MessageType::Audio(_) => Self::Attachment,
+                    _ => Self::Message,
+                },
+                Ok(AnyMessageLikeEventContent::Reaction(reaction)) => Self::Reaction { key: reaction.relates_to.key },
+                Ok(AnyMessageLikeEventContent::UnstablePollResponse(response)) => Self::Vote {
+                    takes_back: response.poll_response.answers.is_empty(),
+                },
+                Ok(AnyMessageLikeEventContent::UnstablePollEnd(_)) => Self::PollEnd,
+                _ => Self::Message,
+            },
+            LocalEchoContent::React { key, .. } => Self::Reaction { key },
+            LocalEchoContent::Redaction { .. } => Self::Redaction,
+        }
+    }
+}
+
 /// Watches the send queue for any failures and handles them appropriately.
 ///
 /// Recoverable errors will re-enable the send queue after a delay so messages
 /// can be auto-retried. Unrecoverable errors show a popup (unless a notification
 /// says the same about a message), and the failed request blocks anything queued
-/// after it until it's retried or cancelled.
+/// after it until it's retried or cancelled. The executor takes care of edits
+/// that failed for good, since it keeps what the user typed in them.
 fn handle_send_queue_subscriber(client: Client, executor: ExecutorSender) -> JoinHandle<()> {
     let mut updates = client.send_queue().subscribe();
     Handle::current().spawn(async move {
-        // Failed edits, reactions, deletions, and poll updates from a previous run would block their room's queue.
+        let mut kinds: HashMap<OwnedTransactionId, LocalSendKind> = HashMap::new();
+        // Failed reactions, deletions, and poll updates from a previous run would block their room's queue.
         match client.send_queue().local_echoes().await {
-            Ok(echoes) => for (_, echoes) in echoes { cancel_hidden_failed_sends(echoes).await },
+            Ok(echoes) => for (_, echoes) in echoes {
+                kinds.extend(echoes.iter().map(|echo| (echo.transaction_id.clone(), LocalSendKind::new(echo.content.clone()))));
+                cancel_hidden_failed_sends(echoes).await
+            }
             Err(e) => warning!("Couldn't check for previously failed send requests: {e}"),
         }
-        let mut kinds: HashMap<OwnedTransactionId, LocalSendKind> = HashMap::new();
         // The time when a room's queue should be woken up after a recoverable failure.
         let mut reenable_at: HashMap<OwnedRoomId, Instant> = HashMap::new();
         // If we missed updates and don't know which rooms they're for, we set this
@@ -6866,26 +6912,7 @@ fn handle_send_queue_subscriber(client: Client, executor: ExecutorSender) -> Joi
                 res = updates.recv() => match res {
                     Ok(SendQueueUpdate { room_id, update }) => match update {
                         RoomSendQueueUpdate::NewLocalEvent(echo) => {
-                            let kind = match echo.content {
-                                LocalEchoContent::Event { serialized_event, .. } => match serialized_event.deserialize() {
-                                    Ok(AnyMessageLikeEventContent::RoomMessage(msg)) => match msg.msgtype {
-                                        _ if matches!(msg.relates_to, Some(Relation::Replacement(_))) => LocalSendKind::Edit,
-                                        _ if matches!(msg.relates_to, Some(Relation::Thread(_))) => LocalSendKind::ThreadMessage,
-                                        MessageType::Image(_) | MessageType::Video(_)
-                                        | MessageType::File(_) | MessageType::Audio(_) => LocalSendKind::Attachment,
-                                        _ => LocalSendKind::Message,
-                                    },
-                                    Ok(AnyMessageLikeEventContent::Reaction(reaction)) => LocalSendKind::Reaction { key: reaction.relates_to.key },
-                                    Ok(AnyMessageLikeEventContent::UnstablePollResponse(response)) => LocalSendKind::Vote {
-                                        takes_back: response.poll_response.answers.is_empty(),
-                                    },
-                                    Ok(AnyMessageLikeEventContent::UnstablePollEnd(_)) => LocalSendKind::PollEnd,
-                                    _ => LocalSendKind::Message,
-                                },
-                                LocalEchoContent::React { key, .. } => LocalSendKind::Reaction { key },
-                                LocalEchoContent::Redaction { .. } => LocalSendKind::Redaction,
-                            };
-                            kinds.insert(echo.transaction_id, kind);
+                            kinds.insert(echo.transaction_id, LocalSendKind::new(echo.content));
                         }
                         RoomSendQueueUpdate::SentEvent { transaction_id, .. }
                         | RoomSendQueueUpdate::CancelledLocalEvent { transaction_id } => {
@@ -6904,27 +6931,12 @@ fn handle_send_queue_subscriber(client: Client, executor: ExecutorSender) -> Joi
 
                             error!("Unrecoverable send error in room {room_id}: {error:?}");
                             let room = client.get_room(&room_id);
-                            // What we tell the user became of the text they typed, if this was an edit.
-                            let mut edit_outcome = String::from("Your edit was discarded.");
-                            let mut popup_duration = Some(8.0);
                             let mut is_message = false;
                             if let Some(room) = &room {
                                 match room.send_queue().subscribe().await {
                                     Ok((echoes, _)) => {
                                         is_message = echoes.iter()
                                             .any(|echo| echo.transaction_id == transaction_id && notifications::is_rejected_message(echo));
-                                        // A failed edit gets cancelled, so we give its text back to the user first.
-                                        let failed_edit = echoes.iter()
-                                            .find(|echo| echo.transaction_id == transaction_id)
-                                            .and_then(edit_in_local_echo);
-                                        if let Some((event_id, edited_text)) = failed_edit {
-                                            if return_failed_edit(&room_id, &event_id, &edited_text).await {
-                                                edit_outcome = "What you typed was kept, so you can try again.".into();
-                                            } else {
-                                                edit_outcome = format!("Your edit couldn't be put back in the editor, so here it is:\n\n{edited_text}");
-                                                popup_duration = None;
-                                            }
-                                        }
                                         cancel_hidden_failed_sends(echoes).await
                                     }
                                     Err(e) => warning!("Couldn't check for failed send requests in room {room_id}: {e}"),
@@ -6939,14 +6951,14 @@ fn handle_send_queue_subscriber(client: Client, executor: ExecutorSender) -> Joi
                                 Some(LocalSendKind::Message) => format!("Couldn't send a message in {room_name}: {desc}\n\nOpen the message's menu to edit, retry, or cancel it. Future messages won't send until you do."),
                                 Some(LocalSendKind::ThreadMessage) => format!("Couldn't send a thread reply in {room_name}: {desc}\n\nOpen that thread to retry or cancel it. Future messages won't send until you do."),
                                 Some(LocalSendKind::Attachment) => format!("Couldn't send an attachment in {room_name}: {desc}\n\nOpen the message's menu to retry or cancel it. Future messages won't send until you do."),
-                                Some(LocalSendKind::Edit) => format!("Couldn't send your edit in {room_name}: {desc}\n\n{edit_outcome}"),
+                                Some(LocalSendKind::Edit) => continue,
                                 Some(LocalSendKind::Reaction { key }) => format!("Couldn't send your {key} reaction in {room_name}: {desc}"),
                                 Some(LocalSendKind::Redaction) => format!("Couldn't delete a message in {room_name}: {desc}"),
                                 Some(LocalSendKind::Vote { takes_back }) => format!("Couldn't {} in {room_name}: {desc}", vote_action_text(*takes_back)),
                                 Some(LocalSendKind::PollEnd) => format!("Couldn't end the poll in {room_name}: {desc}"),
                                 None => format!("Couldn't send to {room_name}: {desc}"),
                             };
-                            let popup = PopupItem { message: msg.into(), kind: PopupKind::Error, auto_dismissal_duration: popup_duration };
+                            let popup = PopupItem { message: msg.into(), kind: PopupKind::Error, auto_dismissal_duration: Some(8.0) };
                             if is_message {
                                 let _ = executor.send(ExecutorRequest::ShowRejectionPopup { room_id, popup });
                             } else {
@@ -6989,46 +7001,16 @@ fn handle_send_queue_subscriber(client: Client, executor: ExecutorSender) -> Joi
     })
 }
 
-/// Returns the ID of the message that the given send request edits and the text of that edit, if it is an edit.
-fn edit_in_local_echo(echo: &LocalEcho) -> Option<(OwnedEventId, String)> {
-    let LocalEchoContent::Event { serialized_event, .. } = &echo.content else { return None };
-    let Ok(AnyMessageLikeEventContent::RoomMessage(msg)) = serialized_event.deserialize() else { return None };
-    let Some(Relation::Replacement(replacement)) = msg.relates_to else { return None };
-    Some((replacement.event_id, utils::markdown_from_message(&replacement.new_content.msgtype)))
-}
-
-/// Sends the text of an edit that failed to send to the first of the room's timelines that has
-/// the edited message, so the user gets it back in the editor. Returns whether any timeline has it.
-async fn return_failed_edit(room_id: &RoomId, event_id: &OwnedEventId, edited_text: &str) -> bool {
-    // The main timeline comes first, so the text never shows up in two editors.
-    let timelines: Vec<_> = ALL_JOINED_ROOMS.lock().unwrap().get(room_id)
-        .map(|room| room.all_timelines()
-            .map(|details| (details.timeline.clone(), details.timeline_update_sender.clone()))
-            .collect()
-        )
-        .unwrap_or_default();
-    for (timeline, sender) in timelines {
-        if timeline.item_by_event_id(event_id).await.is_some()
-            && sender.send(TimelineUpdate::EditSendFailed {
-                event_id: event_id.clone(),
-                edited_text: edited_text.to_owned(),
-            }).is_ok()
-        {
-            SignalToUI::set_ui_signal();
-            return true;
-        }
-    }
-    false
-}
-
-/// Cancels failed requests that user can't retry or cancel (edits, reactions, deletions, votes, and poll ends),
+/// Cancels failed requests that user can't retry or cancel (reactions, deletions, votes, and poll ends),
 /// since you can't see them as timeline events, and they'll block everything queued after it.
+///
+/// The executor does that for failed edits, once it has given the user back what they typed.
 async fn cancel_hidden_failed_sends(echoes: Vec<LocalEcho>) {
     for echo in echoes {
         let aborted = match echo.content {
             LocalEchoContent::Redaction { send_handle, send_error: Some(_), .. } => send_handle.abort().await,
             LocalEchoContent::Event { serialized_event, send_handle, send_error: Some(_) } => {
-                if has_own_timeline_item(&serialized_event) { continue }
+                if has_own_timeline_item(&serialized_event) || serialized_event.deserialize().is_ok_and(|content| is_edit(&content)) { continue }
                 send_handle.abort().await
             }
             _ => continue,
@@ -7044,12 +7026,21 @@ async fn cancel_hidden_failed_sends(echoes: Vec<LocalEcho>) {
 /// Returns whether a queued event shows up as its own timeline event, unlike an edit, a reaction, a vote or a poll end.
 pub(crate) fn has_own_timeline_item(serialized_event: &SerializableEventContent) -> bool {
     match serialized_event.deserialize() {
-        Ok(AnyMessageLikeEventContent::RoomMessage(msg)) => !matches!(msg.relates_to, Some(Relation::Replacement(_))),
         Ok(AnyMessageLikeEventContent::Reaction(_)
             | AnyMessageLikeEventContent::UnstablePollResponse(_)
             | AnyMessageLikeEventContent::UnstablePollEnd(_)
         ) => false,
-        _ => true,
+        Ok(content) => !is_edit(&content),
+        Err(_) => true,
+    }
+}
+
+/// Returns whether this is an edit of a message or a poll.
+fn is_edit(content: &AnyMessageLikeEventContent) -> bool {
+    match content {
+        AnyMessageLikeEventContent::RoomMessage(msg) => matches!(msg.relates_to, Some(Relation::Replacement(_))),
+        AnyMessageLikeEventContent::UnstablePollStart(poll) => matches!(poll, UnstablePollStartEventContent::Replacement(_)),
+        _ => false,
     }
 }
 
@@ -8203,6 +8194,9 @@ async fn timeline_subscriber_handler(
         return;
     }
     SignalToUI::set_ui_signal();
+    submit_async_request(MatrixRequest::GetRejectedEdits {
+        timeline_kind: TimelineKind::new(room_id.clone(), thread_root_event_id.clone()),
+    });
 
     // the event ID to search for while loading previous items into the timeline.
     let mut target_event_id = None;
