@@ -1,7 +1,8 @@
 //! System notifications for new messages and invites, shown through `robius-notifications`.
 
 use matrix_sdk::Client;
-use robius_notifications::{Completion, ReplyUpdate};
+use matrix_sdk_ui::timeline::TimelineEventItemId;
+use robius_notifications::{Completion, Notification, ReplyUpdate};
 use ruma::{OwnedEventId, OwnedRoomId, OwnedUserId, UserId, api::client::receipt::create_receipt::v3::ReceiptType};
 use serde::{Deserialize, Serialize};
 use tokio::{sync::{mpsc::UnboundedSender, oneshot}, task::JoinHandle, time::Instant};
@@ -26,12 +27,13 @@ mod render;
 mod status;
 mod task;
 mod ui;
+mod unsent_messages;
 
 pub use self::{
     ids::*,
     interaction::init_process,
     ui::{
-        init, handle_action, on_visible_screens_changed, clear_tapped_timeline, on_app_active_changed, on_background, on_foreground, save_state,
+        init, handle_action, on_visible_screens_changed, set_timeline_at_bottom, clear_tapped_timeline, on_app_active_changed, on_background, on_foreground, save_state,
         on_shutdown, get_permission_state, request_permission, check_permission, open_system_settings, show_test_notification,
     },
 };
@@ -91,6 +93,8 @@ pub enum PermissionState {
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(crate) struct VisibleScreens {
     pub timelines: Vec<TimelineKind>,
+    /// Those of `timelines` that aren't scrolled up, so they show the user's messages that haven't been sent yet.
+    pub timelines_at_bottom: Vec<TimelineKind>,
     pub invites: Vec<OwnedRoomId>,
 }
 
@@ -111,7 +115,8 @@ pub(crate) enum NotificationsAction {
 pub(crate) struct TappedTimeline {
     pub timeline_kind: TimelineKind,
     /// The message to go to there: the one the notification was for, or the earliest of several.
-    pub event_id: Option<OwnedEventId>,
+    /// One that hasn't been sent only has a transaction ID.
+    pub timeline_event_id: Option<TimelineEventItemId>,
 }
 
 /// Emitted once a timeline that a notification tap opened is on screen, which counts as reading what it shows.
@@ -136,7 +141,7 @@ pub(crate) enum ParsedInteractionKind {
         room_id: OwnedRoomId,
         thread_root_event_id: Option<OwnedEventId>,
         /// The message to go to there, if the notification was for messages.
-        event_id: Option<OwnedEventId>,
+        timeline_event_id: Option<TimelineEventItemId>,
     },
     OpenConversation { room_id: OwnedRoomId, thread_root_event_id: Option<OwnedEventId> },
     OpenApp,
@@ -213,6 +218,10 @@ pub(crate) enum ExecutorRequest {
     OwnReceiptSent { user_id: OwnedUserId, receipt: OwnReceipt },
     SetNotificationsTask(Option<NotificationsRequestSender>),
     SetPrefs(NotificationPrefs),
+    /// From the UI, see `NotificationsRequest::SetInForeground`.
+    SetInForeground { is_in_foreground: bool, hold: Option<Completion> },
+    /// The UI went away, which waits for the ack while we tell the user about messages that haven't been sent.
+    UiDetached { ack: oneshot::Sender<()> },
 }
 
 pub(crate) type ExecutorSender = UnboundedSender<ExecutorRequest>;
@@ -229,7 +238,8 @@ impl NotificationsRequestSender {
         let _ = self.0.send(NotificationsRequest::UiAttached);
     }
 
-    /// Tells the task no UI is attached and waits until it wrote its dedup state.
+    /// Tells the task no UI is attached and waits until it wrote its dedup state,
+    /// and until the user knows about any message that didn't get sent.
     pub(crate) async fn notify_ui_detached(&self) {
         let (ack, acked) = oneshot::channel();
         let _ = self.0.send(NotificationsRequest::UiDetached { ack });
@@ -273,8 +283,11 @@ pub(crate) struct NotificationsTask {
 pub(crate) enum NotificationsRequest {
     SetPrefs(NotificationPrefs),
     /// A new UI's first request, which attaches it once we know what it shows.
-    UiReady { is_app_active: bool, visible: VisibleScreens },
+    UiReady { is_app_active: bool, is_in_foreground: bool, visible: VisibleScreens },
     SetAppActive { is_app_active: bool },
+    /// Whether the app is in the foreground, outside of which the OS may stop it at any time.
+    /// The `hold` is what keeps it running until we know if there's anything left to send.
+    SetInForeground { is_in_foreground: bool, hold: Option<Completion> },
     /// Takes over what the notification service extension showed, before sync starts again.
     ImportPushed,
     SetVisibleScreens(VisibleScreens),
@@ -285,7 +298,7 @@ pub(crate) enum NotificationsRequest {
         room_id: OwnedRoomId,
         thread_root_event_id: Option<OwnedEventId>,
         /// The message to go to there.
-        event_id: Option<OwnedEventId>,
+        timeline_event_id: Option<TimelineEventItemId>,
         is_notification_tap: bool,
     },
     UiAttached,
@@ -295,6 +308,9 @@ pub(crate) enum NotificationsRequest {
     /// The ack is `true` if the task took care of the notification itself.
     ActionSubmitted { action: PendingAction, ack: oneshot::Sender<bool> },
     StatusNoticeShown { key: NotificationKey },
+    /// Shows that a message hasn't been sent, unless the user has it on screen.
+    ShowUnsentMessage { key: NotificationKey, notification: Box<Notification> },
+    CancelStatusNotice { key: NotificationKey },
     /// How a reply is going, from the executor. It goes on the notification it came from, which is that of the thread
     /// with the given root or else the room's main timeline's, only while that still shows the reply;
     /// otherwise only the reply's status notice (`key`) shows it.

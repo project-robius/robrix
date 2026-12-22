@@ -199,7 +199,7 @@ impl NotificationsTaskState {
                     .map(get_conversation_id)
                     .collect();
                 self.remove_room_notifications(room_id);
-                self.cancel_status_notices(room_id);
+                self.cancel_status_notices(room_id, |_| true);
                 self.waiting.remove(room_id);
                 self.undecrypted.remove(room_id);
                 self.handled.remove_room(room_id);
@@ -492,12 +492,20 @@ impl NotificationsTaskState {
         }
     }
 
-    /// Remembers a reply's status notice, so opening its room takes it down.
+    /// Remembers the status notice of a reply or an unsent message, so it goes once the user opens that reply's room
+    /// or has that message on screen.
     pub(crate) fn on_status_notice_shown(&mut self, key: NotificationKey) {
-        let NotificationKey::ReplyStatus { room_id, .. } = &key else { return };
-        let notices = self.status_notices.entry(room_id.clone()).or_default();
+        let (NotificationKey::ReplyStatus { .. } | NotificationKey::UnsentMessage { .. }) = &key else { return };
+        let Some(room_id) = key.room_id() else { return };
+        let notices = self.status_notices.entry(room_id.to_owned()).or_default();
         if !notices.contains(&key) {
             notices.push(key);
+        }
+    }
+
+    pub(crate) fn forget_status_notice(&mut self, key: &NotificationKey) {
+        if let Some(notices) = key.room_id().and_then(|room_id| self.status_notices.get_mut(room_id)) {
+            notices.retain(|notice| notice != key);
         }
     }
 
@@ -523,7 +531,10 @@ impl NotificationsTaskState {
             }
             NotificationKey::Invites { .. } => self.invites.mark_all_invites_as_seen(),
             // These don't ask to report dismissals.
-            NotificationKey::ReplyStatus { .. } | NotificationKey::Placeholder { .. } | NotificationKey::Test { .. } => {}
+            NotificationKey::ReplyStatus { .. }
+            | NotificationKey::UnsentMessage { .. }
+            | NotificationKey::Placeholder { .. }
+            | NotificationKey::Test { .. } => {}
         }
     }
 
@@ -1021,7 +1032,16 @@ impl NotificationsTaskState {
             self.remove_shown_messages(room_id, |message|
                 message.is_new && message.thread_root_event_id.as_ref() == timeline.thread_root_event_id()
             );
-            self.cancel_status_notices(room_id);
+            self.cancel_status_notices(room_id, |key| matches!(key, NotificationKey::ReplyStatus { .. }));
+        }
+        let timelines_at_bottom: Vec<TimelineKind> = self.visible.timelines_at_bottom.iter()
+            .filter(|timeline| !already_viewed.timelines_at_bottom.contains(timeline))
+            .cloned()
+            .collect();
+        for timeline in timelines_at_bottom {
+            self.cancel_status_notices(timeline.room_id(), |key|
+                matches!(key, NotificationKey::UnsentMessage { timeline: unsent_timeline, .. } if *unsent_timeline == timeline)
+            );
         }
         let invites: Vec<OwnedRoomId> = self.visible.invites.iter()
             .filter(|room_id| !already_viewed.invites.contains(room_id))
@@ -1032,9 +1052,15 @@ impl NotificationsTaskState {
         }
     }
 
-    fn cancel_status_notices(&mut self, room_id: &RoomId) {
-        for key in self.status_notices.remove(room_id).into_iter().flatten() {
+    /// Takes down those of the room's status notices that `should_cancel` returns `true` for.
+    fn cancel_status_notices(&mut self, room_id: &RoomId, should_cancel: impl Fn(&NotificationKey) -> bool) {
+        let Some(notices) = self.status_notices.remove(room_id) else { return };
+        let (cancelled, kept): (Vec<_>, Vec<_>) = notices.into_iter().partition(should_cancel);
+        for key in cancelled {
             self.cancel_notification(&key);
+        }
+        if !kept.is_empty() {
+            self.status_notices.insert(room_id.to_owned(), kept);
         }
     }
 

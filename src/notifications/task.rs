@@ -17,7 +17,7 @@ use matrix_sdk_base::{RoomInfoNotableUpdate, RoomInfoNotableUpdateReasons};
 use matrix_sdk_ui::{RoomListService, room_list_service::State as RoomListState};
 use robius_notifications::{Error as NotificationsError, NotificationSettings, PermissionOptions, SettingsScope};
 use ruma::{
-    MilliSecondsSinceUnixEpoch, OwnedEventId, OwnedRoomId, OwnedUserId, RoomId,
+    MilliSecondsSinceUnixEpoch, OwnedEventId, OwnedRoomId, OwnedUserId, RoomId, TransactionId,
     events::{
         RoomAccountDataEvent,
         media_preview_config::{MediaPreviewConfigEventContent, UnstableMediaPreviewConfigEventContent},
@@ -514,7 +514,7 @@ impl NotificationsTaskState {
                 self.on_prefs_changed(prefs);
                 self.request_permission_if_needed();
             }
-            NotificationsRequest::UiReady { is_app_active, visible } => {
+            NotificationsRequest::UiReady { is_app_active, is_in_foreground, visible } => {
                 // A UI that's already gone can still have this on its way to us.
                 if !self.is_ui_attached && !self.is_waiting_for_ui { return }
                 self.import_pushed_events().await;
@@ -524,6 +524,7 @@ impl NotificationsTaskState {
                 }
                 self.on_visible_screens_changed(visible);
                 self.handle_app_active_changed(is_app_active).await;
+                let _ = self.executor.send(ExecutorRequest::SetInForeground { is_in_foreground, hold: None });
             }
             NotificationsRequest::SetAppActive { is_app_active } => {
                 if is_app_active {
@@ -532,6 +533,9 @@ impl NotificationsTaskState {
                 if self.is_ui_attached {
                     self.handle_app_active_changed(is_app_active).await;
                 }
+            }
+            NotificationsRequest::SetInForeground { is_in_foreground, hold } => {
+                let _ = self.executor.send(ExecutorRequest::SetInForeground { is_in_foreground, hold });
             }
             NotificationsRequest::SetVisibleScreens(visible) => {
                 if self.is_ui_attached {
@@ -549,7 +553,7 @@ impl NotificationsTaskState {
                 self.handle_crate_result(result);
             }
             NotificationsRequest::ImportPushed => self.import_pushed_events().await,
-            NotificationsRequest::OpenRoom { room_id, thread_root_event_id, event_id, is_notification_tap } => {
+            NotificationsRequest::OpenRoom { room_id, thread_root_event_id, timeline_event_id, is_notification_tap } => {
                 // A tap can be on what the notification service extension showed.
                 self.import_pushed_events().await;
                 let Some(room) = self.client.get_room(&room_id) else { return };
@@ -562,7 +566,7 @@ impl NotificationsTaskState {
                         Some(thread_root_event_id) => TimelineKind::Thread { room_id, thread_root_event_id },
                         None => TimelineKind::MainRoom { room_id },
                     };
-                    Cx::post_action(NotificationsAction::OpenedFromTap(TappedTimeline { timeline_kind, event_id }));
+                    Cx::post_action(NotificationsAction::OpenedFromTap(TappedTimeline { timeline_kind, timeline_event_id }));
                 }
                 Cx::post_action(AppStateAction::NavigateToRoom { room_to_close: None, destination_room, thread_root_event_id });
             }
@@ -578,7 +582,7 @@ impl NotificationsTaskState {
                 self.is_app_active = false;
                 self.visible = VisibleScreens::default();
                 self.finish_saving_state().await;
-                let _ = ack.send(());
+                let _ = self.executor.send(ExecutorRequest::UiDetached { ack });
             }
             NotificationsRequest::SaveState => {
                 self.render_pending_notifications(false).await;
@@ -595,6 +599,17 @@ impl NotificationsTaskState {
                     self.on_status_notice_shown(key);
                 }
             }
+            NotificationsRequest::ShowUnsentMessage { key, notification } => {
+                let NotificationKey::UnsentMessage { timeline, .. } = &key else { return };
+                let is_on_screen = self.is_app_active && self.visible.timelines_at_bottom.contains(timeline);
+                if is_on_screen || !self.is_available || key.user_id() != self.own_user_id { return }
+                self.on_status_notice_shown(key.clone());
+                self.show_notification(key, *notification, RenderKind::Alert);
+            }
+            NotificationsRequest::CancelStatusNotice { key } => {
+                self.forget_status_notice(&key);
+                self.cancel_notification(&key);
+            }
             NotificationsRequest::UpdateAfterReply { key, thread_root_event_id, update, ack } => {
                 let NotificationKey::ReplyStatus { room_id, .. } = &key else { return };
                 let (is_sent, has_notice) = (update.is_sent, update.notice.is_some());
@@ -604,9 +619,7 @@ impl NotificationsTaskState {
                 self.handle_crate_result(result);
                 // Opening the room takes down the status notices that are still showing.
                 if is_sent {
-                    if let Some(notices) = self.status_notices.get_mut(room_id) {
-                        notices.retain(|notice| *notice != key);
-                    }
+                    self.forget_status_notice(&key);
                 } else if has_notice && key.user_id() == self.own_user_id {
                     self.on_status_notice_shown(key.clone());
                 }
@@ -767,6 +780,14 @@ impl NotificationsTaskState {
                 NotificationKey::Invites { .. } => self.cancel_notification(&key),
                 // Opening its room clears it from now on.
                 NotificationKey::ReplyStatus { .. } => self.on_status_notice_shown(key),
+                // Opening its timeline does too, unless the message was sent or cancelled before we could take it down.
+                NotificationKey::UnsentMessage { ref timeline, ref transaction_id, .. } => {
+                    if is_enabled && self.is_message_queued(timeline.room_id(), transaction_id).await {
+                        self.on_status_notice_shown(key);
+                    } else {
+                        self.cancel_notification(&key);
+                    }
+                }
                 // The first sync response takes it down.
                 NotificationKey::Placeholder { .. } => {}
                 // It stays until the user dismisses it.
@@ -786,6 +807,13 @@ impl NotificationsTaskState {
         if has_other_account {
             self.handle_crate_result(robius_notifications::remove_all_conversations());
         }
+    }
+
+    /// Returns whether the message with this transaction ID is still in its room's send queue.
+    async fn is_message_queued(&self, room_id: &RoomId, transaction_id: &TransactionId) -> bool {
+        let Some(room) = self.client.get_room(room_id) else { return false };
+        room.send_queue().subscribe().await
+            .is_ok_and(|(echoes, _)| echoes.iter().any(|echo| echo.transaction_id == transaction_id))
     }
 
     /// Returns whether we watch each sync response: until the initial sync is done, while we handle pushes,

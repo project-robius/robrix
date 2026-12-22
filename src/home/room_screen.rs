@@ -51,7 +51,7 @@ use crate::home::unread_jumps::{UnreadJumps, UnreadPillsRef, UnreadPillsWidgetEx
 use crate::home::state_event_group::{self, StateEventGroupHeaderWidgetRefExt, StateEventGroups};
 use crate::home::small_state_event::{populate_small_state_event, populate_group_summary_item};
 use crate::home::room_creation_item::{get_creation_item_to_redraw, populate_room_creation_item};
-use crate::home::timeline_items::{ChangedItems, GroupEdge, ItemDraw, PendingKnocks, TimelineInfo, date_divider_text, divider_span_end, event_closest_to, goes_back_to, index_of_event, item_draw, uses_compact_view};
+use crate::home::timeline_items::{ChangedItems, GroupEdge, ItemDraw, PendingKnocks, TimelineInfo, date_divider_text, divider_span_end, event_closest_to, goes_back_to, index_of_event, index_of_timeline_event, is_timeline_event, item_draw, uses_compact_view};
 use crate::room::{
     membership::{RoomMembership, RoomMembershipChanged, get_or_fetch_room_membership, get_room_membership},
     pane_dock::{RoomPaneDockAction, RoomPaneDockWidgetExt, RoomPaneDockWidgetRefExt, SavedRoomPane},
@@ -1264,29 +1264,32 @@ impl Widget for RoomScreen {
                         loading_pane.hide(cx);
                         self.jump_to_event(cx, &event_id, None, description, &portal_list, &loading_pane);
                     }
-                    DeferredJumpKind::ScrollTo { event_id } => {
+                    DeferredJumpKind::ScrollTo { timeline_event_id } => {
                         if let Some(index) = self.tl_state.as_ref()
-                            .and_then(|tl| index_of_event(&tl.items, &event_id, tl.items.len(), usize::MAX))
+                            .and_then(|tl| index_of_timeline_event(&tl.items, &timeline_event_id))
                         {
-                            self.scroll_to_event(cx, &portal_list, index, event_id);
+                            self.scroll_to_event(cx, &portal_list, index, timeline_event_id);
                         }
                     }
                     DeferredJumpKind::ToFirstUnread => self.jump_to_first_unread(cx, &portal_list, &loading_pane),
                     // If the user started scrolling while we waited, we leave them where they are.
                     DeferredJumpKind::OnceSynced { user_scroll_travel, .. } if user_scroll_travel != portal_list.user_scroll_travel() => {}
-                    DeferredJumpKind::OnceSynced { event_id, description, search_timer, user_scroll_travel } => {
+                    DeferredJumpKind::OnceSynced { timeline_event_id, description, search_timer, user_scroll_travel } => {
                         let index = self.tl_state.as_ref()
-                            .and_then(|tl| index_of_event(&tl.items, &event_id, tl.items.len(), usize::MAX));
+                            .and_then(|tl| index_of_timeline_event(&tl.items, &timeline_event_id));
                         if let Some(index) = index {
                             loading_pane.hide(cx);
-                            self.scroll_to_event(cx, &portal_list, index, event_id);
+                            self.scroll_to_event(cx, &portal_list, index, timeline_event_id);
                         } else if search_timer.is_empty() {
                             loading_pane.hide(cx);
-                            self.jump_to_event(cx, &event_id, None, description, &portal_list, &loading_pane);
+                            // An unsent message isn't among the older ones, so if it's not here, it was cancelled.
+                            if let TimelineEventItemId::EventId(event_id) = timeline_event_id {
+                                self.jump_to_event(cx, &event_id, None, description, &portal_list, &loading_pane);
+                            }
                         } else {
                             // The next draw checks again, which each change of the timeline brings.
                             self.deferred_jump = Some(DeferredJump::new(
-                                DeferredJumpKind::OnceSynced { event_id, description, search_timer, user_scroll_travel }
+                                DeferredJumpKind::OnceSynced { timeline_event_id, description, search_timer, user_scroll_travel }
                             ));
                         }
                     }
@@ -1537,12 +1540,12 @@ impl Widget for RoomScreen {
                     continue;
                 }
 
-                if let Some(TappedTimelineShown(TappedTimeline { timeline_kind, event_id })) = action.downcast_ref()
+                if let Some(TappedTimelineShown(TappedTimeline { timeline_kind, timeline_event_id })) = action.downcast_ref()
                     && self.timeline_kind.as_ref() == Some(timeline_kind)
                 {
                     self.start_read_receipt_timer_on_draw = true;
-                    if let Some(event_id) = event_id {
-                        self.jump_to_event_once_synced(cx, event_id.clone(), &portal_list);
+                    if let Some(timeline_event_id) = timeline_event_id {
+                        self.jump_to_event_once_synced(cx, timeline_event_id.clone(), &portal_list);
                     }
                     self.redraw(cx);
                     continue;
@@ -1669,7 +1672,7 @@ impl Widget for RoomScreen {
 
                 // Handle the highlight animation for a message.
                 let Some(tl) = self.tl_state.as_mut() else { continue };
-                if let MessageHighlightAnimationState::Pending { item_id, event_id, .. } = &tl.message_highlight_animation_state {
+                if let MessageHighlightAnimationState::Pending { item_id, timeline_event_id, .. } = &tl.message_highlight_animation_state {
                     if portal_list.smooth_scroll_reached(actions) {
                         self.unread_target = None;
                         tl.unread_jumps.mark_on_screen_as_seen();
@@ -1679,7 +1682,7 @@ impl Widget for RoomScreen {
                         );
                         tl.message_highlight_animation_state = MessageHighlightAnimationState::Triggered {
                             item_id: *item_id,
-                            event_id: event_id.clone(),
+                            timeline_event_id: timeline_event_id.clone(),
                             at: Instant::now(),
                         };
                     }
@@ -2087,10 +2090,10 @@ impl Widget for RoomScreen {
                 };
                 // If the highlighted message just moved to another list item, e.g., since the read marker before it went away,
                 // the highlight moves with it. Once it's fading out, we let it go instead of starting over.
-                if let MessageHighlightAnimationState::Triggered { item_id: highlighted_item_id, event_id, at } = &mut tl_state.message_highlight_animation_state
+                if let MessageHighlightAnimationState::Triggered { item_id: highlighted_item_id, timeline_event_id, at } = &mut tl_state.message_highlight_animation_state
                     && *highlighted_item_id != item_id
                     && at.elapsed() < HIGHLIGHT_HOLD_DURATION
-                    && tl_items.get(item_id).and_then(|item| item.as_event()?.event_id()) == Some(&**event_id)
+                    && tl_items.get(item_id).is_some_and(|item| is_timeline_event(item, timeline_event_id))
                 {
                     *highlighted_item_id = item_id;
                     if let Some((template, list_item)) = list.get_item(item_id) {
@@ -2128,6 +2131,15 @@ impl Widget for RoomScreen {
                 self.read_receipt_state.start_timer(cx, &portal_list);
             }
             jump_to_bottom_button.update_visibility_after_draw(cx, &portal_list);
+            // Messages that haven't been sent yet are at the bottom, so whether we notify the user about those
+            // depends on this. An ongoing smooth scroll could be on its way there, so we wait until it's done.
+            if portal_list.is_smooth_scrolling().is_none()
+                && let Some(tl) = self.tl_state.as_ref()
+                && let Some(app_state) = scope.data.get::<AppState>()
+            {
+                let is_at_bottom = tl.is_bottom_visible(cx, &portal_list);
+                crate::notifications::set_timeline_at_bottom(cx, app_state, &tl.kind, is_at_bottom);
+            }
         }
 
         // Now that the room info strip has been drawn, have the glow follow it.
@@ -2354,14 +2366,7 @@ impl RoomScreen {
                     let anchors_moved = anchors.refind(&tl.items, &new_items, added_at_front);
 
                     // If the last event in the timeline was even partially visible, we auto-tail it to the end.
-                    let list_height = portal_list.area().rect(cx).size.y;
-                    let bottom_was_visible = portal_list.is_at_end()
-                        || tl.items.len().checked_sub(1).is_some_and(|last_id| {
-                            // A last item hidden in a collapsed group takes up no space,
-                            // so check the summary item for that group instead.
-                            let last_shown = tl.state_event_groups.summary_item_if_collapsed(last_id).unwrap_or(last_id);
-                            portal_list.position_of_item(cx, last_shown).is_some_and(|pos| pos < list_height)
-                        });
+                    let bottom_was_visible = tl.is_bottom_visible(cx, portal_list);
 
                     // New items shouldn't put the list at its end while a jump is already happening.
                     let jumping = matches!(tl.message_highlight_animation_state,
@@ -2493,7 +2498,9 @@ impl RoomScreen {
                         // reset the loading panestate to `None`, and stop issuing backwards pagination requests.
                         loading_pane.hide(cx);
                         // It may have just been paginated in, so we can't scroll to it until it's been drawn.
-                        self.deferred_jump = Some(DeferredJump::new(DeferredJumpKind::ScrollTo { event_id: target_event_id }));
+                        self.deferred_jump = Some(DeferredJump::new(DeferredJumpKind::ScrollTo {
+                            timeline_event_id: TimelineEventItemId::EventId(target_event_id),
+                        }));
                     }
                     else {
                         // Here, the target event was not found in the current timeline,
@@ -2794,13 +2801,13 @@ impl RoomScreen {
         // If older items came in during a jump, its target is now at a different index,
         // so re-start the jump procedure that targets it (unless another jump is already waiting).
         if self.deferred_jump.is_none()
-            && let MessageHighlightAnimationState::Pending { item_id, scroll_target, event_id } = &tl.message_highlight_animation_state
+            && let MessageHighlightAnimationState::Pending { item_id, scroll_target, timeline_event_id } = &tl.message_highlight_animation_state
             && portal_list.is_smooth_scrolling() == Some(*scroll_target)
-            && tl.items.get(*item_id).and_then(|item| item.as_event()?.event_id()) != Some(event_id)
+            && !tl.items.get(*item_id).is_some_and(|item| is_timeline_event(item, timeline_event_id))
         {
-            let event_id = event_id.clone();
+            let timeline_event_id = timeline_event_id.clone();
             tl.message_highlight_animation_state = MessageHighlightAnimationState::Off;
-            self.deferred_jump = Some(DeferredJump::new(DeferredJumpKind::ScrollTo { event_id }));
+            self.deferred_jump = Some(DeferredJump::new(DeferredJumpKind::ScrollTo { timeline_event_id }));
         }
 
         if items_changed {
@@ -3650,7 +3657,7 @@ impl RoomScreen {
     ///
     /// If that event is hidden in a collapsed group, this expands the group instead,
     /// and the scroll happens later, once the expanded group has been drawn.
-    fn scroll_to_event(&mut self, cx: &mut Cx, portal_list: &PortalListRef, index: usize, event_id: OwnedEventId) {
+    fn scroll_to_event(&mut self, cx: &mut Cx, portal_list: &PortalListRef, index: usize, timeline_event_id: TimelineEventItemId) {
         let Some(tl) = self.tl_state.as_mut() else { return };
         // The items on screen, taken while the groups still match the list's last draw.
         let anchors = ScrollAnchors::take(&mut tl.scroll_anchors, portal_list, &tl.items, &tl.state_event_groups);
@@ -3659,11 +3666,12 @@ impl RoomScreen {
             tl.forget_drawn(group.ranges_to_redraw());
             tl.scroll_anchors = Some(anchors.through_toggle(portal_list, &tl.items, &tl.state_event_groups, group.range.clone()));
             portal_list.redraw(cx);
-            self.deferred_jump = Some(DeferredJump::new(DeferredJumpKind::ScrollTo { event_id }));
+            self.deferred_jump = Some(DeferredJump::new(DeferredJumpKind::ScrollTo { timeline_event_id }));
             return;
         }
         tl.scroll_anchors = Some(anchors);
-        let is_unread_target = self.unread_target.as_ref().is_some_and(|target| target.event_id == event_id);
+        let is_unread_target = self.unread_target.as_ref()
+            .is_some_and(|target| matches!(&timeline_event_id, TimelineEventItemId::EventId(event_id) if *event_id == target.event_id));
         if is_unread_target {
             // Whatever the user sees after tapping a notification or jumping to a mention counts as read,
             // but not after jumping to new messages, which the user still has to read.
@@ -3687,7 +3695,7 @@ impl RoomScreen {
         // On a far jump, the list first moves close to the target, so redraw it there right away:
         // the scroll animation needs those items drawn to know their real heights.
         portal_list.redraw(cx);
-        tl.message_highlight_animation_state = MessageHighlightAnimationState::Pending { item_id: index, scroll_target, event_id };
+        tl.message_highlight_animation_state = MessageHighlightAnimationState::Pending { item_id: index, scroll_target, timeline_event_id };
     }
 
     /// If the timeline has been drawn with the reaction that the user just sent, but it's (partly) below
@@ -3777,7 +3785,7 @@ impl RoomScreen {
 
         if let Some(index) = related_msg_tl_index {
             // log!("The related message {replied_to_event} was immediately found in room {}, scrolling to from index {reply_message_item_id} --> {index} (first ID {}).", tl.kind.room_id(), portal_list.first_id());
-            self.scroll_to_event(cx, portal_list, index, target_event_id.clone());
+            self.scroll_to_event(cx, portal_list, index, TimelineEventItemId::EventId(target_event_id.clone()));
         } else {
             log!("The related event {target_event_id} wasn't immediately available in room {}, searching for it in the background...", tl.kind.room_id());
             // The main logic is handled in `process_timeline_updates()`, the only
@@ -3907,7 +3915,7 @@ impl RoomScreen {
                     Some(8.0),
                 );
                 self.unread_target = Some(UnreadTarget { event_id: closest_event_id.clone(), sent_at: None });
-                jump = Some(DeferredJumpKind::ScrollTo { event_id: closest_event_id });
+                jump = Some(DeferredJumpKind::ScrollTo { timeline_event_id: TimelineEventItemId::EventId(closest_event_id) });
             }
         }
 
@@ -4521,10 +4529,14 @@ impl RoomScreen {
     /// Jumps to the event that a tapped notification was for, once this RoomScreen's timeline has it.
     ///
     /// The sync that brings it in may still be running, so we wait for that before we search older events for it.
-    fn jump_to_event_once_synced(&mut self, cx: &mut Cx, event_id: OwnedEventId, portal_list: &PortalListRef) {
-        self.unread_target = Some(UnreadTarget { event_id: event_id.clone(), sent_at: None });
+    fn jump_to_event_once_synced(&mut self, cx: &mut Cx, timeline_event_id: TimelineEventItemId, portal_list: &PortalListRef) {
+        self.unread_target = match &timeline_event_id {
+            TimelineEventItemId::EventId(event_id) => Some(UnreadTarget { event_id: event_id.clone(), sent_at: None }),
+            // The user sent this one themselves.
+            TimelineEventItemId::TransactionId(_) => None,
+        };
         self.deferred_jump = Some(DeferredJump::new(DeferredJumpKind::OnceSynced {
-            event_id,
+            timeline_event_id,
             description: "the message from the notification".into(),
             search_timer: cx.start_timeout(TAPPED_EVENT_SYNC_TIMEOUT),
             user_scroll_travel: portal_list.user_scroll_travel(),
@@ -5538,6 +5550,17 @@ struct TimelineUiState {
 }
 
 impl TimelineUiState {
+    /// Returns whether the last event in this timeline is on screen, even if only partially.
+    fn is_bottom_visible(&self, cx: &Cx, portal_list: &PortalListRef) -> bool {
+        portal_list.is_at_end() || self.items.len().checked_sub(1).is_some_and(|last_id| {
+            // A last item hidden in a collapsed group takes up no space,
+            // so check the summary item for that group instead.
+            let last_shown = self.state_event_groups.summary_item_if_collapsed(last_id).unwrap_or(last_id);
+            let list_height = portal_list.area().rect(cx).size.y;
+            portal_list.position_of_item(cx, last_shown).is_some_and(|position| position < list_height)
+        })
+    }
+
     /// Updates the user's latest vote in the poll started by the given event, unless we know of a newer one.
     fn update_poll_vote(&mut self, poll_start_event_id: OwnedEventId, vote: ChosenPollVote) {
         if self.poll_votes.get(&poll_start_event_id).is_some_and(|latest| latest.chosen_at > vote.chosen_at) {
@@ -5701,12 +5724,12 @@ enum MessageHighlightAnimationState {
     ///
     /// `scroll_target` is the item that the list is actually scrolling to, which is a later one
     /// if the item is already on screen (see `TimelineUiState::scroll_down_by()`).
-    /// `event_id` tells us if older items came in during the scroll and moved that item to a different index.
-    Pending { item_id: usize, scroll_target: usize, event_id: OwnedEventId },
+    /// `timeline_event_id` tells us if older items came in during the scroll and moved that item to a different index.
+    Pending { item_id: usize, scroll_target: usize, timeline_event_id: TimelineEventItemId },
     /// The item at `item_id` got highlighted at the given time.
     ///
-    /// `event_id` tells us if that item moved to a different index since, which its highlight then moves to as well.
-    Triggered { item_id: usize, event_id: OwnedEventId, at: Instant },
+    /// `timeline_event_id` tells us if that item moved to a different index since, which its highlight then moves to as well.
+    Triggered { item_id: usize, timeline_event_id: TimelineEventItemId, at: Instant },
     #[default]
     Off,
 }
@@ -5753,14 +5776,14 @@ enum DeferredJumpKind {
     },
     /// Scroll to the given event, which has already been found in the timeline.
     ScrollTo {
-        event_id: OwnedEventId,
+        timeline_event_id: TimelineEventItemId,
     },
     /// Jump to the first unread message, now that it's loaded.
     ToFirstUnread,
     /// Scroll to the given event as soon as the timeline has it, or jump to it like `Search`
     /// if it still doesn't have it once we're synced and `search_timer` is done, which is then empty.
     OnceSynced {
-        event_id: OwnedEventId,
+        timeline_event_id: TimelineEventItemId,
         description: String,
         search_timer: Timer,
         /// How far the user had scrolled the timeline when we started waiting, so we can tell if they scroll meanwhile.
@@ -5803,14 +5826,10 @@ impl ReactionToReveal {
 
     /// Returns the current index of the message that the user reacted to.
     fn find_message(&self, items: &Vector<Arc<TimelineItem>>) -> Option<usize> {
-        let is_message = |item: &Arc<TimelineItem>| item.as_event().is_some_and(|event| match &self.timeline_event_id {
-            TimelineEventItemId::EventId(event_id) => event.event_id() == Some(&**event_id),
-            TimelineEventItemId::TransactionId(transaction_id) => event.transaction_id() == Some(&**transaction_id),
-        });
-        if items.get(self.index).is_some_and(is_message) {
+        if items.get(self.index).is_some_and(|item| is_timeline_event(item, &self.timeline_event_id)) {
             Some(self.index)
         } else {
-            items.iter().position(is_message)
+            index_of_timeline_event(items, &self.timeline_event_id)
         }
     }
 }

@@ -4,6 +4,7 @@ use std::time::Duration;
 use makepad_widgets::*;
 use robius_notifications::{SettingsScope, UiHandlerGuard};
 use ruma::OwnedUserId;
+use rustc_hash::FxHashSet;
 use crate::{
     app::{AppState, AppStateAction, SelectedRoom},
     home::{
@@ -39,6 +40,8 @@ struct NotificationsUiState {
     parked_interactions: Vec<ParsedInteraction>,
     /// What we last told the session's task is on screen.
     last_visible_screens: VisibleScreens,
+    /// The timelines that were at the bottom when they were last drawn, even if they're not on screen anymore.
+    timelines_at_bottom: FxHashSet<TimelineKind>,
     /// The timeline a notification tap is opening, until it's on screen or something else gets opened.
     tapped_timeline: Option<TappedTimeline>,
     permission: PermissionState,
@@ -97,7 +100,8 @@ pub fn handle_action(cx: &mut Cx, action: &Action, app_state: &AppState, ui: &Wi
                 let state = cx.global::<NotificationsUiState>();
                 state.session = Some(UiSession { user_id: user_id.clone(), requests: requests.clone() });
                 state.last_visible_screens = visible.clone();
-                state.send_request(NotificationsRequest::UiReady { is_app_active, visible });
+                let is_in_foreground = !state.is_in_background;
+                state.send_request(NotificationsRequest::UiReady { is_app_active, is_in_foreground, visible });
                 let parked_interactions = std::mem::take(&mut state.parked_interactions);
                 update_app_marker(cx);
                 for parsed in parked_interactions {
@@ -209,6 +213,18 @@ pub fn on_visible_screens_changed(cx: &mut Cx, app_state: &AppState) {
     }
 }
 
+/// Records whether a timeline that was just drawn is at the bottom; cheap when nothing changed.
+pub fn set_timeline_at_bottom(cx: &mut Cx, app_state: &AppState, timeline: &TimelineKind, is_at_bottom: bool) {
+    let timelines_at_bottom = &mut cx.global::<NotificationsUiState>().timelines_at_bottom;
+    if timelines_at_bottom.contains(timeline) == is_at_bottom { return }
+    if is_at_bottom {
+        timelines_at_bottom.insert(timeline.clone());
+    } else {
+        timelines_at_bottom.remove(timeline);
+    }
+    on_visible_screens_changed(cx, app_state);
+}
+
 /// Call where HomeScreen drops a navigation, so a tap it was opening can't count for a later open.
 pub fn clear_tapped_timeline(cx: &mut Cx) {
     cx.global::<NotificationsUiState>().tapped_timeline = None;
@@ -221,9 +237,15 @@ pub fn on_app_active_changed(cx: &mut Cx, is_app_active: bool) {
 }
 
 /// Call when the app goes to the background, where the OS may suspend it, so the notification service extension
-/// shows pushes from now on.
+/// shows pushes from now on, and the messages that haven't been sent yet get some more time.
 pub fn on_background(cx: &mut Cx) {
-    cx.global::<NotificationsUiState>().is_in_background = true;
+    let state = cx.global::<NotificationsUiState>();
+    state.is_in_background = true;
+    if state.session.is_some() {
+        // We ask for that time here, since the OS could suspend us before the session finds out what's left to send.
+        let hold = Some(robius_notifications::begin_work());
+        state.send_request(NotificationsRequest::SetInForeground { is_in_foreground: false, hold });
+    }
     update_app_marker(cx);
 }
 
@@ -232,7 +254,9 @@ pub fn on_background(cx: &mut Cx) {
 pub fn on_foreground(cx: &mut Cx) {
     cx.global::<NotificationsUiState>().is_in_background = false;
     update_app_marker(cx);
-    cx.global::<NotificationsUiState>().send_request(NotificationsRequest::ImportPushed);
+    let state = cx.global::<NotificationsUiState>();
+    state.send_request(NotificationsRequest::SetInForeground { is_in_foreground: true, hold: None });
+    state.send_request(NotificationsRequest::ImportPushed);
 }
 
 /// Call from App's `persist_runtime_state`, so the running session saves what it changed.
@@ -297,10 +321,15 @@ fn route_interaction(cx: &mut Cx, parsed: ParsedInteraction) {
         return;
     };
     match parsed.kind {
-        ParsedInteractionKind::OpenRoom { room_id, thread_root_event_id, event_id } => {
+        ParsedInteractionKind::OpenRoom { room_id, thread_root_event_id, timeline_event_id } => {
             // A tap on another account's notification only raises the window.
             if parsed.user_id.as_ref() == Some(&session.user_id) {
-                state.send_request(NotificationsRequest::OpenRoom { room_id, thread_root_event_id, event_id, is_notification_tap: true });
+                state.send_request(NotificationsRequest::OpenRoom {
+                    room_id,
+                    thread_root_event_id,
+                    timeline_event_id,
+                    is_notification_tap: true,
+                });
             }
         }
         ParsedInteractionKind::OpenConversation { room_id, thread_root_event_id } => {
@@ -309,7 +338,7 @@ fn route_interaction(cx: &mut Cx, parsed: ParsedInteraction) {
             state.send_request(NotificationsRequest::OpenRoom {
                 room_id,
                 thread_root_event_id,
-                event_id: None,
+                timeline_event_id: None,
                 is_notification_tap: false,
             });
         }
@@ -354,5 +383,10 @@ fn get_visible_screens(cx: &mut Cx, app_state: &AppState) -> VisibleScreens {
             SelectedRoom::Space { .. } | SelectedRoom::RoomPane { .. } => {}
         }
     }
+    let timelines_at_bottom = &cx.global::<NotificationsUiState>().timelines_at_bottom;
+    visible_screens.timelines_at_bottom = visible_screens.timelines.iter()
+        .filter(|timeline| timelines_at_bottom.contains(timeline))
+        .cloned()
+        .collect();
     visible_screens
 }

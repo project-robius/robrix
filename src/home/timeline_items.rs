@@ -10,9 +10,9 @@ use chrono::{DateTime, Datelike, Local};
 use hashbrown::HashMap;
 use imbl::Vector;
 use matrix_sdk_ui::timeline::{
-    self, EncryptedMessage, EventTimelineItem, MemberProfileChange, MsgLikeContent, MsgLikeKind, OtherMessageLike, RoomMembershipChange, TimelineItem, TimelineItemContent, TimelineItemKind, VirtualTimelineItem,
+    self, EncryptedMessage, EventTimelineItem, MemberProfileChange, MsgLikeContent, MsgLikeKind, OtherMessageLike, RoomMembershipChange, TimelineEventItemId, TimelineItem, TimelineItemContent, TimelineItemKind, VirtualTimelineItem,
 };
-use ruma::{EventId, MilliSecondsSinceUnixEpoch, OwnedEventId, OwnedUserId, UserId, uint, events::{StateEventContentChange, StateEventType, room::member::{MembershipState, RoomMemberEventContent}}};
+use ruma::{EventId, MilliSecondsSinceUnixEpoch, OwnedEventId, OwnedTransactionId, OwnedUserId, UserId, uint, events::{StateEventContentChange, StateEventType, room::member::{MembershipState, RoomMemberEventContent}}};
 use crate::{
     event_preview::{membership_and_reason, membership_of, membership_transition_of, plaintext_body_of_timeline_item, text_preview_of_encrypted_message, text_preview_of_member_profile_change, text_preview_of_membership_transition, text_preview_of_other_message_like, text_preview_of_other_state},
     home::{
@@ -360,6 +360,36 @@ pub(crate) fn index_of_event(
             .is_some_and(|ev_id| ev_id == event_id)
         )
         .map(|position| max_idx.saturating_sub(position).saturating_sub(1))
+}
+
+/// Returns the index of the item with the given ID, searching backwards from the latest one.
+pub(super) fn index_of_timeline_event(items: &Vector<Arc<TimelineItem>>, timeline_event_id: &TimelineEventItemId) -> Option<usize> {
+    items.iter().rposition(|item| is_timeline_event(item, timeline_event_id))
+}
+
+/// Returns whether the given item is the event with the given ID.
+///
+/// A message that was sent from this device keeps its transaction ID, so that still finds it afterwards.
+pub(super) fn is_timeline_event(item: &TimelineItem, timeline_event_id: &TimelineEventItemId) -> bool {
+    let Some(event) = item.as_event() else { return false };
+    match timeline_event_id {
+        TimelineEventItemId::EventId(event_id) => event.event_id() == Some(&**event_id),
+        TimelineEventItemId::TransactionId(transaction_id) => match event.transaction_id() {
+            Some(id) => id == &**transaction_id,
+            None => event.is_own() && sent_transaction_id(event).is_some_and(|id| id == *transaction_id),
+        },
+    }
+}
+
+/// Just the `transaction_id` field of an event's unsigned data.
+#[derive(serde::Deserialize)]
+struct UnsignedTransactionId {
+    transaction_id: Option<OwnedTransactionId>,
+}
+
+/// Returns the transaction ID of an event that a sync brought in, which it only has if it was sent from this device.
+fn sent_transaction_id(event_tl_item: &EventTimelineItem) -> Option<OwnedTransactionId> {
+    event_tl_item.original_json()?.get_field::<UnsignedTransactionId>("unsigned").ok()??.transaction_id
 }
 
 /// Returns the message in the given timeline that was sent closest to the given time.
