@@ -6,7 +6,7 @@ use matrix_sdk_ui::timeline::default_event_filter;
 use robius_notifications::{Action, Conversation, Message, MessageLayout, Notification, Person, SemanticAction, Sound, Urgency};
 use ruma::{
     EventId, MilliSecondsSinceUnixEpoch, OwnedEventId, OwnedMxcUri, OwnedRoomId, OwnedUserId, RoomId, UserId,
-    events::{AnySyncMessageLikeEvent, AnySyncTimelineEvent, SyncMessageLikeEvent, room::message::{MessageFormat, MessageType, sanitize::remove_plain_reply_fallback}},
+    events::{AnySyncMessageLikeEvent, AnySyncTimelineEvent, SyncMessageLikeEvent, room::message::{FormattedBody, MessageFormat, MessageType, sanitize::remove_plain_reply_fallback}},
 };
 use rustc_hash::FxHashMap;
 use serde::{Deserialize, Serialize};
@@ -238,7 +238,7 @@ impl NotificationsTaskState {
     }
 
     /// Shows a notification, and sends the OS's answer back into the task's loop.
-    fn show_notification(&mut self, key: NotificationKey, notification: Notification, render: RenderKind) {
+    pub(crate) fn show_notification(&mut self, key: NotificationKey, notification: Notification, render: RenderKind) {
         // Each show gets exactly one answer, which says the crate is done with the images it named.
         self.num_pending_shows += 1;
         let crate_answers = self.crate_answers.clone();
@@ -583,23 +583,28 @@ pub(crate) fn get_message_type_text(msgtype: &MessageType, sender_name: &str) ->
         MessageType::Location(_) => return "Shared a location".to_owned(),
         _ => return "Sent a message".to_owned(),
     };
+    match get_shown_text(body, formatted.as_ref()) {
+        None => "Sent a spoiler".to_owned(),
+        Some(text) if is_blank(&text) => "Sent a message".to_owned(),
+        Some(text) if is_emote => format!("* {sender_name} {text}"),
+        Some(text) => text,
+    }
+}
+
+/// Returns the text that a notification shows for the given body of a message, or `None` if it has a spoiler in it.
+pub(crate) fn get_shown_text(body: &str, formatted: Option<&FormattedBody>) -> Option<String> {
     // A spoiler's plain body has the hidden text in it.
-    if formatted.as_ref().is_some_and(|formatted| formatted.body.contains("data-mx-spoiler")) {
-        return "Sent a spoiler".to_owned();
+    if formatted.is_some_and(|formatted| formatted.body.contains("data-mx-spoiler")) {
+        return None;
     }
     // We show what the timeline shows, since a plain body can have a mention's user ID or link
     // where the timeline shows a name, and Android offers to open those as web links.
-    let html_text = formatted.as_ref()
+    let html_text = formatted
         .filter(|formatted| formatted.format == MessageFormat::Html)
         .map(|formatted| utils::get_html_text(&formatted.body, true));
-    let text = match &html_text {
-        Some(text) if !is_blank(text) => text.as_str(),
-        _ => remove_plain_reply_fallback(body).trim(),
-    };
-    match text {
-        text if is_blank(text) => "Sent a message".to_owned(),
-        text if is_emote => format!("* {sender_name} {text}"),
-        text => text.to_owned(),
+    match html_text {
+        Some(text) if !is_blank(&text) => Some(text),
+        _ => Some(remove_plain_reply_fallback(body).trim().to_owned()),
     }
 }
 

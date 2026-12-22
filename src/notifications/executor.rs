@@ -15,7 +15,7 @@ use tokio::{
     time::{Instant, sleep, sleep_until},
 };
 use uuid::Uuid;
-use crate::{persistence, sliding_sync::{SEND_QUEUE_RETRY_DELAY, get_send_retry_delay, has_own_timeline_item}};
+use crate::{persistence, sliding_sync::{SEND_QUEUE_RETRY_DELAY, get_send_retry_delay}};
 use super::{
     ExecutorRequest, ExecutorSender, NotificationKey, NotificationPrefs, NotificationsRequest, NotificationsRequestSender,
     PendingAction, SessionEnd, SessionState, ThreadReadTarget,
@@ -24,19 +24,23 @@ use super::{
     pushed::{PushedBadge, get_active_notification_ids, load_posted_read_targets, load_pushed_events},
     render::get_room_name,
     status::{ReplyFailure, ReplyOutcome, ReplyStatus},
+    unsent_messages::{UnsentMessages, is_rejected_message},
 };
 
 pub(crate) fn spawn_executor(session: watch::Receiver<SessionState>) -> ExecutorSender {
     let (sender, requests) = unbounded_channel();
+    let link = watch::Sender::new(TaskLink::default());
     let executor = Executor {
+        unsent_messages: UnsentMessages::new(session.clone(), link.subscribe()),
         session,
         sender: sender.clone(),
-        link: watch::Sender::new(TaskLink::default()),
+        link,
         replays: watch::Sender::new(()),
         in_flight: FxHashSet::default(),
         entries: FxHashMap::default(),
         finished: FxHashSet::default(),
         held: Vec::new(),
+        num_loading_replays: 0,
         reply_chains: FxHashMap::default(),
         has_pending_work: false,
         signed_in_user_id: None,
@@ -59,8 +63,10 @@ struct Executor {
     entries: FxHashMap<Uuid, OwnedUserId>,
     /// Entries that finished in this process, so a replay that loaded one just before can't rerun it.
     finished: FxHashSet<Uuid>,
-    /// Completions for resumed work, held until nothing is in flight.
+    /// Completions for resumed work, held until nothing needs the OS's time anymore.
     held: Vec<Completion>,
+    /// How many replays are still loading what the journal holds, which can need that time too.
+    num_loading_replays: usize,
     /// Each room's latest reply job, so the next one goes into the room's send queue after it.
     /// The key is a room ID, and the value is that job's entry ID and what tells us it's queued.
     reply_chains: FxHashMap<OwnedRoomId, (Uuid, oneshot::Receiver<()>)>,
@@ -70,6 +76,8 @@ struct Executor {
     signed_in_user_id: Option<OwnedUserId>,
     /// Held while a job updates the saved badge, so two jobs can't undo each other's change.
     saved_badge_lock: Arc<Mutex<()>>,
+    /// The messages that the user sent in Robrix itself, which can need the OS's time as well.
+    unsent_messages: UnsentMessages,
 }
 
 /// The session's notifications task while one runs, and the prefs it forwarded to us.
@@ -101,13 +109,28 @@ impl Executor {
         persistence::remove_leftover_temp_files(&journal::get_journal_dir()).await;
         let mut is_session_open = true;
         loop {
+            let unsent_deadline = self.unsent_messages.get_deadline();
             tokio::select! {
-                Some(request) = requests.recv() => self.handle_request(request).await,
+                Some(request) = requests.recv() => {
+                    // It could be about the session that just started.
+                    if self.session.has_changed().unwrap_or(false) {
+                        self.session.mark_unchanged();
+                        self.handle_session_change().await;
+                    }
+                    self.handle_request(request).await;
+                }
                 changed = self.session.changed(), if is_session_open => match changed {
-                    Ok(()) => self.handle_session_change(),
+                    Ok(()) => self.handle_session_change().await,
                     // The login task is gone, but our jobs can still use the last session it published.
                     Err(_) => is_session_open = false,
                 },
+                update = self.unsent_messages.next_update() => self.unsent_messages.handle_update(update).await,
+                _ = async { if let Some(deadline) = unsent_deadline { sleep_until(deadline).await } }, if unsent_deadline.is_some() => {}
+            }
+            self.unsent_messages.do_due_work().await;
+            self.report_pending_work();
+            if self.in_flight.is_empty() && self.num_loading_replays == 0 && !self.unsent_messages.needs_background_time() {
+                self.held.clear();
             }
         }
     }
@@ -116,7 +139,12 @@ impl Executor {
         match request {
             ExecutorRequest::Submit { action, completion } => self.submit(action, completion).await,
             ExecutorRequest::Replay { completion } => {
+                // The OS gives us time for messages that haven't been sent, too.
+                if completion.is_some() {
+                    self.unsent_messages.retry_in_background().await;
+                }
                 self.held.extend(completion);
+                self.num_loading_replays += 1;
                 // A replay skips the entries still in flight, so this wakes the ones waiting to retry.
                 self.replays.send_replace(());
                 let mut session = self.session.clone();
@@ -137,11 +165,8 @@ impl Executor {
                 });
             }
             ExecutorRequest::ReplayLoaded { entries } => {
+                self.num_loading_replays -= 1;
                 self.spawn_loaded_entries(entries);
-                self.report_pending_work();
-                if self.in_flight.is_empty() {
-                    self.held.clear();
-                }
             }
             ExecutorRequest::Finished { entry_id, keep_entry } => {
                 self.in_flight.remove(&entry_id);
@@ -150,10 +175,7 @@ impl Executor {
                     self.entries.remove(&entry_id);
                     self.finished.insert(entry_id);
                 }
-                self.report_pending_work();
-                if self.in_flight.is_empty() {
-                    self.held.clear();
-                }
+                self.unsent_messages.finish_quick_reply(entry_id).await;
             }
             ExecutorRequest::Dismissed { key, completion } => {
                 // Without a task there's nothing to save, so the completion just drops.
@@ -172,6 +194,10 @@ impl Executor {
                 self.link.send_replace(TaskLink::default());
             }
             ExecutorRequest::SetPrefs(prefs) => self.link.send_modify(|link| link.prefs = Some(prefs)),
+            ExecutorRequest::SetInForeground { is_in_foreground, hold } => {
+                self.unsent_messages.set_in_foreground(is_in_foreground, hold).await;
+            }
+            ExecutorRequest::UiDetached { ack } => self.unsent_messages.prepare_to_quit(ack).await,
         }
     }
 
@@ -219,7 +245,6 @@ impl Executor {
             }
         }
         self.spawn_job(entry, Some(completion));
-        self.report_pending_work();
     }
 
     /// Runs each loaded entry that isn't running or finished already.
@@ -236,6 +261,9 @@ impl Executor {
     /// Each room's replies go into its send queue one at a time, in the order we spawn their jobs.
     fn spawn_job(&mut self, entry: JournalEntry, completion: Option<Completion>) {
         self.in_flight.insert(entry.id);
+        if let (PendingAction::Reply { room_id, .. }, Some(transaction_id)) = (&entry.action, &entry.transaction_id) {
+            self.unsent_messages.add_quick_reply(entry.id, room_id.clone(), transaction_id.clone());
+        }
         let (after, queued) = match &entry.action {
             PendingAction::Reply { room_id, .. } => {
                 let (queued, queued_receiver) = oneshot::channel();
@@ -258,7 +286,8 @@ impl Executor {
     }
 
     /// Logging out drops that account's journal, and any session change can change our pending work.
-    fn handle_session_change(&mut self) {
+    async fn handle_session_change(&mut self) {
+        self.unsent_messages.handle_session_change().await;
         let logged_out_user_id = match &*self.session.borrow() {
             SessionState::Ready(client) => {
                 self.signed_in_user_id = client.user_id().map(ToOwned::to_owned);
@@ -270,7 +299,6 @@ impl Executor {
         if let Some(user_id) = &logged_out_user_id {
             self.entries.retain(|_, entry_user_id| *entry_user_id != *user_id);
         }
-        self.report_pending_work();
         // Logout already removed every notification, so the account's actions end without a word.
         if let Some(user_id) = logged_out_user_id {
             self.held.clear();
@@ -290,6 +318,7 @@ impl Executor {
             SessionState::Restoring => !self.in_flight.is_empty(),
             SessionState::Ready(client) => {
                 !self.in_flight.is_empty()
+                    || self.unsent_messages.has_pending_work()
                     || client.user_id().is_some_and(|user_id| self.entries.values().any(|entry_user_id| **entry_user_id == *user_id))
             }
             SessionState::SignedOut { .. } => false,
@@ -707,11 +736,5 @@ async fn is_from_newest_message(entry: &JournalEntry) -> bool {
 fn is_blocked_by_earlier_message(echoes: &[LocalEcho], transaction_id: &TransactionId) -> bool {
     echoes.iter()
         .take_while(|echo| *echo.transaction_id != *transaction_id)
-        // Failed edits, reactions and deletions get cancelled for us, so they never hold ours back.
-        // Nor does a rejected token, since a token refresh sends whatever it held back.
-        .any(|echo| matches!(
-            &echo.content,
-            LocalEchoContent::Event { serialized_event, send_error: Some(error), .. }
-                if !matches!(error, QueueWedgeError::ExpiredAccessToken) && has_own_timeline_item(serialized_event)
-        ))
+        .any(is_rejected_message)
 }

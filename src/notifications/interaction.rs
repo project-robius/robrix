@@ -1,12 +1,13 @@
 //! Robrix's per-process notifications setup and the crate's two interaction handlers.
 
 use makepad_widgets::{Cx, error};
+use matrix_sdk_ui::timeline::TimelineEventItemId;
 use robius_notifications::{AppIdentity, Completion, Delivery, Interaction, InteractionKind, Launch};
 use ruma::{EventId, RoomId};
 use crate::sliding_sync::{MatrixRequest, start_matrix_core, submit_async_request};
 use super::{
-    MARK_AS_READ_ACTION_ID, META_EVENT_ID, META_READ_TARGETS, META_ROOM_ID, META_THREAD_ROOT_EVENT_ID, NotificationKey, NotificationsAction,
-    ParsedInteraction, ParsedInteractionKind, PendingAction, REPLY_ACTION_ID, ReadTargets, parse_conversation_id,
+    MARK_AS_READ_ACTION_ID, META_EVENT_ID, META_READ_TARGETS, META_ROOM_ID, META_THREAD_ROOT_EVENT_ID, META_TRANSACTION_ID,
+    NotificationKey, NotificationsAction, ParsedInteraction, ParsedInteractionKind, PendingAction, REPLY_ACTION_ID, ReadTargets, parse_conversation_id,
 };
 
 /// Robrix's id with the OS's notifications and push services. Dev builds get their own,
@@ -89,15 +90,23 @@ impl ParsedInteraction {
             // These open the room of the newest invite or message they're about.
             (InteractionKind::Activated, Some(NotificationKey::Invites { .. } | NotificationKey::Placeholder { .. })) => {
                 match get_metadata(META_ROOM_ID).and_then(|id| RoomId::parse(id).ok()) {
-                    Some(room_id) => ParsedInteractionKind::OpenRoom { room_id, thread_root_event_id: None, event_id: None },
+                    Some(room_id) => ParsedInteractionKind::OpenRoom { room_id, thread_root_event_id: None, timeline_event_id: None },
                     None => ParsedInteractionKind::OpenApp,
                 }
             }
             (InteractionKind::Activated, Some(NotificationKey::Test { .. })) => ParsedInteractionKind::OpenApp,
+            (InteractionKind::Activated, Some(NotificationKey::UnsentMessage { timeline, transaction_id, .. })) => ParsedInteractionKind::OpenRoom {
+                room_id: timeline.room_id().clone(),
+                thread_root_event_id: timeline.thread_root_event_id().cloned(),
+                timeline_event_id: Some(TimelineEventItemId::TransactionId(transaction_id.clone())),
+            },
             (InteractionKind::Activated, Some(key)) => ParsedInteractionKind::OpenRoom {
                 room_id: key.room_id()?.to_owned(),
                 thread_root_event_id: get_thread_root_event_id(),
-                event_id: get_metadata(META_EVENT_ID).and_then(|id| EventId::parse(id).ok()),
+                timeline_event_id: get_metadata(META_EVENT_ID)
+                    .and_then(|id| EventId::parse(id).ok())
+                    .map(TimelineEventItemId::EventId)
+                    .or_else(|| get_metadata(META_TRANSACTION_ID).map(|id| TimelineEventItemId::TransactionId(id.into()))),
             },
             (InteractionKind::Reply { action_id, text }, Some(NotificationKey::Room { user_id, room_id } | NotificationKey::Thread { user_id, room_id, .. }))
                 if action_id == REPLY_ACTION_ID =>

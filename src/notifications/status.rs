@@ -3,11 +3,11 @@
 use std::borrow::Cow;
 use makepad_widgets::warning;
 use robius_notifications::{Completion, LockScreenVisibility, Notification, ReplyUpdate};
-use ruma::EventId;
+use ruma::{EventId, TransactionId};
 use tokio::sync::{oneshot, watch};
 use crate::sliding_sync::TimelineKind;
 use super::{
-    MESSAGES_CHANNEL, META_THREAD_ROOT_EVENT_ID, NotificationKey, NotificationsRequest, PendingAction,
+    META_THREAD_ROOT_EVENT_ID, META_TRANSACTION_ID, NotificationKey, NotificationsRequest, PendingAction, UNSENT_CHANNEL,
     executor::{TaskLink, get_prefs},
     journal::JournalEntry,
 };
@@ -49,6 +49,7 @@ pub(crate) struct ReplyStatus<'a> {
     pub key: NotificationKey,
     text: &'a str,
     thread_root_event_id: Option<&'a EventId>,
+    transaction_id: Option<&'a TransactionId>,
     /// Whether the room's notification still shows the reply, for when no notifications task runs to tell.
     is_reply_shown: bool,
 }
@@ -61,6 +62,7 @@ impl<'a> ReplyStatus<'a> {
                 key: NotificationKey::ReplyStatus { user_id: user_id.clone(), room_id: room_id.clone(), entry_id: entry.id },
                 text,
                 thread_root_event_id: thread_root_event_id.as_deref(),
+                transaction_id: entry.transaction_id.as_deref(),
                 is_reply_shown,
             }),
             PendingAction::MarkAsRead { .. } => None,
@@ -148,7 +150,7 @@ impl<'a> ReplyStatus<'a> {
     fn build_notice(&self, room_name: Option<&str>, status: &str, text: Option<&str>) -> Notification {
         let mut notice = Notification::new()
             .set_id(self.key.to_notification_id())
-            .set_channel(MESSAGES_CHANNEL.into())
+            .set_channel(UNSENT_CHANNEL.into())
             .set_title(room_name.unwrap_or("Your reply"))
             .set_body(text.map_or_else(|| status.to_owned(), |text| format!("{status}\n{text}")));
         if text.is_some() {
@@ -156,6 +158,9 @@ impl<'a> ReplyStatus<'a> {
         }
         if let Some(thread_root_event_id) = self.thread_root_event_id {
             notice = notice.add_metadata(META_THREAD_ROOT_EVENT_ID, thread_root_event_id.as_str());
+        }
+        if let Some(transaction_id) = self.transaction_id {
+            notice = notice.add_metadata(META_TRANSACTION_ID, transaction_id.as_str());
         }
         notice
     }

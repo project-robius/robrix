@@ -2,7 +2,7 @@
 
 use std::borrow::Cow;
 use robius_notifications::{MAX_PORTABLE_METADATA_LEN, NotificationChannel, Urgency};
-use ruma::{EventId, OwnedEventId, OwnedRoomId, OwnedUserId, RoomId, UserId};
+use ruma::{EventId, OwnedEventId, OwnedRoomId, OwnedTransactionId, OwnedUserId, RoomId, UserId};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 use crate::sliding_sync::TimelineKind;
@@ -17,6 +17,8 @@ pub(crate) const META_THREAD_ROOT_EVENT_ID: &str = "root";
 pub(crate) const META_EVENT_ID: &str = "event";
 /// The longest event ID that `META_EVENT_ID` can hold, which every ID is since room version 3.
 const MAX_META_EVENT_ID_LEN: usize = 44;
+/// The transaction ID of the unsent quick reply that a tap on its status notice goes to.
+pub(crate) const META_TRANSACTION_ID: &str = "transaction";
 /// The `ReadTargets` of a message in a timeline's notification.
 pub(crate) const META_READ_TARGETS: &str = "read";
 /// The room that a tap opens, when the notification's id doesn't say: that of the newest unseen invite
@@ -57,6 +59,12 @@ pub(crate) const INVITES_CHANNEL: NotificationChannelConst = NotificationChannel
     description: "Invitations to join rooms and spaces",
     importance: Urgency::Normal,
 };
+pub(crate) const UNSENT_CHANNEL: NotificationChannelConst = NotificationChannelConst {
+    id: "unsent",
+    name: "Unsent messages",
+    description: "Your messages that couldn't be sent",
+    importance: Urgency::High,
+};
 
 /// One of Robrix's notifications, along with the account it belongs to.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
@@ -68,6 +76,8 @@ pub enum NotificationKey {
     Invites { user_id: OwnedUserId },
     /// One per journaled reply, so two replies in one room never share a notice.
     ReplyStatus { user_id: OwnedUserId, room_id: OwnedRoomId, entry_id: Uuid },
+    /// Says that one of the user's messages in a timeline hasn't been sent.
+    UnsentMessage { user_id: OwnedUserId, timeline: TimelineKind, transaction_id: OwnedTransactionId },
     /// Stands in for new messages that we couldn't get when their pushes came, until a sync brings them in.
     Placeholder { user_id: OwnedUserId },
     /// Shows that a test push the user asked for came through.
@@ -95,12 +105,16 @@ impl NotificationKey {
                 room_id: room_id.clone(),
                 thread_root_event_id: thread_root_event_id.clone(),
             }),
-            Self::Invites { .. } | Self::ReplyStatus { .. } | Self::Placeholder { .. } | Self::Test { .. } => None,
+            Self::Invites { .. }
+                | Self::ReplyStatus { .. }
+                | Self::UnsentMessage { .. }
+                | Self::Placeholder { .. }
+                | Self::Test { .. } => None,
         }
     }
 
-    /// Returns `m <user> <room>`, `h <user> <thread root> <room>`, `i <user>`, `r <user> <room> <entry>`, `p <user>`
-    /// or `t <user>`.
+    /// Returns `m <user> <room>`, `h <user> <thread root> <room>`, `i <user>`, `r <user> <room> <entry>`,
+    /// `u <user> <transaction> <conversation>` (see `get_conversation_id`), `p <user>` or `t <user>`.
     ///
     /// The crate keeps U+001F for its message ids, so an id with one (only a hostile server makes such ids)
     /// gets its U+001F and `%` escaped behind an `e`, which no unescaped id starts with.
@@ -112,6 +126,9 @@ impl NotificationKey {
             }
             Self::Invites { user_id } => format!("i {user_id}"),
             Self::ReplyStatus { user_id, room_id, entry_id } => format!("r {user_id} {room_id} {entry_id}"),
+            Self::UnsentMessage { user_id, timeline, transaction_id } => {
+                format!("u {user_id} {} {}", escape_spaces(transaction_id.as_str()), get_conversation_id(timeline))
+            }
             Self::Placeholder { user_id } => format!("p {user_id}"),
             Self::Test { user_id } => format!("t {user_id}"),
         };
@@ -120,7 +137,7 @@ impl NotificationKey {
 
     /// Parses an id made by `to_notification_id`, or returns `None` for any other id.
     ///
-    /// User ids can't contain spaces, and thread roots have theirs escaped, so we split those off first
+    /// User ids can't contain spaces, and thread roots and transaction IDs have theirs escaped, so we split those off first
     /// and let the room id keep the rest.
     pub fn from_notification_id(id: &str) -> Option<Self> {
         if let Some(escaped_id) = id.strip_prefix('e') {
@@ -148,6 +165,14 @@ impl NotificationKey {
                     entry_id: Uuid::parse_str(entry_id).ok()?,
                 })
             }
+            "u" => {
+                let (transaction_id, conversation_id) = rest.split_once(' ')?;
+                Some(Self::UnsentMessage {
+                    user_id,
+                    timeline: parse_conversation_id(conversation_id)?,
+                    transaction_id: unescape_spaces(transaction_id).into(),
+                })
+            }
             "p" if rest.is_empty() => Some(Self::Placeholder { user_id }),
             "t" if rest.is_empty() => Some(Self::Test { user_id }),
             _ => None,
@@ -160,6 +185,7 @@ impl NotificationKey {
                 | Self::Thread { user_id, .. }
                 | Self::Invites { user_id }
                 | Self::ReplyStatus { user_id, .. }
+                | Self::UnsentMessage { user_id, .. }
                 | Self::Placeholder { user_id }
                 | Self::Test { user_id } => user_id,
         }
@@ -176,6 +202,7 @@ impl NotificationKey {
     pub fn room_id(&self) -> Option<&RoomId> {
         match self {
             Self::Room { room_id, .. } | Self::Thread { room_id, .. } | Self::ReplyStatus { room_id, .. } => Some(room_id),
+            Self::UnsentMessage { timeline, .. } => Some(timeline.room_id()),
             Self::Invites { .. } | Self::Placeholder { .. } | Self::Test { .. } => None,
         }
     }
