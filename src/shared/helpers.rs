@@ -348,6 +348,24 @@ script_mod! {
         draw_text +: { color: (COLOR_TEXT_WARNING_NOT_FOUND) }
     }
 
+    // A checkbox within a modal, whose label wraps beside its box.
+    mod.widgets.ModalCheckBox = CheckBoxFlat {
+        width: Fill, height: Fit
+        flow: Flow.Right{wrap: true}
+        // The box is taller than a line of text, so its edges get cut off without this.
+        padding: Inset{top: 2, bottom: 2}
+        label_walk +: { margin: Inset{left: 30} }
+        draw_bg +: { size: 20.0 }
+        draw_text +: {
+            color: (COLOR_TEXT_BODY)
+            color_hover: (COLOR_TEXT_BODY)
+            color_down: (COLOR_TEXT_BODY)
+            color_focus: (COLOR_TEXT_BODY)
+            color_active: (COLOR_TEXT_BODY)
+            text_style: REGULAR_TEXT {font_size: 11}
+        }
+    }
+
     // A modal buttons row that fills the width, is right-aligned,
     // and wraps to the next line.
     mod.widgets.ModalButtonsRow = View {

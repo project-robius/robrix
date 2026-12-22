@@ -44,7 +44,7 @@ use crate::deep_links::{LOGIN_REDIRECT_SCHEME, LOGIN_REDIRECT_URI};
 use crate::{
     app::AppStateAction, app_data_dir, cache_dir, avatar_cache::AvatarUpdate, event_preview::{BeforeText, TextPreview, text_preview_of_poll_with_votes, text_preview_of_raw_timeline_event, text_preview_of_timeline_item}, home::{
         add_room::KnockResultAction, create_room_modal::{CreateRoomAction, NewRoomDetails, create_room}, editing_pane::MessageEdit, invite_screen::{JoinRoomResultAction, LeaveRoomResultAction}, keyword_highlights::observe_keyword_rules, link_preview::LinkPreviewData, main_desktop_ui::MainDesktopUiAction, navigation_tab_bar::NavigationBarAction, poll::{ChosenPollVote, PollData, PollVoteStatus, poll_end_fallback_text}, poll_editor_modal::{PollEditError, PollEditorModalAction, PollVoters}, room_screen::{InviteResultAction, RoomLink, RoomLinkDestination, RoomLinkResolved, TimelineUpdate}, rooms_list::{self, InvitedRoomInfo, InviterInfo, JoinedRoomInfo, LatestEventPreview, RoomsListUpdate, enqueue_rooms_list_update}, rooms_list_header::{RoomListSyncStatus, RoomsListHeaderAction}, send_status_indicator::{stringify_send_error, stringify_timeline_send_error, upload_percent}, timeline_items::index_of_event, tombstone_footer::SuccessorRoomDetails
-    }, image_utils::{ImageUploadInfo, get_image_upload_info}, login::login_screen::LoginAction, logout::{logout_confirm_modal::LogoutAction, logout_state_machine::{LogoutConfig, is_logout_in_progress, is_logout_past_point_of_no_return, logout_with_state_machine}}, media_cache::{MediaCacheEntry, MediaCacheEntryRef}, moderation::{self, MemberModeration, ReportTarget, UserMessage}, notifications::{self, ExecutorRequest, ExecutorSender, NotificationKey, NotificationPrefs, NotificationsRequestSender, NotificationsTask, OwnReceipt, PendingAction, SessionEnd, SessionState}, persistence::{self, ClientSessionPersisted, load_app_state}, profile::{
+    }, image_utils::{ImageUploadInfo, get_image_upload_info}, login::login_screen::LoginAction, logout::{delete_account_modal::DeleteAccountModalAction, logout_confirm_modal::LogoutAction, logout_state_machine::{AccountDeletion, LogoutConfig, delete_account_with_state_machine, is_logout_in_progress, is_logout_past_point_of_no_return, logout_with_state_machine}}, media_cache::{MediaCacheEntry, MediaCacheEntryRef}, moderation::{self, MemberModeration, ReportTarget, UserMessage}, notifications::{self, ExecutorRequest, ExecutorSender, NotificationKey, NotificationPrefs, NotificationsRequestSender, NotificationsTask, OwnReceipt, PendingAction, SessionEnd, SessionState}, persistence::{self, ClientSessionPersisted, load_app_state}, profile::{
         user_profile::UserProfile,
         user_profile_cache::{UserProfileUpdate, enqueue_user_profile_update},
         user_verification_cache::{UserVerificationState, UserVerificationUpdate, enqueue_user_verification_update},
@@ -385,7 +385,7 @@ pub enum RecoveryAction {
     Recovered,
     RecoveryFailed(String),
     /// The homeserver wants the user to approve the identity reset first.
-    IdentityResetNeedsApproval(IdentityResetAuth),
+    IdentityResetNeedsApproval(ApprovalMethod),
     IdentityResetDone,
     /// `is_incomplete` means the reset already changed the account before it failed.
     IdentityResetFailed {
@@ -402,7 +402,7 @@ impl std::fmt::Debug for RecoveryAction {
             Self::BackupHeldByOtherDevice => write!(f, "BackupHeldByOtherDevice"),
             Self::Recovered => write!(f, "Recovered"),
             Self::RecoveryFailed(e) => write!(f, "RecoveryFailed({e})"),
-            Self::IdentityResetNeedsApproval(auth) => write!(f, "IdentityResetNeedsApproval({auth:?})"),
+            Self::IdentityResetNeedsApproval(method) => write!(f, "IdentityResetNeedsApproval({method:?})"),
             Self::IdentityResetDone => write!(f, "IdentityResetDone"),
             Self::IdentityResetFailed { error, is_incomplete } => write!(f, "IdentityResetFailed({error}, is_incomplete: {is_incomplete})"),
             Self::IdentityResetAbandoned => write!(f, "IdentityResetAbandoned"),
@@ -410,13 +410,45 @@ impl std::fmt::Debug for RecoveryAction {
     }
 }
 
-/// How the user can approve an encryption identity reset.
-#[derive(Clone, Debug)]
-pub enum IdentityResetAuth {
+/// How the user can approve a sensitive change to their account,
+/// like resetting its encryption identity or deleting it.
+#[derive(Clone, Debug, PartialEq)]
+pub enum ApprovalMethod {
     /// Approve on this web page: an OAuth account page or a legacy SSO fallback page.
-    BrowserApproval(Url),
+    Browser(Url),
     /// Enter the account password.
     Password,
+}
+
+impl ApprovalMethod {
+    /// Returns the way to approve a request that the homeserver answered with the given `info`,
+    /// or `None` if Robrix doesn't support any of the ways that it accepts.
+    pub fn from_uiaa_info(client: &Client, info: &uiaa::UiaaInfo) -> Option<Self> {
+        let has_single_stage = |stage: AuthType| info.flows.iter()
+            .any(|flow| flow.stages.len() == 1 && flow.stages[0] == stage);
+        if has_single_stage(AuthType::Password) {
+            return Some(Self::Password);
+        }
+        // Legacy SSO accounts approve on the fallback web page, which we then acknowledge.
+        let session = info.session.as_ref().filter(|_| has_single_stage(AuthType::Sso))?;
+        let mut url = client.homeserver();
+        // `pop_if_empty` keeps the path prefix of a homeserver served under one.
+        url.path_segments_mut().ok()?
+            .pop_if_empty()
+            .extend(["_matrix", "client", "v3", "auth", "m.login.sso", "fallback", "web"]);
+        url.query_pairs_mut().append_pair("session", session);
+        Some(Self::Browser(url))
+    }
+}
+
+/// Returns the data that approves a request with the given user's password.
+pub fn password_auth_data(user_id: &UserId, password: String, session: Option<String>) -> AuthData {
+    let mut auth = uiaa::Password::new(
+        UserIdentifier::Matrix(MatrixUserIdentifier::new(user_id.to_string())),
+        password,
+    );
+    auth.session = session;
+    AuthData::Password(auth)
 }
 
 /// An identity reset waiting on the user's approval or password.
@@ -529,6 +561,12 @@ pub enum MatrixRequest {
     Login(LoginRequest),
     /// Request to logout.
     Logout {
+        is_desktop: bool,
+    },
+    /// Request to delete the user's account, and then log out.
+    #[doc(alias("deactivate"))]
+    DeleteAccount {
+        deletion: AccountDeletion,
         is_desktop: bool,
     },
     /// Request from a new UI to attach to the Matrix core, which starts the session's UI phase
@@ -820,6 +858,9 @@ pub enum MatrixRequest {
     /// Request to fetch the URL of the homeserver's account management page.
     /// The response is delivered via [`AccountDataAction::AccountManagementUrlFetched`].
     GetAccountManagementUrl,
+    /// Request to fetch the URL of the homeserver's web page for deleting an account.
+    /// The response is delivered via [`DeleteAccountModalAction::UrlFetched`].
+    GetAccountDeletionUrl,
     /// Request to verify this device by sending an outgoing verification request
     /// to the user's other logged-in devices, which'll open the verification modal.
     RequestSelfVerification,
@@ -1359,6 +1400,14 @@ async fn matrix_worker_task(
                         Err(e) => {
                             error!("Logout failed: {e:?}");
                         }
+                    }
+                });
+            }
+
+            MatrixRequest::DeleteAccount { deletion, is_desktop } => {
+                Handle::current().spawn(async move {
+                    if let Err(e) = delete_account_with_state_machine(deletion, is_desktop).await {
+                        error!("Failed to delete the account: {e:?}");
                     }
                 });
             }
@@ -2454,31 +2503,17 @@ async fn matrix_worker_task(
                         CrossSigningResetAuthType::OAuth(info) => {
                             let mut auth = uiaa::OAuth::new();
                             auth.session = Some(info.session.clone());
-                            Some((IdentityResetAuth::BrowserApproval(info.approval_url.clone()), Some(AuthData::OAuth(auth))))
+                            Some((ApprovalMethod::Browser(info.approval_url.clone()), Some(AuthData::OAuth(auth))))
                         }
                         CrossSigningResetAuthType::Uiaa(info) => {
-                            let has_single_stage = |stage: AuthType| info.auth_info().flows.iter()
-                                .any(|flow| flow.stages.len() == 1 && flow.stages[0] == stage);
-                            if has_single_stage(AuthType::Password) {
-                                Some((IdentityResetAuth::Password, None))
-                            }
-                            // Legacy SSO accounts approve on the fallback web page, which we then acknowledge.
-                            else if let Some(session) = has_single_stage(AuthType::Sso).then(|| info.session().to_owned()) {
-                                // `pop_if_empty` keeps the path prefix of a homeserver served under one.
-                                let mut url = client.homeserver();
-                                let is_url_built = url.path_segments_mut()
-                                    .map(|mut segments| { segments.pop_if_empty().extend(["_matrix", "client", "v3", "auth", "m.login.sso", "fallback", "web"]); })
-                                    .is_ok();
-                                is_url_built.then(|| {
-                                    url.query_pairs_mut().append_pair("session", &session);
-                                    (IdentityResetAuth::BrowserApproval(url), Some(AuthData::fallback_acknowledgement(session)))
-                                })
-                            } else {
-                                None
-                            }
+                            ApprovalMethod::from_uiaa_info(&client, info.auth_info()).map(|method| {
+                                let browser_auth = matches!(method, ApprovalMethod::Browser(_))
+                                    .then(|| AuthData::fallback_acknowledgement(info.session().to_owned()));
+                                (method, browser_auth)
+                            })
                         }
                     };
-                    let Some((auth, browser_auth)) = approval else {
+                    let Some((method, browser_auth)) = approval else {
                         handle.cancel().await;
                         return Cx::post_action(RecoveryAction::IdentityResetFailed {
                             error: String::from("Your homeserver requires an authentication method that Robrix doesn't support for resetting your encryption identity."),
@@ -2490,7 +2525,7 @@ async fn matrix_worker_task(
                         abandon: Arc::new(Notify::new()),
                         browser_auth,
                     });
-                    Cx::post_action(RecoveryAction::IdentityResetNeedsApproval(auth));
+                    Cx::post_action(RecoveryAction::IdentityResetNeedsApproval(method));
                 });
             }
 
@@ -2511,15 +2546,11 @@ async fn matrix_worker_task(
                         (Some(auth), _) => auth,
                         (None, Some(password)) => {
                             let Some(user_id) = client.user_id() else { return };
-                            let mut auth = uiaa::Password::new(
-                                UserIdentifier::Matrix(MatrixUserIdentifier::new(user_id.to_string())),
-                                password,
-                            );
-                            auth.session = match handle.auth_type() {
+                            let session = match handle.auth_type() {
                                 CrossSigningResetAuthType::Uiaa(info) => Some(info.session().to_owned()),
                                 CrossSigningResetAuthType::OAuth(_) => None,
                             };
-                            AuthData::Password(auth)
+                            password_auth_data(user_id, password, session)
                         }
                         (None, None) => return Cx::post_action(RecoveryAction::IdentityResetFailed {
                             error: String::from("Please enter your password."),
@@ -2563,26 +2594,20 @@ async fn matrix_worker_task(
             MatrixRequest::GetAccountManagementUrl => {
                 let Some(client) = get_client() else { continue };
                 let _account_management_url_task = Handle::current().spawn(async move {
-                    // Only homeservers that use oauth have an account management page.
-                    let url = match client.oauth().cached_server_metadata().await {
-                        Ok(md) => {
-                            let url = if md.is_account_management_action_supported(&AccountManagementAction::Profile) {
-                                md.account_management_url_with_action(AccountManagementActionData::Profile)
-                            } else {
-                                md.account_management_uri
-                            };
-                            url.map_or(AccountManagementUrl::Unavailable, AccountManagementUrl::Known)
-                        }
-                        Err(e @ OAuthDiscoveryError::NotSupported) => {
-                            log!("The current homeserver has no account management page: {e}");
-                            AccountManagementUrl::Unavailable
-                        }
-                        Err(e) => {
-                            warning!("Couldn't discover the account management page: {e}");
-                            AccountManagementUrl::Unknown
-                        }
-                    };
+                    let url = get_account_management_url(
+                        &client, AccountManagementAction::Profile, AccountManagementActionData::Profile,
+                    ).await;
                     Cx::post_action(AccountDataAction::AccountManagementUrlFetched(url));
+                });
+            }
+
+            MatrixRequest::GetAccountDeletionUrl => {
+                let Some(client) = get_client() else { continue };
+                Handle::current().spawn(async move {
+                    let url = get_account_management_url(
+                        &client, AccountManagementAction::AccountDeactivate, AccountManagementActionData::AccountDeactivate,
+                    ).await;
+                    Cx::post_action(DeleteAccountModalAction::UrlFetched(url));
                 });
             }
 
@@ -8611,6 +8636,34 @@ async fn timeline_subscriber_handler(
 const LOGIN_REDIRECT_PAGE: &str = "<!doctype html><html><head><meta charset=\"utf-8\"><title>Robrix</title></head>\
 <body style=\"font-family: sans-serif; text-align: center; padding-top: 3em\">\
 <h2>Almost done!</h2><p>You can close this tab and return to Robrix.</p></body></html>";
+
+/// Fetches the URL of the homeserver's web page where the user can perform the given `action`,
+/// or that of its account management page if it has no page for that action.
+async fn get_account_management_url(
+    client: &Client,
+    action: AccountManagementAction,
+    action_data: AccountManagementActionData<'_>,
+) -> AccountManagementUrl {
+    // Only homeservers that use oauth have an account management page.
+    match client.oauth().cached_server_metadata().await {
+        Ok(md) => {
+            let url = if md.is_account_management_action_supported(&action) {
+                md.account_management_url_with_action(action_data)
+            } else {
+                md.account_management_uri
+            };
+            url.map_or(AccountManagementUrl::Unavailable, AccountManagementUrl::Known)
+        }
+        Err(e @ OAuthDiscoveryError::NotSupported) => {
+            log!("The current homeserver has no account management page: {e}");
+            AccountManagementUrl::Unavailable
+        }
+        Err(e) => {
+            warning!("Couldn't discover the account management page: {e}");
+            AccountManagementUrl::Unknown
+        }
+    }
+}
 
 /// Queries the homeserver for login methods and posts the result to the login screen.
 ///

@@ -12,7 +12,7 @@ use crate::{
     logout::logout_confirm_modal::LogoutAction,
     settings::{is_settings_screen_shown, app_preferences::AppPreferencesGlobal},
     shared::{confirmation_modal::ConfirmationModalContent, popup_list::{enqueue_popup_notification, PopupKind}},
-    sliding_sync::{submit_async_request, IdentityResetAuth, MatrixRequest, RecoveryAction},
+    sliding_sync::{submit_async_request, ApprovalMethod, MatrixRequest, RecoveryAction},
     utils,
 };
 
@@ -532,16 +532,16 @@ impl WidgetMatchEvent for EncryptionSettings {
                         enqueue_popup_notification(error.clone(), PopupKind::Error, None);
                     }
                 }
-                Some(RecoveryAction::IdentityResetNeedsApproval(auth)) => {
-                    match auth {
-                        IdentityResetAuth::BrowserApproval(url) => {
+                Some(RecoveryAction::IdentityResetNeedsApproval(method)) => {
+                    match method {
+                        ApprovalMethod::Browser(url) => {
                             self.reset_stage = IdentityResetStage::Browser;
                             self.approval_url = Some(url.clone());
                             utils::open_url(url.as_str());
                             submit_async_request(MatrixRequest::ContinueIdentityReset { password: None });
                             self.show_modal(cx, EncryptionModalState::WaitingForApproval { error: None });
                         }
-                        IdentityResetAuth::Password => {
+                        ApprovalMethod::Password => {
                             self.reset_stage = IdentityResetStage::Password;
                             self.show_modal(cx, EncryptionModalState::EnterPassword { error: None });
                         }
