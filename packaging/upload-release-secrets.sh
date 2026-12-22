@@ -66,6 +66,14 @@ set_file_b64() {
     echo "  ok  set  $name (base64 of $file)"
 }
 
+# Repository variable, for values that aren't secret.
+set_variable() {
+    local name="$1" value="${2:-}"
+    if [[ -z "$value" ]]; then echo "  -  skip $name (blank)"; return; fi
+    gh variable set "$name" -R "$REPO" --body "$value"
+    echo "  ok  set  $name (variable)"
+}
+
 echo "-- Desktop updater signing (Linux, Windows) --"
 set_file CARGO_PACKAGER_SIGNING_KEY      "${CARGO_PACKAGER_SIGNING_KEY_FILE:-}"
 set_str  CARGO_PACKAGER_SIGNING_PASSWORD "${CARGO_PACKAGER_SIGNING_PASSWORD:-}"
@@ -89,14 +97,16 @@ set_file_b64 APPLE_PROVISIONING_PROFILE        "${APPLE_PROVISIONING_PROFILE_FIL
 set_file_b64 APPLE_NSE_PROVISIONING_PROFILE    "${APPLE_NSE_PROVISIONING_PROFILE_FILE:-}"
 set_str      APPLE_KEYCHAIN_PASSWORD           "${APPLE_KEYCHAIN_PASSWORD:-}"
 
+echo "-- Google Play (optional) --"
+set_file_b64 ANDROID_UPLOAD_KEYSTORE          "${ANDROID_UPLOAD_KEYSTORE_FILE:-}"
+set_str      ANDROID_UPLOAD_KEYSTORE_PASSWORD "${ANDROID_UPLOAD_KEYSTORE_PASSWORD:-}"
+set_variable ANDROID_UPLOAD_KEY_ALIAS         "${ANDROID_UPLOAD_KEY_ALIAS:-}"
+set_file     GOOGLE_PLAY_SERVICE_ACCOUNT      "${GOOGLE_PLAY_SERVICE_ACCOUNT_FILE:-}"
+set_variable GOOGLE_PLAY_TRACK                "${GOOGLE_PLAY_TRACK:-}"
+
 # It's in every app build, so it's a repository variable rather than a secret.
 echo "-- Push gateway (optional) --"
-if [[ -n "${ROBRIX_PUSH_GATEWAY:-}" ]]; then
-    gh variable set ROBRIX_PUSH_GATEWAY -R "$REPO" --body "$ROBRIX_PUSH_GATEWAY"
-    echo "  ok  set  ROBRIX_PUSH_GATEWAY (variable)"
-else
-    echo "  -  skip ROBRIX_PUSH_GATEWAY (blank)"
-fi
+set_variable ROBRIX_PUSH_GATEWAY "${ROBRIX_PUSH_GATEWAY:-}"
 
 echo "-- Release token --"
 set_str ROBRIX_RELEASE "${ROBRIX_RELEASE:-}"

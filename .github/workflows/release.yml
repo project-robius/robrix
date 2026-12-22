@@ -54,6 +54,15 @@ on:
         required: false
         type: boolean
         default: false
+      build_google_play:
+        description: 'Build Android App Bundle for Google Play'
+        required: false
+        type: boolean
+        default: false
+      upload_google_play:
+        description: "Upload to Google Play (true/false)"
+        type: boolean
+        default: false
       build_ios:
         description: 'Build iOS app'
         required: false
@@ -661,6 +670,57 @@ jobs:
           ## Same as the action's default naming, minus the `-release` mode suffix.
           asset_name_template: __APP__-__VERSION__-__PLATFORM__-__ARCH__.__EXT__
           uploadUpdaterJson: false
+
+  for_google_play:
+    name: Release Robrix on Google Play
+    needs: [check_tag_version, determine_matrices]
+    ## Tagging a release only gets it here once the GOOGLE_PLAY_TRACK repository variable
+    ## names the track to upload to (see packaging/google-play.md).
+    if: ${{ always() && ((github.event_name == 'push' && vars.GOOGLE_PLAY_TRACK != '' && needs.check_tag_version.result == 'success') || (github.event_name == 'workflow_dispatch' && github.event.inputs.build_google_play == 'true')) }}
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v5
+
+      - name: Install Rust Stable
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Setup cargo-makepad
+        uses: ./.github/actions/setup-cargo-makepad
+
+      - name: Install Android toolchain
+        run: cargo makepad android --abi=aarch64,armv7 install-toolchain --full-ndk
+
+      - name: Write the upload keystore and the service account's key
+        env:
+          ANDROID_UPLOAD_KEYSTORE: ${{ secrets.ANDROID_UPLOAD_KEYSTORE }}
+          GOOGLE_PLAY_SERVICE_ACCOUNT: ${{ secrets.GOOGLE_PLAY_SERVICE_ACCOUNT }}
+        run: |
+          umask 077
+          printf '%s' "$ANDROID_UPLOAD_KEYSTORE" | base64 --decode > "$RUNNER_TEMP/upload.keystore"
+          printf '%s' "$GOOGLE_PLAY_SERVICE_ACCOUNT" > "$RUNNER_TEMP/google-play-service-account.json"
+
+      - name: Build, sign, and upload to Google Play
+        env:
+          ANDROID_UPLOAD_KEYSTORE: ${{ runner.temp }}/upload.keystore
+          ANDROID_UPLOAD_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_UPLOAD_KEYSTORE_PASSWORD }}
+          ANDROID_UPLOAD_KEY_ALIAS: ${{ vars.ANDROID_UPLOAD_KEY_ALIAS }}
+          ## The same as the release's APKs have.
+          ANDROID_VERSION_CODE: ${{ needs.determine_matrices.outputs.android_version_code }}
+          GOOGLE_PLAY_SERVICE_ACCOUNT: ${{ runner.temp }}/google-play-service-account.json
+          ## A manual run only uploads when asked, as Google Play takes each version code once.
+          GOOGLE_PLAY_TRACK: ${{ (github.event_name == 'push' || github.event.inputs.upload_google_play == 'true') && (vars.GOOGLE_PLAY_TRACK || 'internal') || '' }}
+          ROBRIX_PUSH_GATEWAY: ${{ vars.ROBRIX_PUSH_GATEWAY }}
+        run: |
+          chmod +x ./packaging/build-google-play.sh
+          ./packaging/build-google-play.sh
+
+      ## Not a release asset, since Android can't install a bundle.
+      - name: Save the bundle
+        uses: actions/upload-artifact@v4
+        with:
+          name: robrix-google-play
+          path: target/android/makepad-android-aab/robrix/*.aab
+          if-no-files-found: error
 
   for_ios:
     name: Release Robrix for iOS
