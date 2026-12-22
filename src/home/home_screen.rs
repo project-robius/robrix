@@ -3,6 +3,7 @@ use matrix_sdk::{RoomState, ruma::{OwnedEventId, OwnedRoomId}};
 
 use crate::{
     app::{AppState, AppStateAction, SelectedRoom},
+    directory_search::SearchQuery,
     home::{
         nav_history::{GoBackAction, GoForwardAction, can_show, is_same_place},
         nav_history_menu::{LongPressWatcher, NavHistoryDirection, request_nav_history_menu},
@@ -650,7 +651,12 @@ impl Widget for HomeScreen {
                             && let Some(page) = self.view.page_flip(cx, ids!(home_screen_page_flip))
                                 .page(cx, page_for_tab(&SelectedTab::AddRoom))
                         {
-                            page.add_room_screen(cx, ids!(add_room_screen)).search_for_room(cx, address);
+                            let add_room_screen = page.add_room_screen(cx, ids!(add_room_screen));
+                            if matches!(SearchQuery::parse(address), Some(SearchQuery::UserLink(_))) {
+                                add_room_screen.search_for_person(cx, address);
+                            } else {
+                                add_room_screen.search_for_room(cx, address);
+                            }
                         }
                     }
                     Some(NavigationBarAction::CloseAddRoom) => {

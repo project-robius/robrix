@@ -1755,6 +1755,16 @@ impl AddRoomScreenRef {
         inner.search_for_room(cx, address);
     }
 
+    /// Fills in the people search with the given user ID or link, and opens that person's profile once they're found.
+    pub fn search_for_person(&self, cx: &mut Cx, query: &str) {
+        let Some(mut inner) = self.borrow_mut() else { return };
+        inner.view.text_input(cx, ids!(user_search_input)).set_text(cx, query);
+        inner.update_clear_button(cx, SearchBox::People);
+        inner.search_users(cx, query);
+        inner.pending_submit = Some(SearchBox::People);
+        inner.open_only_match(cx);
+    }
+
     /// Smoothly scrolls this screen back up to its top.
     pub fn scroll_to_top(&self, cx: &mut Cx) {
         let Some(inner) = self.borrow() else { return };

@@ -648,7 +648,8 @@ pub enum NavigationBarAction {
     GoToHome,
     /// Go the add/join/explore room view.
     GoToAddRoom {
-        /// A room address (alias, ID, or Matrix link) to fill in and search for.
+        /// A room address (alias, ID, or Matrix link) to fill in and search for,
+        /// or a link to a person, whose profile it opens.
         search_for: Option<String>,
     },
     /// Close the add/join/explore room view, returning to the previous Home or Space view.

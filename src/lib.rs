@@ -96,6 +96,8 @@ pub mod location;
 pub mod image_utils;
 pub mod notifications;
 pub mod push;
+/// Opening the links that the OS passes to Robrix, e.g., Matrix links and the browser login's redirect.
+pub mod deep_links;
 /// The notification service extension, a process of its own that shows pushed notifications.
 pub mod push_extension;
 
