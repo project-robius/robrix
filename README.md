@@ -234,10 +234,13 @@ The following table shows which host systems can currently be used to build Robr
 
 1. Follow all steps in the previous section about desktop builds.
 
-2. Install the `cargo-makepad` build tool:
+2. Install the `cargo-makepad` build tool from the exact Makepad commit that Robrix uses:
    ```sh
-   cargo install --force --git https://github.com/makepad/makepad.git --branch dev cargo-makepad
+   eval "$(bash .github/actions/setup-cargo-makepad/scripts/resolve-makepad-rev.sh)"
+   cargo install --force --git "$repo" --rev "$rev" cargo-makepad
    ```
+    * On Windows, skip the first line, and replace `$repo` and `$rev` with the URL and commit hash of `makepad-widgets` in `Cargo.lock`.
+    * Run this again whenever Robrix updates Makepad, because the two must match.
 
 ### Android
 3. Use `cargo-makepad` to install the Android toolchain with the full NDK included:
@@ -261,7 +264,6 @@ The following table shows which host systems can currently be used to build Robr
 ### iOS / iPadOS
 3. Use `cargo-makepad` to install the iOS toolchain:
    ```sh
-   rustup toolchain install nightly
    cargo makepad apple ios install-toolchain
    ```
 
@@ -271,8 +273,8 @@ The following table shows which host systems can currently be used to build Robr
    2. Ensure your Apple Developer account is properly set up on your Mac.
    3. Create an empty "dummy" project in Xcode:
       * File → New → Project to create a new "App"
-      * Set the Product Name as **`robrix`**. (used in the `--org` argument later)
-      * Set the Organization Identifier to a value of your choice, e.g.,  **`rs.robius`**. (used in the `--app` argument later)
+      * Set the Product Name as **`robrix`**. (used in the `--app` argument later)
+      * Set the Organization Identifier to a value of your choice, e.g.,  **`rs.robius`**. (used in the `--org` argument later)
       * For Project Signing & Capabilities, select the proper Apple Developer team account.
    4. In Xcode, Build/Run this project once to install and run the app on the simulator (or device).
    5. Once the simulator or device has the empty "dummy" app installed and running properly, then you're ready to build the actual Robrix application below.
@@ -293,14 +295,19 @@ The following table shows which host systems can currently be used to build Robr
 
 
 #### Running on a real iOS device
-5. Run the following command to show all provisioning profiles, signing identities, and device identifiers on your Mac.
+5. Push notifications need [two provisioning profiles](packaging/push-notifications.md#apple-platforms) that only Project Robius's Apple Developer team can create.
+   If you're not on that team, build without push notifications by removing two things from Robrix's `Cargo.toml`:
+    * the `entitlements` line in the `[package.metadata.makepad.ios]` section
+    * the whole `[[package.metadata.makepad.ios.extensions]]` section
+
+6. Run the following command to show all provisioning profiles, signing identities, and device identifiers on your Mac.
    ```sh
    cargo makepad apple list
    ```
     * You must select which values you need to use for each of the 3 above items.
     * If you get an error from the above command, then please ensure you performed the full iOS setup instructions above, and that you have a valid Apple Developer account with certificates installed on your Mac.
 
-6. Run the following command, filling in the **unique starting characters** chosen above.
+7. Run the following command, filling in the **unique starting characters** chosen above.
    ```sh
    cargo makepad apple ios \
      --profile=<unique-starting-hex-string> \
@@ -308,7 +315,7 @@ The following table shows which host systems can currently be used to build Robr
      --device=<UNIQUE-STARTING-HEX-STRING> \
      --org=rs.robius \
      --app=robrix \
-     run-device -p robrix –release
+     run-device -p robrix --release
    ```
 
 # Feature status tracker
