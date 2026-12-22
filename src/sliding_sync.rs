@@ -49,7 +49,7 @@ use crate::{
         user_profile_cache::{UserProfileUpdate, enqueue_user_profile_update},
         user_verification_cache::{UserVerificationState, UserVerificationUpdate, enqueue_user_verification_update},
     }, push::{self, PushRequest}, room::{FetchedRoomPreview, RoomAvatar, RoomPreviewAction, membership::{JoinMethod, RemovedBy, RoomMembership, RoomMembershipUpdate, enqueue_room_membership_update}, pinned_messages_list::PinnedMessagesAction, room_members_list::{LISTED_MEMBERSHIPS, RoomMembersChanged, RoomMembersFetchAction}}, room_info_sync::{room_info_subscriber_handler, set_room_notification_mode}, room_preview_cache::{RoomPreviewUpdate, enqueue_room_preview_update}, settings::{account_settings::AccountManagementUrl, media_preview_config::{RoomMediaRules, get_room_media_rules, handle_media_preview_config_subscriber, observe_room_media_rules, spawn_media_preview_config_writer}, notification_settings::{AccountNotificationRulesChange, spawn_account_notification_rules_handler}}, shared::{
-        attachment_download::{MediaDownloadResult, media_source_mxc}, avatar::AvatarState, file_upload_modal::{AttachmentUpload, FileUploadAttemptId, FileUploadMetadata}, jump_to_bottom_button::UnreadMessageCount, mention_popup::{MentionItem, RoomMentionCandidate}, mentionable_text_input::MentionMatches, popup_list::{PopupKind, enqueue_popup_notification}, recent_emojis::{handle_recent_emojis_subscriber, spawn_recent_emoji_writer}, slash_commands::NewMessage
+        attachment_download::{MediaDownloadResult, media_source_mxc}, avatar::AvatarState, file_upload_modal::{AttachmentUpload, FileUploadAttemptId, FileUploadMetadata}, jump_to_bottom_button::UnreadMessageCount, mention_popup::{MentionItem, RoomMentionCandidate}, mentionable_text_input::MentionMatches, popup_list::{PopupItem, PopupKind, enqueue_popup_item, enqueue_popup_notification}, recent_emojis::{handle_recent_emojis_subscriber, spawn_recent_emoji_writer}, slash_commands::NewMessage
     }, space_service_sync::space_service_loop, threads_list_sync::{get_bundled_thread_summary, threads_list_subscriber_handler}, unreads_sync::unreads_subscriber_handler, utils::{self, AVATAR_THUMBNAIL_FORMAT, MatchQuality, RoomNameId, VecDiff, alias_localpart, get_name_or_alias}, verification::{add_verification_event_handlers_and_sync_client, handle_user_devices_subscriber, handle_user_identities_subscriber}
 };
 
@@ -5263,7 +5263,7 @@ async fn start_matrix_client_login_and_sync(rt: Handle, requests: UnboundedRecei
             handle_session_changes(&client, expiry_message_sender),
             // Subscribe before enabling the send queue so we get ALL the updates possible,
             // especially for pending messages that were not yet sent.
-            handle_send_queue_subscriber(client.clone()),
+            handle_send_queue_subscriber(client.clone(), executor.clone()),
             // The SDK lets only one caller wait on its e2ee setup, so we tell everyone else when it's done.
             rt.spawn({
                 let (client, e2ee_ready_sender) = (client.clone(), e2ee_ready_sender.clone());
@@ -6817,9 +6817,10 @@ enum LocalSendKind {
 /// Watches the send queue for any failures and handles them appropriately.
 ///
 /// Recoverable errors will re-enable the send queue after a delay so messages
-/// can be auto-retried. Unrecoverable errors show a popup, and the failed request
-/// blocks anything queued after it until it's retried or cancelled.
-fn handle_send_queue_subscriber(client: Client) -> JoinHandle<()> {
+/// can be auto-retried. Unrecoverable errors show a popup (unless a notification
+/// says the same about a message), and the failed request blocks anything queued
+/// after it until it's retried or cancelled.
+fn handle_send_queue_subscriber(client: Client, executor: ExecutorSender) -> JoinHandle<()> {
     let mut updates = client.send_queue().subscribe();
     Handle::current().spawn(async move {
         // Failed edits, reactions, deletions, and poll updates from a previous run would block their room's queue.
@@ -6849,6 +6850,7 @@ fn handle_send_queue_subscriber(client: Client) -> JoinHandle<()> {
                                         | MessageType::File(_) | MessageType::Audio(_) => LocalSendKind::Attachment,
                                         _ => LocalSendKind::Message,
                                     },
+                                    Ok(AnyMessageLikeEventContent::Reaction(reaction)) => LocalSendKind::Reaction { key: reaction.relates_to.key },
                                     Ok(AnyMessageLikeEventContent::UnstablePollResponse(response)) => LocalSendKind::Vote {
                                         takes_back: response.poll_response.answers.is_empty(),
                                     },
@@ -6880,9 +6882,12 @@ fn handle_send_queue_subscriber(client: Client) -> JoinHandle<()> {
                             // What we tell the user became of the text they typed, if this was an edit.
                             let mut edit_outcome = String::from("Your edit was discarded.");
                             let mut popup_duration = Some(8.0);
+                            let mut is_message = false;
                             if let Some(room) = &room {
                                 match room.send_queue().subscribe().await {
                                     Ok((echoes, _)) => {
+                                        is_message = echoes.iter()
+                                            .any(|echo| echo.transaction_id == transaction_id && notifications::is_rejected_message(echo));
                                         // A failed edit gets cancelled, so we give its text back to the user first.
                                         let failed_edit = echoes.iter()
                                             .find(|echo| echo.transaction_id == transaction_id)
@@ -6916,7 +6921,12 @@ fn handle_send_queue_subscriber(client: Client) -> JoinHandle<()> {
                                 Some(LocalSendKind::PollEnd) => format!("Couldn't end the poll in {room_name}: {desc}"),
                                 None => format!("Couldn't send to {room_name}: {desc}"),
                             };
-                            enqueue_popup_notification(msg, PopupKind::Error, popup_duration);
+                            let popup = PopupItem { message: msg.into(), kind: PopupKind::Error, auto_dismissal_duration: popup_duration };
+                            if is_message {
+                                let _ = executor.send(ExecutorRequest::ShowRejectionPopup { room_id, popup });
+                            } else {
+                                enqueue_popup_item(popup);
+                            }
                         }
                         _ => {}
                     },

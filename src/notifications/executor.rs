@@ -31,7 +31,7 @@ pub(crate) fn spawn_executor(session: watch::Receiver<SessionState>) -> Executor
     let (sender, requests) = unbounded_channel();
     let link = watch::Sender::new(TaskLink::default());
     let executor = Executor {
-        unsent_messages: UnsentMessages::new(session.clone(), link.subscribe()),
+        unsent_messages: UnsentMessages::new(session.clone(), link.subscribe(), sender.clone()),
         session,
         sender: sender.clone(),
         link,
@@ -197,6 +197,9 @@ impl Executor {
             ExecutorRequest::SetInForeground { is_in_foreground, hold } => {
                 self.unsent_messages.set_in_foreground(is_in_foreground, hold).await;
             }
+            ExecutorRequest::SetAppActive { is_app_active } => self.unsent_messages.set_app_active(is_app_active),
+            ExecutorRequest::ShowRejectionPopup { room_id, popup } => self.unsent_messages.show_rejection_popup(room_id, popup).await,
+            ExecutorRequest::ShowWaitingPopups => self.unsent_messages.show_waiting_popups(),
             ExecutorRequest::UiDetached { ack } => self.unsent_messages.prepare_to_quit(ack).await,
         }
     }

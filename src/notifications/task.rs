@@ -660,6 +660,7 @@ impl NotificationsTaskState {
     /// It also asks for the permission once they're using Robrix, and saves our state once they're not.
     async fn handle_app_active_changed(&mut self, is_app_active: bool) {
         let was_app_active = mem::replace(&mut self.is_app_active, is_app_active);
+        let _ = self.executor.send(ExecutorRequest::SetAppActive { is_app_active });
         if !is_app_active {
             self.finish_saving_state().await;
             return;

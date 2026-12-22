@@ -16,11 +16,15 @@ pub fn enqueue_popup_notification(
     kind: PopupKind,
     auto_dismissal_duration: Option<f64>,
 ) {
-    let mut popup_item = PopupItem {
+    enqueue_popup_item(PopupItem {
         message: message.into(),
         kind,
         auto_dismissal_duration,
-    };
+    });
+}
+
+/// Displays the given popup notification, just like [`enqueue_popup_notification`] does.
+pub fn enqueue_popup_item(mut popup_item: PopupItem) {
     // Limit auto dismiss duration to 180 seconds
     popup_item.auto_dismissal_duration = popup_item
         .auto_dismissal_duration
