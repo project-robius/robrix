@@ -7,7 +7,7 @@ use ruma::{OwnedEventId, OwnedRoomId, OwnedUserId, UserId, api::client::receipt:
 use serde::{Deserialize, Serialize};
 use tokio::{sync::{mpsc::UnboundedSender, oneshot}, task::JoinHandle, time::Instant};
 use uuid::Uuid;
-use crate::{settings::app_preferences::AutoShowMedia, sliding_sync::TimelineKind};
+use crate::{settings::app_preferences::AutoShowMedia, shared::popup_list::PopupItem, sliding_sync::TimelineKind};
 use self::journal::JournalEntry;
 
 mod actions;
@@ -44,6 +44,7 @@ pub(crate) use self::{
     interaction::APP_ID,
     render::{MessageBody, TEST_NOTIFICATION_TITLE, get_message_type_text, get_test_notification_body},
     task::spawn_notifications_task,
+    unsent_messages::is_rejected_message,
 };
 
 
@@ -220,6 +221,12 @@ pub(crate) enum ExecutorRequest {
     SetPrefs(NotificationPrefs),
     /// From the UI, see `NotificationsRequest::SetInForeground`.
     SetInForeground { is_in_foreground: bool, hold: Option<Completion> },
+    /// From the notifications task, which knows whether the user is using Robrix right now.
+    SetAppActive { is_app_active: bool },
+    /// Shows a popup that says that a message in this room was rejected, unless a notification says the same.
+    ShowRejectionPopup { room_id: OwnedRoomId, popup: PopupItem },
+    /// Shows the rejection popups that waited, since the OS doesn't show our notifications about unsent messages.
+    ShowWaitingPopups,
     /// The UI went away, which waits for the ack while we tell the user about messages that haven't been sent.
     UiDetached { ack: oneshot::Sender<()> },
 }

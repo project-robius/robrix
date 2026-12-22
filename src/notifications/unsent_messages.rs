@@ -8,7 +8,7 @@ use matrix_sdk::{
     send_queue::{LocalEcho, LocalEchoContent, RoomSendQueueUpdate, SendQueueUpdate},
     serde_helpers::extract_thread_root_from_content,
 };
-use robius_notifications::{Completion, LockScreenVisibility, Notification};
+use robius_notifications::{Completion, LockScreenVisibility, Notification, SettingsScope};
 use ruma::{
     MilliSecondsSinceUnixEpoch, OwnedRoomId, OwnedTransactionId, RoomId, TransactionId, UserId,
     events::{AnyMessageLikeEventContent, room::message::MessageType},
@@ -19,11 +19,12 @@ use tokio::{sync::{broadcast::{self, error::RecvError}, oneshot, watch}, time::I
 use uuid::Uuid;
 use crate::{
     home::send_status_indicator::stringify_send_error,
+    shared::popup_list::{PopupItem, enqueue_popup_item},
     sliding_sync::{SEND_QUEUE_RETRY_DELAY, TimelineKind, get_send_retry_delay, has_own_timeline_item},
     utils::UNKNOWN_ERROR_TEXT,
 };
 use super::{
-    NotificationKey, NotificationPrefs, NotificationsRequest, SessionState, UNSENT_CHANNEL,
+    ExecutorRequest, ExecutorSender, NotificationKey, NotificationPrefs, NotificationsRequest, SessionState, UNSENT_CHANNEL,
     executor::{TaskLink, get_prefs},
     render::{get_room_name, get_shown_text},
 };
@@ -55,6 +56,8 @@ enum UnsentStatus {
 pub(crate) struct UnsentMessages {
     session: watch::Receiver<SessionState>,
     link: watch::Receiver<TaskLink>,
+    /// The executor's own request sender, for what the OS answers us.
+    executor: ExecutorSender,
     /// The updates of every send queue in the current session.
     updates: Option<broadcast::Receiver<SendQueueUpdate>>,
     /// The rooms that couldn't send something, and outside of the foreground, every room with something to send.
@@ -64,6 +67,10 @@ pub(crate) struct UnsentMessages {
     quick_replies: FxHashMap<Uuid, (OwnedRoomId, OwnedTransactionId)>,
     /// Whether there's a UI in the foreground, whose session decides when to retry what failed.
     is_in_foreground: bool,
+    /// Whether the user is using Robrix right now, so they'd see a popup.
+    is_app_active: bool,
+    /// The popups about rejected messages that wait until the user is back, each with its message's room.
+    waiting_popups: Vec<(OwnedRoomId, PopupItem)>,
     /// When Robrix went to the background, or when the OS last started it to finish its work there.
     background_since: Instant,
     /// While Robrix is quitting: how long that waits for messages to be sent, and what lets it go on.
@@ -104,14 +111,17 @@ struct SendFailure {
 }
 
 impl UnsentMessages {
-    pub(crate) fn new(session: watch::Receiver<SessionState>, link: watch::Receiver<TaskLink>) -> Self {
+    pub(crate) fn new(session: watch::Receiver<SessionState>, link: watch::Receiver<TaskLink>, executor: ExecutorSender) -> Self {
         Self {
             session,
             link,
+            executor,
             updates: None,
             rooms: FxHashMap::default(),
             quick_replies: FxHashMap::default(),
             is_in_foreground: false,
+            is_app_active: false,
+            waiting_popups: Vec::new(),
             background_since: Instant::now(),
             quit: None,
         }
@@ -127,6 +137,7 @@ impl UnsentMessages {
     /// Starts over with the session that's ready now, if there is one.
     pub(crate) async fn handle_session_change(&mut self) {
         self.rooms.clear();
+        self.waiting_popups.clear();
         self.updates = None;
         let Some(client) = self.get_client() else { return };
         self.background_since = Instant::now();
@@ -327,6 +338,51 @@ impl UnsentMessages {
         drop(hold);
     }
 
+    /// Records whether the user is using Robrix right now. Once they're back, they get the popups that waited for them,
+    /// except for the ones that say the same as a notification they got.
+    pub(crate) fn set_app_active(&mut self, is_app_active: bool) {
+        self.is_app_active = is_app_active;
+        if !is_app_active { return }
+        self.waiting_popups.retain(|(room_id, _)| {
+            let message = self.rooms.get(room_id).and_then(|room| room.message.as_ref());
+            !message.is_some_and(|message| message.told == Some(UnsentStatus::Rejected))
+        });
+        self.show_waiting_popups();
+    }
+
+    /// Shows a popup that says that a message in the given room was rejected.
+    ///
+    /// If the user isn't using Robrix but gets a notification about that message, the popup waits until they're back.
+    pub(crate) async fn show_rejection_popup(&mut self, room_id: OwnedRoomId, popup: PopupItem) {
+        let room = self.get_client().and_then(|client| client.get_room(&room_id));
+        let is_notified = match &room {
+            Some(room) if !self.is_app_active => get_notification_prefs(room, &self.link).await.is_some(),
+            _ => false,
+        };
+        if !is_notified {
+            enqueue_popup_item(popup);
+            return;
+        }
+        self.waiting_popups.push((room_id, popup));
+        // The system's settings can hide our notifications too, on Android even just those about unsent messages.
+        let executor = self.executor.clone();
+        let scope = SettingsScope::Channel { channel_id: UNSENT_CHANNEL.id.to_owned() };
+        let result = robius_notifications::get_notification_settings(scope, move |settings| {
+            if !settings.is_ok_and(|settings| settings.enabled) {
+                let _ = executor.send(ExecutorRequest::ShowWaitingPopups);
+            }
+        });
+        if result.is_err() {
+            self.show_waiting_popups();
+        }
+    }
+
+    pub(crate) fn show_waiting_popups(&mut self) {
+        for (_, popup) in self.waiting_popups.drain(..) {
+            enqueue_popup_item(popup);
+        }
+    }
+
     /// Tries to send everything again now that the OS lets us run in the background, which it does for a while from now on.
     pub(crate) async fn retry_in_background(&mut self) {
         if self.is_in_foreground { return }
@@ -348,6 +404,7 @@ impl UnsentMessages {
     /// Gives the messages that are being sent a moment to go out before Robrix quits,
     /// then tells the user about the ones that didn't, and answers on `ack`.
     pub(crate) async fn prepare_to_quit(&mut self, ack: oneshot::Sender<()>) {
+        self.is_app_active = false;
         // Where only the UI goes away, Robrix went to the background first, which took care of them already.
         if self.is_in_foreground && let Some(client) = self.get_client() {
             self.refresh_all_rooms(&client).await;
@@ -566,10 +623,8 @@ impl UnsentMessage {
         failure_reason: Option<&str>,
         link: &watch::Receiver<TaskLink>,
     ) -> Option<Notification> {
-        let NotificationKey::UnsentMessage { user_id, timeline, .. } = &self.key else { return None };
-        let NotificationPrefs { is_enabled, is_content_shown, .. } = get_prefs(link, user_id).await;
-        // The user can't open a room that they're not in.
-        if !is_enabled || room.state() != RoomState::Joined { return None }
+        let NotificationKey::UnsentMessage { timeline, .. } = &self.key else { return None };
+        let NotificationPrefs { is_content_shown, .. } = get_notification_prefs(room, link).await?;
         let room_name = get_room_name(room).await;
         let title = if timeline.thread_root_event_id().is_some() { format!("Thread in {room_name}") } else { room_name };
         let status_text = match (status, self.rejection, failure_reason) {
@@ -593,6 +648,13 @@ impl UnsentMessage {
         }
         Some(notification)
     }
+}
+
+/// Returns the user's prefs if they want to be notified about their unsent messages in the given room.
+async fn get_notification_prefs(room: &Room, link: &watch::Receiver<TaskLink>) -> Option<NotificationPrefs> {
+    let prefs = get_prefs(link, room.own_user_id()).await;
+    // The user can't open a room that they're not in.
+    (prefs.is_enabled && room.state() == RoomState::Joined).then_some(prefs)
 }
 
 /// Returns whether the room's queue is trying to send something, if there's something in it.
