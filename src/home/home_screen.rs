@@ -590,7 +590,7 @@ pub struct HomeScreen {
     /// Also includes an optional room ID to be closed once the awaited room has been loaded.
     #[rust] waiting_to_navigate_to_room: Option<WaitingNavigation>,
 
-    /// A navigation request that came before the rooms list existed, which we post again once it does.
+    /// A navigation request that came before the rooms list existed, which we post again once that list has its rooms.
     #[rust] parked_navigation: Option<AppStateAction>,
 }
 
@@ -1029,7 +1029,7 @@ impl Widget for HomeScreen {
                     self.parked_navigation = None;
                 }
 
-                // The rooms list is built on the home page's first draw, so wait for that.
+                // The rooms list is built on the home page's first draw, so wait for that and for the signal after it.
                 if let Some(navigation @ (AppStateAction::NavigateToRoom { .. } | AppStateAction::NavigateToSpace { .. })) = action.downcast_ref()
                     && !cx.has_global::<RoomsListRef>()
                 {
@@ -1142,6 +1142,14 @@ impl Widget for HomeScreen {
 
         self.view.handle_event(cx, event, scope);
 
+        // With this signal, the rooms list took in the rooms that were loaded before it existed.
+        // If we continued a parked navigation any earlier, we'd wait forever for its room to be loaded.
+        if matches!(event, Event::Signal)
+            && let Some(navigation) = self.parked_navigation.take_if(|_| cx.has_global::<RoomsListRef>())
+        {
+            cx.action(navigation);
+        }
+
         // Now that we've forwarded the event (above) to our children, the AdaptiveView instance
         // has properly updated its view mode, so we can now query and sync it across robrix.
         if let Event::Actions(_) = event {
@@ -1187,9 +1195,9 @@ impl Widget for HomeScreen {
         // the PageFlip widget will have been reset to its default,
         // so we must re-set it to the correct page based on `app_state.selected_tab`.
         self.update_active_page_from_selection(cx, app_state);
-        // That built the home page and its rooms list, so a navigation we parked can go ahead now.
-        if let Some(navigation) = self.parked_navigation.take_if(|_| cx.has_global::<RoomsListRef>()) {
-            cx.action(navigation);
+        // That built the home page and its rooms list, so a navigation we parked can go ahead upon the next signal.
+        if self.parked_navigation.is_some() && cx.has_global::<RoomsListRef>() {
+            SignalToUI::set_ui_signal();
         }
 
         self.view.draw_walk(cx, scope, walk)
