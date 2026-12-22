@@ -275,6 +275,7 @@ impl MatchEvent for App {
         self.update_login_visibility(cx);
 
         crate::notifications::init(cx);
+        crate::deep_links::init();
         log!("App::Startup: starting matrix sdk loop");
         let _tokio_rt_handle = crate::sliding_sync::start_matrix_tokio().unwrap();
         // No event says that the app starts out active.
@@ -319,6 +320,9 @@ impl MatchEvent for App {
                 continue;
             }
             if crate::notifications::handle_action(cx, action, &self.app_state, &self.ui) {
+                continue;
+            }
+            if crate::deep_links::handle_action(cx, action, &self.app_state, &self.ui) {
                 continue;
             }
             if crate::push::handle_action(cx, action) {
@@ -1007,6 +1011,8 @@ impl AppMain for App {
             .with_env_filter(filter)
             .try_init();
 
+        // Before the notifications' single instance, which would take a later launch without the links it opens.
+        crate::deep_links::init_process();
         crate::notifications::init_process();
 
         // Initialize the project directory here from the main UI thread
@@ -1330,6 +1336,7 @@ impl App {
             return;
         }
         self.lifecycle.shutdown_started = true;
+        crate::deep_links::on_shutdown();
         // A process without a UI, like one started for a push, takes a later launch's hand-off until this,
         // which would be lost while it shuts down, so that launch starts on its own instead.
         if !self.lifecycle.has_ui {

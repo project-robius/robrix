@@ -25,8 +25,8 @@ name = "robrix_nse"
 path = "src/bin/robrix_nse.rs"
 
 [dependencies]
-makepad-widgets = { git = "https://github.com/kevinaboos/makepad", branch = "ios_scene_lifecycle_robrix", features = ["serde"] }
-makepad-code-editor = { git = "https://github.com/kevinaboos/makepad", branch = "ios_scene_lifecycle_robrix" }
+makepad-widgets = { git = "https://github.com/kevinaboos/makepad", branch = "url_handler_robrix", features = ["serde"] }
+makepad-code-editor = { git = "https://github.com/kevinaboos/makepad", branch = "url_handler_robrix" }
 
 
 robius-directories = { git = "https://github.com/project-robius/robius" }
@@ -41,6 +41,7 @@ robius-theme       = { git = "https://github.com/project-robius/robius" }
 ## `apple-communication` needs the entitlement from our provisioning profiles; builds without it get plain notifications.
 robius-notifications = { git = "https://github.com/project-robius/robius", features = ["log", "apple-communication"] }
 robius-push = { git = "https://github.com/project-robius/robius", features = ["log"] }
+robius-url-handler = { git = "https://github.com/project-robius/robius", features = ["log"] }
 robius-use-makepad = "0.1.1" ## auto-configures all `robius-*` crates to work with Makepad.
 
 
@@ -188,7 +189,7 @@ askar-storage = { git = "https://github.com/openwallet-foundation/askar.git" }
 
 ## makepad-android-state 0.1.1 and robius-android-env 0.2.1 aren't on crates.io yet.
 ## Patching both here gives makepad and every robius crate the same single copy of each.
-makepad-android-state = { git = "https://github.com/kevinaboos/makepad", branch = "ios_scene_lifecycle_robrix" }
+makepad-android-state = { git = "https://github.com/kevinaboos/makepad", branch = "url_handler_robrix" }
 robius-android-env = { git = "https://github.com/project-robius/robius-android-env" }
 
 
@@ -266,6 +267,11 @@ debug-assertions = false
 [package.metadata.makepad.android]
 ## Specifying "auto" will set it to a format like 'YYYYMMDDHH'.
 version_code = "auto"
+
+## The links that open in Robrix: Matrix links, Robrix's own links, the login redirect, and matrix.to links.
+## matrix.to doesn't verify Robrix, so on Android 12+ the user has to allow those in Robrix's "Open by default" settings.
+[package.metadata.android-manifest]
+deep-links = ["matrix:", "robrix:", "rs.robius.robrix:", "https://matrix.to"]
 
 
 ## Robrix has some plist keys that need to be merged into Makepad's generated iOS Info.plist.
@@ -348,13 +354,12 @@ robius-packaging-commands before-each-package \
     --add-deb-dep geoclue-2.0
 """
 
-## This is not yet implemented, so remove it.
-# deep_link_protocols = [
-#     { schemes = [
-#         "robrix",
-#         "matrix",
-#     ], role = "viewer" }, ## `name` is left as default
-# ]
+## The URL schemes that open in Robrix: Matrix links (`matrix:u/alice:example.org`), Robrix's own links
+## (`robrix://settings/appearance`), and the login redirect.
+## This registers them in the Windows installer and the Linux desktop entry; on macOS, `packaging/macos/Info.plist` does.
+deep_link_protocols = [
+    { schemes = ["matrix", "robrix", "rs.robius.robrix"], role = "viewer" },
+]
 
 [package.metadata.packager.deb]
 depends = "./dist/depends_deb.txt"
@@ -440,6 +445,23 @@ Section "un.UnregisterNotifications"
   ${GetOptions} $CMDLINE "/P" $R0
   ${If} ${Errors}
     ExecWait '"$INSTDIR\${MAINBINARYNAME}.exe" --unregister-notifications'
+  ${EndIf}
+SectionEnd
+
+; cargo-packager registers our `deep_link_protocols`, but its uninstaller never removes them, since it compares their
+; commands with a compile-time `!if`. So we remove each one that still opens this copy of Robrix.
+Section "un.UnregisterUrlSchemes"
+  ReadRegStr $R1 SHCTX "Software\Classes\matrix\shell\open\command" ""
+  ${If} $R1 == '"$INSTDIR\${MAINBINARYNAME}.exe" "%1"'
+    DeleteRegKey SHCTX "Software\Classes\matrix"
+  ${EndIf}
+  ReadRegStr $R1 SHCTX "Software\Classes\robrix\shell\open\command" ""
+  ${If} $R1 == '"$INSTDIR\${MAINBINARYNAME}.exe" "%1"'
+    DeleteRegKey SHCTX "Software\Classes\robrix"
+  ${EndIf}
+  ReadRegStr $R1 SHCTX "Software\Classes\rs.robius.robrix\shell\open\command" ""
+  ${If} $R1 == '"$INSTDIR\${MAINBINARYNAME}.exe" "%1"'
+    DeleteRegKey SHCTX "Software\Classes\rs.robius.robrix"
   ${EndIf}
 SectionEnd
 

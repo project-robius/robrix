@@ -10,7 +10,7 @@ use makepad_widgets::{error, image_cache::image_size_by_data, log, warning, Cx, 
 use matrix_sdk_base::{crypto::{DecryptionSettings, TrustRequirement}, latest_event::LatestEventValue as BaseLatestEventValue};
 use matrix_sdk::{
     authentication::oauth::{error::{OAuthDiscoveryError, OAuthError}, registration::{ApplicationType, ClientMetadata, Localized, OAuthGrantType}, OAuthAuthorizationData}, config::RequestConfig, encryption::{identities::Device, recovery::{IdentityResetHandle, RecoveryError, RecoveryState}, secret_storage::SecretStorageError, CrossSigningResetAuthType, EncryptionSettings}, event_cache::{EventCacheDropHandles, RoomEventCache, ThreadEventCache}, event_handler::EventHandlerDropGuard, media::MediaRequestParameters, room::{edit::EditedContent, reply::Reply, Receipts, RoomMemberRole}, serde_helpers::{extract_relation, extract_thread_root}, ruma::{
-        api::{client::{alias::get_alias, authenticated_media::get_media_preview, discovery::get_authorization_server_metadata::v1::{AccountManagementAction, AccountManagementActionData, Prompt}, profile::{AvatarUrl, DisplayName}, receipt::create_receipt::v3::ReceiptType, session::get_login_types::v3::LoginType, uiaa::{self, AuthData, AuthType, MatrixUserIdentifier, UserIdentifier}}, error::{ErrorKind, RetryAfter}}, events::{
+        api::{client::{alias::get_alias, authenticated_media::get_media_preview, discovery::get_authorization_server_metadata::v1::{AccountManagementAction, AccountManagementActionData, Prompt}, membership::joined_rooms, profile::{AvatarUrl, DisplayName}, receipt::create_receipt::v3::ReceiptType, session::get_login_types::v3::LoginType, uiaa::{self, AuthData, AuthType, MatrixUserIdentifier, UserIdentifier}}, error::{ErrorKind, RetryAfter}}, events::{
             media_preview_config::MediaPreviewConfigEventContent,
             receipt::{ReceiptThread, ReceiptType as ReceiptEventType},
             relation::RelationType,
@@ -40,6 +40,7 @@ use url::Url;
 use std::{borrow::Cow, cmp::{max, min}, future::Future, iter::Peekable, ops::{Deref, DerefMut, Not}, path::{Path, PathBuf}, sync::{Arc, LazyLock, Mutex, atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering}}, time::{Duration, SystemTime}};
 use std::io;
 use hashbrown::{HashMap, HashSet};
+use crate::deep_links::{LOGIN_REDIRECT_SCHEME, LOGIN_REDIRECT_URI};
 use crate::{
     app::AppStateAction, app_data_dir, cache_dir, avatar_cache::AvatarUpdate, event_preview::{BeforeText, TextPreview, text_preview_of_poll_with_votes, text_preview_of_raw_timeline_event, text_preview_of_timeline_item}, home::{
         add_room::KnockResultAction, create_room_modal::{CreateRoomAction, NewRoomDetails, create_room}, editing_pane::MessageEdit, invite_screen::{JoinRoomResultAction, LeaveRoomResultAction}, keyword_highlights::observe_keyword_rules, link_preview::LinkPreviewData, main_desktop_ui::MainDesktopUiAction, navigation_tab_bar::NavigationBarAction, poll::{ChosenPollVote, PollData, PollVoteStatus, poll_end_fallback_text}, poll_editor_modal::{PollEditError, PollEditorModalAction, PollVoters}, room_screen::{InviteResultAction, RoomLink, RoomLinkDestination, RoomLinkResolved, TimelineUpdate}, rooms_list::{self, InvitedRoomInfo, InviterInfo, JoinedRoomInfo, LatestEventPreview, RoomsListUpdate, enqueue_rooms_list_update}, rooms_list_header::{RoomListSyncStatus, RoomsListHeaderAction}, send_status_indicator::{stringify_send_error, stringify_timeline_send_error, upload_percent}, timeline_items::index_of_event, tombstone_footer::SuccessorRoomDetails
@@ -898,6 +899,10 @@ pub enum MatrixRequest {
     },
     /// Cancel an in-flight `LoginViaBrowser` request.
     CancelBrowserLogin,
+    /// A URL that the OS opened in Robrix, with which the browser passes a login back to Robrix.
+    BrowserLoginRedirect {
+        url: String,
+    },
     /// Replies with the current `RecoveryAction::StateChanged`.
     GetRecoveryState,
     /// Set up secret storage and key backup, replying with the new recovery key.
@@ -1319,6 +1324,8 @@ async fn matrix_worker_task(
     let mut subscribers_unreads: HashMap<TimelineKind, JoinHandle<()>> = HashMap::new();
     // Notifying this cancels the browser login currently in flight.
     let mut browser_login_cancel: Option<Arc<Notify>> = None;
+    // Passes the redirect URLs that the OS opens in Robrix to the browser login currently in flight.
+    let mut browser_login_redirects: Option<UnboundedSender<String>> = None;
     // The async tasks spawned to handle media downloads, keyed by MxcUri.
     // Here we intentionally use a `std` Mutex, not async, since it's cheaper under no contention.
     let download_tasks: Arc<Mutex<HashMap<OwnedMxcUri, ActiveDownload>>> = Arc::new(Mutex::new(HashMap::new()));
@@ -3048,14 +3055,30 @@ async fn matrix_worker_task(
             MatrixRequest::LoginViaBrowser { homeserver, kind } => {
                 let cancel = Arc::new(Notify::new());
                 browser_login_cancel = Some(cancel.clone());
+                let (redirect_sender, redirects) = tokio::sync::mpsc::unbounded_channel();
+                browser_login_redirects = Some(redirect_sender);
                 Handle::current().spawn(
-                    browser_login_task(kind, homeserver, cancel, login_sender.clone())
+                    browser_login_task(kind, homeserver, cancel, redirects, login_sender.clone())
                 );
             }
 
             MatrixRequest::CancelBrowserLogin => {
                 if let Some(cancel) = browser_login_cancel.take() {
                     cancel.notify_one();
+                }
+                // We cancel the login first, since it fails once it can't get a redirect anymore.
+                browser_login_redirects = None;
+            }
+
+            MatrixRequest::BrowserLoginRedirect { url } => {
+                // The login that this redirect belongs to may have ended, e.g., in an earlier run of Robrix.
+                if browser_login_redirects.as_ref().is_none_or(|redirects| redirects.send(url).is_err()) {
+                    warning!("Got a login redirect, but no browser login is waiting for one.");
+                    enqueue_popup_notification(
+                        "That login has already ended. Please log in again.",
+                        PopupKind::Warning,
+                        None,
+                    );
                 }
             }
 
@@ -5055,7 +5078,9 @@ async fn start_matrix_client_login_and_sync(rt: Handle, requests: UnboundedRecei
     let most_recent_user_id = persistence::most_recent_user_id().await;
     log!("Most recent user ID: {most_recent_user_id:?}");
     // The OS can add its own arguments when it launches Robrix (e.g., for a notification), which just fail this parse.
-    let cli_parse_result = Cli::try_parse();
+    // The links that it opens in Robrix are arguments too, which `deep_links` handles.
+    let app_urls = crate::deep_links::get_app_urls();
+    let cli_parse_result = Cli::try_parse_from(std::env::args().filter(|arg| !app_urls.is_url_to_open(arg)));
     let cli_has_valid_username_password = cli_parse_result.as_ref()
         .is_ok_and(|cli| !cli.user_id.is_empty() && !cli.password.is_empty());
     log!("CLI parsing succeeded? {}. CLI has valid UN+PW? {}",
@@ -7210,6 +7235,16 @@ pub async fn get_thread_event_cache(client: &Client, room_id: &RoomId, thread_ro
     client.event_cache()?.thread(room_id, thread_root_event_id).await.ok()
 }
 
+/// Waits for the sync to bring in the linked room, which we've joined.
+async fn wait_for_joined_room(client: &Client, room_id: &RoomId) -> Result<Room, String> {
+    let wait = |seconds| tokio::time::timeout(Duration::from_secs(seconds), client.await_room_remote_echo(room_id));
+    if let Ok(room) = wait(2).await {
+        return Ok(room);
+    }
+    enqueue_popup_notification("Robrix will open your link once its room is loaded.", PopupKind::Info, Some(5.0));
+    wait(60).await.map_err(|_| String::from("Couldn't open that link: its room is taking too long to load."))
+}
+
 /// Resolves a room link to determine whether we should show it as a room, space, or event.
 async fn resolve_room_link(
     client: &Client,
@@ -7238,8 +7273,19 @@ async fn resolve_room_link(
             }
         }
     };
-    let Some(mut room) = client.get_room(&room_id) else {
-        return Ok(RoomLinkDestination::NotJoined);
+    let mut room = match client.get_room(&room_id) {
+        Some(room) => room,
+        // We might have joined it, but not synced it yet, e.g., right after a login.
+        None => {
+            let has_joined = client.send(joined_rooms::v3::Request::new())
+                .with_request_config(request_config)
+                .await
+                .is_ok_and(|response| response.joined_rooms.contains(&room_id));
+            if !has_joined {
+                return Ok(RoomLinkDestination::NotJoined);
+            }
+            wait_for_joined_room(client, &room_id).await?
+        }
     };
     // We can't tell whether a room that we just joined is a space until its state arrives.
     wait_for_create_event(&room).await;
@@ -8550,13 +8596,7 @@ async fn timeline_subscriber_handler(
     error!("Error: unexpectedly ended timeline subscriber for room {room_id}, thread {thread_root_event_id:?}.");
 }
 
-/// The redirect URI for iOS, where the OAuth callback is delivered to the app itself.
-/// Authorization servers only accept custom schemes that reverse the `client_uri` host.
-const CUSTOM_SCHEME_REDIRECT_URI: &str = "rs.robius.robrix:/login";
-#[cfg(target_os = "ios")]
-const CUSTOM_SCHEME_CALLBACK: &str = "rs.robius.robrix";
-
-/// Shown in the browser tab once the homeserver redirects back to Robrix.
+/// Shown in the browser tab once the homeserver redirects back to Robrix's local web server.
 #[cfg(not(target_os = "ios"))]
 const LOGIN_REDIRECT_PAGE: &str = "<!doctype html><html><head><meta charset=\"utf-8\"><title>Robrix</title></head>\
 <body style=\"font-family: sans-serif; text-align: center; padding-top: 3em\">\
@@ -8624,6 +8664,7 @@ async fn browser_login_task(
     kind: BrowserLoginKind,
     homeserver: String,
     cancel: Arc<Notify>,
+    mut redirects: UnboundedReceiver<String>,
     login_sender: Sender<LoginRequest>,
 ) {
     Cx::post_action(LoginAction::BrowserLoginStarted);
@@ -8638,13 +8679,13 @@ async fn browser_login_task(
             .map_err(|e| format!("Could not reach homeserver: {e}"))?;
         let finished = match kind {
             // We don't really know for sure if this homeserver has OAuth, so fall back to SSO if it doesn't.
-            BrowserLoginKind::OAuth { create_account } => match oauth_login(&client, create_account).await {
+            BrowserLoginKind::OAuth { create_account } => match oauth_login(&client, create_account, &mut redirects).await {
                 Err(Error::OAuth(e)) if matches!(*e, OAuthError::Discovery(OAuthDiscoveryError::NotSupported)) => {
-                    legacy_sso_login(&client).await
+                    legacy_sso_login(&client, &mut redirects).await
                 }
                 result => result,
             },
-            BrowserLoginKind::LegacySso => legacy_sso_login(&client).await,
+            BrowserLoginKind::LegacySso => legacy_sso_login(&client, &mut redirects).await,
         }.map_err(|e| format!("Login failed: {e}"))?;
         Ok::<_, String>(finished.then_some((client, client_session)))
     };
@@ -8689,17 +8730,28 @@ async fn warmup_homeserver_connection(client: &Client) -> matrix_sdk::HttpResult
     }
 }
 
-async fn oauth_login(client: &Client, create_account: bool) -> Result<bool, Error> {
+async fn oauth_login(
+    client: &Client,
+    create_account: bool,
+    #[cfg_attr(target_os = "ios", allow(unused))]
+    redirects: &mut UnboundedReceiver<String>,
+) -> Result<bool, Error> {
     let parse = |url: &str| Url::parse(url).expect("hardcoded URL should parse");
 
+    // Without a way back through our scheme's URLs, the browser redirects to a local web server.
     #[cfg(not(target_os = "ios"))]
-    let (redirect_uri, redirect_handle) = LocalServerBuilder::new()
-        .response(LocalServerResponse::Html(LOGIN_REDIRECT_PAGE.to_owned()))
-        .spawn()
-        .await?;
+    let (redirect_uri, local_server) = if can_redirect_to_robrix().await {
+        (parse(LOGIN_REDIRECT_URI), None)
+    } else {
+        let (redirect_uri, redirect_handle) = LocalServerBuilder::new()
+            .response(LocalServerResponse::Html(LOGIN_REDIRECT_PAGE.to_owned()))
+            .spawn()
+            .await?;
+        (redirect_uri, Some(redirect_handle))
+    };
 
     #[cfg(target_os = "ios")]
-    let redirect_uri = parse(CUSTOM_SCHEME_REDIRECT_URI);
+    let redirect_uri = parse(LOGIN_REDIRECT_URI);
 
     let metadata = ClientMetadata {
         client_name: Some(Localized::new("Robrix".to_owned(), None)),
@@ -8710,7 +8762,7 @@ async fn oauth_login(client: &Client, create_account: bool) -> Result<bool, Erro
                 redirect_uris: vec![
                     parse("http://127.0.0.1/"),
                     parse("http://[::1]/"),
-                    parse(CUSTOM_SCHEME_REDIRECT_URI),
+                    parse(LOGIN_REDIRECT_URI),
                 ],
             }],
             Localized::new(parse("https://robius.rs/"), None),
@@ -8723,14 +8775,18 @@ async fn oauth_login(client: &Client, create_account: bool) -> Result<bool, Erro
     if create_account {
         login = login.prompt(vec![Prompt::Create]);
     }
-    let OAuthAuthorizationData { url, .. } = login.build().await?;
+    #[cfg_attr(target_os = "ios", allow(unused_variables))]
+    let OAuthAuthorizationData { url, state } = login.build().await?;
 
     #[cfg(not(target_os = "ios"))]
     let callback = {
         open_login_url(url.as_str())?;
-        redirect_handle.await
-            .ok_or_else(|| io::Error::other("The login redirect had no query string"))?
-            .into()
+        match local_server {
+            Some(redirect_handle) => redirect_handle.await
+                .ok_or_else(|| io::Error::other("The login redirect had no query string"))?
+                .into(),
+            None => wait_for_login_redirect(redirects, Some(state.secret())).await?.into(),
+        }
     };
 
     #[cfg(target_os = "ios")]
@@ -8743,16 +8799,32 @@ async fn oauth_login(client: &Client, create_account: bool) -> Result<bool, Erro
     Ok(true)
 }
 
-async fn legacy_sso_login(client: &Client) -> Result<bool, Error> {
+async fn legacy_sso_login(
+    client: &Client,
+    #[cfg_attr(target_os = "ios", allow(unused))]
+    redirects: &mut UnboundedReceiver<String>,
+) -> Result<bool, Error> {
     let auth = client.matrix_auth();
 
-    #[cfg(not(target_os = "ios"))]
-    auth.login_sso(|sso_url: String| async move { open_login_url(&format!("{sso_url}&action=login")) })
-        .initial_device_display_name("robrix-sso")
-        .await?;
+    #[cfg(not(target_os = "ios"))] {
+        if can_redirect_to_robrix().await {
+            let sso_url = auth.get_sso_login_url(LOGIN_REDIRECT_URI, None).await?;
+            open_login_url(&format!("{sso_url}&action=login"))?;
+            let callback_url = wait_for_login_redirect(redirects, None).await?;
+            auth.login_with_sso_callback(callback_url.into())
+                .map_err(|e| Error::Io(io::Error::other(format!("Failed to parse SSO callback for loginToken: {e}"))))?
+                .initial_device_display_name("robrix-sso")
+                .await?;
+        } else {
+            // Without a way back through our scheme's URLs, this redirects to a local web server.
+            auth.login_sso(|sso_url: String| async move { open_login_url(&format!("{sso_url}&action=login")) })
+                .initial_device_display_name("robrix-sso")
+                .await?;
+        }
+    }
 
     #[cfg(target_os = "ios")] {
-        let sso_url = auth.get_sso_login_url(CUSTOM_SCHEME_REDIRECT_URI, None).await?;
+        let sso_url = auth.get_sso_login_url(LOGIN_REDIRECT_URI, None).await?;
         let Some(callback_url) = run_ios_web_auth_session(&format!("{sso_url}&action=login")).await? else {
             return Ok(false);
         };
@@ -8763,6 +8835,56 @@ async fn legacy_sso_login(client: &Client) -> Result<bool, Error> {
     }
 
     Ok(true)
+}
+
+/// Whether the OS opens the URLs of our login redirect's scheme in this very Robrix,
+/// so the browser can pass a login back to us without a local web server.
+///
+/// It doesn't, e.g., for a macOS build that isn't running from its app bundle,
+/// or a Windows or Linux build that isn't the installed one.
+#[cfg(not(target_os = "ios"))]
+async fn can_redirect_to_robrix() -> bool {
+    let opens_robrix = tokio::task::spawn_blocking(|| robius_url_handler::opens_this_app(LOGIN_REDIRECT_SCHEME)).await;
+    match opens_robrix {
+        Ok(Ok(opens_robrix)) => opens_robrix,
+        Ok(Err(e)) => {
+            warning!("Couldn't tell whether login redirects open in Robrix, so we use a local web server instead: {e}");
+            false
+        }
+        Err(e) => {
+            error!("Couldn't tell whether login redirects open in Robrix: {e}");
+            false
+        }
+    }
+}
+
+/// Waits for the browser to pass the login back to Robrix through our scheme's URL.
+///
+/// With a `state`, it skips the redirects of an earlier login attempt, whose browser tab may still finish.
+#[cfg(not(target_os = "ios"))]
+async fn wait_for_login_redirect(
+    redirects: &mut UnboundedReceiver<String>,
+    state: Option<&str>,
+) -> Result<Url, Error> {
+    loop {
+        let Some(url) = redirects.recv().await else {
+            return Err(Error::Io(io::Error::other("Robrix stopped waiting for the login to finish.")));
+        };
+        let url = match Url::parse(&url) {
+            Ok(url) => url,
+            Err(e) => {
+                warning!("Ignoring a login redirect that isn't a valid URL: {e}");
+                continue;
+            }
+        };
+        if let Some(state) = state
+            && !url.query_pairs().any(|(key, value)| key == "state" && value == state)
+        {
+            warning!("Ignoring a login redirect from an earlier login attempt.");
+            continue;
+        }
+        return Ok(url);
+    }
 }
 
 #[cfg(not(target_os = "ios"))]
@@ -8798,7 +8920,7 @@ async fn run_ios_web_auth_session(url: &str) -> Result<Option<Url>, Error> {
     });
     let (tx, rx) = oneshot::channel::<robius_web_auth_session::Result<String>>();
     let tx = std::sync::Mutex::new(Some(tx));
-    let handle = robius_web_auth_session::AuthSession::new(url, CUSTOM_SCHEME_CALLBACK)
+    let handle = robius_web_auth_session::AuthSession::new(url, LOGIN_REDIRECT_SCHEME)
         .start(move |result| {
             if let Some(tx) = tx.lock().unwrap().take() {
                 let _ = tx.send(result);
