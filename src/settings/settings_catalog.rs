@@ -247,7 +247,8 @@ define_settings! {
     Wallets => Wallet, tsp_wallets_setting, "wallets", "Wallets", "Wallets", "tsp wallet create import did";
 
     Version => About, version_setting, "version", "Version info", "Version", "version build sdk testflight copy";
-    PrivacyPolicy => About, privacy_policy_setting, "privacy-policy", "Privacy policy", "Privacy & legal", "legal data terms";
+    PrivacyPolicy => About, privacy_policy_setting, "privacy-policy", "Privacy policy", "Privacy & legal", "legal data";
+    TermsOfUse => About, privacy_policy_setting, "terms-of-use", "Terms of use", "Privacy & legal", "legal terms conditions rules service";
     ProjectLinks => About, project_links_setting, "project", "Homepage, source code and issues", "Project & support", "homepage website github source code report issue bug feedback help support";
     ClearCache => About, clear_cache_setting, "clear-cache", "Clear cache and reload", "Troubleshooting", "cache reset reload troubleshoot problems fix broken";
 }
