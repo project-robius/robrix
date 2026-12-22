@@ -49,23 +49,10 @@ script_mod! {
         remove_messages_view := View {
             visible: false
             width: Fill, height: Fit
-            flow: Down, spacing: 3
-            margin: Inset{top: 14}
+            flow: Down, spacing: 1
+            margin: Inset{top: 12}
 
-            remove_messages_checkbox := CheckBoxFlat {
-                padding: 0
-                label_walk +: { margin: Inset{left: 30} }
-                draw_bg +: { size: 20.0 }
-                draw_text +: {
-                    color: (COLOR_TEXT_BODY)
-                    color_hover: (COLOR_TEXT_BODY)
-                    color_down: (COLOR_TEXT_BODY)
-                    color_focus: (COLOR_TEXT_BODY)
-                    color_active: (COLOR_TEXT_BODY)
-                    text_style: REGULAR_TEXT {font_size: 11}
-                }
-                text: "Also remove their messages"
-            }
+            remove_messages_checkbox := ModalCheckBox { text: "Also remove their messages" }
             View {
                 width: Fill, height: Fit
                 padding: Inset{left: 30}

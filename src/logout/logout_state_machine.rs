@@ -62,15 +62,18 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 use tokio::sync::{Mutex, Notify};
 use anyhow::{anyhow, Result};
-use makepad_widgets::{Cx, log};
+use makepad_widgets::{Cx, log, warning};
+use matrix_sdk::{Client, ruma::api::{client::uiaa::AuthData, error::ErrorBody}};
 
 use crate::home::navigation_tab_bar::NavigationBarAction;
-use crate::persistence::delete_latest_user_id;
-use crate::sliding_sync::clear_app_state;
+use crate::persistence::{delete_account_data, delete_latest_user_id};
+use crate::shared::popup_list::{PopupKind, enqueue_popup_notification};
+use crate::sliding_sync::{ApprovalMethod, clear_app_state};
 use crate::{
     home::main_desktop_ui::MainDesktopUiAction,
     sliding_sync::{get_client, get_sync_service},
 };
+use super::delete_account_modal::{AccountNotDeleted, DeleteAccountModalAction, HOMESERVER_UNREACHABLE_TEXT};
 use super::logout_confirm_modal::{LogoutAction, ClearedComponentType};
 use super::logout_errors::{LogoutError, RecoverableError, UnrecoverableError};
 
@@ -127,9 +130,21 @@ impl LogoutProgress {
     }
 }
 
+/// How to delete the user's account.
+#[derive(Debug, Clone)]
+pub struct AccountDeletion {
+    /// Proves that the user approved this, which the homeserver may ask for first.
+    pub auth: Option<AuthData>,
+    /// Whether people who join the user's rooms later can't see the messages that the user sent there.
+    #[doc(alias("erase"))]
+    pub hide_messages: bool,
+}
+
 /// Configuration for logout process
 #[derive(Debug, Clone)]
 pub struct LogoutConfig {
+    /// If set, this deletes the user's account, which ends all of its sessions, instead of only logging out.
+    pub account_deletion: Option<AccountDeletion>,
     /// Timeout for closing tabs
     pub tab_close_timeout: Duration,
     /// Timeout for cleaning app state
@@ -145,6 +160,7 @@ pub struct LogoutConfig {
 impl Default for LogoutConfig {
     fn default() -> Self {
         Self {
+            account_deletion: None,
             tab_close_timeout: Duration::from_secs(5),
             app_state_cleanup_timeout: Duration::from_secs(5),
             server_logout_timeout: Duration::from_secs(60),
@@ -251,6 +267,8 @@ impl LogoutStateMachine {
             10
         ).await?;
         
+        let user_id = get_client().and_then(|client| client.user_id().map(ToOwned::to_owned));
+
         // Pre-checks
         if let Err(e) = self.perform_prechecks().await {
             self.transition_to(
@@ -381,6 +399,13 @@ impl LogoutStateMachine {
             return Err(anyhow!(error));
         }
 
+        if self.config.account_deletion.is_some() {
+            if let Some(user_id) = user_id {
+                delete_account_data(&user_id).await;
+            }
+            enqueue_popup_notification("Your account was deleted.", PopupKind::Success, Some(5.0));
+        }
+
         self.transition_to(
             LogoutState::Completed,
             "Logout completed successfully".to_string(),
@@ -440,6 +465,10 @@ impl LogoutStateMachine {
         let Some(client) = get_client() else {
             return Err(LogoutError::Unrecoverable(UnrecoverableError::ComponentsCleared));
         };
+        if let Some(deletion) = &self.config.account_deletion {
+            return self.delete_account(&client, deletion).await
+                .map_err(|reason| LogoutError::Recoverable(RecoverableError::AccountNotDeleted(reason)));
+        }
         // The homeserver would keep pushing to this device until it finds out the session is gone.
         crate::push::delete_pusher_before_logout().await;
         
@@ -453,6 +482,38 @@ impl LogoutStateMachine {
         }
     }
     
+    /// Asks the homeserver to delete the user's account, along with its sessions and pushers.
+    async fn delete_account(&self, client: &Client, deletion: &AccountDeletion) -> Result<(), Box<AccountNotDeleted>> {
+        let account = client.account();
+        let request = account.deactivate(None, deletion.auth.clone(), deletion.hide_messages);
+        let error = match tokio::time::timeout(self.config.server_logout_timeout, request).await {
+            Ok(Ok(_)) => return Ok(()),
+            Ok(Err(e)) => e,
+            Err(_) => return Err(AccountNotDeleted::Failed(String::from("Your homeserver took too long to answer.")).into()),
+        };
+        warning!("The homeserver didn't delete the account: {error:?}");
+        let Some(info) = error.as_uiaa_response() else {
+            return Err(AccountNotDeleted::Failed(match error.as_client_api_error().map(|error| &error.body) {
+                Some(ErrorBody::Standard(body)) => format!("Your homeserver refused to do this: {}", body.message),
+                Some(_) => error.to_string(),
+                None => String::from(HOMESERVER_UNREACHABLE_TEXT),
+            }).into());
+        };
+        let Some(method) = ApprovalMethod::from_uiaa_info(client, info) else {
+            return Err(AccountNotDeleted::Failed(String::from(
+                "Your homeserver requires an authentication method that Robrix doesn't support. \
+                Please ask your homeserver's admins to delete your account."
+            )).into());
+        };
+        // Only a second attempt is a rejection; the first one just finds out what the homeserver needs.
+        let error = deletion.auth.is_some().then(|| match (&info.auth_error, &method) {
+            (Some(error), _) => format!("Your homeserver rejected that: {}", error.message),
+            (None, ApprovalMethod::Password) => String::from("Your homeserver rejected that password."),
+            (None, ApprovalMethod::Browser(_)) => String::from("Your homeserver hasn't received your approval yet."),
+        });
+        Err(AccountNotDeleted::NeedsApproval { method, session: info.session.clone(), error }.into())
+    }
+
     async fn close_all_tabs(&self) -> Result<()> {
         let on_close_all = Arc::new(Notify::new());
         Cx::post_action(MainDesktopUiAction::CloseAllTabs { on_close_all: on_close_all.clone() });
@@ -482,6 +543,9 @@ impl LogoutStateMachine {
             LogoutError::Recoverable(RecoverableError::Cancelled) => {
                 log!("Logout cancelled by user");
                 // Don't post failure action for cancellation
+            }
+            LogoutError::Recoverable(RecoverableError::AccountNotDeleted(reason)) => {
+                Cx::post_action(DeleteAccountModalAction::NotDeleted(reason.as_ref().clone()));
             }
             _ => {
                 Cx::post_action(LogoutAction::LogoutFailure(error.to_string()));
@@ -515,6 +579,17 @@ fn set_logout_in_progress(value: bool) {
         // Emit the action here (only when the value has changed)
         Cx::post_action(LogoutAction::InProgress(value));
     }
+}
+
+/// Deletes the user's account and then cleans up like a logout does.
+///
+/// If the homeserver doesn't delete the account, the user stays logged in.
+pub async fn delete_account_with_state_machine(deletion: AccountDeletion, is_desktop: bool) -> Result<()> {
+    LogoutStateMachine::new(LogoutConfig {
+        account_deletion: Some(deletion),
+        is_desktop,
+        ..Default::default()
+    }).execute().await
 }
 
 /// Execute logout using the state machine

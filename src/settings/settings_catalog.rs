@@ -197,6 +197,7 @@ define_settings! {
     UserId => Account, user_id_setting, "user-id", "User ID", "Your Profile", "matrix id mxid username handle address copy";
     ManageAccount => Account, account_actions_setting, "manage-account", "Manage account", "Account management", "password email deactivate delete homeserver";
     LogOut => Account, account_actions_setting, "log-out", "Log out", "Account management", "logout sign out signout exit leave";
+    DeleteAccount => Account, account_actions_setting, "delete-account", "Delete account", "Account management", "remove close deactivate erase homeserver";
 
     Theme => Appearance, theme_setting, "theme", "Theme", "Display", "appearance dark mode light mode night color colour system";
     ViewMode => Appearance, view_mode_setting, "view-mode", "View mode", "Display", "force desktop mobile wide narrow layout tablet phone";

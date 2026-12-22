@@ -4,7 +4,7 @@ use makepad_widgets::{text::selection::Cursor, *};
 use matrix_sdk::encryption::{identities::Device, VerificationState};
 use url::Url;
 
-use crate::{app::ConfirmDeleteAction, home::navigation_tab_bar::get_own_profile, logout::logout_confirm_modal::{LogoutAction, LogoutConfirmModalAction}, profile::{user_profile::UserProfile, user_profile_cache::UserProfilesUpdated}, settings::{PopulateMode, is_settings_screen_shown}, shared::{avatar::{AvatarState, TextAvatarBgColor, AvatarWidgetExt}, confirmation_modal::ConfirmationModalContent, file_upload_modal::{PendingUpload, handle_picked_file, handle_picker_launch_errors, validate_avatar_image}, popup_list::{PopupKind, enqueue_popup_notification}}, sliding_sync::{get_client, submit_async_request, AccountDataAction, MatrixRequest}, utils, verification::VerificationStateAction};
+use crate::{app::ConfirmDeleteAction, home::navigation_tab_bar::get_own_profile, logout::{delete_account_modal::DeleteAccountModalAction, logout_confirm_modal::{LogoutAction, LogoutConfirmModalAction}}, profile::{user_profile::UserProfile, user_profile_cache::UserProfilesUpdated}, settings::{PopulateMode, is_settings_screen_shown}, shared::{avatar::{AvatarState, TextAvatarBgColor, AvatarWidgetExt}, confirmation_modal::ConfirmationModalContent, file_upload_modal::{PendingUpload, handle_picked_file, handle_picker_launch_errors, validate_avatar_image}, popup_list::{PopupKind, enqueue_popup_notification}}, sliding_sync::{get_client, submit_async_request, AccountDataAction, MatrixRequest}, utils, verification::VerificationStateAction};
 
 script_mod! {
     use mod.prelude.widgets.*
@@ -304,6 +304,14 @@ script_mod! {
                         draw_icon.svg: (ICON_LOGOUT)
                         icon_walk: Walk{ width: 16, height: 16, margin: Inset{right: -2} }
                         text: "Log out"
+                    }
+
+                    delete_account_button := RobrixNegativeIconButton {
+                        height: mod.widgets.SETTINGS_BUTTON_HEIGHT,
+                        padding: Inset{top: 10, bottom: 10, left: 12, right: 15}
+                        draw_icon.svg: (ICON_TRASH)
+                        icon_walk: Walk{ width: 16, height: 16, margin: Inset{right: -2} }
+                        text: "Delete Account"
                     }
                 }
             }
@@ -609,6 +617,10 @@ impl WidgetMatchEvent for AccountSettings {
 
         if self.view.button(cx, ids!(logout_button)).clicked(actions) {
             cx.action(LogoutConfirmModalAction::Open);
+        }
+
+        if self.view.button(cx, ids!(delete_account_button)).clicked(actions) {
+            cx.action(DeleteAccountModalAction::Open);
         }
 
         let Some(own_profile) = &self.own_profile else { return };

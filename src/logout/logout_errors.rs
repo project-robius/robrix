@@ -1,6 +1,8 @@
 //! Improved error types for logout operations
 use std::fmt;
 
+use super::delete_account_modal::AccountNotDeleted;
+
 /// Categorized logout errors for better handling
 #[derive(Debug, Clone, PartialEq)]
 pub enum LogoutError {
@@ -20,6 +22,8 @@ pub enum RecoverableError {
     Timeout(String),
     /// User cancelled the operation
     Cancelled,
+    /// The homeserver didn't delete the user's account
+    AccountNotDeleted(Box<AccountNotDeleted>),
 }
 
 #[derive(Debug, Clone, PartialEq)]

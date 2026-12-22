@@ -2,7 +2,7 @@
 
 use std::path::PathBuf;
 use anyhow::bail;
-use makepad_widgets::{error, log, Cx};
+use makepad_widgets::{error, log, warning, Cx};
 use matrix_sdk::{
     authentication::{matrix::MatrixSession, oauth::{ClientId, OAuthSession, UserSession}},
     cross_process_lock::CrossProcessLockConfig,
@@ -542,6 +542,24 @@ pub fn set_session_callbacks(client: &Client) {
     );
     if let Err(e) = result {
         error!("Failed to set the client's session callbacks: {e}");
+    }
+}
+
+/// Deletes everything stored on this device for the given user's account, once that account was deleted.
+///
+/// Windows can't delete a database that's still open. Without a session file that uses it,
+/// `cleanup_orphan_db_dirs()` deletes it when Robrix next starts.
+pub async fn delete_account_data(user_id: &UserId) {
+    let db_path = load_session(user_id).await.ok()
+        .map(|session| resolve_db_path(session.client_session.db_path));
+    let cache_db_path = db_path.as_ref()
+        .and_then(|path| path.file_name())
+        .map(|name| cache_dir().join(name));
+    let account_dir = app_data_dir().join(user_id_to_file_name(user_id));
+    for dir in [Some(account_dir), Some(user_cache_dir(user_id)), db_path, cache_db_path].into_iter().flatten() {
+        if let Err(e) = tokio::fs::remove_dir_all(&dir).await && e.kind() != std::io::ErrorKind::NotFound {
+            warning!("Failed to delete {} of the deleted account: {e}", dir.display());
+        }
     }
 }
 
