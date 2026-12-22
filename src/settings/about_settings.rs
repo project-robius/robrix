@@ -6,7 +6,8 @@ use makepad_widgets::*;
 use crate::{app::PositiveConfirmationModalAction, settings::is_settings_screen_shown, shared::{confirmation_modal::ConfirmationModalContent, popup_list::{enqueue_popup_notification, PopupKind}}, sliding_sync::{MatrixRequest, submit_async_request}, utils::{self, open_url}};
 
 const HOMEPAGE_URL: &str = "https://robrix.app";
-const PRIVACY_POLICY_URL: &str = "https://robrix.app/privacy/";
+pub const PRIVACY_POLICY_URL: &str = "https://robrix.app/privacy/";
+pub const TERMS_OF_USE_URL: &str = "https://robrix.app/terms/";
 const SOURCE_URL: &str = "https://github.com/project-robius/robrix";
 const NEW_ISSUE_URL: &str = "https://github.com/project-robius/robrix/issues/new";
 
@@ -88,13 +89,30 @@ script_mod! {
         mod.widgets.SettingsCard {
             privacy_policy_setting := mod.widgets.SettingsItem {
                 padding: Inset{left: 16.5, right: 16.5, top: 11.5, bottom: 11.5}
-                privacy_policy_button := RobrixIconButton {
-                    height: mod.widgets.SETTINGS_BUTTON_HEIGHT,
-                    padding: Inset{left: 12, right: 15}
-                    margin: Inset{top: 5, bottom: 5}
-                    draw_icon.svg: (ICON_EXTERNAL_LINK)
-                    icon_walk: Walk{width: 16, height: 16}
-                    text: "View Privacy Policy"
+                View {
+                    width: Fill, height: Fit
+                    flow: Flow.Right{wrap: true},
+                    align: Align{y: 0.5},
+                    spacing: 15,
+                    wrap_spacing: 2
+
+                    privacy_policy_button := RobrixIconButton {
+                        height: mod.widgets.SETTINGS_BUTTON_HEIGHT,
+                        padding: Inset{left: 12, right: 15}
+                        margin: Inset{top: 5, bottom: 5}
+                        draw_icon.svg: (ICON_EXTERNAL_LINK)
+                        icon_walk: Walk{width: 16, height: 16}
+                        text: "View Privacy Policy"
+                    }
+
+                    terms_of_use_button := RobrixIconButton {
+                        height: mod.widgets.SETTINGS_BUTTON_HEIGHT,
+                        padding: Inset{left: 12, right: 15}
+                        margin: Inset{top: 5, bottom: 5}
+                        draw_icon.svg: (ICON_EXTERNAL_LINK)
+                        icon_walk: Walk{width: 16, height: 16}
+                        text: "View Terms of Use"
+                    }
                 }
             }
         }
@@ -234,6 +252,9 @@ impl AboutSettings {
 
         if self.view.button(cx, ids!(privacy_policy_button)).clicked(actions) {
             open_url(PRIVACY_POLICY_URL);
+        }
+        if self.view.button(cx, ids!(terms_of_use_button)).clicked(actions) {
+            open_url(TERMS_OF_USE_URL);
         }
         if self.view.button(cx, ids!(homepage_button)).clicked(actions) {
             open_url(HOMEPAGE_URL);
