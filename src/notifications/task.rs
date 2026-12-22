@@ -600,8 +600,9 @@ impl NotificationsTaskState {
                 }
             }
             NotificationsRequest::ShowUnsentMessage { key, notification } => {
-                let NotificationKey::UnsentMessage { timeline, .. } = &key else { return };
-                let is_on_screen = self.is_app_active && self.visible.timelines_at_bottom.contains(timeline);
+                // A rejected edit only gets one while the user isn't using Robrix.
+                let is_on_screen = self.is_app_active
+                    && matches!(&key, NotificationKey::UnsentMessage { timeline, .. } if self.visible.timelines_at_bottom.contains(timeline));
                 if is_on_screen || !self.is_available || key.user_id() != self.own_user_id { return }
                 self.on_status_notice_shown(key.clone());
                 self.show_notification(key, *notification, RenderKind::Alert);
@@ -781,6 +782,8 @@ impl NotificationsTaskState {
                 NotificationKey::Invites { .. } => self.cancel_notification(&key),
                 // Opening its room clears it from now on.
                 NotificationKey::ReplyStatus { .. } => self.on_status_notice_shown(key),
+                // It stays until the user has sent the edit again or closed the editor.
+                NotificationKey::RejectedEdit { .. } => self.on_status_notice_shown(key),
                 // Opening its timeline does too, unless the message was sent or cancelled before we could take it down.
                 NotificationKey::UnsentMessage { ref timeline, ref transaction_id, .. } => {
                     if is_enabled && self.is_message_queued(timeline.room_id(), transaction_id).await {

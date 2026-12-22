@@ -2,6 +2,7 @@ use makepad_widgets::{text::selection::Cursor, *};
 use matrix_sdk::{
     room::edit::EditedContent,
     ruma::{
+        OwnedTransactionId, TransactionId,
         events::{Mentions, room::message::{FormattedBody, MessageType, RoomMessageEventContentWithoutRelation}},
     },
 };
@@ -9,6 +10,7 @@ use matrix_sdk_ui::timeline::{EventTimelineItem, MsgLikeKind, TimelineEventItemI
 
 use crate::shared::mentionable_text_input::{contains_room_mention, MentionableTextInputWidgetExt, MentionableTextInputWidgetRefExt, MentionableTextInputState};
 use crate::{
+    notifications::RejectedEdit,
     settings::app_preferences::{AppPreferencesGlobal, AppPreferencesAction},
     shared::popup_list::{enqueue_popup_notification, PopupKind},
     sliding_sync::{submit_async_request, MatrixRequest, TimelineKind},
@@ -145,6 +147,8 @@ impl ActionDefaultRef for EditingPaneAction {
 struct EditingPaneInfo {
     event_tl_item: EventTimelineItem,
     timeline_kind: TimelineKind,
+    /// The ID of the rejected edit that this pane was shown with, if any.
+    rejected_edit_id: Option<OwnedTransactionId>,
 }
 
 /// A view that slides in from the bottom of the screen to allow editing a message.
@@ -285,6 +289,15 @@ impl Widget for EditingPane {
                                 };
                                 edit
                             }
+                            // This pane can still have the text of a rejected edit.
+                            MsgLikeKind::Redacted => {
+                                enqueue_popup_notification(
+                                    "That message was deleted, so it cannot be edited.",
+                                    PopupKind::Error,
+                                    None,
+                                );
+                                return;
+                            }
                             // Polls are edited in the poll editor modal, not here.
                             _ => {
                                 enqueue_popup_notification(
@@ -380,6 +393,7 @@ impl Widget for EditingPane {
 
 impl EditingPane {
     fn hide(&mut self, cx: &mut Cx) {
+        self.forget_rejected_edit();
         let input = self.mentionable_text_input(cx, ids!(editing_content.edit_text_input));
         input.cancel_dictation(cx);
         input.hide_popup(cx);
@@ -387,6 +401,15 @@ impl EditingPane {
         self.is_animating_out = true;
         self.animator_play(cx, ids!(panel.hide));
         self.redraw(cx);
+    }
+
+    /// Drops the rejected edit that this pane was shown with, if any, now that the user has sent it again or given up on it.
+    fn forget_rejected_edit(&mut self) {
+        if let Some(transaction_id) = self.info.as_mut().and_then(|info| info.rejected_edit_id.take()) {
+            submit_async_request(MatrixRequest::ForgetRejectedEdit { transaction_id });
+            // This timeline's next one can be shown now.
+            SignalToUI::set_ui_signal();
+        }
     }
 
     /// Returns `true` if this pane is currently being shown.
@@ -405,23 +428,18 @@ impl EditingPane {
         self.is_submit_blocked = is_blocked;
     }
 
-    /// Shows this pane to edit the given event again, with the text of an edit that failed to send.
-    pub fn show_failed_edit(
-        &mut self,
-        cx: &mut Cx,
-        event_tl_item: EventTimelineItem,
-        timeline_kind: TimelineKind,
-        edited_text: &str,
-    ) {
-        self.show(cx, event_tl_item, timeline_kind);
-        if !self.is_editing() { return; }
-        let edit_text_input = self.mentionable_text_input(cx, ids!(editing_content.edit_text_input));
-        edit_text_input.set_text(cx, edited_text);
-        edit_text_input.text_input_ref().set_cursor(
-            cx,
-            Cursor { index: edited_text.len(), prefer_next_row: false },
-            false,
-        );
+    /// Shows this pane to edit the given event again, with the text of an edit that was rejected.
+    ///
+    /// This works even if the event can't be edited anymore, e.g., because it was deleted,
+    /// so that the user can still get at what they typed.
+    pub fn show_rejected_edit(&mut self, cx: &mut Cx, event_tl_item: EventTimelineItem, edit: RejectedEdit) {
+        let info = EditingPaneInfo {
+            event_tl_item,
+            timeline_kind: edit.timeline_kind,
+            rejected_edit_id: Some(edit.transaction_id),
+        };
+        self.show_with_text(cx, info, &edit.text);
+        self.mentionable_text_input(cx, ids!(editing_content.edit_text_input)).add_possible_mentions(&edit.mentions);
     }
 
     /// Call this when the result of an edit operation is received.
@@ -472,24 +490,24 @@ impl EditingPane {
             return;
         }
 
-        let edit_text_input = self.mentionable_text_input(cx, ids!(editing_content.edit_text_input));
-
-        if let Some(message) = event_tl_item.content().as_message() {
-            edit_text_input.set_text(cx, &utils::markdown_from_message(message.msgtype()));
-        } else {
+        let Some(message) = event_tl_item.content().as_message() else {
             enqueue_popup_notification(
                 "That message cannot be edited.",
                 PopupKind::Error,
                 Some(4.0),
             );
             return;
-        }
+        };
+        let text = utils::markdown_from_message(message.msgtype());
+        self.show_with_text(cx, EditingPaneInfo { event_tl_item, timeline_kind, rejected_edit_id: None }, &text);
+    }
 
-
-        self.info = Some(EditingPaneInfo {
-            event_tl_item,
-            timeline_kind,
-        });
+    fn show_with_text(&mut self, cx: &mut Cx, info: EditingPaneInfo, text: &str) {
+        // The user can start another edit while this pane is shown.
+        self.forget_rejected_edit();
+        self.info = Some(info);
+        let edit_text_input = self.mentionable_text_input(cx, ids!(editing_content.edit_text_input));
+        edit_text_input.set_text(cx, text);
 
         self.visible = true;
         self.is_animating_out = false;
@@ -522,6 +540,7 @@ impl EditingPane {
         mentionable_input.release_microphone();
         Some(EditingPaneState {
             event_tl_item: info.event_tl_item.clone(),
+            rejected_edit_id: info.rejected_edit_id.clone(),
             mentionable_input_state: mentionable_input.save_state(),
         })
     }
@@ -533,12 +552,13 @@ impl EditingPane {
         editing_pane_state: EditingPaneState,
         timeline_kind: TimelineKind,
     ) {
-        let EditingPaneState { event_tl_item, mentionable_input_state } = editing_pane_state;
+        let EditingPaneState { event_tl_item, rejected_edit_id, mentionable_input_state } = editing_pane_state;
         self.mentionable_text_input(cx, ids!(editing_content.edit_text_input))
             .restore_state(cx, mentionable_input_state);
         self.info = Some(EditingPaneInfo {
             event_tl_item,
             timeline_kind,
+            rejected_edit_id,
         });
         self.visible = true;
         self.is_animating_out = false;
@@ -637,16 +657,23 @@ impl EditingPaneRef {
         inner.set_submit_blocked(is_blocked);
     }
 
-    /// See [`EditingPane::show_failed_edit()`].
-    pub fn show_failed_edit(
-        &self,
-        cx: &mut Cx,
-        event_tl_item: EventTimelineItem,
-        timeline_kind: TimelineKind,
-        edited_text: &str,
-    ) {
+    /// See [`EditingPane::show_rejected_edit()`].
+    pub fn show_rejected_edit(&self, cx: &mut Cx, event_tl_item: EventTimelineItem, edit: RejectedEdit) {
         let Some(mut inner) = self.borrow_mut() else { return };
-        inner.show_failed_edit(cx, event_tl_item, timeline_kind, edited_text);
+        inner.show_rejected_edit(cx, event_tl_item, edit);
+    }
+
+    /// Returns whether this pane was shown with the rejected edit with the given ID.
+    pub fn has_rejected_edit(&self, transaction_id: &TransactionId) -> bool {
+        self.borrow().is_some_and(|inner| {
+            inner.info.as_ref().is_some_and(|info| info.rejected_edit_id.as_deref() == Some(transaction_id))
+        })
+    }
+
+    /// See [`EditingPane::forget_rejected_edit()`].
+    pub fn forget_rejected_edit(&self) {
+        let Some(mut inner) = self.borrow_mut() else { return };
+        inner.forget_rejected_edit();
     }
 
     /// Hides the editing pane immediately and clears its state without animating it out.
@@ -679,6 +706,7 @@ impl EditingPaneRef {
 /// The state of the EditingPane, used for saving/restoring its state.
 pub struct EditingPaneState {
     event_tl_item: EventTimelineItem,
+    rejected_edit_id: Option<OwnedTransactionId>,
     mentionable_input_state: MentionableTextInputState,
 }
 

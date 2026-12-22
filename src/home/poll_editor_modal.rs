@@ -227,6 +227,8 @@ pub enum PollEditorModalAction {
         timeline_kind: TimelineKind,
         timeline_event_item_id: TimelineEventItemId,
         poll: EditablePoll,
+        /// The user's earlier edit of this poll if that was rejected, which the form starts with instead.
+        rejected_edit: Option<EditablePoll>,
     },
     /// Says whether the edit to the given poll was sent, from the background worker.
     EditResult {
@@ -306,6 +308,18 @@ impl EditablePoll {
             max_selections: usize::try_from(results.max_selections).unwrap_or(usize::MAX),
             is_disclosed: matches!(results.kind, PollKind::Disclosed),
             voters,
+        }
+    }
+}
+
+impl From<UnstablePollStartContentBlock> for EditablePoll {
+    fn from(poll: UnstablePollStartContentBlock) -> Self {
+        Self {
+            question: poll.question.text,
+            answers: poll.answers.iter().map(|answer| (answer.id.clone(), answer.text.clone())).collect(),
+            max_selections: usize::try_from(poll.max_selections).unwrap_or(usize::MAX),
+            is_disclosed: matches!(poll.kind, PollKind::Disclosed),
+            voters: PollVoters::default(),
         }
     }
 }
@@ -737,8 +751,15 @@ impl WidgetMatchEvent for PollEditorModal {
 }
 
 impl PollEditorModal {
-    /// Shows an empty form for a new poll in `timeline_kind`, or a filled-in form for the given poll.
-    fn show(&mut self, cx: &mut Cx, timeline_kind: TimelineKind, existing_poll: Option<(TimelineEventItemId, EditablePoll)>) {
+    /// Shows an empty form for a new poll in `timeline_kind`, or a form for the given poll,
+    /// filled in with `rejected_edit` if there is one, and otherwise with that poll.
+    fn show(
+        &mut self,
+        cx: &mut Cx,
+        timeline_kind: TimelineKind,
+        existing_poll: Option<(TimelineEventItemId, EditablePoll)>,
+        rejected_edit: Option<EditablePoll>,
+    ) {
         self.timeline_kind = Some(timeline_kind);
         let is_editing = existing_poll.is_some();
         let (poll, editing) = match existing_poll {
@@ -752,7 +773,7 @@ impl PollEditorModal {
                     confirmation: None,
                     is_saving: false,
                 };
-                (poll, Some(editing))
+                (rejected_edit.unwrap_or(poll), Some(editing))
             }
             None => (
                 EditablePoll {
@@ -1000,10 +1021,16 @@ impl PollEditorModal {
 }
 
 impl PollEditorModalRef {
-    /// Shows an empty form for a new poll in `timeline_kind`, or a filled-in form for the given poll.
-    pub fn show(&self, cx: &mut Cx, timeline_kind: TimelineKind, existing_poll: Option<(TimelineEventItemId, EditablePoll)>) {
+    /// See [`PollEditorModal::show()`].
+    pub fn show(
+        &self,
+        cx: &mut Cx,
+        timeline_kind: TimelineKind,
+        existing_poll: Option<(TimelineEventItemId, EditablePoll)>,
+        rejected_edit: Option<EditablePoll>,
+    ) {
         let Some(mut inner) = self.borrow_mut() else { return };
-        inner.show(cx, timeline_kind, existing_poll);
+        inner.show(cx, timeline_kind, existing_poll, rejected_edit);
     }
 
     /// Returns whether this modal is waiting to hear whether its edit to the given poll was sent.

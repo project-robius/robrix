@@ -3,7 +3,7 @@
 use matrix_sdk::Client;
 use matrix_sdk_ui::timeline::TimelineEventItemId;
 use robius_notifications::{Completion, Notification, ReplyUpdate};
-use ruma::{OwnedEventId, OwnedRoomId, OwnedUserId, UserId, api::client::receipt::create_receipt::v3::ReceiptType};
+use ruma::{OwnedEventId, OwnedRoomId, OwnedTransactionId, OwnedUserId, UserId, api::client::receipt::create_receipt::v3::ReceiptType};
 use serde::{Deserialize, Serialize};
 use tokio::{sync::{mpsc::UnboundedSender, oneshot}, task::JoinHandle, time::Instant};
 use uuid::Uuid;
@@ -23,6 +23,7 @@ mod pipeline;
 mod push_work;
 mod pushed;
 mod read_state;
+mod rejected_edits;
 mod render;
 mod status;
 mod task;
@@ -32,6 +33,7 @@ mod unsent_messages;
 pub use self::{
     ids::*,
     interaction::init_process,
+    rejected_edits::RejectedEdit,
     ui::{
         init, handle_action, on_visible_screens_changed, set_timeline_at_bottom, clear_tapped_timeline, on_app_active_changed, on_background, on_foreground, save_state,
         on_shutdown, get_permission_state, request_permission, check_permission, open_system_settings, show_test_notification,
@@ -227,6 +229,10 @@ pub(crate) enum ExecutorRequest {
     ShowRejectionPopup { room_id: OwnedRoomId, popup: PopupItem },
     /// Shows the rejection popups that waited, since the OS doesn't show our notifications about unsent messages.
     ShowWaitingPopups,
+    /// From a timeline that was just loaded, which gets its rejected edits.
+    GetRejectedEdits { timeline_kind: TimelineKind },
+    /// From the UI: the user has sent this rejected edit again or given up on it.
+    ForgetRejectedEdit { transaction_id: OwnedTransactionId },
     /// The UI went away, which waits for the ack while we tell the user about messages that haven't been sent.
     UiDetached { ack: oneshot::Sender<()> },
 }
@@ -315,7 +321,7 @@ pub(crate) enum NotificationsRequest {
     /// The ack is `true` if the task took care of the notification itself.
     ActionSubmitted { action: PendingAction, ack: oneshot::Sender<bool> },
     StatusNoticeShown { key: NotificationKey },
-    /// Shows that a message hasn't been sent, unless the user has it on screen.
+    /// Shows that a message or an edit hasn't been sent, unless the user has that message on screen.
     ShowUnsentMessage { key: NotificationKey, notification: Box<Notification> },
     CancelStatusNotice { key: NotificationKey },
     /// How a reply is going, from the executor. It goes on the notification it came from, which is that of the thread

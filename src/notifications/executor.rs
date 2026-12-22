@@ -200,6 +200,8 @@ impl Executor {
             ExecutorRequest::SetAppActive { is_app_active } => self.unsent_messages.set_app_active(is_app_active),
             ExecutorRequest::ShowRejectionPopup { room_id, popup } => self.unsent_messages.show_rejection_popup(room_id, popup).await,
             ExecutorRequest::ShowWaitingPopups => self.unsent_messages.show_waiting_popups(),
+            ExecutorRequest::GetRejectedEdits { timeline_kind } => self.unsent_messages.return_rejected_edits_to(&timeline_kind).await,
+            ExecutorRequest::ForgetRejectedEdit { transaction_id } => self.unsent_messages.forget_rejected_edit(&transaction_id).await,
             ExecutorRequest::UiDetached { ack } => self.unsent_messages.prepare_to_quit(ack).await,
         }
     }
