@@ -136,7 +136,7 @@ pub(crate) struct NotificationsTaskState {
     /// Whether a placeholder may be showing, from us, an earlier run or the notification service extension,
     /// which the next sync response takes down.
     pub may_have_placeholder: bool,
-    /// When a room that makes a sound last alerted for messages from while we were closed or offline.
+    /// When a notification last made a sound for messages from while we were closed or offline.
     pub last_catch_up_time: Option<SystemTime>,
     /// The files of the pushed events we took over, which go once the state they went into is saved.
     pub pushed_event_files: Vec<PathBuf>,

@@ -19,6 +19,7 @@ mod ids;
 mod images;
 mod interaction;
 mod journal;
+mod levels;
 mod missed;
 mod pipeline;
 mod push_work;
@@ -35,6 +36,7 @@ mod unsent_room_actions;
 pub use self::{
     ids::*,
     interaction::init_process,
+    levels::{NotificationLevel, NotifyAbout},
     rejected_edits::RejectedEdit,
     ui::{
         init, handle_action, on_visible_screens_changed, set_timeline_at_bottom, set_shown_unsent_changes, clear_tapped_timeline,
@@ -47,6 +49,7 @@ pub(crate) use self::{
     extension::handle_pushed_notification,
     images::MessageImage,
     interaction::APP_ID,
+    levels::{are_bot_messages_on, set_bot_messages_on},
     render::{MessageBody, TEST_NOTIFICATION_TITLE, get_message_type_text, get_test_notification_body},
     task::spawn_notifications_task,
     unsent_messages::is_rejected_message,
@@ -59,9 +62,6 @@ pub(crate) use self::{
 pub(crate) struct NotificationPrefs {
     pub is_enabled: bool,
     pub is_content_shown: bool,
-    /// Whether every message that notifies the user makes a sound, or only DMs, mentions, keywords,
-    /// and those in rooms that the user set to "All messages".
-    pub are_all_messages_noisy: bool,
     pub are_user_avatars_hidden: bool,
     pub are_room_avatars_hidden: bool,
     /// Where others' images show right away, which each room's media rules can override.

@@ -116,6 +116,7 @@ impl ShownMessage {
             image: content.image,
             timestamp: content.timestamp,
             is_mention: saved.is_mention,
+            has_sound: false,
             is_new: false,
         };
         Some((message, content.session_id))
