@@ -1,26 +1,28 @@
-//! Tells the user about messages and edits that haven't been sent, unless those are on screen, and keeps trying to send them
-//! for as long as the OS lets Robrix run in the background.
+//! Tells the user about messages, edits and deletions that haven't been sent, unless those are on screen, and keeps trying
+//! to send them for as long as the OS lets Robrix run in the background.
 
 use std::{mem, time::Duration};
 use makepad_widgets::{error, warning};
 use matrix_sdk::{
     Client, QueueWedgeError, Room, RoomState,
     send_queue::{LocalEcho, LocalEchoContent, RoomSendQueueUpdate, SendQueueUpdate},
-    serde_helpers::extract_thread_root_from_content,
+    serde_helpers::{extract_thread_root, extract_thread_root_from_content},
+    store::SerializableEventContent,
 };
 use robius_notifications::{Completion, LockScreenVisibility, Notification, SettingsScope};
 use ruma::{
-    MilliSecondsSinceUnixEpoch, OwnedRoomId, OwnedTransactionId, RoomId, TransactionId, UserId,
-    events::{AnyMessageLikeEventContent, room::message::{MessageType, Relation}},
+    EventId, MilliSecondsSinceUnixEpoch, OwnedRoomId, OwnedTransactionId, RoomId, TransactionId, UserId,
+    events::{AnyMessageLikeEventContent, AnySyncTimelineEvent, room::message::{MessageType, Relation}},
+    serde::Raw,
 };
 use rustc_hash::FxHashMap;
 use serde::{Deserialize, Serialize};
 use tokio::{sync::{broadcast::{self, error::RecvError}, oneshot, watch}, time::Instant};
 use uuid::Uuid;
 use crate::{
-    home::send_status_indicator::stringify_send_error,
+    home::send_status_indicator::{stringify_deletion_error, stringify_send_error},
     shared::popup_list::{PopupItem, PopupKind, enqueue_popup_item},
-    sliding_sync::{SEND_QUEUE_RETRY_DELAY, TimelineKind, get_send_retry_delay, has_own_timeline_item},
+    sliding_sync::{SEND_QUEUE_RETRY_DELAY, TimelineKind, get_room_event_cache, get_send_retry_delay, has_own_timeline_item},
     utils::{RoomNameId, UNKNOWN_ERROR_TEXT},
 };
 use super::{
@@ -41,7 +43,7 @@ const MAX_RETRY_DELAY: Duration = Duration::from_secs(5 * 60);
 /// How long quitting waits for the messages that are being sent.
 const QUIT_TIMEOUT: Duration = Duration::from_secs(2);
 
-/// What there is to tell the user about a message that hasn't been sent.
+/// What there is to tell the user about a message or a deletion that hasn't been sent.
 ///
 /// The user hears about each of these once at most, and never about an earlier one after a later one.
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
@@ -50,7 +52,7 @@ enum UnsentStatus {
     Retrying,
     /// Robrix is in the background or quitting, so it can't keep trying for long.
     Paused,
-    /// It was rejected, so it waits for the user to retry or cancel it.
+    /// The message was rejected, so it waits for the user to retry or cancel it.
     Rejected,
 }
 
@@ -73,8 +75,8 @@ pub(crate) struct UnsentMessages {
     is_in_foreground: bool,
     /// Whether the user is using Robrix right now, so they'd see a popup.
     is_app_active: bool,
-    /// The popups about rejected messages and edits that wait until the user is back, each with its message's room.
-    /// One about an edit has none, since the user already got a notification about that.
+    /// The popups about rejected messages, edits and deletions that wait until the user is back, each with its message's room.
+    /// One about an edit or a deletion has none, since the user already got a notification about that.
     waiting_popups: Vec<(Option<OwnedRoomId>, PopupItem)>,
     /// When Robrix went to the background, or when the OS last started it to finish its work there.
     background_since: Instant,
@@ -85,8 +87,8 @@ pub(crate) struct UnsentMessages {
 /// A room with something in its send queue.
 #[derive(Default)]
 struct UnsentRoom {
-    /// The oldest message in there, if there is one. The others only wait for it, so the user just hears about this one.
-    message: Option<UnsentMessage>,
+    /// The oldest message and the oldest deletion in there. Any others only wait for those, so the user just hears about these.
+    requests: Vec<UnsentRequest>,
     /// Whether the queue goes on without the user, which it doesn't once a message was rejected.
     can_send: bool,
     /// Set once sending fails in a way that can pass, until something gets sent.
@@ -95,16 +97,17 @@ struct UnsentRoom {
     hold: Option<Completion>,
 }
 
-struct UnsentMessage {
+/// A message or a deletion that hasn't been sent.
+struct UnsentRequest {
     key: NotificationKey,
-    /// The text that its notification shows, if it has any.
+    /// The message's text, which its notification shows, if it has any. One about a deletion doesn't show what it deletes.
     text: Option<String>,
-    /// Why it was rejected, if it was.
+    /// Why the message was rejected, if it was.
     rejection: Option<&'static str>,
     /// The latest status that the user knows about, which the SDK's store keeps for when Robrix gets restarted.
     told: Option<UnsentStatus>,
-    /// Whether the room's `hold` has a notice about it, which shows if the OS takes our time back too early.
-    has_unfinished_notice: bool,
+    /// Time from the OS whose notice is about this request, and shows if the OS takes that time back too early.
+    notice_hold: Option<Completion>,
 }
 
 struct SendFailure {
@@ -182,7 +185,7 @@ impl UnsentMessages {
             }
             RoomSendQueueUpdate::SendError { transaction_id, error, .. } => {
                 if let Some(echo) = get_echo(&client, &room_id, &transaction_id).await {
-                    self.return_rejected_edit(&client, &room_id, &echo, Some(stringify_send_error(&error))).await;
+                    self.cancel_rejected_request(&client, &room_id, &echo, Some(&error)).await;
                 }
                 self.refresh_room(&client, &room_id).await;
                 // The queue itself only keeps a rough reason.
@@ -228,9 +231,9 @@ impl UnsentMessages {
     }
 
     /// Returns the message that we follow in the given room if it's the one with this transaction ID.
-    fn get_message(&mut self, room_id: &RoomId, transaction_id: &TransactionId) -> Option<&mut UnsentMessage> {
-        self.rooms.get_mut(room_id)?.message.as_mut().filter(|message|
-            matches!(&message.key, NotificationKey::UnsentMessage { transaction_id: id, .. } if **id == *transaction_id)
+    fn get_message(&mut self, room_id: &RoomId, transaction_id: &TransactionId) -> Option<&mut UnsentRequest> {
+        self.rooms.get_mut(room_id)?.requests.iter_mut().find(|request|
+            matches!(&request.key, NotificationKey::UnsentMessage { transaction_id: id, .. } if **id == *transaction_id)
         )
     }
 
@@ -243,7 +246,7 @@ impl UnsentMessages {
                 }
                 for (room_id, echoes) in queues {
                     for echo in &echoes {
-                        self.return_rejected_edit(client, &room_id, echo, None).await;
+                        self.cancel_rejected_request(client, &room_id, echo, None).await;
                     }
                     self.set_queued(client, &room_id, echoes).await;
                 }
@@ -268,38 +271,39 @@ impl UnsentMessages {
         let Some(own_user_id) = client.user_id() else { return };
         // Attachments come last in this list, whenever they were queued.
         echoes.sort_by_key(|echo| get_queued_at(&echo.content));
-        let mut message = echoes.iter()
+        let message = echoes.iter()
             .filter(|echo| self.quick_replies.values().all(|(_, transaction_id)| *transaction_id != echo.transaction_id))
-            .find_map(|echo| UnsentMessage::from_echo(echo, room_id, own_user_id));
-
-        let mut room = self.rooms.remove(room_id).unwrap_or_default();
-        match (&mut message, room.message.take()) {
-            (Some(message), Some(old_message)) if message.key == old_message.key => {
-                message.told = old_message.told;
-                message.has_unfinished_notice = old_message.has_unfinished_notice;
-                if message.rejection.is_some() {
-                    message.rejection = old_message.rejection.or(message.rejection);
-                }
-            }
-            (message, old_message) => {
-                // It was sent or cancelled, so there's nothing to tell the user about it anymore.
-                if let Some(mut old_message) = old_message {
-                    if let Some(hold) = room.hold.as_ref().filter(|_| old_message.has_unfinished_notice) {
-                        hold.clear_unfinished_notice();
-                    }
-                    if old_message.told.is_some() {
-                        old_message.set_told(client, None).await;
-                    }
-                    // The OS could still show the unfinished notice of an earlier run, so this isn't up to `told`.
-                    self.cancel_notice(old_message.key);
-                }
-                if let Some(message) = message {
-                    message.load_told(client).await;
-                }
+            .find_map(|echo| UnsentRequest::from_message(echo, room_id, own_user_id));
+        let mut deletion = None;
+        if let Some(room) = client.get_room(room_id) {
+            for echo in &echoes {
+                let LocalEchoContent::Redaction { redacts, send_error, .. } = &echo.content else { continue };
+                // The user knows about a rejected deletion already, which is just about to be cancelled.
+                if send_error.as_ref().is_some_and(is_rejection) { continue }
+                deletion = UnsentRequest::for_deletion_of(&room, redacts).await;
+                if deletion.is_some() { break }
             }
         }
+
+        let mut room = self.rooms.remove(room_id).unwrap_or_default();
+        let mut old_requests = mem::take(&mut room.requests);
+        for mut request in message.into_iter().chain(deletion) {
+            if let Some(index) = old_requests.iter().position(|old_request| old_request.key == request.key) {
+                let old_request = old_requests.swap_remove(index);
+                request.told = old_request.told;
+                request.notice_hold = old_request.notice_hold;
+                if request.rejection.is_some() {
+                    request.rejection = old_request.rejection.or(request.rejection);
+                }
+            } else {
+                request.load_told(client).await;
+            }
+            room.requests.push(request);
+        }
+        for old_request in old_requests {
+            self.forget_request(client, old_request).await;
+        }
         if echoes.is_empty() { return }
-        room.message = message;
         room.can_send = !echoes.iter().any(is_rejected_message);
         if !room.can_send {
             room.failure = None;
@@ -311,23 +315,58 @@ impl UnsentMessages {
         }
     }
 
-    /// Gives the user back what they typed in an edit that was rejected and tells them about it, then cancels that edit,
-    /// since they can't do that themselves and it holds back everything after it. This skips any other request.
+    /// Drops a request that was sent or cancelled, so there's nothing to tell the user about it anymore.
+    async fn forget_request(&self, client: &Client, mut request: UnsentRequest) {
+        if request.told.is_some() {
+            request.set_told(client, None).await;
+        }
+        // The OS could still show the unfinished notice of an earlier run, so this isn't up to `told`.
+        self.cancel_notice(request.key);
+    }
+
+    /// Tells the user about an edit or a deletion that was rejected and then cancels it, since they can't do that themselves
+    /// and it holds back everything after it. This skips any other request.
     ///
-    /// If Robrix gets stopped on the way, the edit is still queued, so the next run starts over with it.
-    async fn return_rejected_edit(&mut self, client: &Client, room_id: &RoomId, echo: &LocalEcho, reason: Option<&'static str>) {
-        let LocalEchoContent::Event { serialized_event, send_handle, send_error: Some(error) } = &echo.content else { return };
-        let (Some(room), Some(own_user_id)) = (client.get_room(room_id), client.user_id()) else { return };
-        let Some(edit) = RejectedEdit::new(&room, echo.transaction_id.clone(), serialized_event).await else { return };
+    /// If Robrix gets stopped on the way, the request is still queued, so the next run starts over with it.
+    async fn cancel_rejected_request(&mut self, client: &Client, room_id: &RoomId, echo: &LocalEcho, error: Option<&matrix_sdk::Error>) {
+        let (LocalEchoContent::Event { send_handle, send_error: Some(wedge_error), .. }
+            | LocalEchoContent::Redaction { send_handle, send_error: Some(wedge_error), .. }) = &echo.content else { return };
+        let Some(room) = client.get_room(room_id) else { return };
+        let is_rejection = is_rejection(wedge_error);
+        // The queue itself only keeps a rough reason.
+        let wedge_error = matrix_sdk::Error::SendQueueWedgeError(Box::new(wedge_error.clone()));
+        let error = error.unwrap_or(&wedge_error);
+        match &echo.content {
+            LocalEchoContent::Event { serialized_event, .. } => {
+                let Some(edit) = RejectedEdit::new(&room, echo.transaction_id.clone(), serialized_event).await else { return };
+                self.return_rejected_edit(client, &room, edit, serialized_event, stringify_send_error(error)).await;
+            }
+            LocalEchoContent::Redaction { redacts, .. } if is_rejection => {
+                self.tell_about_rejected_deletion(client, &room, redacts, stringify_deletion_error(error)).await;
+            }
+            _ => return,
+        }
+        if let Err(e) = send_handle.abort().await {
+            error!("Failed to cancel rejected request {} in room {room_id}: {e}", echo.transaction_id);
+        }
+    }
+
+    /// Gives the user back what they typed in an edit that was rejected, and tells them about it.
+    async fn return_rejected_edit(
+        &mut self,
+        client: &Client,
+        room: &Room,
+        edit: RejectedEdit,
+        content: &SerializableEventContent,
+        reason: &str,
+    ) {
         if self.rejected_edits.iter().all(|known| known.transaction_id != edit.transaction_id) {
             self.rejected_edits.push(edit.clone());
             save_rejected_edits(client, &self.rejected_edits).await;
         }
         let is_loaded = edit.return_to_timeline().await;
 
-        // The queue itself only keeps a rough reason.
-        let reason = reason.unwrap_or_else(|| stringify_wedge_error(error));
-        let room_name = RoomNameId::from_room(&room).await;
+        let room_name = RoomNameId::from_room(room).await;
         let outcome = if is_loaded {
             "What you typed was kept, so you can try again.".to_owned()
         } else {
@@ -338,24 +377,48 @@ impl UnsentMessages {
             kind: PopupKind::Error,
             auto_dismissal_duration: is_loaded.then_some(8.0),
         };
-        let prefs = if self.is_app_active { None } else { get_notification_prefs(&room, &self.link).await };
-        if let Some(prefs) = prefs {
-            let key = edit.get_key(own_user_id);
-            let text = serialized_event.deserialize().ok().and_then(|content| get_message_text(&content));
-            let status_text = format!("Couldn't send your edit: {reason}");
-            let mut notification = build_notification(&key, &room, status_text, text.as_deref(), &prefs).await;
-            if let Some(event_id) = get_event_id_metadata(&edit.event_id) {
-                notification = notification.add_metadata(META_EVENT_ID, event_id);
-            }
-            self.show_notification(key, notification, self.quit.is_some());
-            self.hold_popup(None, popup);
-        } else {
-            enqueue_popup_item(popup);
+        let Some(prefs) = self.get_rejection_notification_prefs(room).await else { return enqueue_popup_item(popup) };
+        let key = edit.get_key(room.own_user_id());
+        let text = content.deserialize().ok().and_then(|content| get_message_text(&content));
+        let status_text = format!("Couldn't send your edit: {reason}");
+        let mut notification = build_notification(&key, room, status_text, text.as_deref(), &prefs).await;
+        if let Some(event_id) = get_event_id_metadata(&edit.event_id) {
+            notification = notification.add_metadata(META_EVENT_ID, event_id);
+        }
+        self.show_notification(key, notification, self.quit.is_some());
+        self.hold_popup(None, popup);
+    }
+
+    /// Tells the user that a message they deleted is still there, if it is, since that deletion was rejected.
+    async fn tell_about_rejected_deletion(&mut self, client: &Client, room: &Room, event_id: &EventId, reason: &str) {
+        let Some(mut request) = UnsentRequest::for_deletion_of(room, event_id).await else { return };
+        // They hear about all of it again if they delete that message again.
+        request.set_told(client, None).await;
+        let key = request.key;
+        if let Some(unsent_room) = self.rooms.get_mut(room.room_id()) {
+            unsent_room.requests.retain(|request| request.key != key);
         }
 
-        if let Err(e) = send_handle.abort().await {
-            error!("Failed to cancel rejected edit {} in room {room_id}: {e}", edit.transaction_id);
-        }
+        let popup = PopupItem {
+            message: format!("Couldn't delete a message in {}: {reason}", RoomNameId::from_room(room).await).into(),
+            kind: PopupKind::Error,
+            auto_dismissal_duration: Some(8.0),
+        };
+        let Some(prefs) = self.get_rejection_notification_prefs(room).await else {
+            self.cancel_notice(key);
+            return enqueue_popup_item(popup);
+        };
+        // This takes the place of what they already heard about it.
+        let notification = build_notification(&key, room, format!("Couldn't delete a message: {reason}"), None, &prefs).await;
+        self.show_notification(key, notification, self.quit.is_some());
+        self.hold_popup(None, popup);
+    }
+
+    /// Returns the user's prefs if a notification should tell them about a rejected edit or deletion.
+    /// If they're using Robrix or don't want to be notified, they get a popup instead.
+    async fn get_rejection_notification_prefs(&self, room: &Room) -> Option<NotificationPrefs> {
+        if self.is_app_active { return None }
+        get_notification_prefs(room, &self.link).await
     }
 
     /// Passes the rejected edits of the given timeline to it, now that it's loaded.
@@ -424,8 +487,7 @@ impl UnsentMessages {
         if !is_app_active { return }
         self.waiting_popups.retain(|(room_id, _)| {
             let Some(room_id) = room_id else { return false };
-            let message = self.rooms.get(room_id).and_then(|room| room.message.as_ref());
-            !message.is_some_and(|message| message.told == Some(UnsentStatus::Rejected))
+            !self.rooms.get(room_id).is_some_and(|room| room.requests.iter().any(|request| request.told == Some(UnsentStatus::Rejected)))
         });
         self.show_waiting_popups();
     }
@@ -514,22 +576,25 @@ impl UnsentMessages {
         self.rooms.iter()
             .flat_map(|(room_id, room)| {
                 let is_sending = is_sending(&client, room_id);
-                [
-                    room.failure.as_ref().and_then(|failure| failure.retry_at),
-                    self.get_next_status(room, is_sending, now).map(|(_, due_at)| due_at),
-                    (room.hold.is_some() && !is_sending).then(|| self.background_since + BACKGROUND_RETRY_DURATION),
-                ]
+                let retry_at = room.failure.as_ref().and_then(|failure| failure.retry_at);
+                let hold_until = (room.hold.is_some() && !is_sending).then(|| self.background_since + BACKGROUND_RETRY_DURATION);
+                room.requests.iter()
+                    .filter_map(move |request| self.get_next_status(room, request, is_sending, now).map(|(_, due_at)| due_at))
+                    .chain(retry_at)
+                    .chain(hold_until)
             })
-            .flatten()
             .chain(self.quit.as_ref().map(|(deadline, _)| *deadline))
             .min()
     }
 
-    /// Returns what to tell the user next about the room's message, and when, if there's something they don't know yet.
-    fn get_next_status(&self, room: &UnsentRoom, is_sending: bool, now: Instant) -> Option<(UnsentStatus, Instant)> {
-        let message = room.message.as_ref()?;
-        let (status, due_at) = match (message.rejection, &room.failure) {
+    /// Returns what to tell the user next about one of the room's requests, and when, if there's something they don't know yet.
+    fn get_next_status(&self, room: &UnsentRoom, request: &UnsentRequest, is_sending: bool, now: Instant) -> Option<(UnsentStatus, Instant)> {
+        let (status, due_at) = match (request.rejection, &room.failure) {
             (Some(_), _) => (UnsentStatus::Rejected, now),
+            // This deletion waits for a rejected message, which the user has to retry or cancel.
+            // In the foreground, that room already says so.
+            _ if !room.can_send && self.is_in_foreground => return None,
+            _ if !room.can_send => (UnsentStatus::Paused, now),
             // This try can still go well.
             _ if is_sending => return None,
             (None, Some(failure)) if self.is_in_foreground => (UnsentStatus::Retrying, failure.since + NOT_SENT_YET_DELAY),
@@ -540,7 +605,7 @@ impl UnsentMessages {
             ),
             (None, None) => return None,
         };
-        (message.told < Some(status)).then_some((status, due_at))
+        (request.told < Some(status)).then_some((status, due_at))
     }
 
     /// Retries what's due, tells the user what they have to know by now, and takes or gives back the OS's time.
@@ -560,7 +625,7 @@ impl UnsentMessages {
                 *unsent_room = UnsentRoom::default();
                 continue;
             };
-            unsent_room.check_hold(&client).await;
+            unsent_room.check_holds(&client).await;
             if let Some(failure) = &mut unsent_room.failure
                 && failure.retry_at.take_if(|retry_at| *retry_at <= now).is_some()
             {
@@ -568,14 +633,18 @@ impl UnsentMessages {
             }
             let is_sending = is_sending(&client, room_id);
 
-            let mut status = self.get_next_status(unsent_room, is_sending, now)
-                .and_then(|(status, due_at)| (due_at <= now).then_some(status));
-            if is_quitting_now {
-                status = status.max(Some(UnsentStatus::Paused));
+            let mut requests = mem::take(&mut unsent_room.requests);
+            for request in &mut requests {
+                let mut status = self.get_next_status(unsent_room, request, is_sending, now)
+                    .and_then(|(status, due_at)| (due_at <= now).then_some(status));
+                if is_quitting_now {
+                    status = status.max(Some(UnsentStatus::Paused));
+                }
+                if let Some(status) = status {
+                    self.tell_user(&client, &room, request, status, unsent_room.get_failure_reason(), is_quitting_now).await;
+                }
             }
-            if let Some(status) = status {
-                self.tell_user(&client, &room, unsent_room, status, is_quitting_now).await;
-            }
+            unsent_room.requests = requests;
 
             // Something that's being sent can take as long as the OS lets it, unlike something that keeps failing.
             let needs_hold = !self.is_in_foreground
@@ -594,17 +663,28 @@ impl UnsentMessages {
         }
     }
 
-    /// Tells the user about the status of the room's message, unless they know it already or have that message on screen.
-    async fn tell_user(&self, client: &Client, room: &Room, unsent_room: &mut UnsentRoom, status: UnsentStatus, is_quitting: bool) {
-        let Some(message) = unsent_room.message.as_mut().filter(|message| message.told < Some(status)) else { return };
-        // This one says more than the unfinished notice, whose place it takes.
-        if mem::take(&mut message.has_unfinished_notice) && let Some(hold) = &unsent_room.hold {
-            hold.clear_unfinished_notice();
+    /// Tells the user about the status of a request, unless they know it already or have that message on screen.
+    async fn tell_user(
+        &self,
+        client: &Client,
+        room: &Room,
+        request: &mut UnsentRequest,
+        status: UnsentStatus,
+        failure_reason: Option<&str>,
+        is_quitting: bool,
+    ) {
+        if request.told >= Some(status) { return }
+        // This says more than its unfinished notice, whose place it takes.
+        request.notice_hold = None;
+        request.set_told(client, Some(status)).await;
+        // Someone else could have deleted that message by now.
+        if let NotificationKey::UnsentDeletion { event_id, .. } = &request.key
+            && is_message_deleted(client, room.room_id(), event_id).await
+        {
+            return;
         }
-        message.set_told(client, Some(status)).await;
-        let reason = unsent_room.failure.as_ref().map(|failure| failure.reason);
-        let Some(notification) = message.build_notification(room, status, reason, &self.link).await else { return };
-        self.show_notification(message.key.clone(), notification, is_quitting);
+        let Some(notification) = request.build_notification(room, status, failure_reason, &self.link).await else { return };
+        self.show_notification(request.key.clone(), notification, is_quitting);
     }
 
     fn show_notification(&self, key: NotificationKey, notification: Notification, is_quitting: bool) {
@@ -613,67 +693,85 @@ impl UnsentMessages {
         if let Some(task) = task {
             let _ = task.0.send(NotificationsRequest::ShowUnsentMessage { key, notification: Box::new(notification) });
         } else if let Err(e) = notification.show() {
-            warning!("Couldn't show that a message or an edit hasn't been sent: {e}");
+            warning!("Couldn't show that a message, an edit or a deletion hasn't been sent: {e}");
         }
     }
 
-    /// Asks the OS for time to empty the room's queue, with a notice in case that's not enough.
+    /// Asks the OS for time to empty the room's queue, with a notice about each request in case that's not enough.
     async fn hold_room(&self, room: &Room, unsent_room: &mut UnsentRoom) {
-        let hold = unsent_room.hold.get_or_insert_with(robius_notifications::begin_work);
-        let Some(message) = &mut unsent_room.message else { return };
-        if hold.has_expired() || message.has_unfinished_notice || message.told >= Some(UnsentStatus::Paused) { return }
-        let Some(notice) = message.build_notification(room, UnsentStatus::Paused, None, &self.link).await else { return };
-        if let Err(e) = hold.set_unfinished_notice(notice) {
-            warning!("Couldn't set the notice for a message in room {} that hasn't been sent: {e}", room.room_id());
-            return;
-        }
-        message.has_unfinished_notice = true;
-        // That notice can show, so opening the message's timeline has to clear it.
-        if let Some(task) = self.link.borrow().get_task() {
-            let _ = task.0.send(NotificationsRequest::StatusNoticeShown { key: message.key.clone() });
+        if unsent_room.hold.get_or_insert_with(robius_notifications::begin_work).has_expired() { return }
+        for request in &mut unsent_room.requests {
+            if request.notice_hold.is_some() || request.told >= Some(UnsentStatus::Paused) { continue }
+            let Some(notice) = request.build_notification(room, UnsentStatus::Paused, None, &self.link).await else { return };
+            let notice_hold = robius_notifications::begin_work();
+            if let Err(e) = notice_hold.set_unfinished_notice(notice) {
+                warning!("Couldn't set the notice about what hasn't been sent in room {}: {e}", room.room_id());
+                return;
+            }
+            request.notice_hold = Some(notice_hold);
+            // That notice can show, so having the message on screen has to clear it.
+            if let Some(task) = self.link.borrow().get_task() {
+                let _ = task.0.send(NotificationsRequest::StatusNoticeShown { key: request.key.clone() });
+            }
         }
     }
 }
 
 impl UnsentRoom {
-    /// If the OS took its time back, the user has seen the notice that we had set for that.
-    async fn check_hold(&mut self, client: &Client) {
-        if let Some(message) = &mut self.message
-            && message.has_unfinished_notice
-            && self.hold.as_ref().is_some_and(Completion::has_expired)
-        {
-            message.has_unfinished_notice = false;
-            message.set_told(client, message.told.max(Some(UnsentStatus::Paused))).await;
+    /// Returns why the queue isn't going on, if it isn't and we know why.
+    fn get_failure_reason(&self) -> Option<&'static str> {
+        if self.can_send { self.failure.as_ref().map(|failure| failure.reason) } else { Some("an earlier message couldn't be sent.") }
+    }
+
+    /// If the OS took its time back, the user has seen the notices that we had set for that.
+    async fn check_holds(&mut self, client: &Client) {
+        for request in &mut self.requests {
+            if request.notice_hold.take_if(|hold| hold.has_expired()).is_some() {
+                request.set_told(client, request.told.max(Some(UnsentStatus::Paused))).await;
+            }
         }
     }
 
-    /// Gives the OS its time back, along with the notice for running out of it.
+    /// Gives the OS its time back, along with the notices for running out of it.
     async fn end_hold(&mut self, client: &Client) {
-        self.check_hold(client).await;
+        self.check_holds(client).await;
         self.hold = None;
-        if let Some(message) = &mut self.message {
-            message.has_unfinished_notice = false;
+        for request in &mut self.requests {
+            request.notice_hold = None;
         }
     }
 }
 
-impl UnsentMessage {
+impl UnsentRequest {
+    fn new(key: NotificationKey) -> Self {
+        Self { key, text: None, rejection: None, told: None, notice_hold: None }
+    }
+
+    /// Returns the request that deletes the given message, or `None` if that message is gone already, whoever deleted it.
+    async fn for_deletion_of(room: &Room, event_id: &EventId) -> Option<Self> {
+        if is_message_deleted(&room.client(), room.room_id(), event_id).await { return None }
+        Some(Self::new(NotificationKey::UnsentDeletion {
+            user_id: room.own_user_id().to_owned(),
+            timeline: find_timeline_of(room, event_id).await,
+            event_id: event_id.to_owned(),
+        }))
+    }
+
     /// Returns `None` for what isn't a message of its own, like an edit or a reaction.
-    fn from_echo(echo: &LocalEcho, room_id: &RoomId, own_user_id: &UserId) -> Option<Self> {
+    fn from_message(echo: &LocalEcho, room_id: &RoomId, own_user_id: &UserId) -> Option<Self> {
         let LocalEchoContent::Event { serialized_event, send_error, .. } = &echo.content else { return None };
         if !has_own_timeline_item(serialized_event) { return None }
+        let key = NotificationKey::UnsentMessage {
+            user_id: own_user_id.to_owned(),
+            timeline: TimelineKind::new(room_id.to_owned(), extract_thread_root_from_content(serialized_event.raw().0.clone())),
+            transaction_id: echo.transaction_id.clone(),
+        };
         Some(Self {
-            key: NotificationKey::UnsentMessage {
-                user_id: own_user_id.to_owned(),
-                timeline: TimelineKind::new(room_id.to_owned(), extract_thread_root_from_content(serialized_event.raw().0.clone())),
-                transaction_id: echo.transaction_id.clone(),
-            },
             text: serialized_event.deserialize().ok().and_then(|content| get_message_text(&content)),
             rejection: send_error.clone()
                 .filter(|_| is_rejected_message(echo))
-                .map(|error| stringify_wedge_error(&error)),
-            told: None,
-            has_unfinished_notice: false,
+                .map(|error| stringify_send_error(&matrix_sdk::Error::SendQueueWedgeError(Box::new(error)))),
+            ..Self::new(key)
         })
     }
 
@@ -685,7 +783,7 @@ impl UnsentMessage {
     async fn load_told(&mut self, client: &Client) {
         match client.state_store().get_custom_value(&self.get_told_key()).await {
             Ok(told) => self.told = told.and_then(|told| serde_json::from_slice(&told).ok()),
-            Err(e) => warning!("Couldn't load what the user knows about an unsent message: {e}"),
+            Err(e) => warning!("Couldn't load what the user knows about an unsent message or deletion: {e}"),
         }
     }
 
@@ -697,7 +795,7 @@ impl UnsentMessage {
             None => client.state_store().remove_custom_value(&key).await.map(drop),
         };
         if let Err(e) = result {
-            warning!("Couldn't save what the user knows about an unsent message: {e}");
+            warning!("Couldn't save what the user knows about an unsent message or deletion: {e}");
         }
     }
 
@@ -710,11 +808,15 @@ impl UnsentMessage {
         link: &watch::Receiver<TaskLink>,
     ) -> Option<Notification> {
         let prefs = get_notification_prefs(room, link).await?;
+        let (not_yet, action) = match &self.key {
+            NotificationKey::UnsentDeletion { .. } => ("Message not deleted yet", "delete"),
+            _ => ("Not sent yet", "send"),
+        };
         let status_text = match (status, self.rejection, failure_reason) {
             (UnsentStatus::Rejected, reason, _) => format!("Couldn't send: {}", reason.unwrap_or(UNKNOWN_ERROR_TEXT)),
-            (UnsentStatus::Retrying, _, Some(reason)) => format!("Not sent yet: {reason} Robrix will keep trying."),
-            (UnsentStatus::Paused, _, Some(reason)) => format!("Not sent yet: {reason} Open Robrix to try again now."),
-            (_, _, None) => "Not sent yet. Open Robrix to send it now.".to_owned(),
+            (UnsentStatus::Retrying, _, Some(reason)) => format!("{not_yet}: {reason} Robrix will keep trying."),
+            (UnsentStatus::Paused, _, Some(reason)) => format!("{not_yet}: {reason} Open Robrix to try again now."),
+            (_, _, None) => format!("{not_yet}. Open Robrix to {action} it now."),
         };
         let notification = build_notification(&self.key, room, status_text, self.text.as_deref(), &prefs).await
             // This only replaces an earlier one that says about the same.
@@ -723,7 +825,7 @@ impl UnsentMessage {
     }
 }
 
-/// Builds the notification about a message or an edit in the given room that hasn't been sent.
+/// Builds the notification about a message, an edit or a deletion in the given room that hasn't been sent.
 async fn build_notification(
     key: &NotificationKey,
     room: &Room,
@@ -745,11 +847,25 @@ async fn build_notification(
     }
 }
 
-fn stringify_wedge_error(error: &QueueWedgeError) -> &'static str {
-    stringify_send_error(&matrix_sdk::Error::SendQueueWedgeError(Box::new(error.clone())))
+/// Returns the given message, if we have it.
+async fn find_message(client: &Client, room_id: &RoomId, event_id: &EventId) -> Option<Raw<AnySyncTimelineEvent>> {
+    let (event_cache, _drop_handles) = get_room_event_cache(client, room_id).await?;
+    event_cache.find_event(event_id).await.ok().flatten().map(|message| message.raw().clone())
 }
 
-/// Returns the user's prefs if they want to be notified about their unsent messages in the given room.
+/// Returns the timeline that the given message is in: that of its thread, or else the room's main timeline.
+pub(super) async fn find_timeline_of(room: &Room, event_id: &EventId) -> TimelineKind {
+    let message = find_message(&room.client(), room.room_id(), event_id).await;
+    TimelineKind::new(room.room_id().to_owned(), message.as_ref().and_then(extract_thread_root))
+}
+
+/// Returns whether we know that the given message has been deleted.
+pub(super) async fn is_message_deleted(client: &Client, room_id: &RoomId, event_id: &EventId) -> bool {
+    find_message(client, room_id, event_id).await
+        .is_some_and(|message| message.deserialize().is_ok_and(|message| message.is_redacted()))
+}
+
+/// Returns the user's prefs if they want to be notified about what they couldn't send in the given room.
 async fn get_notification_prefs(room: &Room, link: &watch::Receiver<TaskLink>) -> Option<NotificationPrefs> {
     let prefs = get_prefs(link, room.own_user_id()).await;
     // The user can't open a room that they're not in.
@@ -779,13 +895,17 @@ fn get_queued_at(content: &LocalEchoContent) -> MilliSecondsSinceUnixEpoch {
 /// until the user retries or cancels it.
 ///
 /// Failed edits, reactions and deletions get cancelled for us, so they never hold anything back.
-/// Nor does a rejected token, since a token refresh sends whatever it held back.
 pub(crate) fn is_rejected_message(echo: &LocalEcho) -> bool {
     matches!(
         &echo.content,
         LocalEchoContent::Event { serialized_event, send_error: Some(error), .. }
-            if !matches!(error, QueueWedgeError::ExpiredAccessToken) && has_own_timeline_item(serialized_event)
+            if is_rejection(error) && has_own_timeline_item(serialized_event)
     )
+}
+
+/// Returns whether a request failed for good, unlike with a rejected token, since a token refresh sends whatever that held back.
+fn is_rejection(error: &QueueWedgeError) -> bool {
+    !matches!(error, QueueWedgeError::ExpiredAccessToken)
 }
 
 /// Returns the text of one of the user's own messages or edits, which is an attachment's caption or else its file name,

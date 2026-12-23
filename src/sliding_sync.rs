@@ -6887,12 +6887,12 @@ impl LocalSendKind {
 /// can be auto-retried. Unrecoverable errors show a popup (unless a notification
 /// says the same about a message), and the failed request blocks anything queued
 /// after it until it's retried or cancelled. The executor takes care of edits
-/// that failed for good, since it keeps what the user typed in them.
+/// and deletions that failed for good, since the user has to hear about those.
 fn handle_send_queue_subscriber(client: Client, executor: ExecutorSender) -> JoinHandle<()> {
     let mut updates = client.send_queue().subscribe();
     Handle::current().spawn(async move {
         let mut kinds: HashMap<OwnedTransactionId, LocalSendKind> = HashMap::new();
-        // Failed reactions, deletions, and poll updates from a previous run would block their room's queue.
+        // Failed reactions and poll updates from a previous run would block their room's queue.
         match client.send_queue().local_echoes().await {
             Ok(echoes) => for (_, echoes) in echoes {
                 kinds.extend(echoes.iter().map(|echo| (echo.transaction_id.clone(), LocalSendKind::new(echo.content.clone()))));
@@ -6951,9 +6951,8 @@ fn handle_send_queue_subscriber(client: Client, executor: ExecutorSender) -> Joi
                                 Some(LocalSendKind::Message) => format!("Couldn't send a message in {room_name}: {desc}\n\nOpen the message's menu to edit, retry, or cancel it. Future messages won't send until you do."),
                                 Some(LocalSendKind::ThreadMessage) => format!("Couldn't send a thread reply in {room_name}: {desc}\n\nOpen that thread to retry or cancel it. Future messages won't send until you do."),
                                 Some(LocalSendKind::Attachment) => format!("Couldn't send an attachment in {room_name}: {desc}\n\nOpen the message's menu to retry or cancel it. Future messages won't send until you do."),
-                                Some(LocalSendKind::Edit) => continue,
+                                Some(LocalSendKind::Edit | LocalSendKind::Redaction) => continue,
                                 Some(LocalSendKind::Reaction { key }) => format!("Couldn't send your {key} reaction in {room_name}: {desc}"),
-                                Some(LocalSendKind::Redaction) => format!("Couldn't delete a message in {room_name}: {desc}"),
                                 Some(LocalSendKind::Vote { takes_back }) => format!("Couldn't {} in {room_name}: {desc}", vote_action_text(*takes_back)),
                                 Some(LocalSendKind::PollEnd) => format!("Couldn't end the poll in {room_name}: {desc}"),
                                 None => format!("Couldn't send to {room_name}: {desc}"),
@@ -7001,21 +7000,15 @@ fn handle_send_queue_subscriber(client: Client, executor: ExecutorSender) -> Joi
     })
 }
 
-/// Cancels failed requests that user can't retry or cancel (reactions, deletions, votes, and poll ends),
+/// Cancels failed requests that user can't retry or cancel (reactions, votes, and poll ends),
 /// since you can't see them as timeline events, and they'll block everything queued after it.
 ///
-/// The executor does that for failed edits, once it has given the user back what they typed.
+/// The executor does that for failed edits and deletions, once it has told the user about them.
 async fn cancel_hidden_failed_sends(echoes: Vec<LocalEcho>) {
     for echo in echoes {
-        let aborted = match echo.content {
-            LocalEchoContent::Redaction { send_handle, send_error: Some(_), .. } => send_handle.abort().await,
-            LocalEchoContent::Event { serialized_event, send_handle, send_error: Some(_) } => {
-                if has_own_timeline_item(&serialized_event) || serialized_event.deserialize().is_ok_and(|content| is_edit(&content)) { continue }
-                send_handle.abort().await
-            }
-            _ => continue,
-        };
-        match aborted {
+        let LocalEchoContent::Event { serialized_event, send_handle, send_error: Some(_) } = echo.content else { continue };
+        if has_own_timeline_item(&serialized_event) || serialized_event.deserialize().is_ok_and(|content| is_edit(&content)) { continue }
+        match send_handle.abort().await {
             Ok(true) => log!("Cancelled failed send request {}, which couldn't be retried.", echo.transaction_id),
             Ok(false) => { }
             Err(e) => error!("Failed to cancel failed send request {}: {e}", echo.transaction_id),

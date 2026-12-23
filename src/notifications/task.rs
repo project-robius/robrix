@@ -56,6 +56,7 @@ use super::{
     read_state::ThreadWatchers,
     render::ShownMessage,
     status::show_reply_update,
+    unsent_messages::is_message_deleted,
 };
 
 /// Spawns this session's notifications task, returning once it's ready for the first sync.
@@ -600,9 +601,12 @@ impl NotificationsTaskState {
                 }
             }
             NotificationsRequest::ShowUnsentMessage { key, notification } => {
-                // A rejected edit only gets one while the user isn't using Robrix.
-                let is_on_screen = self.is_app_active
-                    && matches!(&key, NotificationKey::UnsentMessage { timeline, .. } if self.visible.timelines_at_bottom.contains(timeline));
+                let is_on_screen = self.is_app_active && match &key {
+                    NotificationKey::UnsentMessage { timeline, .. } => self.visible.timelines_at_bottom.contains(timeline),
+                    NotificationKey::UnsentDeletion { event_id, .. } => self.visible.unsent_deletions.contains(event_id),
+                    // A rejected edit only gets one while the user isn't using Robrix.
+                    _ => false,
+                };
                 if is_on_screen || !self.is_available || key.user_id() != self.own_user_id { return }
                 self.on_status_notice_shown(key.clone());
                 self.show_notification(key, *notification, RenderKind::Alert);
@@ -787,6 +791,14 @@ impl NotificationsTaskState {
                 // Opening its timeline does too, unless the message was sent or cancelled before we could take it down.
                 NotificationKey::UnsentMessage { ref timeline, ref transaction_id, .. } => {
                     if is_enabled && self.is_message_queued(timeline.room_id(), transaction_id).await {
+                        self.on_status_notice_shown(key);
+                    } else {
+                        self.cancel_notification(&key);
+                    }
+                }
+                // Neither having it on screen nor a later sync can take it down if the message was deleted before we got here.
+                NotificationKey::UnsentDeletion { ref timeline, ref event_id, .. } => {
+                    if is_enabled && !is_message_deleted(&self.client, timeline.room_id(), event_id).await {
                         self.on_status_notice_shown(key);
                     } else {
                         self.cancel_notification(&key);

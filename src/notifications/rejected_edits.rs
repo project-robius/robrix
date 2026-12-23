@@ -1,7 +1,7 @@
 //! Keeps what the user typed in their rejected edits, even if Robrix gets restarted, so they can try again.
 
 use makepad_widgets::{SignalToUI, warning};
-use matrix_sdk::{Client, Room, serde_helpers::extract_thread_root, store::SerializableEventContent};
+use matrix_sdk::{Client, Room, store::SerializableEventContent};
 use ruma::{
     OwnedEventId, OwnedTransactionId, UserId,
     events::{
@@ -13,10 +13,10 @@ use ruma::{
 use serde::{Deserialize, Serialize};
 use crate::{
     home::room_screen::TimelineUpdate,
-    sliding_sync::{TimelineKind, get_room_event_cache, get_timeline_and_sender},
+    sliding_sync::{TimelineKind, get_timeline_and_sender},
     utils,
 };
-use super::NotificationKey;
+use super::{NotificationKey, unsent_messages::find_timeline_of};
 
 /// Where the SDK's store keeps the user's rejected edits.
 const REJECTED_EDITS_KEY: &[u8] = b"robrix_rejected_edits";
@@ -53,15 +53,10 @@ impl RejectedEdit {
             }
             _ => return None,
         };
-        // An edit doesn't say which thread its message is in.
-        let message = match get_room_event_cache(&room.client(), room.room_id()).await {
-            Some((event_cache, _drop_handles)) => event_cache.find_event(&event_id).await.ok().flatten(),
-            None => None,
-        };
-        let thread_root_event_id = message.and_then(|message| extract_thread_root(message.raw()));
         Some(Self {
             transaction_id,
-            timeline_kind: TimelineKind::new(room.room_id().to_owned(), thread_root_event_id),
+            // An edit doesn't say which thread its message is in.
+            timeline_kind: find_timeline_of(room, &event_id).await,
             event_id,
             text,
             mentions,
