@@ -6,7 +6,7 @@ use std::{borrow::Cow, cell::RefCell, ops::{DerefMut, Range}, path::PathBuf, syn
 use bitflags::bitflags;
 use hashbrown::{HashMap, HashSet};
 use imbl::Vector;
-use makepad_widgets::{image_cache::ImageBuffer, makepad_platform::event::finger::{TAP_COUNT_DISTANCE, TouchState}, *};
+use makepad_widgets::{image_cache::ImageBuffer, makepad_platform::event::finger::{ScrollPhase, TAP_COUNT_DISTANCE, TouchState}, *};
 use matrix_sdk::reqwest::StatusCode;
 use matrix_sdk::{
     RoomState, media::{MediaFormat, MediaRequestParameters}, room::{RoomMember, reply::{EnforceThread, Reply}}, serde_helpers::extract_bundled_thread, ruma::{
@@ -93,6 +93,9 @@ const BLURHASH_IMAGE_MAX_SIZE: u32 = 32;
 
 /// How long after scrolling/interaction stops before we send read receipts.
 const READ_RECEIPT_SEND_DELAY: f64 = 0.5;
+
+/// How far the user has to scroll back the other way before it counts, since a finger can slip a bit as it's lifted off.
+const TURN_AROUND_DISTANCE: f64 = 10.0;
 
 /// How long a message's highlight stays at almost full strength before it visibly fades out (see `animator.highlight`).
 const HIGHLIGHT_HOLD_DURATION: Duration = Duration::from_millis(2500);
@@ -935,21 +938,26 @@ enum TimelineInput {
 /// Tracks when the user has seen a timeline event, for sending read receipts.
 ///
 /// A short timer starts upon direct user interaction with the timeline,
-/// and starts over for as long as the timeline keeps moving.
+/// and starts over for as long as the timeline keeps moving or the user holds on to it.
 /// When the timer fires, receipts are sent for the visible events,
 /// unless the user was scrolling up towards earlier/older messages.
 #[derive(Default)]
 struct ReadReceiptState {
     timer: Timer,
+    /// Whether the user still has a finger on the timeline, or on the trackpad they're scrolling it with.
+    ///
+    /// They aren't done scrolling until they lift it, no matter how long they pause. It's the same for a mouse button.
+    is_held: bool,
     last_input: TimelineInput,
     /// The timeline's `user_scroll_travel` where the user could last have turned around.
     ///
-    /// They have to scroll further from there than a tap may move before it counts. Otherwise, a finger
-    /// that slips a bit as it's lifted off the screen would count as having scrolled the other way.
+    /// They have to scroll a bit further from there before it counts. Otherwise, a finger
+    /// that slips as it's lifted off the screen would count as having scrolled the other way.
     turning_point: f64,
-    /// Where the timeline was before the user scrolled it, unless they started by scrolling up.
-    /// See [`Self::position_from_end()`].
-    scroll_start: Option<(usize, f64)>,
+    /// Where the timeline was before the user scrolled it. See [`Self::position_from_end()`].
+    scroll_start: (usize, f64),
+    /// Whether the user had already scrolled down and let go before they scrolled back up.
+    had_let_go: bool,
     /// The timeline's `user_scroll_travel` when we last sampled it.
     last_user_scroll_travel: f64,
     /// The timeline's first item and its scroll offset when it was last drawn.
@@ -977,23 +985,31 @@ impl ReadReceiptState {
         (num_items.saturating_sub(portal_list.first_id()), portal_list.scroll_position())
     }
 
-    /// Call this when the user presses on the timeline or scrolls it, before the timeline handles that.
+    /// Call this when the user presses on the timeline or starts to scroll it, before the timeline handles that.
     fn on_input(&mut self, input: TimelineInput, portal_list: &PortalListRef, num_items: usize) {
         // Until the timeline comes to rest, this is still part of the last scroll, e.g., a press that stops it.
         if self.is_pending() && self.last_input != TimelineInput::None {
+            self.had_let_go |= self.last_input == TimelineInput::ScrollDown;
             return;
         }
         self.last_input = input;
-        self.scroll_start = Some(Self::position_from_end(portal_list, num_items));
+        self.scroll_start = Self::position_from_end(portal_list, num_items);
+        self.had_let_go = false;
         if input == TimelineInput::Press {
             self.turning_point = portal_list.user_scroll_travel();
         }
     }
 
-    /// Call this when the user stops pressing on the timeline.
-    fn on_press_ended(&mut self, cx: &mut Cx) {
+    /// Call this when the user lets go of the timeline, e.g., by lifting their finger off the screen.
+    fn on_let_go(&mut self, cx: &mut Cx) {
+        if !std::mem::take(&mut self.is_held) {
+            return;
+        }
         if self.last_input == TimelineInput::Press {
             self.on_tap(cx);
+        } else if self.is_pending() {
+            // The timeline may keep moving from here.
+            self.start_timer(cx);
         }
     }
 
@@ -1012,6 +1028,7 @@ impl ReadReceiptState {
     /// Forgets a pending read receipt send, but doesn't stop the timer.
     fn clear(&mut self) {
         self.timer = Timer::empty();
+        self.is_held = false;
         self.last_input = TimelineInput::None;
     }
 
@@ -1022,19 +1039,19 @@ impl ReadReceiptState {
             return false;
         }
         let distance = travel - self.turning_point;
-        let is_going_on = match self.last_input {
-            TimelineInput::ScrollUp => distance > 0.0,
-            TimelineInput::ScrollDown => distance < 0.0,
-            _ => false,
+        let min_distance = match self.last_input {
+            // They're still going the same way.
+            TimelineInput::ScrollUp if distance > 0.0 => 0.0,
+            TimelineInput::ScrollDown if distance < 0.0 => 0.0,
+            TimelineInput::ScrollUp | TimelineInput::ScrollDown => TURN_AROUND_DISTANCE,
+            _ => TAP_COUNT_DISTANCE,
         };
-        if is_going_on || distance.abs() > TAP_COUNT_DISTANCE {
+        if distance.abs() > min_distance {
             self.turning_point = travel;
             if distance < 0.0 {
                 self.last_input = TimelineInput::ScrollDown;
+                self.had_let_go = false;
             } else {
-                if !matches!(self.last_input, TimelineInput::ScrollUp | TimelineInput::ScrollDown) {
-                    self.scroll_start = None;
-                }
                 self.last_input = TimelineInput::ScrollUp;
             }
         }
@@ -1069,18 +1086,21 @@ impl ReadReceiptState {
     }
 
     /// If the given event is from our timer, returns whether read receipts should be sent for the currently-visible events.
-    fn handle_timer(&mut self, event: &Event, portal_list: &PortalListRef, num_items: usize) -> Option<bool> {
+    fn handle_timer(&mut self, cx: &mut Cx, event: &Event, portal_list: &PortalListRef, num_items: usize) -> Option<bool> {
         self.timer.is_event(event)?;
         self.timer = Timer::empty();
+        if self.is_held {
+            self.start_timer(cx);
+            return None;
+        }
         self.update_scroll_direction(portal_list);
         Some(match self.last_input {
             TimelineInput::None | TimelineInput::Press => false,
             TimelineInput::Tap | TimelineInput::ScrollDown => true,
             // Scrolling up to earlier messages doesn't mean the user read them!
             // they might've just been scrolling up to find an old message quickly.
-            // But if they only went back up a bit after scrolling down, they did see everything down to here.
-            TimelineInput::ScrollUp => self.scroll_start
-                .is_some_and(|start| Self::position_from_end(portal_list, num_items) < start),
+            // But if they only went back up a bit after scrolling down and letting go, they did see everything down to here.
+            TimelineInput::ScrollUp => self.had_let_go && Self::position_from_end(portal_list, num_items) < self.scroll_start,
         })
     }
 
@@ -1231,11 +1251,37 @@ impl Widget for RoomScreen {
         let is_popup_menu_open = room_input_popup_menu.is_open();
         let num_items = self.tl_state.as_ref().map_or(0, |tl| tl.items.len());
 
+        let was_held = self.read_receipt_state.is_held;
+        match event {
+            Event::MouseUp(_) => self.read_receipt_state.on_let_go(cx),
+            // The mouse only moves freely once the user's fingers aren't scrolling anymore, even if nothing else told us so.
+            Event::MouseMove(_) if cx.fingers.first_mouse_button.is_none() => self.read_receipt_state.on_let_go(cx),
+            // `Began` comes again once fingers that only rested on the trackpad are lifted.
+            Event::Scroll(e) if !matches!(e.phase, ScrollPhase::Changed | ScrollPhase::Touched) => self.read_receipt_state.on_let_go(cx),
+            Event::TouchUpdate(e) => match e.touches.first().map(|t| t.state) {
+                Some(TouchState::Stop) => self.read_receipt_state.on_let_go(cx),
+                Some(TouchState::Cancel) => {
+                    // The system took the touch over, so it's no tap.
+                    if self.read_receipt_state.last_input == TimelineInput::Press {
+                        self.read_receipt_state.last_input = TimelineInput::None;
+                    }
+                    self.read_receipt_state.on_let_go(cx);
+                }
+                _ => {}
+            },
+            _ => {}
+        }
         // Only direct interaction with the timeline itself can send a read receipt;
         // the direction of any scrolling gets checked later via `user_scroll_travel()`.
         let interaction_pos = match event {
             Event::MouseDown(e) => Some(e.abs),
-            Event::Scroll(e) if e.scroll.y != 0.0 => Some(e.abs),
+            Event::Scroll(e) => match e.phase {
+                ScrollPhase::None => e.scroll.y != 0.0,
+                ScrollPhase::Began => !was_held,
+                ScrollPhase::Changed => true,
+                // The timeline only keeps moving on its own now.
+                _ => false,
+            }.then_some(e.abs),
             Event::TouchUpdate(e) => e.touches.first()
                 .filter(|t| matches!(t.state, TouchState::Start))
                 .map(|t| t.abs),
@@ -1248,35 +1294,36 @@ impl Widget for RoomScreen {
             && !is_popup_menu_open
             && cx.is_scrolling_allowed_within(&portal_list.area())
         {
-            if self.read_receipt_state.is_timeline_at_rest() && let Some(tl) = self.tl_state.as_mut() {
+            // Fingers that only rest on the trackpad don't tell us whether the user has seen anything.
+            let is_resting = matches!(event, Event::Scroll(e) if e.scroll.y == 0.0);
+            if !is_resting && self.read_receipt_state.is_timeline_at_rest() && let Some(tl) = self.tl_state.as_mut() {
                 tl.unread_jumps.mark_on_screen_as_seen();
             }
-            if let Event::Scroll(_) = event {
+            match event {
+                // These fingers are still on the trackpad.
+                Event::Scroll(_) if self.read_receipt_state.is_held => {}
                 // We only know which way the user scrolled once the timeline has handled this.
-                self.read_receipt_state.on_input(TimelineInput::None, &portal_list, num_items);
-                self.read_receipt_state.start_timer(cx);
-            }
-            // Pressing a pill that jumps to an unread message isn't about the messages that are on screen now.
-            else if !interaction_pos.is_some_and(|pos| unread_pills.jumps_at(cx, pos)) {
-                self.read_receipt_state.on_input(TimelineInput::Press, &portal_list, num_items);
-            }
-        }
-        match event {
-            Event::MouseUp(_) => self.read_receipt_state.on_press_ended(cx),
-            Event::TouchUpdate(e) => match e.touches.first().map(|t| t.state) {
-                Some(TouchState::Stop) => self.read_receipt_state.on_press_ended(cx),
-                // The system took the touch over, so it's no tap.
-                Some(TouchState::Cancel) if self.read_receipt_state.last_input == TimelineInput::Press => {
-                    self.read_receipt_state.last_input = TimelineInput::None;
+                Event::Scroll(e) => {
+                    self.read_receipt_state.on_input(TimelineInput::None, &portal_list, num_items);
+                    // There's nothing to hold on a mouse wheel, and some platforms don't tell us when fingers are lifted off a trackpad.
+                    if e.phase == ScrollPhase::None {
+                        self.read_receipt_state.start_timer(cx);
+                    } else {
+                        self.read_receipt_state.is_held = true;
+                    }
                 }
-                _ => {}
-            },
-            _ => {}
+                // Pressing a pill that jumps to an unread message isn't about the messages that are on screen now.
+                _ if interaction_pos.is_some_and(|pos| unread_pills.jumps_at(cx, pos)) => {}
+                _ => {
+                    self.read_receipt_state.on_input(TimelineInput::Press, &portal_list, num_items);
+                    self.read_receipt_state.is_held = true;
+                }
+            }
         }
         // we wanna make sure to check that direct user input occurred to avoid
         // sending read receipts for auto-tailed messages that appeared on screen
         // but that the user may not have necessarily seen.
-        if let Some(should_send) = self.read_receipt_state.handle_timer(event, &portal_list, num_items) {
+        if let Some(should_send) = self.read_receipt_state.handle_timer(cx, event, &portal_list, num_items) {
             if should_send && !loading_pane.is_currently_shown(cx) {
                 if let Some(tl) = self.tl_state.as_mut() {
                     tl.unread_jumps.mark_on_screen_as_seen();
@@ -5003,6 +5050,8 @@ impl RoomScreenRef {
     /// Call this when the user leaves this RoomScreen, e.g., for another tab, but its timeline stays open.
     pub fn on_timeline_left(&self) {
         let Some(mut inner) = self.borrow_mut() else { return };
+        // If the user is still holding on to the timeline, we won't hear about it when they let go.
+        inner.read_receipt_state.is_held = false;
         if let Some(tl) = inner.tl_state.as_mut() {
             tl.on_left();
         }
