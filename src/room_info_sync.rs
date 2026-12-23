@@ -7,7 +7,7 @@ use matrix_sdk::{
     notification_settings::{IsEncrypted, IsOneToOne, NotificationSettings, RoomNotificationMode},
     Room,
 };
-use tokio::{runtime::Handle, sync::{broadcast::error::RecvError, mpsc::UnboundedReceiver, Notify}};
+use tokio::{runtime::Handle, sync::{broadcast::error::RecvError, mpsc::UnboundedReceiver, Notify}, task::JoinHandle};
 
 use crate::{
     room::{PredecessorRoomDetails, room_info::{NOTIFICATION_MODES, RoomInfoAction, RoomInfoDetails, RoomNotificationModes}},
@@ -39,9 +39,22 @@ pub async fn room_info_subscriber_handler(
     let mut posted_details = None;
     let mut posted_modes = None;
     let mut should_resend = true;
+    let mut members_task: Option<JoinHandle<()>> = None;
 
     loop {
         let details = get_room_info_details(&room);
+        // Opening the room also fetches its members, but that fails if our homeserver takes too long
+        // to get to know them. So we try again whenever something changes, until we know how many there are.
+        if details.num_joined_members == 0 && members_task.as_ref().is_none_or(|task| task.is_finished()) {
+            members_task = Some(Handle::current().spawn({
+                let room = room.clone();
+                async move {
+                    if let Err(error) = room.sync_members().await {
+                        warning!("Failed to get the members of room {}: {error}", room.room_id());
+                    }
+                }
+            }));
+        }
         if should_resend || posted_details.as_ref() != Some(&details) {
             Cx::post_action(RoomInfoAction::Updated { room_id: room_id.clone(), details: details.clone() });
             posted_details = Some(details);
@@ -113,13 +126,24 @@ async fn set_notification_mode(room: &Room, notification_settings: &Notification
     }
 }
 
+/// Returns how many people have joined the given room, including us, or 0 if we don't know that yet.
+///
+/// Right after our homeserver has joined a room on another homeserver, it only knows about us,
+/// and it might not tell us the right number later. But we know it once we've fetched all the members.
+pub fn num_joined_members(room: &Room) -> u64 {
+    match room.joined_members_count() {
+        1 if !room.were_members_synced() => 0,
+        count => count,
+    }
+}
+
 fn get_room_info_details(room: &Room) -> RoomInfoDetails {
     let encryption_state = room.encryption_state();
     RoomInfoDetails {
         topic: room.topic(),
         alias: room.canonical_alias().or_else(|| room.alt_aliases().into_iter().next()),
         is_encrypted: (!encryption_state.is_unknown()).then(|| encryption_state.is_encrypted()),
-        num_joined_members: room.joined_members_count(),
+        num_joined_members: num_joined_members(room),
         predecessor_room: room.predecessor_room()
             .map(|predecessor| PredecessorRoomDetails::new(
                 predecessor.room_id,
