@@ -30,7 +30,7 @@ use matrix_sdk_ui::sync_service::State;
 use crate::{
     app::{AppState, AppStateAction, PositiveConfirmationModalAction, SelectedRoom}, event_preview::{plaintext_body_of_timeline_item, redactor_and_reason, text_preview_of_thread_reply, text_preview_of_timeline_item}, home::{edited_indicator::EditedIndicatorWidgetRefExt, invite_modal::InviteModalAction, link_preview::{LinkPreviewCache, LinkPreviewRef, LinkPreviewWidgetRefExt}, loading_pane::LoadingPaneWidgetExt, message_shield::MessageShieldWidgetRefExt, navigation_tab_bar::NavigationBarAction, read_receipts_popup::ShowReadReceiptsAction, room_image_viewer::{fetch_full_image_for_viewer, get_image_file_details, open_mxc_media}, rooms_list::{RoomsListAction, RoomsListRef, RoomsListUpdate, enqueue_rooms_list_update}, rooms_list_header::{RoomsListHeaderAction, SyncStatus, get_sync_status}, tombstone_footer::SuccessorRoomDetails}, media_cache::{get_image_cache_key, MediaCache, MediaCacheEntry}, moderation::ReportTarget, moderation_modal::{ModerationModalAction, ModerationRequest}, notifications::{RejectedEdit, TappedTimeline, TappedTimelineShown}, profile::{
         user_profile::{RoomMembershipInfo, ShowUserProfileAction, UserProfile, UserProfileAndRoomId, UserProfilePaneAction, UserProfilePaneInfo, UserProfileSlidingPaneRef, UserProfileSlidingPaneWidgetExt},
-        user_profile_cache,
+        user_profile_cache::{self, CachedName},
         user_verification_cache::{UserVerificationStatesUpdated, get_or_fetch_user_verification_state},
     },
     room::{input_bar_glow::{INPUT_BAR_GLOW_HEIGHT, update_input_bar_glow}, reply_preview::{CollapsiblePreviewRef, CollapsiblePreviewWidgetRefExt}, room_info_strip::{RoomInfoStripAction, RoomInfoStripRef, RoomInfoStripWidgetExt, RoomInfoSource}, room_input_bar::{RoomInputBarRef, RoomInputBarState, RoomInputBarWidgetRefExt}, typing_notice::{TypingNoticeRef, TypingNoticeWidgetExt}},
@@ -7735,12 +7735,13 @@ fn populate_thread_root_summary(
     let mut should_show_media = media_rules.should_show_others_media(cx);
     let latest_preview: Cow<str> = match (&thread_summary.latest_event, fetched_preview) {
         (TimelineDetails::Ready(embedded_event), _) if sdk_latest_is_newer || fetched_preview.is_none() => {
-            fully_drawn = true;
             should_show_media = media_rules.should_show_media_from(cx, &embedded_event.sender);
-            let sender_name = match &embedded_event.sender_profile {
-                TimelineDetails::Ready(profile) => profile.display_name.as_deref().unwrap_or(embedded_event.sender.as_str()),
-                _ => embedded_event.sender.as_str(),
+            let cached_name = match &embedded_event.sender_profile {
+                TimelineDetails::Ready(profile) => CachedName::FoundInRoom(profile.display_name.clone()),
+                _ => user_profile_cache::get_user_display_name_for_room(cx, embedded_event.sender.clone(), Some(timeline_kind.room_id()), true),
             };
+            fully_drawn = cached_name.was_found();
+            let sender_name = cached_name.as_deref().unwrap_or(embedded_event.sender.as_str());
             text_preview_of_thread_reply(&embedded_event.sender, sender_name, Some(&embedded_event.content)).into()
         }
         (_, Some(preview)) => {

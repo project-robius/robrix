@@ -286,7 +286,9 @@ fn known_display_name(cx: &mut Cx, room_id: &OwnedRoomId, user_id: &UserId) -> (
     user_profile_cache::with_user_profile(cx, user_id.to_owned(), Some(room_id), true, |profile, rooms| {
         match rooms.get(room_id) {
             // Their name in this room is the one that should always be used, even if they don't have one.
-            Some(RoomMemberEntry::Loaded(member)) => (utils::non_blank(member.display_name().map(ToOwned::to_owned)), false),
+            Some(RoomMemberEntry::Loaded(member)) if !member.left_without_profile() => {
+                (utils::non_blank(member.display_name().map(ToOwned::to_owned)), false)
+            }
             Some(RoomMemberEntry::Requested) => (utils::non_blank(profile.username.clone()), true),
             _ => (utils::non_blank(profile.username.clone()), false),
         }
