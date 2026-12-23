@@ -42,8 +42,8 @@ struct NotificationsUiState {
     last_visible_screens: VisibleScreens,
     /// The timelines that were at the bottom when they were last drawn, even if they're not on screen anymore.
     timelines_at_bottom: FxHashSet<TimelineKind>,
-    /// The messages that each timeline showed when it was last drawn whose deletion hadn't been sent yet, if it showed any.
-    unsent_deletions: FxHashMap<TimelineKind, Vec<OwnedEventId>>,
+    /// The messages that each timeline showed when it was last drawn whose edit or deletion hadn't been sent yet, if it showed any.
+    unsent_changes: FxHashMap<TimelineKind, Vec<OwnedEventId>>,
     /// The timeline a notification tap is opening, until it's on screen or something else gets opened.
     tapped_timeline: Option<TappedTimeline>,
     permission: PermissionState,
@@ -228,14 +228,15 @@ pub fn set_timeline_at_bottom(cx: &mut Cx, app_state: &AppState, timeline: &Time
     on_visible_screens_changed(cx, app_state);
 }
 
-/// Records the messages that a timeline shows, now that it was drawn, whose deletion hasn't been sent yet; cheap when nothing changed.
-pub fn set_shown_unsent_deletions(cx: &mut Cx, app_state: &AppState, timeline: &TimelineKind, event_ids: Vec<OwnedEventId>) {
-    let unsent_deletions = &mut cx.global::<NotificationsUiState>().unsent_deletions;
-    if unsent_deletions.get(timeline).map_or(&[][..], Vec::as_slice) == event_ids { return }
+/// Records the messages that a timeline shows, now that it was drawn, whose edit or deletion hasn't been sent yet;
+/// cheap when nothing changed.
+pub fn set_shown_unsent_changes(cx: &mut Cx, app_state: &AppState, timeline: &TimelineKind, event_ids: Vec<OwnedEventId>) {
+    let unsent_changes = &mut cx.global::<NotificationsUiState>().unsent_changes;
+    if unsent_changes.get(timeline).map_or(&[][..], Vec::as_slice) == event_ids { return }
     if event_ids.is_empty() {
-        unsent_deletions.remove(timeline);
+        unsent_changes.remove(timeline);
     } else {
-        unsent_deletions.insert(timeline.clone(), event_ids);
+        unsent_changes.insert(timeline.clone(), event_ids);
     }
     on_visible_screens_changed(cx, app_state);
 }
@@ -403,8 +404,8 @@ fn get_visible_screens(cx: &mut Cx, app_state: &AppState) -> VisibleScreens {
         .filter(|timeline| state.timelines_at_bottom.contains(timeline))
         .cloned()
         .collect();
-    visible_screens.unsent_deletions = visible_screens.timelines.iter()
-        .filter_map(|timeline| state.unsent_deletions.get(timeline))
+    visible_screens.unsent_changes = visible_screens.timelines.iter()
+        .filter_map(|timeline| state.unsent_changes.get(timeline))
         .flatten()
         .cloned()
         .collect();

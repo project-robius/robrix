@@ -206,6 +206,8 @@ pub struct EditHistoryRequest {
     pub sender_name: String,
     /// Whether to show images within the message, following the room's media rules.
     pub should_show_media: bool,
+    /// Whether the user has edited the message but that edit hasn't been sent yet, so its history can't include it.
+    pub has_unsent_edit: bool,
 }
 
 /// The edit history of a message, as fetched by [`fetch_edit_history()`].
@@ -224,8 +226,11 @@ pub struct EditHistory {
 
 impl EditHistory {
     /// Returns why some of this history might be missing, if any of it might be.
-    fn notice(&self) -> Option<String> {
+    fn notice(&self, has_unsent_edit: bool) -> Option<String> {
         let mut notices = Vec::new();
+        if has_unsent_edit {
+            notices.push("Your latest edit isn't shown here, since it hasn't been sent yet.".into());
+        }
         if let Some(error) = self.fetch_error {
             notices.push(format!(
                 "Couldn't get this message's edits from the server: {error} Only the edits that were already loaded are shown."
@@ -438,7 +443,7 @@ impl EditHistoryModal {
         let notice = match result {
             Ok(history) => {
                 self.history = Some(history.clone());
-                history.notice()
+                history.notice(self.request.as_ref().is_some_and(|request| request.has_unsent_edit))
             }
             Err(error) => Some(format!("Couldn't load this message's edit history: {error}")),
         };

@@ -100,7 +100,8 @@ impl ParsedInteraction {
                 thread_root_event_id: timeline.thread_root_event_id().cloned(),
                 timeline_event_id: Some(TimelineEventItemId::TransactionId(transaction_id.clone())),
             },
-            (InteractionKind::Activated, Some(NotificationKey::UnsentDeletion { timeline, event_id, .. })) => ParsedInteractionKind::OpenRoom {
+            (InteractionKind::Activated, Some(NotificationKey::UnsentEdit { timeline, event_id, .. }
+                | NotificationKey::UnsentDeletion { timeline, event_id, .. })) => ParsedInteractionKind::OpenRoom {
                 room_id: timeline.room_id().clone(),
                 thread_root_event_id: timeline.thread_root_event_id().cloned(),
                 timeline_event_id: Some(TimelineEventItemId::EventId(event_id.clone())),
