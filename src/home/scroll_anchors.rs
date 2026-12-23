@@ -4,6 +4,7 @@
 //! when items get added or removed above the ones on screen, e.g., back pagination, collapsing groups, etc.
 
 use std::{ops::Range, sync::Arc};
+use hashbrown::HashMap;
 use imbl::Vector;
 use makepad_widgets::PortalListRef;
 use matrix_sdk_ui::timeline::{TimelineItem, TimelineItemContent};
@@ -44,6 +45,22 @@ impl ScrollAnchor {
         let has_no_event_id = |index: usize| items.get(index).is_some_and(|item| item.as_event().and_then(|event| event.event_id()).is_none());
         let num_still_before = (1..=self.items_before).take_while(|&n| self.index.checked_sub(n).is_some_and(has_no_event_id)).count();
         self.index - num_still_before
+    }
+
+    /// Returns this anchor with the closest item to it in `old_items` that's still in `new_items`, or `None` if they have none in common.
+    ///
+    /// That's the next one after it if there is one, since that moves up once this item is gone.
+    fn at_closest_item(self, old_items: &Vector<Arc<TimelineItem>>, new_items: &Vector<Arc<TimelineItem>>) -> Option<Self> {
+        let new_indices: HashMap<&EventId, usize> = new_items.iter().enumerate()
+            .filter_map(|(index, item)| Some((item.as_event()?.event_id()?, index)))
+            .collect();
+        let (event_id, index) = (self.index + 1..old_items.len())
+            .chain((0..self.index).rev())
+            .find_map(|old_index| {
+                let event_id = old_items.get(old_index)?.as_event()?.event_id()?;
+                Some((event_id, *new_indices.get(event_id)?))
+            })?;
+        Some(Self { event_id: event_id.to_owned(), index, items_before: 0, ..self })
     }
 }
 
@@ -168,10 +185,16 @@ impl ScrollAnchors {
         self
     }
 
+    /// Returns the index of the first item to keep in place, i.e., where the user is in the timeline.
+    pub(super) fn first_index(&self) -> Option<usize> {
+        self.anchors.first().map(|anchor| anchor.index)
+    }
+
     /// Finds the anchored items again in `new_items`, which replace `old_items`, and returns whether any of them moved.
     ///
     /// Items that are gone get dropped, and so do items that moved past other items (see [`keep_anchors_in_order()`]).
     /// If the update `added_at_front`, so do items that the SDK replaced with a copy in the items it added.
+    /// If all of them are gone, e.g., because the user blocked whoever sent them, the closest item takes their place.
     pub(super) fn refind(&mut self, old_items: &Vector<Arc<TimelineItem>>, new_items: &Vector<Arc<TimelineItem>>, added_at_front: bool) -> bool {
         /// How far around its old index an item gets looked for before searching the whole timeline.
         const NEARBY: usize = 64;
@@ -179,6 +202,7 @@ impl ScrollAnchors {
         // Items added or removed above the anchored items move them all by the same amount, so look there before searching.
         let len_change = new_items.len() as isize - old_items.len() as isize;
         let mut last_move = len_change;
+        let first_anchor = self.anchors.first().cloned();
         let num_anchors = self.anchors.len();
         let mut old_indices = Vec::with_capacity(num_anchors);
         self.anchors.retain_mut(|anchor| {
@@ -211,6 +235,9 @@ impl ScrollAnchors {
         }
         let moved = self.anchors.len() < num_anchors || self.anchors.iter().zip(&old_indices).any(|(anchor, &old)| anchor.index != old);
         keep_anchors_in_order(&mut self.anchors, &old_indices);
+        if self.anchors.is_empty() {
+            self.anchors.extend(first_anchor.and_then(|anchor| anchor.at_closest_item(old_items, new_items)));
+        }
         moved
     }
 

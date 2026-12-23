@@ -37,7 +37,7 @@ use crate::{
     shared::{
         attachment_download::{enqueue_already_downloading_notification, download_display_state, DownloadDisplayState, DownloadKind, DownloadStatus, DownloadableAttachment, PendingDownload, PendingDownloadState, TimelineUpdateSenderOption, TransferKind, media_source_mxc, start_attachment_download, start_attachment_download_and_open, start_attachment_share}, avatar::{AvatarState, AvatarWidgetRefExt}, confirmation_modal::ConfirmationModalContent, downloaded_files::DownloadedFiles, emoji_picker_popup::get_emoji_picker_popup, file_upload_modal::FileUploadAttemptId, hover_highlight::handle_hover_hit, html_or_plaintext::{HtmlOrPlaintextRef, HtmlOrPlaintextWidgetRefExt, RobrixHtmlLinkAction}, image_viewer::{ImageViewerAction, ImageViewerMetaData, LoadState}, inline_image::hide_inline_images, jump_to_bottom_button::{JumpToBottomButtonRef, JumpToBottomButtonWidgetExt, UnreadMessageCount, JUMP_TO_BOTTOM_BUTTON_HEIGHT, JUMP_TO_BOTTOM_BUTTON_WIDTH, SCROLL_TO_BOTTOM_SPEED}, lazy_view::{LazyViewRef, LazyViewWidgetExt, LazyViewWidgetRefExt}, popup_list::{PopupKind, enqueue_popup_notification}, restore_status_view::RestoreStatusViewWidgetExt, room_input_popup_menu::{RoomInputPopupMenuAction, RoomInputPopupMenuRef, RoomInputPopupMenuWidgetExt}, styles::set_view_bg_color, text_or_image::{TextOrImageAction, TextOrImageRef, TextOrImageWidgetRefExt}, timestamp::TimestampWidgetRefExt, username_label::{UsernameLabelRef, UsernameLabelWidgetExt, UsernameLabelWidgetRefExt}, verification_badge::UserVerificationBadgeWidgetRefExt
     },
-    sliding_sync::{BackwardsPaginateUntilEventRequest, MatrixRequest, MessageToSend, PaginationDirection, TimelineEndpoints, TimelineKind, TimelineRequestSender, UserPowerLevels, current_user_id, submit_async_request, take_timeline_endpoints, TimelineEndpointsRecreated}, utils::{self, ANIMATED_MEDIA_THUMBNAIL_FORMAT, MEDIA_THUMBNAIL_FORMAT, RoomNameId, unix_time_millis_to_datetime}
+    sliding_sync::{BackwardsPaginateUntilEventRequest, MatrixRequest, MessageToSend, PaginationDirection, TimelineEndpoints, TimelineKind, TimelineRequestSender, UserPowerLevels, current_user_id, is_offline, submit_async_request, take_timeline_endpoints, TimelineEndpointsRecreated}, utils::{self, ANIMATED_MEDIA_THUMBNAIL_FORMAT, MEDIA_THUMBNAIL_FORMAT, RoomNameId, unix_time_millis_to_datetime}
 };
 use crate::home::event_reaction_list::ReactionListWidgetRefExt;
 use crate::home::poll::{ChosenPollVote, PollData, PollViewAction, PollViewRef, PollViewWidgetExt, PollViewWidgetRefExt, PollVoteStatus, is_editable};
@@ -45,6 +45,7 @@ use crate::home::poll_editor_modal::{EditablePoll, PollEditorModalAction};
 use crate::home::keyword_highlights::{KeywordRules, get_keywords_to_highlight, highlight_keywords, highlight_keywords_in_plaintext};
 use crate::home::edit_history_modal::{EditHistoryModalAction, EditHistoryRequest};
 use crate::home::backwards_pagination::BackwardsPaginationState;
+use crate::home::kept_place::{KeptPlace, PAGE_SIZE, goes_back_to_place};
 use crate::home::scroll_anchors::ScrollAnchors;
 use crate::home::read_marker::{ReadMarkerState, is_read_marker};
 use crate::home::unread_jumps::{UnreadJumps, UnreadPillsRef, UnreadPillsWidgetExt};
@@ -749,6 +750,19 @@ script_mod! {
     }
 
 
+    // Says that more messages are being loaded, at the top or bottom of the timeline.
+    mod.widgets.LoadingMessagesLabel = Label {
+        width: Fill,
+        height: Fit,
+        align: Align{x: 0.5, y: 0.5},
+        flow: Flow.Right { wrap: true },
+        padding: Inset{ top: 10.0, bottom: 7.0, left: 15.0, right: 15.0 }
+        draw_text +: {
+            text_style: MESSAGE_TEXT_STYLE { font_size: 10 },
+            color: (TIMESTAMP_TEXT_COLOR)
+        }
+    }
+
     // The top space is used to display a loading message while the room is being paginated.
     mod.widgets.TopSpace = SolidView {
         visible: false,
@@ -764,16 +778,7 @@ script_mod! {
             width: Fill, height: 0
         }
 
-        label := Label {
-            width: Fill,
-            height: Fit,
-            align: Align{x: 0.5, y: 0.5},
-            flow: Flow.Right { wrap: true },
-            padding: Inset{ top: 10.0, bottom: 7.0, left: 15.0, right: 15.0 }
-            draw_text +: {
-                text_style: MESSAGE_TEXT_STYLE { font_size: 10 },
-                color: (TIMESTAMP_TEXT_COLOR)
-            }
+        label := mod.widgets.LoadingMessagesLabel {
             text: "Loading earlier messages..."
         }
     }
@@ -841,6 +846,8 @@ script_mod! {
             ZeroHeightItem := mod.widgets.ZeroHeightItem {}
             DateDivider := mod.widgets.DateDivider {}
             ReadMarker := mod.widgets.ReadMarker {}
+            // Comes after the last message while we keep the user's place, if there are newer messages that aren't shown yet.
+            NewerMessagesNotice := mod.widgets.LoadingMessagesLabel {}
             // The empty space at the end, which is where the room info strip and the typing notice go.
             BottomSpace := View { width: Fill, height: #(INPUT_BAR_GLOW_HEIGHT) }
         }
@@ -1163,7 +1170,7 @@ pub struct RoomScreen {
     /// A flag to set key focus for the text input after it has been drawn.
     #[rust] focus_input_bar_on_show: bool,
     /// Whether to start the read receipt timer as if from user input once the timeline is drawn with items,
-    /// since a notification tap opened it.
+    /// since a notification tap opened it, or since the receipts had to wait (see [`KeptPlace::holds_read_receipts()`]).
     #[rust] start_read_receipt_timer_on_draw: bool,
     /// The unread message that the user is jumping to, until we've scrolled to it.
     #[rust] unread_target: Option<UnreadTarget>,
@@ -1181,6 +1188,8 @@ pub struct RoomScreen {
     #[rust] pending_read_receipt_jump: Option<OwnedUserId>,
     /// A jump that's waiting for the timeline to be drawn with its latest items.
     #[rust] deferred_jump: Option<DeferredJump>,
+    /// Goes off once we should try again to load back to the user's place (see [`KeptPlace`]).
+    #[rust] retry_timer: Timer,
     /// The reaction that the user just sent, which we scroll into view once the timeline shows it.
     #[rust] reaction_to_reveal: Option<ReactionToReveal>,
 }
@@ -1347,6 +1356,14 @@ impl Widget for RoomScreen {
             portal_list.redraw(cx);
         }
 
+        // Try again to load back to the user's place, which happens once we draw.
+        if self.retry_timer.is_event(event).is_some()
+            && let Some(tl) = self.tl_state.as_mut().filter(|tl| tl.kept_place.is_some())
+        {
+            tl.last_pagination_error_at = None;
+            portal_list.redraw(cx);
+        }
+
         // Draw the next step of the read marker's animation.
         if self.tl_state.as_ref().is_some_and(|tl| tl.read_marker.is_next_frame(event)) {
             portal_list.redraw(cx);
@@ -1370,8 +1387,8 @@ impl Widget for RoomScreen {
 
         // Perform a jump that was waiting for the timeline to be drawn.
         if let Some(jump) = self.deferred_jump.as_ref() && jump.frame.is_event(event).is_some() {
-            if self.tl_state.as_ref().is_some_and(|tl| tl.items.len() != jump.num_items) {
-                // If the timeline changed after it was drawn, wait for it to be drawn again.
+            if self.tl_state.as_ref().is_some_and(|tl| tl.items.len() != jump.num_items || tl.latest_items_to_show().is_some()) {
+                // If the timeline changed after it was drawn, or is about to, wait for it to be drawn again.
                 self.redraw(cx);
             }
             else if let Some(jump) = self.deferred_jump.take() {
@@ -1388,6 +1405,7 @@ impl Widget for RoomScreen {
                         }
                     }
                     DeferredJumpKind::ToFirstUnread => self.jump_to_first_unread(cx, &portal_list, &loading_pane),
+                    DeferredJumpKind::ToBottom => portal_list.smooth_scroll_to_end(cx, SCROLL_TO_BOTTOM_SPEED, None),
                     // If the user started scrolling while we waited, we leave them where they are.
                     DeferredJumpKind::OnceSynced { user_scroll_travel, .. } if user_scroll_travel != portal_list.user_scroll_travel() => {}
                     DeferredJumpKind::OnceSynced { timeline_event_id, description, search_timer, user_scroll_travel } => {
@@ -1404,6 +1422,9 @@ impl Widget for RoomScreen {
                             }
                         } else {
                             // The next draw checks again, which each change of the timeline brings.
+                            if let Some(tl) = self.tl_state.as_mut() {
+                                tl.leave_kept_place_for(&timeline_event_id);
+                            }
                             self.deferred_jump = Some(DeferredJump::new(
                                 DeferredJumpKind::OnceSynced { timeline_event_id, description, search_timer, user_scroll_travel }
                             ));
@@ -1761,6 +1782,8 @@ impl Widget for RoomScreen {
                         tl.media_cache.clear_all_pending_and_failed_requests();
                         tl.link_preview_cache.clear_all_pending_and_failed_requests();
                         tl.content_drawn_since_last_update.clear();
+                        // If we need to load older messages, there's no need to wait any longer after an earlier error.
+                        tl.last_pagination_error_at = None;
                         self.view.portal_list(cx, ids!(timeline.list)).redraw(cx);
                         // Retry syncing members that failed to sync while we were offline.
                         self.refresh_members_pane(cx);
@@ -1808,16 +1831,23 @@ impl Widget for RoomScreen {
             // Back paginate the timeline when the start of the timeline comes into view.
             self.send_pagination_request_on_reached_start(cx, actions, &portal_list);
 
-            // Handle the jump to bottom button: update its visibility, and handle clicks.
-            let is_jumping_to_bottom = jump_to_bottom_button.update_from_actions(
-                cx,
-                &portal_list,
-                actions,
-            );
-            if is_jumping_to_bottom && let Some(tl) = self.tl_state.as_mut() {
+            // Handle a click on the jump to bottom button.
+            if jump_to_bottom_button.clicked(cx, actions) && let Some(tl) = self.tl_state.as_mut() {
                 tl.unread_jumps.on_jump_ahead();
                 // The user wants to see what's at the bottom, even if they were still scrolling up when they clicked this.
                 self.read_receipt_state.on_tap(cx);
+                if tl.kept_place.is_some() {
+                    tl.stop_keeping_place();
+                    self.deferred_jump = Some(DeferredJump::new(DeferredJumpKind::ToBottom));
+                    self.redraw(cx);
+                } else {
+                    portal_list.smooth_scroll_to_end(cx, SCROLL_TO_BOTTOM_SPEED, None);
+                }
+            }
+
+            // If the timeline's latest items had to wait for a smooth scroll to end, the next draw checks whether we can show them.
+            if portal_list.smooth_scroll_reached(actions) && self.tl_state.as_ref().is_some_and(|tl| tl.kept_place.is_some()) {
+                portal_list.redraw(cx);
             }
 
             // Handle the pills that jump to unread messages.
@@ -2049,7 +2079,9 @@ impl Widget for RoomScreen {
             // plus the empty space after them for the room info strip and the typing notice.
             let tl_items = &tl_state.items;
             let timeline = TimelineInfo { items: tl_items, kind: &tl_state.kind, pending_knocks: &tl_state.pending_knocks };
-            let bottom_space_id = tl_items.len();
+            // While we keep the user's place, there's also a notice after the last item.
+            let bottom_space_id = tl_items.len() + usize::from(tl_state.kept_place.is_some());
+            let mut is_notice_drawn = false;
 
             let list = list_ref.deref_mut();
             list.set_item_range(cx, 0, bottom_space_id + 1);
@@ -2067,7 +2099,7 @@ impl Widget for RoomScreen {
                         room_id: tl_state.kind.room_id(),
                         thread_root_event_id: tl_state.kind.thread_root_event_id(),
                         is_encrypted: tl_state.is_encrypted,
-                        items: tl_items,
+                        items: tl_state.latest_items(),
                         members: tl_state.room_members.as_ref()
                             .filter(|_| tl_state.were_all_members_fetched)
                             .map(|members| members.as_slice()),
@@ -2075,6 +2107,19 @@ impl Widget for RoomScreen {
                         show_read_receipts: cx.global::<AppPreferencesGlobal>().0.show_read_receipts,
                     };
                     room_info_strip.show_in_space(cx, space.area(), &source, typing_notice.bg_opacity() >= 1.0);
+                    continue;
+                }
+                if let Some(place) = tl_state.kept_place.as_ref().filter(|_| item_id == tl_items.len()) {
+                    is_notice_drawn = true;
+                    let notice = list.item(cx, item_id, id!(NewerMessagesNotice));
+                    notice.set_text(cx, if is_offline() {
+                        "You're offline. Newer messages will be loaded when you're back online."
+                    } else if place.num_failures > 0 {
+                        "Couldn't load newer messages. Trying again soon..."
+                    } else {
+                        "Loading newer messages..."
+                    });
+                    notice.draw_all(cx, scope);
                     continue;
                 }
                 let item = {
@@ -2236,28 +2281,49 @@ impl Widget for RoomScreen {
 
             // If the list is not filling the viewport (and back pagination isn't already in-progress),
             // then we need to back paginate the timeline until we have enough history to fill the viewport.
-            if self.not_joined.is_none()
-                && !tl_state.backwards_pagination.is_loading()
+            // Likewise, if the latest items don't go back to the user's place yet, back paginate until they do.
+            let place_to_load = tl_state.kept_place.as_ref()
+                .filter(|place| place.should_load_more(is_notice_drawn) && !is_offline());
+            let is_loading_to_place = place_to_load.is_some();
+            let can_load = self.not_joined.is_none() && !tl_state.backwards_pagination.is_loading();
+            if let Some(place) = place_to_load && can_load && tl_state.failed_recently() {
+                cx.stop_timer(self.retry_timer);
+                self.retry_timer = cx.start_timeout(place.retry_delay(RETRY_PAGINATION_AFTER_ERROR_DELAY).as_secs_f64());
+            }
+            else if can_load
                 && !tl_state.failed_recently()
-                && tl_state.backwards_pagination.needs_more_history(
+                && (is_loading_to_place || tl_state.backwards_pagination.needs_more_history(
                     false,
                     true,
                     list.is_filling_viewport(),
                     false,
-                )
+                ))
             {
-                log!("Automatically paginating timeline to fill viewport for room {:?}", self.room_name_id);
+                log!("Automatically paginating timeline to {} for room {:?}",
+                    if is_loading_to_place { "get back to the user's place" } else { "fill viewport" }, self.room_name_id);
                 tl_state.paginate_backwards();
             }
-            top_space.set_visible(cx, self.not_joined.is_none() && tl_state.backwards_pagination.is_loading());
+            top_space.set_visible(cx, self.not_joined.is_none()
+                && tl_state.backwards_pagination.is_loading()
+                && tl_state.loads_at_top(list.first_id())
+            );
         }
 
         if is_list_drawn {
-            if self.start_read_receipt_timer_on_draw && self.tl_state.as_ref().is_some_and(|tl| !tl.items.is_empty()) {
+            if self.start_read_receipt_timer_on_draw
+                && self.tl_state.as_ref().is_some_and(|tl| {
+                    !tl.items.is_empty() && !tl.kept_place.as_ref().is_some_and(|place| place.holds_read_receipts())
+                })
+            {
                 self.start_read_receipt_timer_on_draw = false;
                 self.read_receipt_state.on_tap(cx);
             }
-            jump_to_bottom_button.update_visibility_after_draw(cx, &portal_list);
+            if let Some(tl) = self.tl_state.as_mut() {
+                tl.is_at_bottom = tl.is_bottom_visible(cx, &portal_list);
+                tl.update_kept_place_after_draw(&portal_list);
+            }
+            let is_keeping_place = self.tl_state.as_ref().is_some_and(|tl| tl.kept_place.is_some());
+            jump_to_bottom_button.update_visibility_after_draw(cx, &portal_list, is_keeping_place);
             // Messages that haven't been sent yet are at the bottom, so whether we notify the user about those
             // depends on this, like it depends on which messages they see for edits and deletions that haven't been sent yet.
             // An ongoing smooth scroll could be on its way there, so we wait until it's done.
@@ -2265,8 +2331,7 @@ impl Widget for RoomScreen {
                 && let Some(tl) = self.tl_state.as_ref()
                 && let Some(app_state) = scope.data.get::<AppState>()
             {
-                let is_at_bottom = tl.is_bottom_visible(cx, &portal_list);
-                crate::notifications::set_timeline_at_bottom(cx, app_state, &tl.kind, is_at_bottom);
+                crate::notifications::set_timeline_at_bottom(cx, app_state, &tl.kind, tl.is_at_bottom);
                 crate::notifications::set_shown_unsent_changes(cx, app_state, &tl.kind, unsent_changes);
             }
         }
@@ -2388,7 +2453,7 @@ impl RoomScreen {
         let mut has_new_unreads = false;
         let mut num_updates = 0;
 
-        while let Ok(update) = tl.update_receiver.try_recv() {
+        while let Some(update) = tl.latest_items_to_show().or_else(|| tl.update_receiver.try_recv().ok()) {
             num_updates += 1;
             let update = match update {
                 // When an existing timeline is reconnected (new channels/tasks in the backend),
@@ -2435,46 +2500,56 @@ impl RoomScreen {
                 }
 
                 TimelineUpdate::NewItems { new_items, changed_indices, is_append, clear_cache, was_timeline_reset, num_unchanged_at_end } => {
-                    if new_items.is_empty() {
-                        if !tl.items.is_empty() {
-                            log!("process_timeline_updates(): timeline (had {} items) was cleared for room {}", tl.items.len(), tl.kind.room_id());
-                            // For now, we paginate a cleared timeline in order to be able to show something at least.
-                            // A proper solution would be what's described below, which would be to save a few event IDs
-                            // and then either focus on them (if we're not close to the end of the timeline)
-                            // or paginate backwards until we find them (only if we are close the end of the timeline).
-                            should_continue_backwards_pagination = true;
-                        }
-
-                        // If the bottom of the timeline (the last event) is visible, then we should
-                        // set the timeline to live mode.
-                        // If the bottom of the timeline is *not* visible, then we should
-                        // set the timeline to Focused mode.
-
-                        // TODO: Save the event IDs of the top 3 items before we apply this update,
-                        //       which indicates this timeline is in the process of being restored,
-                        //       such that we can jump back to that position later after applying this update.
-
-                        // TODO: here we need to re-build the timeline via TimelineBuilder
-                        //       and set the TimelineFocus to one of the above-saved event IDs.
-
-                        // TODO: the docs for `TimelineBuilder::with_focus()` claim that the timeline's focus mode
-                        //       can be changed after creation, but I do not see any methods to actually do that.
-                        //       <https://matrix-org.github.io/matrix-rust-sdk/matrix_sdk_ui/timeline/struct.TimelineBuilder.html#method.with_focus>
-                        //
-                        //       As such, we probably need to create a new async request enum variant
-                        //       that tells the background async task to build a new timeline
-                        //       (either in live mode or focused mode around one or more events)
-                        //       and then replaces the existing timeline in ALL_ROOMS_INFO with the new one.
+                    // The user just sent a message, so they've seen what's on screen, like when they click on it.
+                    if is_append && new_items.last().and_then(|item| item.as_event()).is_some_and(|event| event.is_local_echo()) {
+                        tl.unread_jumps.on_message_sent(&tl.kind, &new_items);
+                        self.read_receipt_state.on_tap(cx);
                     }
 
                     let prior_items_changed = clear_cache || changed_indices.start <= tl.next_drawn_index(curr_first_id);
+                    if prior_items_changed {
+                        // update the loading pane with the number of new items we back-paginated
+                        loading_pane.paginated_more_events(cx, new_items.len().saturating_sub(tl.latest_items().len()));
+                    }
+                    tl.backwards_pagination.mark_items_updated(
+                        new_items.is_empty(),
+                        new_items.front().is_some_and(|item| item.is_timeline_start()),
+                        was_timeline_reset,
+                    );
+
+                    // If the messages on screen aren't in the timeline anymore, keep showing the items we have
+                    // until we've loaded enough older messages to get back to them, which `draw_walk()` takes care of.
+                    // Nothing more can be loaded in a room we aren't in, though.
+                    if self.not_joined.is_none() && tl.should_keep_place(portal_list, &new_items) {
+                        if tl.kept_place.is_none() {
+                            log!("process_timeline_updates(): keeping the user's place in {}, which went from {} to {} items", tl.kind, tl.items.len(), new_items.len());
+                        }
+                        if is_append {
+                            show_unread_message_badge(cx, &jump_to_bottom_button, &tl.kind);
+                        }
+                        tl.kept_place.get_or_insert_default().set_latest_items(new_items, &tl.items);
+                        continue;
+                    }
+                    let was_keeping_place = tl.kept_place.take().is_some();
+                    // This update doesn't say what changed since the items that we were still showing.
+                    let (changed_indices, clear_cache, num_unchanged_at_end) = if was_keeping_place {
+                        (0..new_items.len(), true, 0)
+                    } else {
+                        (changed_indices, clear_cache, num_unchanged_at_end)
+                    };
+
+                    if new_items.is_empty() && !tl.items.is_empty() {
+                        log!("process_timeline_updates(): timeline (had {} items) was cleared for room {}", tl.items.len(), tl.kind.room_id());
+                        // Load the latest messages again, in order to be able to show something at least.
+                        should_continue_backwards_pagination = true;
+                    }
 
                     let first_change = if clear_cache { 0 } else { changed_indices.start };
                     let changes = ChangedItems::between(&tl.items, &new_items, first_change, num_unchanged_at_end);
                     // Knocks that were changed (answered or not) might need us to recalculate collapsed groups.
                     let changed_knocks = tl.pending_knocks.update(&tl.items, &new_items, &changes);
 
-                    if !was_timeline_reset {
+                    if !was_timeline_reset && !was_keeping_place {
                         tl.read_marker.animate_if_moved(cx, &tl.items, &new_items, &changes, &tl.state_event_groups);
                     }
 
@@ -2486,50 +2561,25 @@ impl RoomScreen {
                     // which we want to keep at the same places on screen (in the viewport)
                     // to prevent the view from jumping around.
                     let mut anchors = ScrollAnchors::take(&mut tl.scroll_anchors, portal_list, &tl.items, &tl.state_event_groups);
-                    let added_at_front = first_change == 0 && added_older_events;
-                    // The user just sent a message, so they've seen what's on screen, like when they click on it.
-                    if is_append && new_items.last().and_then(|item| item.as_event()).is_some_and(|event| event.is_local_echo()) {
-                        tl.unread_jumps.on_message_sent(&tl.kind, &new_items);
-                        self.read_receipt_state.on_tap(cx);
-                    }
+                    let added_at_front = first_change == 0 && added_older_events && !was_keeping_place;
                     let anchors_moved = anchors.refind(&tl.items, &new_items, added_at_front);
-
-                    // If the last event in the timeline was even partially visible, we auto-tail it to the end.
-                    let bottom_was_visible = tl.is_bottom_visible(cx, portal_list);
 
                     // New items shouldn't put the list at its end while a jump is already happening.
                     let jumping = matches!(tl.message_highlight_animation_state,
                         MessageHighlightAnimationState::Pending { scroll_target, .. } if portal_list.is_smooth_scrolling() == Some(scroll_target)
                     );
                     if is_append {
-                        if bottom_was_visible && !jumping {
+                        // If the last event in the timeline was even partially visible, we auto-tail it to the end.
+                        if tl.is_at_bottom && !jumping {
                             portal_list.smooth_scroll_to_end(cx, SCROLL_TO_BOTTOM_SPEED, None);
                         }
                         // Otherwise the new items are off-screen (or will be once the ongoing jump is done),
                         // so flag them on the jump to bottom button.
                         else {
-                            // Show the unread badge (with an unknown count at first) so that
-                            // the user knows more content is available below the viewport.
-                            jump_to_bottom_button.show_unread_message_badge(cx, UnreadMessageCount::Unknown);
-                            // We can fetch the actual unread count for MainRoom timelines only (an SDK limitation).
-                            if matches!(tl.kind, TimelineKind::MainRoom { .. }) {
-                                submit_async_request(MatrixRequest::GetNumberUnreadMessages{
-                                    timeline_kind: tl.kind.clone(),
-                                });
-                            }
+                            show_unread_message_badge(cx, &jump_to_bottom_button, &tl.kind);
                         }
                     }
 
-                    if prior_items_changed {
-                        // update the loading pane with the number of new items we back-paginated
-                        loading_pane.paginated_more_events(cx, new_items.len().saturating_sub(tl.items.len()));
-                    }
-
-                    tl.backwards_pagination.mark_items_updated(
-                        new_items.is_empty(),
-                        new_items.front().is_some_and(|item| item.is_timeline_start()),
-                        was_timeline_reset,
-                    );
                     let has_more_history = clear_cache && !tl.backwards_pagination.is_fully_paginated();
 
                     if clear_cache {
@@ -2562,6 +2612,11 @@ impl RoomScreen {
                     let regrouped = groups.regroup_around(&timeline, &changed_knocks);
                     tl.forget_drawn(regrouped);
 
+                    if was_keeping_place && anchors.first_index().is_none() {
+                        // None of the items that we were still showing are left, so the first one is the closest to the user's place.
+                        portal_list.set_first_id_and_scroll_in_place(0, 0.0);
+                        anchors = ScrollAnchors::at_list_position(portal_list, &tl.items, &tl.state_event_groups);
+                    }
                     // Find the first item that is still in the same viewport position that it was before,
                     // and anchor our scroll position on that.
                     if let Some((first_id, first_scroll)) = anchors.pin(&tl.items, &tl.state_event_groups) {
@@ -2571,6 +2626,10 @@ impl RoomScreen {
                             cx.widget_action(ui, TooltipAction::HoverOut);
                         }
                         portal_list.set_first_id_and_scroll_in_place(first_id, first_scroll);
+                        if was_keeping_place {
+                            // The end of the items that we were still showing isn't the end anymore, so stay there if the user was at it.
+                            portal_list.set_tail_range(false);
+                        }
                     }
                     else if portal_list.first_id() >= tl.items.len() {
                         log!("process_timeline_updates(): jumping to bottom: first_id {} is out of bounds for {} new items", portal_list.first_id(), tl.items.len());
@@ -2578,9 +2637,6 @@ impl RoomScreen {
                         portal_list.set_tail_range(true);
                         jump_to_bottom_button.hide(cx);
                     }
-                    //
-                    // TODO: after a user is (un)blocked, all timelines are cleared. Handle that here.
-                    //
                     anchors.remember_list_position(portal_list);
                     tl.scroll_anchors = Some(anchors);
 
@@ -2615,7 +2671,7 @@ impl RoomScreen {
                         continue;
                     }
                     // sanity check: ensure the target event is in the timeline at the given `index`.
-                    let item = tl.items.get(index);
+                    let item = tl.latest_items().get(index);
                     let is_valid = item.is_some_and(|item|
                         item.as_event()
                             .is_some_and(|ev| ev.event_id() == Some(&target_event_id))
@@ -2626,6 +2682,8 @@ impl RoomScreen {
                         // We successfully found the target event, so we can close the loading pane,
                         // reset the loading panestate to `None`, and stop issuing backwards pagination requests.
                         loading_pane.hide(cx);
+                        // The user is going there, so there's no need to keep their place anymore.
+                        tl.stop_keeping_place();
                         // It may have just been paginated in, so we can't scroll to it until it's been drawn.
                         self.deferred_jump = Some(DeferredJump::new(DeferredJumpKind::ScrollTo {
                             timeline_event_id: TimelineEventItemId::EventId(target_event_id),
@@ -2635,7 +2693,7 @@ impl RoomScreen {
                         // Here, the target event was not found in the current timeline,
                         // or we found it previously but it is no longer in the timeline (or has moved),
                         // which means we encountered an error and are unable to jump to the target event.
-                        error!("Target event index {index} of {} is out of bounds for room {}", tl.items.len(), tl.kind.room_id());
+                        error!("Target event index {index} of {} is out of bounds for room {}", tl.latest_items().len(), tl.kind.room_id());
                         // Show this error in the loading pane, which should already be open.
                         loading_pane.search_failed(cx);
                     }
@@ -2662,15 +2720,20 @@ impl RoomScreen {
                     // If this ended a search, the loading pane says why.
                     if direction == PaginationDirection::Backwards && loading_pane.is_searching() {
                         loading_pane.show_error(cx, error_message);
-                    } else {
+                    }
+                    // If this only kept us from getting back to the user's place, the notice after the last message says so.
+                    else if tl.loads_at_top(portal_list.first_id()) {
                         enqueue_popup_notification(error_message, PopupKind::Error, Some(10.0));
                     }
-                    // We could automatically retry here after a failure, but it's not
+                    // Normally, we don't automatically retry after a failure, as it's not
                     // really that valuable when the user can just try to scroll again.
                     tl.paginate_again_when_done = false;
                     if direction == PaginationDirection::Backwards {
                         tl.backwards_pagination.mark_error();
                         tl.last_pagination_error_at = Some(Instant::now());
+                        if let Some(place) = tl.kept_place.as_mut() {
+                            place.num_failures += 1;
+                        }
                     }
                     should_continue_backwards_pagination = false;
                 }
@@ -2681,6 +2744,11 @@ impl RoomScreen {
                         // We've handled those items by now, so we can mark the request as finished.
                         tl.backwards_pagination.mark_completed(is_fully_paginated);
                         tl.last_pagination_error_at = None;
+                        if let Some(place) = tl.kept_place.as_mut() {
+                            place.num_failures = 0;
+                            // There's nothing left to load that could get us back to the user's place.
+                            place.is_over |= is_fully_paginated;
+                        }
                     } else {
                         error!("Unexpected PaginationCompleted update in the Forwards direction");
                     }
@@ -2858,7 +2926,11 @@ impl RoomScreen {
                 }
                 TimelineUpdate::LocalEchoProgress { new_items } => {
                     // we don't have to do anything except update the timeline items and redraw.
-                    tl.items = new_items;
+                    if let Some(place) = tl.kept_place.as_mut() {
+                        place.latest_items = new_items;
+                    } else {
+                        tl.items = new_items;
+                    }
                     portal_list.redraw(cx);
                 }
                 TimelineUpdate::SendFailedBeforeBeingQueued { message, replied_to } => {
@@ -2948,8 +3020,14 @@ impl RoomScreen {
                 own_send_indices(&tl.items, tl.kind.thread_root_event_id().is_none());
         }
 
-        let blocked_send = tl.index_of_first_own_failed
-            .and_then(|i| tl.items.get(i))
+        // A failed message may not be shown yet if we're keeping the user's place.
+        let index_of_first_own_failed = if tl.kept_place.is_some() {
+            own_send_indices(tl.latest_items(), tl.kind.thread_root_event_id().is_none()).1
+        } else {
+            tl.index_of_first_own_failed
+        };
+        let blocked_send = index_of_first_own_failed
+            .and_then(|i| tl.latest_items().get(i))
             .and_then(|item| item.as_event())
             .and_then(|event| match event.send_state() {
                 Some(EventSendState::SendingFailed { error, .. }) => Some(BlockedSend {
@@ -2982,7 +3060,7 @@ impl RoomScreen {
         if should_continue_backwards_pagination {
             tl.paginate_backwards();
         }
-        top_space.set_visible(cx, tl.backwards_pagination.is_loading());
+        top_space.set_visible(cx, tl.backwards_pagination.is_loading() && tl.loads_at_top(portal_list.first_id()));
 
         self.view.failed_send_banner(cx, ids!(failed_send_banner))
             .show_or_hide(cx, blocked_send);
@@ -3392,7 +3470,7 @@ impl RoomScreen {
                 }
                 MessageAction::EditLatest => {
                     let Some(tl) = self.tl_state.as_mut() else { return };
-                    if let Some(latest_sent_msg) = tl.items
+                    if let Some(latest_sent_msg) = tl.latest_items()
                         .iter()
                         .rev()
                         .take(MAX_ITEMS_TO_SEARCH_THROUGH)
@@ -3922,6 +4000,10 @@ impl RoomScreen {
         if let Some(index) = related_msg_tl_index {
             // log!("The related message {replied_to_event} was immediately found in room {}, scrolling to from index {reply_message_item_id} --> {index} (first ID {}).", tl.kind.room_id(), portal_list.first_id());
             self.scroll_to_event(cx, portal_list, index, TimelineEventItemId::EventId(target_event_id.clone()));
+        } else if tl.leave_kept_place_for(&TimelineEventItemId::EventId(target_event_id.clone())) {
+            self.deferred_jump = Some(DeferredJump::new(DeferredJumpKind::ScrollTo {
+                timeline_event_id: TimelineEventItemId::EventId(target_event_id.clone()),
+            }));
         } else {
             log!("The related event {target_event_id} wasn't immediately available in room {}, searching for it in the background...", tl.kind.room_id());
             // The main logic is handled in `process_timeline_updates()`, the only
@@ -3974,7 +4056,9 @@ impl RoomScreen {
     /// Jumps to the first message that the user hasn't read, searching for it if it isn't loaded yet.
     fn jump_to_first_unread(&mut self, cx: &mut Cx, portal_list: &PortalListRef, loading_pane: &LoadingPaneRef) {
         let Some(tl) = self.tl_state.as_mut() else { return };
-        let Some(first_unread) = tl.unread_jumps.first_unread().cloned() else { return };
+        // The pill that goes there may be hidden by now, since a search for it can bring it on screen.
+        let is_fully_paginated = tl.backwards_pagination.is_fully_paginated();
+        let Some(first_unread) = tl.unread_jumps.find_first_unread(&tl.items, tl.kept_place.as_ref(), is_fully_paginated) else { return };
         if let Some(event_id) = first_unread.event_id {
             self.jump_to_event(cx, &event_id, None, FIRST_UNREAD_DESCRIPTION.into(), portal_list, loading_pane);
             return;
@@ -3995,6 +4079,8 @@ impl RoomScreen {
         self.is_awaiting_unreads = false;
         self.read_receipt_state.cancel_timer(cx);
         self.redraw(cx);
+        // If we've been keeping the user's place, the timeline's latest items may already go back far enough.
+        self.check_search_for_unread_message(cx, loading_pane, false, false);
     }
 
     /// Ends the search for an unread message if we don't need to load any more messages for it.
@@ -4036,15 +4122,16 @@ impl RoomScreen {
 
         let mut jump = None;
         if is_first_unread_search {
-            if has_searched_everything || tl.unread_jumps.is_last_read_loaded(&tl.items) {
+            if has_searched_everything || tl.unread_jumps.is_last_read_loaded(tl.latest_items()) {
                 jump = Some(DeferredJumpKind::ToFirstUnread);
             }
         } else if let Some(target) = unread_target
-            && (has_searched_everything || target.sent_at.is_some_and(|sent_at| goes_back_to(&tl.items, sent_at)))
-            && index_of_event(&tl.items, &target.event_id, tl.items.len(), usize::MAX).is_none()
+            && (has_searched_everything || target.sent_at.is_some_and(|sent_at| goes_back_to(tl.latest_items(), sent_at)))
+            && index_of_event(tl.latest_items(), &target.event_id, tl.latest_items().len(), usize::MAX).is_none()
         {
             tl.unread_jumps.give_up_on_mention(&target.event_id);
-            if let Some(closest_event_id) = target.sent_at.and_then(|sent_at| event_closest_to(tl.timeline_info(), sent_at)) {
+            let latest_timeline = TimelineInfo { items: tl.latest_items(), ..tl.timeline_info() };
+            if let Some(closest_event_id) = target.sent_at.and_then(|sent_at| event_closest_to(latest_timeline, sent_at)) {
                 enqueue_popup_notification(
                     "Couldn't find the message that mentions you. It may have been deleted, so here's the closest one.",
                     PopupKind::Info,
@@ -4057,6 +4144,7 @@ impl RoomScreen {
 
         if let Some(jump) = jump {
             loading_pane.hide(cx);
+            tl.stop_keeping_place();
             self.deferred_jump = Some(DeferredJump::new(jump));
             self.redraw(cx);
         } else if has_searched_everything {
@@ -4082,6 +4170,7 @@ impl RoomScreen {
                 &tl.items,
                 &tl.state_event_groups,
                 portal_list,
+                tl.kept_place.as_ref(),
                 tl.backwards_pagination.is_fully_paginated(),
                 did_scroll_down,
                 will_mark_as_read,
@@ -4212,6 +4301,8 @@ impl RoomScreen {
                     were_all_members_fetched: false,
                     backwards_pagination: BackwardsPaginationState::default(),
                     items: Vector::new(),
+                    kept_place: None,
+                    is_at_bottom: true,
                     index_of_last_own_sent: None,
                     index_of_first_own_failed: None,
                     content_drawn_since_last_update: RangeSet::new(),
@@ -4500,7 +4591,7 @@ impl RoomScreen {
         log!("Saving state for room {:?}\n\t{:?}\n\tfirst_id: {:?}, scroll: {}", self.room_name_id.as_ref().map(|r| r.display_name()), self.timeline_kind, portal_list.first_id(), portal_list.scroll_position());
         let state = SavedState {
             first_index_and_scroll: Some((portal_list.first_id(), portal_list.scroll_position())),
-            was_at_end: portal_list.is_at_end(),
+            was_at_end: tl.is_at_bottom && portal_list.is_at_end(),
             room_input_bar_state: room_input_bar.save_state(),
             room_panes: self.child_by_path(ids!(room_pane_dock)).as_room_pane_dock().save_state(),
         };
@@ -4632,6 +4723,9 @@ impl RoomScreen {
             self.start_read_receipt_timer_on_draw = false;
             self.room_input_popup_menu(cx, ids!(room_input_popup_menu)).close(cx);
             self.view.typing_notice(cx, ids!(typing_notice)).show_or_hide(cx, &[], Animate::No);
+            if let Some(tl) = self.tl_state.as_mut() {
+                tl.stop_keeping_place();
+            }
         }
         // A room we aren't in has no timeline to wait for.
         if self.not_joined.is_some() && self.tl_state.is_none() {
@@ -4801,6 +4895,10 @@ impl RoomScreen {
             return;
         }
         let Some(tl_state) = self.tl_state.as_mut() else { return };
+        if tl_state.kept_place.as_ref().is_some_and(|place| place.holds_read_receipts()) {
+            self.start_read_receipt_timer_on_draw = true;
+            return;
+        }
         // The receipts below don't cover the mentions that edits added to the messages that the user has seen.
         let seen_edited = tl_state.unread_jumps.take_seen_edited();
         if !seen_edited.is_empty() {
@@ -4955,10 +5053,11 @@ impl RoomScreen {
     ///
     /// We keep the indicator visible until the UI has actually processed the new items.
     fn update_top_space_visibility(&mut self, cx: &mut Cx) {
+        let RoomScreenWidgetRefs { portal_list, top_space, .. } = self.cached_widget_refs(cx);
         // A room we aren't in can't load any more of its history.
         let is_loading = self.not_joined.is_none()
-            && self.tl_state.as_ref().is_some_and(|tl| tl.backwards_pagination.is_loading());
-        self.cached_widget_refs(cx).top_space.set_visible(cx, is_loading);
+            && self.tl_state.as_ref().is_some_and(|tl| tl.backwards_pagination.is_loading() && tl.loads_at_top(portal_list.first_id()));
+        top_space.set_visible(cx, is_loading);
     }
 }
 
@@ -5061,6 +5160,19 @@ impl RoomScreenRef {
     }
 }
 
+
+/// Shows the unread badge on the jump to bottom button, so that the user knows
+/// that there are new messages below the viewport.
+fn show_unread_message_badge(cx: &mut Cx, jump_to_bottom_button: &JumpToBottomButtonRef, timeline_kind: &TimelineKind) {
+    // The count is unknown at first.
+    jump_to_bottom_button.show_unread_message_badge(cx, UnreadMessageCount::Unknown);
+    // We can fetch the actual unread count for MainRoom timelines only (an SDK limitation).
+    if matches!(timeline_kind, TimelineKind::MainRoom { .. }) {
+        submit_async_request(MatrixRequest::GetNumberUnreadMessages {
+            timeline_kind: timeline_kind.clone(),
+        });
+    }
+}
 
 /// Subscribes to or unsubscribes from room-level updates that are needed
 /// while a timeline is open and being shown.
@@ -5553,7 +5665,16 @@ struct TimelineUiState {
     backwards_pagination: BackwardsPaginationState,
 
     /// The list of items (events) in this room's timeline that our client currently knows about.
+    ///
+    /// While there's a `kept_place`, these are older than the latest items, which are in there.
     items: Vector<Arc<TimelineItem>>,
+
+    /// The timeline's latest items, if we're still showing older ones so that the user doesn't lose their place.
+    kept_place: Option<KeptPlace>,
+
+    /// Whether the last message was on screen when the timeline was last drawn, even if only partially.
+    /// A new timeline starts out there.
+    is_at_bottom: bool,
 
     /// The index (in `items`) of our newest fully-sent message that nobody has read yet,
     /// which is the only message that should show a "Sent" status icon.
@@ -5688,13 +5809,91 @@ struct TimelineUiState {
 impl TimelineUiState {
     /// Returns whether the last event in this timeline is on screen, even if only partially.
     fn is_bottom_visible(&self, cx: &Cx, portal_list: &PortalListRef) -> bool {
-        portal_list.is_at_end() || self.items.len().checked_sub(1).is_some_and(|last_id| {
+        // While we're keeping the user's place, our last item isn't the latest one.
+        self.kept_place.is_none() && (portal_list.is_at_end() || self.items.len().checked_sub(1).is_some_and(|last_id| {
             // A last item hidden in a collapsed group takes up no space,
             // so check the summary item for that group instead.
             let last_shown = self.state_event_groups.summary_item_if_collapsed(last_id).unwrap_or(last_id);
             let list_height = portal_list.area().rect(cx).size.y;
             portal_list.position_of_item(cx, last_shown).is_some_and(|position| position < list_height)
+        }))
+    }
+
+    /// Returns whether messages that are being loaded go above the first one the user sees,
+    /// rather than somewhere below it to get back to their place.
+    fn loads_at_top(&self, first_id: usize) -> bool {
+        self.kept_place.is_none() || !self.has_older_content(first_id)
+    }
+
+    /// Returns the timeline's latest items, even if they aren't shown yet.
+    fn latest_items(&self) -> &Vector<Arc<TimelineItem>> {
+        self.kept_place.as_ref().map_or(&self.items, |place| &place.latest_items)
+    }
+
+    /// Returns the update that shows the timeline's latest items, once there's no place to keep for the user anymore.
+    fn latest_items_to_show(&self) -> Option<TimelineUpdate> {
+        let new_items = self.kept_place.as_ref().filter(|place| place.is_over)?.latest_items.clone();
+        Some(TimelineUpdate::NewItems {
+            changed_indices: 0..new_items.len(),
+            new_items,
+            is_append: false,
+            clear_cache: true,
+            // We already checked these for the timeline's start when we got them.
+            was_timeline_reset: false,
+            num_unchanged_at_end: 0,
         })
+    }
+
+    /// Returns whether we should keep showing the items that we have, because the messages that the user is looking at
+    /// aren't in the timeline's new items (yet).
+    ///
+    /// At the bottom, they want to see the newest messages, so there's no place to keep.
+    fn should_keep_place(&mut self, portal_list: &PortalListRef, new_items: &Vector<Arc<TimelineItem>>) -> bool {
+        let scroll_target = portal_list.is_smooth_scrolling();
+        match &self.kept_place {
+            Some(place) if place.is_over => return false,
+            // Replacing the items could make a smooth scroll miss its target, so that waits until the scroll is done.
+            Some(_) if scroll_target.is_some() => return true,
+            _ => {}
+        }
+        // A scroll to the bottom goes past the last item.
+        if self.is_at_bottom || scroll_target.is_some_and(|target| target >= self.items.len())
+            // Nothing got dropped from the front.
+            || self.items.front().zip(new_items.front()).is_some_and(|(old, new)| Arc::ptr_eq(old, new))
+        {
+            return false;
+        }
+        let anchors = ScrollAnchors::take(&mut self.scroll_anchors, portal_list, &self.items, &self.state_event_groups);
+        let place = anchors.first_index();
+        self.scroll_anchors = Some(anchors);
+        place.is_some_and(|place| !goes_back_to_place(&self.items, new_items, place))
+    }
+
+    /// Shows the timeline's latest items if the user has scrolled down to a message that those have too.
+    fn update_kept_place_after_draw(&mut self, portal_list: &PortalListRef) {
+        let Some(place) = self.kept_place.as_ref().filter(|_| portal_list.is_smooth_scrolling().is_none()) else { return };
+        let anchors = ScrollAnchors::capture(portal_list, &self.items, &self.state_event_groups);
+        if anchors.first_index().is_some_and(|index| goes_back_to_place(&self.items, &place.latest_items, index)) {
+            self.stop_keeping_place();
+        }
+    }
+
+    /// Makes the next signal show the timeline's latest items, e.g., because the user is leaving the place that we've been keeping.
+    fn stop_keeping_place(&mut self) {
+        if let Some(place) = self.kept_place.as_mut() {
+            place.is_over = true;
+            SignalToUI::set_ui_signal();
+        }
+    }
+
+    /// Does the same if the latest items include the given message, which the user wants to go to. Returns whether they do.
+    fn leave_kept_place_for(&mut self, timeline_event_id: &TimelineEventItemId) -> bool {
+        let is_included = self.kept_place.as_ref()
+            .is_some_and(|place| index_of_timeline_event(&place.latest_items, timeline_event_id).is_some());
+        if is_included {
+            self.stop_keeping_place();
+        }
+        is_included
     }
 
     /// Updates the user's latest vote in the poll started by the given event, unless we know of a newer one.
@@ -5775,7 +5974,7 @@ impl TimelineUiState {
         self.backwards_pagination.mark_requested();
         submit_async_request(MatrixRequest::PaginateTimeline {
             timeline_kind: self.kind.clone(),
-            num_events: 50,
+            num_events: if self.kept_place.is_some() { PAGE_SIZE } else { 50 },
             direction: PaginationDirection::Backwards,
         });
     }
@@ -5916,6 +6115,8 @@ enum DeferredJumpKind {
     },
     /// Jump to the first unread message, now that it's loaded.
     ToFirstUnread,
+    /// Scroll to the bottom of the timeline.
+    ToBottom,
     /// Scroll to the given event as soon as the timeline has it, or jump to it like `Search`
     /// if it still doesn't have it once we're synced and `search_timer` is done, which is then empty.
     OnceSynced {

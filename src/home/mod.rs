@@ -13,6 +13,7 @@ pub mod home_screen;
 pub mod identity_reset_banner;
 pub mod invite_modal;
 pub mod invite_screen;
+mod kept_place;
 pub mod keyword_highlights;
 pub mod leave_space_modal;
 pub mod light_themed_dock;

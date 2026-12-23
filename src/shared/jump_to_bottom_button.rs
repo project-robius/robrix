@@ -145,8 +145,12 @@ impl JumpToBottomButton {
     /// away, since it's easy enough to scroll down the rest of the way from closer than that.
     /// While it shows the unread message badge, though, it stays visible until the bottom
     /// to let the user know that there are new messages down there.
-    fn update_visibility(&mut self, cx: &mut Cx, portal_list: &PortalListRef) {
-        if portal_list.is_at_end() {
+    ///
+    /// It always shows if `has_newer_items`, which is whether there are any that the `portal_list` doesn't have yet.
+    fn update_visibility(&mut self, cx: &mut Cx, portal_list: &PortalListRef, has_newer_items: bool) {
+        if has_newer_items {
+            self.visible = true;
+        } else if portal_list.is_at_end() {
             self.hide(cx);
         } else if !self.child_refs(cx).unread_message_badge.visible() {
             let viewport_height = portal_list.area().rect(cx).size.y;
@@ -171,44 +175,15 @@ impl JumpToBottomButton {
         }
     }
 
-    /// Updates the visibility of the jump to bottom button and the unread message badge
-    /// based on the given actions and the state of the portal list.
-    ///
-    /// Also handles the click event on the jump to bottom button, and returns whether it was clicked.
-    ///
-    /// Redraws the jump to bottom button if its visibility changes.
-    pub fn update_from_actions(
-        &mut self,
-        cx: &mut Cx,
-        portal_list: &PortalListRef,
-        actions: &Actions,
-    ) -> bool {
-        let was_visible = self.visible;
-        // Note: here, we could choose to set visibility ONLY IF the portallist was scrolled.
-        //       However, we intentionally skip that check, as it's actually more expensive
-        //       to check if the portallist has been scrolled than to just directly
-        //       query how far the portallist is from its end and set the visibility accordingly.
-
-        let was_clicked = self.child_refs(cx).inner_button.clicked(actions);
-        if was_clicked {
-            portal_list.smooth_scroll_to_end(
-                cx,
-                SCROLL_TO_BOTTOM_SPEED,
-                None,
-            );
-        }
-        self.update_visibility(cx, portal_list);
-
-        if self.visible != was_visible {
-            self.redraw(cx);
-        }
-        was_clicked
+    /// Returns whether the jump to bottom button was clicked.
+    pub fn clicked(&mut self, cx: &mut Cx, actions: &Actions) -> bool {
+        self.child_refs(cx).inner_button.clicked(actions)
     }
 
     /// Updates the visibility of the jump to bottom button after the portal list has been drawn.
-    pub fn update_visibility_after_draw(&mut self, cx: &mut Cx, portal_list: &PortalListRef) {
+    pub fn update_visibility_after_draw(&mut self, cx: &mut Cx, portal_list: &PortalListRef, has_newer_items: bool) {
         let was_visible = self.visible;
-        self.update_visibility(cx, portal_list);
+        self.update_visibility(cx, portal_list, has_newer_items);
         if self.visible != was_visible {
             cx.redraw_area_in_draw(portal_list.area());
         }
@@ -230,20 +205,15 @@ impl JumpToBottomButtonRef {
         }
     }
 
-    /// See [`JumpToBottomButton::update_from_actions()`].
-    pub fn update_from_actions(
-        &self,
-        cx: &mut Cx,
-        portal_list: &PortalListRef,
-        actions: &Actions,
-    ) -> bool {
-        self.borrow_mut().is_some_and(|mut inner| inner.update_from_actions(cx, portal_list, actions))
+    /// See [`JumpToBottomButton::clicked()`].
+    pub fn clicked(&self, cx: &mut Cx, actions: &Actions) -> bool {
+        self.borrow_mut().is_some_and(|mut inner| inner.clicked(cx, actions))
     }
 
     /// See [`JumpToBottomButton::update_visibility_after_draw()`].
-    pub fn update_visibility_after_draw(&self, cx: &mut Cx, portal_list: &PortalListRef) {
+    pub fn update_visibility_after_draw(&self, cx: &mut Cx, portal_list: &PortalListRef, has_newer_items: bool) {
         if let Some(mut inner) = self.borrow_mut() {
-            inner.update_visibility_after_draw(cx, portal_list);
+            inner.update_visibility_after_draw(cx, portal_list, has_newer_items);
         }
     }
 }
