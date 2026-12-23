@@ -558,7 +558,7 @@ pub(crate) async fn get_tap_event_id(room: &Room, event: &AnySyncMessageLikeEven
         .then(|| event.event_id().to_owned())
 }
 
-/// Returns what a notification says and shows for this message, or `None` if it was redacted.
+/// Returns what a notification says and shows for this message, or `None` if it was redacted or isn't a message.
 ///
 /// The `edit` is the new content of the message's newest valid edit, if it has one.
 pub(crate) fn get_message_content(
@@ -570,7 +570,7 @@ pub(crate) fn get_message_content(
     Some((body, MessageImage::from_message(event, edit)))
 }
 
-/// Returns what a notification says for this message, or `None` if it was redacted.
+/// Returns what a notification says for this message, or `None` if it was redacted or isn't a message.
 ///
 /// The `edit` is the new content of the message's newest valid edit, if it has one.
 fn get_message_body(event: &AnySyncMessageLikeEvent, edit: Option<&MessageType>, sender_name: &str) -> Option<MessageBody> {
@@ -591,7 +591,8 @@ fn get_message_body(event: &AnySyncMessageLikeEvent, edit: Option<&MessageType>,
         AnySyncMessageLikeEvent::CallInvite(_)
         | AnySyncMessageLikeEvent::CallNotify(_)
         | AnySyncMessageLikeEvent::RtcNotification(_) => "Started a call".to_owned(),
-        _ => "Sent a message".to_owned(),
+        // In a room set to "All messages", the homeserver notifies about every event, even deletions and votes in polls.
+        _ => return None,
     };
     Some(MessageBody::Text(text))
 }
