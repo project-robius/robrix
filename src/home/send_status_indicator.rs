@@ -16,7 +16,8 @@ script_mod! {
     mod.widgets.SendStatusIndicator = #(SendStatusIndicator::register_widget(vm)) {
         width: Fit,
         height: Fit{min: FitBound.Abs(15.0)},
-        margin: Inset{top: 5},
+        // The left margin keeps our label off the read receipts before it.
+        margin: Inset{top: 5, left: 6},
         flow: Right,
         align: Align{y: 0.0},
         spacing: 3,
@@ -148,6 +149,8 @@ enum SendStatusLabel {
 #[derive(Clone)]
 struct SendStatusInfo {
     icon: SendStatusIcon,
+    /// Whether this is about the user's deletion of the message, rather than about the message itself.
+    is_deletion: bool,
     upload_percent: Option<u8>,
     /// A queued attachment whose upload hasn't started, meaning it's still being encrypted.
     is_encrypting: bool,
@@ -161,6 +164,7 @@ struct SendStatusInfo {
 impl PartialEq for SendStatusInfo {
     fn eq(&self, other: &Self) -> bool {
         self.icon == other.icon
+            && self.is_deletion == other.is_deletion
             && self.upload_percent == other.upload_percent
             && self.is_encrypting == other.is_encrypting
             && self.is_blocked == other.is_blocked
@@ -185,8 +189,14 @@ impl SendStatusInfo {
     }
 
     /// Returns whether we show anything, since a sent message only shows that while it's our newest one nobody has read.
+    ///
+    /// A deletion that's still on its way only takes the place of that, since the deleted message's text says so already.
     fn is_shown(&self) -> bool {
-        self.icon != SendStatusIcon::Sent || self.is_newest_sent
+        match self.icon {
+            SendStatusIcon::Sent => self.is_newest_sent,
+            SendStatusIcon::Sending if self.is_deletion => self.is_newest_sent || self.is_blocked,
+            _ => true,
+        }
     }
 }
 
@@ -288,10 +298,11 @@ impl Widget for SendStatusIndicator {
         let show_label = info.label().is_some();
         // We need to let the label wrap to the next line if the roomscreen is too narrow
         if show_label
-            && let Some(available) = cx.find_line_available_width()
             && let Some((_, label)) = &self.label_widget
             && let Some(mut label) = label.borrow_mut()
         {
+            // The read receipts can already be on this line.
+            let available = cx.turtle().unused_inner_width() - walk.margin.width();
             label.walk.width = Size::Fit {
                 min: None,
                 max: Some(FitBound::Abs((available - ICON_WITH_SPACING).max(0.0))),
@@ -331,36 +342,33 @@ impl SendStatusIndicator {
         is_blocked_by_failed_send: bool,
         is_room_encrypted: bool,
     ) {
-        let upload = match event_tl_item.send_state() {
+        // Whether a deletion got through matters more than whether the deleted message did.
+        let deletion_state = unsent_deletion_state(event_tl_item);
+        let is_deletion = deletion_state.is_some();
+        let send_state = deletion_state.or_else(|| event_tl_item.send_state());
+        let upload = match send_state {
             Some(EventSendState::NotSentYet { progress: Some(p) }) =>
                 Some((p.progress.current, p.progress.total)),
             _ => None,
         };
         let is_blocked = is_blocked_by_failed_send
-            && matches!(event_tl_item.send_state(), Some(EventSendState::NotSentYet { .. }));
+            && matches!(send_state, Some(EventSendState::NotSentYet { .. }));
         // The send queue will fully encrypt an attachment before starting to upload it,
         // so we want to display that status to the user too since it can take a while.
         let is_encrypting = is_room_encrypted
             && upload.is_none()
             && !is_blocked
-            && matches!(event_tl_item.send_state(), Some(EventSendState::NotSentYet { .. }))
+            && matches!(send_state, Some(EventSendState::NotSentYet { .. }))
             && event_tl_item.content().as_message().is_some_and(|msg| matches!(
                 msg.msgtype(),
                 MessageType::Image(_) | MessageType::Video(_) | MessageType::File(_) | MessageType::Audio(_),
             ));
 
-        let new_info = match event_tl_item.send_state() {
+        let new_info = match send_state {
             None if !event_tl_item.is_own() => None,
-            None => Some(SendStatusInfo {
+            None | Some(EventSendState::Sent { .. }) => Some(SendStatusInfo {
                 icon: SendStatusIcon::Sent,
-                upload_percent: None,
-                is_encrypting: false,
-                is_blocked: false,
-                error: None,
-                is_newest_sent,
-            }),
-            Some(EventSendState::Sent { .. }) => Some(SendStatusInfo {
-                icon: SendStatusIcon::Sent,
+                is_deletion,
                 upload_percent: None,
                 is_encrypting: false,
                 is_blocked: false,
@@ -369,23 +377,27 @@ impl SendStatusIndicator {
             }),
             Some(EventSendState::NotSentYet { .. }) => Some(SendStatusInfo {
                 icon: if upload.is_none() && is_offline() && !is_blocked { SendStatusIcon::Queued } else { SendStatusIcon::Sending },
+                is_deletion,
                 upload_percent: upload.map(|(current, total)| upload_percent(current, total)),
                 is_encrypting,
                 is_blocked,
                 error: None,
-                is_newest_sent: false,
+                is_newest_sent,
             }),
             Some(EventSendState::SendingFailed { error, is_recoverable }) => Some(SendStatusInfo {
                 icon: match (is_recoverable, is_offline()) {
                     (true, true) => SendStatusIcon::Queued,
                     (true, false) => SendStatusIcon::Retry,
+                    // A rejected deletion is about to be cancelled, which brings back the message.
+                    (false, _) if is_deletion => SendStatusIcon::Sending,
                     (false, _) => SendStatusIcon::Failed,
                 },
+                is_deletion,
                 upload_percent: None,
                 is_encrypting: false,
                 is_blocked: false,
                 error: Some(error.clone()),
-                is_newest_sent: false,
+                is_newest_sent,
             }),
         };
         if new_info == self.info { return }
@@ -404,11 +416,13 @@ impl SendStatusIndicator {
             (SendStatusIcon::Sending, _, _) if info.is_blocked => "Waiting for an earlier failed message to be retried or cancelled.".into(),
             (SendStatusIcon::Sending, Some((current, total)), _) => upload_progress_text(current, total),
             (SendStatusIcon::Sending, None, _) if info.is_encrypting => "Encrypting the file...".into(),
+            (SendStatusIcon::Sending, None, _) if is_deletion => "Deleting...".into(),
             (SendStatusIcon::Sending, None, _) => "Sending...".into(),
             (SendStatusIcon::Queued, _, None) => "Queued while offline.".into(),
             (SendStatusIcon::Queued, _, Some(e)) => format!("Queued: {e}"),
             (SendStatusIcon::Retry, _, e) => format!(
-                "Couldn't send: {} Retrying...",
+                "Couldn't {}: {} Retrying...",
+                if is_deletion { "delete" } else { "send" },
                 e.unwrap_or(UNKNOWN_ERROR_TEXT),
             ),
             (SendStatusIcon::Failed, _, e) => format!(
@@ -442,11 +456,13 @@ impl SendStatusIndicator {
                     Some(_) => label.set_text(cx, "Sending"),
                 },
                 SendStatusLabel::Failed => label.set_text(cx, match info.icon {
+                    SendStatusIcon::Retry if is_deletion => "Delete failed, retrying...",
                     SendStatusIcon::Retry => "Send failed, retrying...",
                     _ if info.error.as_deref().is_none_or(is_send_error_retryable) => "Send failed, tap to retry.",
                     _ => "Send failed, tap for options.",
                 }),
-                SendStatusLabel::Sent | SendStatusLabel::Queued | SendStatusLabel::Blocked => { }
+                SendStatusLabel::Queued => label.set_text(cx, if is_deletion { "Will delete when online." } else { "Will send when online." }),
+                SendStatusLabel::Sent | SendStatusLabel::Blocked => { }
             }
         }
         self.info = new_info;
@@ -479,6 +495,11 @@ impl SendStatusIndicatorRef {
         !inner.tooltip_text.is_empty()
             && Inset::rect_contains_with_inset(abs, &inner.area.clipped_rect(cx), &Some(HIT_MARGIN))
     }
+}
+
+/// Returns the send state of the user's deletion of the given message, or `None` if there's none or the server has taken it.
+pub fn unsent_deletion_state(event_tl_item: &EventTimelineItem) -> Option<&EventSendState> {
+    event_tl_item.redaction_send_state().filter(|state| !matches!(state, EventSendState::Sent { .. }))
 }
 
 /// Returns how much of an upload is done, from 0 to 100 percent.
@@ -543,6 +564,14 @@ pub fn stringify_send_error(error: &matrix_sdk::Error) -> &'static str {
             matrix_sdk::Error::WrongRoomState(_) => NOT_IN_ROOM_TEXT,
             _ => stringify_matrix_error(error),
         }
+    }
+}
+
+/// Returns a nice short description of why a message couldn't be deleted.
+pub fn stringify_deletion_error(error: &matrix_sdk::Error) -> &'static str {
+    match error.client_api_error_kind() {
+        Some(ErrorKind::Forbidden) => "you don't have permission to delete it.",
+        _ => stringify_send_error(error),
     }
 }
 

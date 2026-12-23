@@ -32,6 +32,7 @@ use super::{
     read_state::{ReadCheck, get_read_events},
     render::{MessageBody, ShownMessage, get_message_content, get_message_type_text, get_sender_profile, get_tap_event_id},
     task::{NotificationKind, NotificationsTaskState, TimelineNotification},
+    unsent_messages::is_message_deleted,
 };
 
 /// An event that may notify, once its room's event cache holds it.
@@ -172,6 +173,7 @@ impl NotificationsTaskState {
     }
 
     pub(crate) async fn on_room_event_cache_updated(&mut self, room_id: &RoomId) {
+        self.cancel_outdated_deletion_notices(room_id).await;
         if self.get_room_notifications(room_id).next().is_some() && let Some(room) = self.client.get_room(room_id) {
             self.apply_redactions_and_edits(&room).await;
             // The user posting from another device counts as reading.
@@ -492,10 +494,13 @@ impl NotificationsTaskState {
         }
     }
 
-    /// Remembers the status notice of a reply, an unsent message or a rejected edit, so it goes once the user opens
-    /// that reply's room or has that message on screen, or once they leave the room.
+    /// Remembers the status notice of a reply, an unsent message, a rejected edit or an unsent deletion, so it goes
+    /// once the user opens that reply's room or has that message on screen, or once they leave the room.
     pub(crate) fn on_status_notice_shown(&mut self, key: NotificationKey) {
-        let (NotificationKey::ReplyStatus { .. } | NotificationKey::UnsentMessage { .. } | NotificationKey::RejectedEdit { .. }) = &key else { return };
+        let (NotificationKey::ReplyStatus { .. }
+            | NotificationKey::UnsentMessage { .. }
+            | NotificationKey::RejectedEdit { .. }
+            | NotificationKey::UnsentDeletion { .. }) = &key else { return };
         let Some(room_id) = key.room_id() else { return };
         let notices = self.status_notices.entry(room_id.to_owned()).or_default();
         if !notices.contains(&key) {
@@ -534,6 +539,7 @@ impl NotificationsTaskState {
             NotificationKey::ReplyStatus { .. }
             | NotificationKey::UnsentMessage { .. }
             | NotificationKey::RejectedEdit { .. }
+            | NotificationKey::UnsentDeletion { .. }
             | NotificationKey::Placeholder { .. }
             | NotificationKey::Test { .. } => {}
         }
@@ -1044,6 +1050,12 @@ impl NotificationsTaskState {
                 matches!(key, NotificationKey::UnsentMessage { timeline: unsent_timeline, .. } if *unsent_timeline == timeline)
             );
         }
+        let VisibleScreens { timelines, unsent_deletions, .. } = self.visible.clone();
+        for timeline in timelines {
+            self.cancel_status_notices(timeline.room_id(), |key|
+                matches!(key, NotificationKey::UnsentDeletion { event_id, .. } if unsent_deletions.contains(event_id))
+            );
+        }
         let invites: Vec<OwnedRoomId> = self.visible.invites.iter()
             .filter(|room_id| !already_viewed.invites.contains(room_id))
             .cloned()
@@ -1051,6 +1063,20 @@ impl NotificationsTaskState {
         for room_id in invites {
             self.invites.mark_invite_as_seen(&room_id);
         }
+    }
+
+    /// Takes down the room's notices about messages that couldn't be deleted but are gone now, whoever deleted them.
+    async fn cancel_outdated_deletion_notices(&mut self, room_id: &RoomId) {
+        let mut deleted_event_ids = Vec::new();
+        for key in self.status_notices.get(room_id).into_iter().flatten() {
+            if let NotificationKey::UnsentDeletion { event_id, .. } = key && is_message_deleted(&self.client, room_id, event_id).await {
+                deleted_event_ids.push(event_id.clone());
+            }
+        }
+        if deleted_event_ids.is_empty() { return }
+        self.cancel_status_notices(room_id, |key|
+            matches!(key, NotificationKey::UnsentDeletion { event_id, .. } if deleted_event_ids.contains(event_id))
+        );
     }
 
     /// Takes down those of the room's status notices that `should_cancel` returns `true` for.

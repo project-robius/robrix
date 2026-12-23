@@ -532,6 +532,14 @@ pub fn effective_is_desktop(cx: &mut Cx) -> bool {
         .unwrap_or(true) // Before the first selection, default to desktop view mode
 }
 
+/// Returns a copy of the given action if it navigates to a room, a space, or what a link leads to.
+fn clone_navigation(action: &Action) -> Option<Action> {
+    match action.downcast_ref() {
+        Some(navigation @ (AppStateAction::NavigateToRoom { .. } | AppStateAction::NavigateToSpace { .. })) => Some(Box::new(navigation.clone())),
+        _ => action.downcast_ref::<NavigateToLinkAction>().map(|navigation| Box::new(navigation.clone()) as Action),
+    }
+}
+
 /// Returns the id of the page that shows the given navigation tab.
 fn page_for_tab(tab: &SelectedTab) -> LiveId {
     match tab {
@@ -591,7 +599,7 @@ pub struct HomeScreen {
     #[rust] waiting_to_navigate_to_room: Option<WaitingNavigation>,
 
     /// A navigation request that came before the rooms list existed, which we post again once that list has its rooms.
-    #[rust] parked_navigation: Option<AppStateAction>,
+    #[rust] parked_navigation: Option<Action>,
 }
 
 impl ScriptHook for HomeScreen {
@@ -910,6 +918,13 @@ impl Widget for HomeScreen {
                     room_pane::dock_when_shown(cx, timeline_kind, RoomPaneKind::PinnedMessages, saved);
                 }
 
+                // The rooms list is built on the home page's first draw, so wait for that and for the signal after it.
+                // The same goes for the desktop UI, which goes to linked messages itself.
+                if !cx.has_global::<RoomsListRef>() && let Some(navigation) = clone_navigation(action) {
+                    self.parked_navigation = Some(navigation);
+                    continue;
+                }
+
                 // A clicked room/space link leads to another screen, so show that screen
                 // and then jump to the linked event in it.
                 // If that screen is already open somewhere, we just go to it directly.
@@ -1029,14 +1044,6 @@ impl Widget for HomeScreen {
                     self.parked_navigation = None;
                 }
 
-                // The rooms list is built on the home page's first draw, so wait for that and for the signal after it.
-                if let Some(navigation @ (AppStateAction::NavigateToRoom { .. } | AppStateAction::NavigateToSpace { .. })) = action.downcast_ref()
-                    && !cx.has_global::<RoomsListRef>()
-                {
-                    self.parked_navigation = Some(navigation.clone());
-                    continue;
-                }
-
                 match action.downcast_ref() {
                     Some(AppStateAction::NavigateToRoom { room_to_close, destination_room, thread_root_event_id }) => {
                         let rooms_list = cx.get_global::<RoomsListRef>();
@@ -1147,7 +1154,7 @@ impl Widget for HomeScreen {
         if matches!(event, Event::Signal)
             && let Some(navigation) = self.parked_navigation.take_if(|_| cx.has_global::<RoomsListRef>())
         {
-            cx.action(navigation);
+            cx.extend_actions(vec![navigation]);
         }
 
         // Now that we've forwarded the event (above) to our children, the AdaptiveView instance

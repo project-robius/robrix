@@ -35,8 +35,9 @@ pub use self::{
     interaction::init_process,
     rejected_edits::RejectedEdit,
     ui::{
-        init, handle_action, on_visible_screens_changed, set_timeline_at_bottom, clear_tapped_timeline, on_app_active_changed, on_background, on_foreground, save_state,
-        on_shutdown, get_permission_state, request_permission, check_permission, open_system_settings, show_test_notification,
+        init, handle_action, on_visible_screens_changed, set_timeline_at_bottom, set_shown_unsent_deletions, clear_tapped_timeline,
+        on_app_active_changed, on_background, on_foreground, save_state, on_shutdown, get_permission_state,
+        request_permission, check_permission, open_system_settings, show_test_notification,
     },
 };
 pub(crate) use self::{
@@ -98,6 +99,8 @@ pub(crate) struct VisibleScreens {
     pub timelines: Vec<TimelineKind>,
     /// Those of `timelines` that aren't scrolled up, so they show the user's messages that haven't been sent yet.
     pub timelines_at_bottom: Vec<TimelineKind>,
+    /// The messages in `timelines` that are on screen and that the user deleted, but whose deletion hasn't been sent yet.
+    pub unsent_deletions: Vec<OwnedEventId>,
     pub invites: Vec<OwnedRoomId>,
 }
 
@@ -321,7 +324,7 @@ pub(crate) enum NotificationsRequest {
     /// The ack is `true` if the task took care of the notification itself.
     ActionSubmitted { action: PendingAction, ack: oneshot::Sender<bool> },
     StatusNoticeShown { key: NotificationKey },
-    /// Shows that a message or an edit hasn't been sent, unless the user has that message on screen.
+    /// Shows that a message, an edit or a deletion hasn't been sent, unless the user has that message on screen.
     ShowUnsentMessage { key: NotificationKey, notification: Box<Notification> },
     CancelStatusNotice { key: NotificationKey },
     /// How a reply is going, from the executor. It goes on the notification it came from, which is that of the thread

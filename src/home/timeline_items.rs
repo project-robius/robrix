@@ -17,6 +17,7 @@ use crate::{
     event_preview::{membership_and_reason, membership_of, membership_transition_of, plaintext_body_of_timeline_item, text_preview_of_encrypted_message, text_preview_of_member_profile_change, text_preview_of_membership_transition, text_preview_of_other_message_like, text_preview_of_other_state},
     home::{
         read_marker::is_read_marker,
+        send_status_indicator::unsent_deletion_state,
         state_event_group::{GroupItems, GroupableEvent, GroupingKind, StateEventGroup, StateEventGroups},
         state_event_summary::Membership,
     },
@@ -481,7 +482,7 @@ impl<'a> ItemDisplayKind<'a> {
                 only_grouped_in_room_setup: matches!(content, SmallStateContent::OtherState(other) if changes_who_can_join_or_read(other)),
                 is_deleted_message: false,
             }),
-            Self::Message(event_tl_item, content) if is_groupable_deleted_message(content) => GroupingKind::Groupable(GroupableEvent {
+            Self::Message(event_tl_item, content) if is_groupable_deleted_message(event_tl_item, content) => GroupingKind::Groupable(GroupableEvent {
                 event_id: event_tl_item.event_id(),
                 sender: event_tl_item.sender(),
                 user_about: None,
@@ -513,9 +514,12 @@ impl<'a> ItemDisplayKind<'a> {
 
 /// Returns whether the given message is a deleted one that can go in a group, like a state event can.
 ///
-/// One that started a thread can't, since its thread's summary would be hidden in a collapsed group.
-pub(super) fn is_groupable_deleted_message(content: &MsgLikeContent) -> bool {
-    matches!(content.kind, MsgLikeKind::Redacted) && content.thread_summary.is_none()
+/// One that started a thread can't, since its thread's summary would be hidden in a collapsed group,
+/// and neither can one that the server hasn't deleted yet, since the user has to see that.
+pub(super) fn is_groupable_deleted_message(event_tl_item: &EventTimelineItem, content: &MsgLikeContent) -> bool {
+    matches!(content.kind, MsgLikeKind::Redacted)
+        && content.thread_summary.is_none()
+        && unsent_deletion_state(event_tl_item).is_none()
 }
 
 /// Returns whether the given state event is the room's creation event.
