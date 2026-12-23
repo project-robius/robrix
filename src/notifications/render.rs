@@ -2,12 +2,15 @@
 
 use std::{mem, path::PathBuf, time::{Duration, SystemTime}};
 use makepad_widgets::warning;
-use matrix_sdk::{Room, RoomState, config::RequestConfig, notification_settings::RoomNotificationMode, serde_helpers::extract_thread_root};
+use matrix_sdk::{Room, RoomState, config::RequestConfig, serde_helpers::extract_thread_root};
 use matrix_sdk_ui::timeline::default_event_filter;
 use robius_notifications::{Action, Conversation, Message, MessageLayout, Notification, Person, SemanticAction, Sound, Urgency};
 use ruma::{
     EventId, MilliSecondsSinceUnixEpoch, OwnedEventId, OwnedMxcUri, OwnedRoomId, OwnedUserId, RoomId, UserId,
-    events::{AnySyncMessageLikeEvent, AnySyncTimelineEvent, SyncMessageLikeEvent, room::message::{FormattedBody, MessageFormat, MessageType, sanitize::remove_plain_reply_fallback}},
+    events::{
+        AnySyncMessageLikeEvent, AnySyncStateEvent, AnySyncTimelineEvent, SyncMessageLikeEvent,
+        room::message::{FormattedBody, MessageFormat, MessageType, sanitize::remove_plain_reply_fallback},
+    },
 };
 use rustc_hash::FxHashMap;
 use serde::{Deserialize, Serialize};
@@ -49,6 +52,8 @@ pub(crate) struct ShownMessage {
     /// When it was sent, capped at the time we got it.
     pub timestamp: MilliSecondsSinceUnixEpoch,
     pub is_mention: bool,
+    /// Whether it makes a sound when its timeline's notification alerts for it.
+    pub has_sound: bool,
     /// Whether the next post of its timeline's notification alerts for it.
     pub is_new: bool,
 }
@@ -64,6 +69,8 @@ impl ShownMessage {
 pub(crate) enum MessageBody {
     Text(String),
     Undecrypted,
+    /// Not a message: its sender replaced the room with a new one.
+    RoomUpgraded,
 }
 
 impl NotificationsTaskState {
@@ -112,9 +119,10 @@ impl NotificationsTaskState {
 
         if mem::take(&mut self.invites.needs_render) {
             let has_new_invites = self.invites.get_unseen_invites().any(|invite| invite.is_new);
+            let has_sound = self.invites.get_unseen_invites().any(|invite| invite.is_new && invite.has_sound);
             let render = if has_new_invites { RenderKind::Alert } else { RenderKind::Quiet };
             let key = NotificationKey::Invites { user_id: self.own_user_id.clone() };
-            match self.render_invites(render).await {
+            match self.render_invites(has_sound, render).await {
                 Some(notification) => self.show_notification(key, notification, render),
                 None => self.cancel_notification(&key),
             }
@@ -134,6 +142,7 @@ impl NotificationsTaskState {
         state.has_removed_posted_messages = false;
         let needs_repost = mem::take(&mut state.needs_repost);
         let has_new_messages = state.messages.iter().any(|message| message.is_new);
+        let has_sound = state.messages.iter().any(|message| message.is_new && message.has_sound);
         let is_catching_up = has_new_messages && state.messages.iter().filter(|message| message.is_new).all(|message| {
             message.timestamp.to_system_time().and_then(|time| time.elapsed().ok()).is_some_and(|age| age > CATCH_UP_AGE)
         });
@@ -161,11 +170,8 @@ impl NotificationsTaskState {
             if has_new_messages && let Some(state) = self.timelines.get_mut(timeline) {
                 state.messages.iter_mut().for_each(|message| message.is_new = false);
             }
-            // Only rooms that make a sound count, so the first one of those still does.
-            if is_catching_up
-                && let (Some(room), Some(prefs)) = (&room, &self.prefs)
-                && is_room_noisy(room, prefs).await
-            {
+            // Only the ones that make a sound count, so the first one of those still does.
+            if is_catching_up && has_sound {
                 self.last_catch_up_time = Some(SystemTime::now());
             }
             if self.posted_events.get(timeline) != Some(&read_targets) {
@@ -216,12 +222,11 @@ impl NotificationsTaskState {
             .collect();
         let files = NotificationFiles { room_avatar_uri: room_avatar_uri.as_ref(), avatar_files: &avatar_files, image_files: &image_files };
         let thread_root_event_id = timeline.thread_root_event_id().map(|root| &**root);
-        let is_room_noisy = is_room_noisy(room, prefs).await;
-        build_timeline_notification(room, thread_root_event_id, &state.messages, is_room_noisy, prefs, &files, render).await
+        build_timeline_notification(room, thread_root_event_id, &state.messages, prefs, &files, render).await
     }
 
     /// Builds the notification that lists the invites the user hasn't seen, or returns `None` if there are none.
-    async fn render_invites(&self, render: RenderKind) -> Option<Notification> {
+    async fn render_invites(&self, has_sound: bool, render: RenderKind) -> Option<Notification> {
         self.prefs.as_ref().filter(|prefs| prefs.is_enabled && self.is_available)?;
         let mut invites = Vec::new();
         for invite in self.invites.get_unseen_invites() {
@@ -230,7 +235,7 @@ impl NotificationsTaskState {
             invites.push(details);
         }
         let newest = invites.last()?;
-        Some(build_invites_notification(&self.own_user_id, invites.len(), newest, render))
+        Some(build_invites_notification(&self.own_user_id, invites.len(), newest, has_sound, render))
     }
 
     /// Shows a placeholder for a new message in `room_id` that we couldn't get, which the next sync takes down.
@@ -325,10 +330,13 @@ pub(crate) async fn get_invite_details(room: &Room) -> Option<InviteDetails> {
 }
 
 /// Builds the notification for `num_invites` unseen invites, which tells about the `newest` one.
+///
+/// It only makes a sound if it alerts and `has_sound` is true.
 pub(crate) fn build_invites_notification(
     own_user_id: &UserId,
     num_invites: usize,
     newest: &InviteDetails,
+    has_sound: bool,
     render: RenderKind,
 ) -> Notification {
     let InviteDetails { room_id, room_name, inviter, is_direct } = newest;
@@ -351,7 +359,7 @@ pub(crate) fn build_invites_notification(
         .set_reports_dismissal(true)
         .add_metadata(META_ROOM_ID, room_id.as_str());
     match render {
-        RenderKind::Alert | RenderKind::CatchUp => notification,
+        RenderKind::Alert | RenderKind::CatchUp => notification.set_sound(if has_sound { Sound::Default } else { Sound::Silent }),
         RenderKind::Quiet => notification.set_only_alert_once(true).set_replace_only(true),
         RenderKind::Repost => notification.set_only_alert_once(true).set_sound(Sound::Silent),
     }
@@ -402,25 +410,9 @@ pub(crate) struct NotificationFiles<'a> {
     pub image_files: &'a [Option<PathBuf>],
 }
 
-/// Returns whether every new message in `room` makes a sound, not just mentions and keywords.
-///
-/// This doesn't go by the sounds in the account's push rules: the ones behind the default "All messages"
-/// have a sound or not depending on how they were set, which the user can't see.
-pub(crate) async fn is_room_noisy(room: &Room, prefs: &NotificationPrefs) -> bool {
-    prefs.are_all_messages_noisy || room.user_defined_notification_mode().await == Some(RoomNotificationMode::AllMessages)
-}
-
-/// Returns whether any new message among `messages` makes a sound: they all do in a DM or if `is_room_noisy`,
-/// and otherwise only mentions and keywords do.
-pub(crate) async fn has_noisy_message(
-    room: &Room,
-    mut messages: impl Iterator<Item = &ShownMessage>,
-    is_room_noisy: bool,
-) -> bool {
-    is_room_noisy
-        || messages.any(|message| message.is_new && message.is_mention)
-        || get_num_people(room) <= 2
-        || room.is_direct().await.unwrap_or(false)
+/// Returns whether `room` is a DM: the user marked it as one, or there's only one other person in it.
+pub(crate) async fn is_dm(room: &Room) -> bool {
+    get_num_people(room) <= 2 || room.is_direct().await.unwrap_or(false)
 }
 
 /// Returns how many people are in the room, leaving out its service members, like bridge bots.
@@ -428,17 +420,23 @@ fn get_num_people(room: &Room) -> u64 {
     room.active_members_count().saturating_sub(room.active_service_members_count().unwrap_or(0))
 }
 
+/// Returns whether any new message among `messages` makes a sound in its timeline's notification.
+///
+/// While we catch up on many timelines, only DMs, mentions, and keywords do, apart from one timeline that gets an alert.
+pub(crate) async fn has_new_sound(room: &Room, mut messages: impl Iterator<Item = &ShownMessage>, render: RenderKind) -> bool {
+    let has_every_sound = render != RenderKind::CatchUp || is_dm(room).await;
+    messages.any(|message| message.is_new && message.has_sound && (has_every_sound || message.is_mention))
+}
+
 /// Builds the notification for the shown messages of a room's main timeline, or of the thread with the given root,
 /// along with the read targets it carries and the name of the image file it shows with each message,
 /// or returns `None` if it has no messages.
 ///
 /// The notification service extension builds its notifications with this too, so they look the same as ours.
-/// It can know from a push that [`is_room_noisy`] has changed since `room` was last synced, so that's an argument.
 pub(crate) async fn build_timeline_notification(
     room: &Room,
     thread_root_event_id: Option<&EventId>,
     messages: &[ShownMessage],
-    is_room_noisy: bool,
     prefs: &NotificationPrefs,
     files: &NotificationFiles<'_>,
     render: RenderKind,
@@ -491,6 +489,7 @@ pub(crate) async fn build_timeline_notification(
             sender = sender.set_icon(path);
         }
         let text = match &message.body {
+            MessageBody::RoomUpgraded => "Upgraded this room to a new one",
             _ if !prefs.is_content_shown => if message.is_mention { "Mentioned you" } else { "New message" },
             MessageBody::Text(text) => text.as_str(),
             MessageBody::Undecrypted => "Encrypted message",
@@ -529,8 +528,8 @@ pub(crate) async fn build_timeline_notification(
     notification = match render {
         RenderKind::Alert | RenderKind::CatchUp => {
             let is_mention = messages.iter().any(|message| message.is_new && message.is_mention);
-            let is_noisy = has_noisy_message(room, messages.iter(), is_room_noisy && render == RenderKind::Alert).await;
-            let notification = notification.set_sound(if is_noisy { Sound::Default } else { Sound::Silent });
+            let has_sound = has_new_sound(room, messages.iter(), render).await;
+            let notification = notification.set_sound(if has_sound { Sound::Default } else { Sound::Silent });
             if is_mention { notification.set_urgency(Urgency::High) } else { notification }
         }
         RenderKind::Quiet => notification.set_only_alert_once(true).set_replace_only(true),
@@ -583,8 +582,8 @@ pub(crate) async fn get_sender_profile(room: &Room, sender: &UserId) -> (String,
 /// Returns the event that a tap on the notification for `event` goes to, or `None` if its timeline doesn't show one.
 ///
 /// That's `event` itself, except that a timeline only shows the end of a poll as part of that poll.
-pub(crate) async fn get_tap_event_id(room: &Room, event: &AnySyncMessageLikeEvent) -> Option<OwnedEventId> {
-    if let AnySyncMessageLikeEvent::UnstablePollEnd(SyncMessageLikeEvent::Original(poll_end)) = event {
+pub(crate) async fn get_tap_event_id(room: &Room, event: &AnySyncTimelineEvent) -> Option<OwnedEventId> {
+    if let AnySyncTimelineEvent::MessageLike(AnySyncMessageLikeEvent::UnstablePollEnd(SyncMessageLikeEvent::Original(poll_end))) = event {
         let poll_event_id = &poll_end.content.relates_to.event_id;
         // A poll in a thread ends outside of it, so a tap opens the room, which doesn't show that poll.
         let request_config = RequestConfig::new().timeout(POLL_FETCH_TIMEOUT).disable_retry();
@@ -592,20 +591,26 @@ pub(crate) async fn get_tap_event_id(room: &Room, event: &AnySyncMessageLikeEven
         return extract_thread_root(poll.raw()).is_none().then(|| poll_event_id.clone());
     }
     let room_version_rules = room.clone_info().room_version_rules_or_default();
-    default_event_filter(&AnySyncTimelineEvent::MessageLike(event.clone()), &room_version_rules)
-        .then(|| event.event_id().to_owned())
+    default_event_filter(event, &room_version_rules).then(|| event.event_id().to_owned())
 }
 
-/// Returns what a notification says and shows for this message, or `None` if it was redacted or isn't a message.
+/// Returns what a notification says and shows for this event, or `None` if it was redacted
+/// or is neither a message nor a room upgrade.
 ///
 /// The `edit` is the new content of the message's newest valid edit, if it has one.
 pub(crate) fn get_message_content(
-    event: &AnySyncMessageLikeEvent,
+    event: &AnySyncTimelineEvent,
     edit: Option<&MessageType>,
     sender_name: &str,
 ) -> Option<(MessageBody, Option<MessageImage>)> {
-    let body = get_message_body(event, edit, sender_name)?;
-    Some((body, MessageImage::from_message(event, edit)))
+    match event {
+        AnySyncTimelineEvent::MessageLike(event) => {
+            let body = get_message_body(event, edit, sender_name)?;
+            Some((body, MessageImage::from_message(event, edit)))
+        }
+        AnySyncTimelineEvent::State(AnySyncStateEvent::RoomTombstone(_)) if !event.is_redacted() => Some((MessageBody::RoomUpgraded, None)),
+        AnySyncTimelineEvent::State(_) => None,
+    }
 }
 
 /// Returns what a notification says for this message, or `None` if it was redacted or isn't a message.

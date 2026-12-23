@@ -173,7 +173,6 @@ pub fn handle_action(cx: &mut Cx, action: &Action, app_state: &AppState, ui: &Wi
         Some(
             AppPreferencesAction::ShowSystemNotificationsChanged(_)
             | AppPreferencesAction::ShowNotificationContentChanged(_)
-            | AppPreferencesAction::PlaySoundForAllNewMessagesChanged(_)
             | AppPreferencesAction::HideAvatarsChanged
             | AppPreferencesAction::AutoShowMediaChanged(_)
             | AppPreferencesAction::ReadReceiptsPrivacyChanged(_)
