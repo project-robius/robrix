@@ -19,6 +19,11 @@ App Bundle for Google Play". That keeps the bundle as an artifact of the run. It
 "Upload to Google Play" is ticked too, and only from `main`. A bundle that you built on your own
 machine can be uploaded in the Play Console.
 
+The release on GitHub then gets the APK that Google Play makes from the bundle, instead of our own ones
+for each CPU type. Google signs it with the same key as the app on Google Play, so people can switch
+between the two without uninstalling Robrix. `download-google-play-apk.sh` downloads it once it's ready.
+If only that job fails, re-run just that one, since Google doesn't take the same bundle twice.
+
 Google Play takes each version code only once. Robrix uses the build's date and hour (`YYYYMMDDHH`),
 so two uploads need to be at least an hour apart.
 
@@ -54,4 +59,5 @@ to the releases on GitHub.
 
 Until the app is published for the first time, Google only takes draft releases through its API. The
 script then uploads a draft, which has to be rolled out in the Play Console. While Google reviews
-earlier changes, the upload fails rather than cancel their review.
+earlier changes, the upload fails rather than cancel their review. Re-run the failed job once that's
+done; until then, the release on GitHub has no Android APK.
