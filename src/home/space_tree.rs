@@ -157,7 +157,6 @@ pub struct SpaceRoomInfo {
     pub avatar: RoomAvatar,
     pub num_joined_members: u64,
     pub state: Option<RoomState>,
-    #[allow(unused)]
     pub join_rule: Option<JoinRuleSummary>,
     /// If `Some`, this is a space. If `None`, it's a room.
     pub children_count: Option<u64>,

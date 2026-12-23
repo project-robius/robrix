@@ -6501,12 +6501,18 @@ pub fn is_room_private(room: &Room) -> bool {
     match room.join_rule().map(JoinRuleSummary::from) {
         Some(JoinRuleSummary::Public) => false,
         // Anyone who's in one of the allowed rooms can join without an invite.
+        join_rule => !is_in_allowed_room(&room.client(), join_rule.as_ref()),
+    }
+}
+
+/// Returns whether the given join rule lets the user join because they're in one of the rooms that it allows.
+pub fn is_in_allowed_room(client: &Client, join_rule: Option<&JoinRuleSummary>) -> bool {
+    match join_rule {
         Some(JoinRuleSummary::Restricted(restricted) | JoinRuleSummary::KnockRestricted(restricted)) => {
-            let client = room.client();
-            !restricted.allowed_room_ids.iter()
+            restricted.allowed_room_ids.iter()
                 .any(|room_id| client.get_room(room_id).is_some_and(|allowed| allowed.state() == RoomState::Joined))
         }
-        _ => true,
+        _ => false,
     }
 }
 
