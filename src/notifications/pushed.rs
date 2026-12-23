@@ -77,7 +77,6 @@ impl ShownMessage {
             event_id: self.event_id.clone(),
             thread_root_event_id: self.thread_root_event_id.clone(),
             is_mention: self.is_mention,
-            is_noisy: self.is_noisy,
             image_file,
             content: is_app_data_shared().then(|| SavedMessageContent {
                 tap_event_id: self.tap_event_id.clone(),
@@ -107,7 +106,6 @@ impl ShownMessage {
             image: content.image,
             timestamp: content.timestamp,
             is_mention: saved.is_mention,
-            is_noisy: saved.is_noisy,
             is_new: false,
         };
         Some((message, content.session_id))

@@ -107,8 +107,6 @@ pub struct SavedMessage {
     pub thread_root_event_id: Option<OwnedEventId>,
     #[serde(default)]
     pub is_mention: bool,
-    #[serde(default)]
-    pub is_noisy: bool,
     /// The name of the image file the notification showed with it, which we keep while the OS may still show it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub image_file: Option<String>,

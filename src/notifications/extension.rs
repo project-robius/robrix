@@ -196,10 +196,7 @@ impl PushContext {
             RawNotificationEvent::Timeline(raw_event) => raw_event,
             RawNotificationEvent::Invite(_) => {
                 let Some(room) = fetched_room.or(saved_room) else { return Ok(Answer::Placeholder) };
-                let is_noisy = item.actions.as_deref().map_or(item.is_noisy.unwrap_or(false), |actions| {
-                    actions.iter().any(|action| action.sound().is_some())
-                });
-                return self.answer_invite(&room, event_id, is_noisy).await;
+                return self.answer_invite(&room, event_id).await;
             }
         };
         let room = match (saved_room, &fetched_room) {
@@ -291,7 +288,7 @@ impl PushContext {
     }
 
     /// Answers with the invites notification, for an invite to `room` that Robrix doesn't know of yet.
-    async fn answer_invite(&self, room: &Room, event_id: OwnedEventId, is_noisy: bool) -> anyhow::Result<Answer> {
+    async fn answer_invite(&self, room: &Room, event_id: OwnedEventId) -> anyhow::Result<Answer> {
         let room_id = room.room_id();
         let mut badge = self.get_badge();
         if room.state() != RoomState::Invited || badge.invites.contains(room_id) { return Ok(Answer::Hide) }
@@ -305,7 +302,7 @@ impl PushContext {
             .chain(pushed_invites.map(|pushed| &*pushed.room_id))
             .chain([room_id])
             .collect();
-        let notification = build_invites_notification(&self.user_id, unseen_invites.len(), &details, is_noisy, RenderKind::Alert);
+        let notification = build_invites_notification(&self.user_id, unseen_invites.len(), &details, RenderKind::Alert);
         let pushed = PushedEvent { room_id: room_id.to_owned(), event_id, shown: PushedShown::Invite };
         badge.invites.insert(room_id.to_owned());
         Ok(Answer::Show { notification: Box::new(notification), badge: Some(badge.get_count()), pushed: Some((self.user_id.clone(), pushed)) })

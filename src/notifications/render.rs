@@ -1,7 +1,7 @@
 //! Turning a timeline's shown messages, or the pending invites, into a `Notification`.
 
 use std::{mem, path::PathBuf, time::{Duration, SystemTime}};
-use matrix_sdk::{Room, RoomState, config::RequestConfig, serde_helpers::extract_thread_root};
+use matrix_sdk::{Room, RoomState, config::RequestConfig, notification_settings::RoomNotificationMode, serde_helpers::extract_thread_root};
 use matrix_sdk_ui::timeline::default_event_filter;
 use robius_notifications::{Action, Conversation, Message, MessageLayout, Notification, Person, SemanticAction, Sound, Urgency};
 use ruma::{
@@ -27,6 +27,10 @@ use super::{
 const MEDIA_WAIT_TIMEOUT: Duration = Duration::from_secs(3);
 /// How long the notification for the end of a poll can wait to learn which timeline the poll is in, if it's not cached.
 const POLL_FETCH_TIMEOUT: Duration = Duration::from_secs(3);
+/// How old a new message has to be for us to call it catching up, since we were probably closed or offline until now.
+const CATCH_UP_AGE: Duration = Duration::from_secs(60);
+/// The longest time between two timelines that we catch up on in one go: more than they can wait for avatars and images.
+const CATCH_UP_GAP: Duration = Duration::from_secs(5);
 
 /// A message a timeline's notification shows.
 pub(crate) struct ShownMessage {
@@ -44,8 +48,6 @@ pub(crate) struct ShownMessage {
     /// When it was sent, capped at the time we got it.
     pub timestamp: MilliSecondsSinceUnixEpoch,
     pub is_mention: bool,
-    /// Whether its push rules ask for a sound.
-    pub is_noisy: bool,
     /// Whether the next post of its timeline's notification alerts for it.
     pub is_new: bool,
 }
@@ -130,7 +132,16 @@ impl NotificationsTaskState {
         state.media_deadline = None;
         state.has_removed_posted_messages = false;
         let needs_repost = mem::take(&mut state.needs_repost);
-        let render = if state.messages.iter().any(|message| message.is_new) {
+        let has_new_messages = state.messages.iter().any(|message| message.is_new);
+        let is_catching_up = has_new_messages && state.messages.iter().filter(|message| message.is_new).all(|message| {
+            message.timestamp.to_system_time().and_then(|time| time.elapsed().ok()).is_some_and(|age| age > CATCH_UP_AGE)
+        });
+        // When we catch up on many timelines in one go, like when we start, only the first one makes a sound.
+        let was_just_catching_up = self.last_catch_up_time
+            .is_some_and(|time| time.elapsed().is_ok_and(|elapsed| elapsed < CATCH_UP_GAP));
+        let render = if is_catching_up && was_just_catching_up {
+            RenderKind::CatchUp
+        } else if has_new_messages {
             RenderKind::Alert
         } else if needs_repost {
             RenderKind::Repost
@@ -139,14 +150,22 @@ impl NotificationsTaskState {
         };
         let key = NotificationKey::for_timeline(&self.own_user_id, timeline);
         let room_id = timeline.room_id();
-        let rendered = match (self.client.get_room(room_id), self.timelines.get(timeline)) {
-            (Some(room), Some(state)) => self.render_timeline(&room, timeline, state, render).await,
+        let room = self.client.get_room(room_id);
+        let rendered = match (&room, self.timelines.get(timeline)) {
+            (Some(room), Some(state)) => self.render_timeline(room, timeline, state, render).await,
             _ => None,
         };
         if let Some((notification, read_targets, image_files)) = rendered {
             self.show_notification(key, notification, render);
-            if render == RenderKind::Alert && let Some(state) = self.timelines.get_mut(timeline) {
+            if has_new_messages && let Some(state) = self.timelines.get_mut(timeline) {
                 state.messages.iter_mut().for_each(|message| message.is_new = false);
+            }
+            // Only rooms that make a sound count, so the first one of those still does.
+            if is_catching_up
+                && let (Some(room), Some(prefs)) = (&room, &self.prefs)
+                && is_room_noisy(room, prefs).await
+            {
+                self.last_catch_up_time = Some(SystemTime::now());
             }
             if self.posted_events.get(timeline) != Some(&read_targets) {
                 self.posted_events.insert(timeline.clone(), read_targets);
@@ -203,15 +222,13 @@ impl NotificationsTaskState {
     async fn render_invites(&self, render: RenderKind) -> Option<Notification> {
         self.prefs.as_ref().filter(|prefs| prefs.is_enabled && self.is_available)?;
         let mut invites = Vec::new();
-        let mut is_noisy = false;
         for invite in self.invites.get_unseen_invites() {
             let Some(room) = self.client.get_room(&invite.room_id).filter(|room| room.state() == RoomState::Invited) else { continue };
             let Some(details) = get_invite_details(&room).await else { continue };
-            is_noisy |= invite.is_new && invite.is_noisy;
             invites.push(details);
         }
         let newest = invites.last()?;
-        Some(build_invites_notification(&self.own_user_id, invites.len(), newest, is_noisy, render))
+        Some(build_invites_notification(&self.own_user_id, invites.len(), newest, render))
     }
 
     /// Shows a placeholder for a new message in `room_id` that we couldn't get, which the next sync takes down.
@@ -298,7 +315,6 @@ pub(crate) fn build_invites_notification(
     own_user_id: &UserId,
     num_invites: usize,
     newest: &InviteDetails,
-    is_noisy: bool,
     render: RenderKind,
 ) -> Notification {
     let InviteDetails { room_id, room_name, inviter, is_direct } = newest;
@@ -321,7 +337,7 @@ pub(crate) fn build_invites_notification(
         .set_reports_dismissal(true)
         .add_metadata(META_ROOM_ID, room_id.as_str());
     match render {
-        RenderKind::Alert => notification.set_sound(if is_noisy { Sound::Default } else { Sound::Silent }),
+        RenderKind::Alert | RenderKind::CatchUp => notification,
         RenderKind::Quiet => notification.set_only_alert_once(true).set_replace_only(true),
         RenderKind::Repost => notification.set_only_alert_once(true).set_sound(Sound::Silent),
     }
@@ -364,6 +380,14 @@ pub(crate) struct NotificationFiles<'a> {
     pub image_files: &'a [Option<PathBuf>],
 }
 
+/// Returns whether every new message in `room` makes a sound, not just mentions and keywords.
+///
+/// This doesn't go by the sounds in the account's push rules: the ones behind the default "All messages"
+/// have a sound or not depending on how they were set, which the user can't see.
+async fn is_room_noisy(room: &Room, prefs: &NotificationPrefs) -> bool {
+    prefs.are_all_messages_noisy || room.user_defined_notification_mode().await == Some(RoomNotificationMode::AllMessages)
+}
+
 /// Builds the notification for the shown messages of a room's main timeline, or of the thread with the given root,
 /// along with the read targets it carries and the name of the image file it shows with each message,
 /// or returns `None` if it has no messages.
@@ -384,11 +408,11 @@ pub(crate) async fn build_timeline_notification(
     // Each thread is a conversation of its own, which is a group so its name always shows.
     // Otherwise a DM with one other person is a one-to-one chat, and anything else is a group.
     let room_name = get_room_name(room).await;
+    let is_direct = room.is_direct().await.unwrap_or(false);
+    let num_people = room.active_members_count().saturating_sub(room.active_service_members_count().unwrap_or(0));
     let (name, is_group) = if thread_root_event_id.is_some() {
         (format!("Thread in {room_name}"), true)
     } else {
-        let is_direct = room.is_direct().await.unwrap_or(false);
-        let num_people = room.active_members_count().saturating_sub(room.active_service_members_count().unwrap_or(0));
         (room_name, !(is_direct && num_people <= 2))
     };
     let mut conversation = Conversation::new(get_conversation_id(&timeline), name).set_group_conversation(is_group);
@@ -463,9 +487,10 @@ pub(crate) async fn build_timeline_notification(
             .set_authentication_required(true)
     );
     notification = match render {
-        RenderKind::Alert => {
-            let is_noisy = messages.iter().any(|message| message.is_new && message.is_noisy);
+        RenderKind::Alert | RenderKind::CatchUp => {
             let is_mention = messages.iter().any(|message| message.is_new && message.is_mention);
+            let is_noisy = is_mention || is_direct || num_people <= 2
+                || (render == RenderKind::Alert && is_room_noisy(room, prefs).await);
             let notification = notification.set_sound(if is_noisy { Sound::Default } else { Sound::Silent });
             if is_mention { notification.set_urgency(Urgency::High) } else { notification }
         }

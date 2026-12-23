@@ -225,6 +225,7 @@ define_settings! {
 
     ShowNotifications => Notifications, show_notifications_setting, "show-notifications", "Show notifications", "This device", "notifications alerts system banners desktop push new messages";
     NotificationContent => Notifications, notification_content_setting, "notification-content", "Show message content in notifications", "This device", "notifications preview text privacy";
+    NotificationSound => Notifications, notification_sound_setting, "notification-sound", "Play a sound for all new messages", "This device", "notifications sounds silent silently quiet ring vibrate alert";
     PushNotifications => Notifications, push_notifications_setting, "push", "Push notifications", "This device", "push service provider background closed quit test unifiedpush ntfy firebase fcm apns";
     DefaultNotifications => Notifications, default_notifications_setting, "default-rules", "Notify me about", "Account default rules", "all messages direct messages dms people mentions keywords default rules";
     RoomMentions => Notifications, room_mentions_setting, "room-mentions", "@room mentions", "Account default rules", "room everyone mention notify";

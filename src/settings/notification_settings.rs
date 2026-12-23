@@ -32,6 +32,10 @@ const SHOW_NOTIFICATION_CONTENT_DESC: (&str, &str) = (
     "Currently: notifications show the sender and content of a new message.",
     "Currently: notifications only show who sent a new message.",
 );
+const PLAY_SOUND_FOR_ALL_NEW_MESSAGES_DESC: (&str, &str) = (
+    "Currently: every message that notifies you makes a sound, in any room.",
+    "Currently: only DMs, mentions, keywords, and rooms you individually set to \"All messages\" make a sound.",
+);
 const NOTIFY_ROOM_MENTIONS_DESC: (&str, &str) = (
     "Currently: a message that mentions @room notifies you.",
     "Currently: @room mentions don't notify you.",
@@ -119,6 +123,17 @@ script_mod! {
                 }
                 show_notification_content_description := mod.widgets.SettingsSectionDescription {
                     body: "" // set dynamically, see `SHOW_NOTIFICATION_CONTENT_DESC`
+                }
+            }
+
+            // Disabled while `show_system_notifications_toggle` is off.
+            notification_sound_setting := mod.widgets.SettingsItem {
+                play_sound_for_all_new_messages_toggle := mod.widgets.RobrixSettingsToggle {
+                    active: false,
+                    text: "Play a sound for all new messages"
+                }
+                play_sound_for_all_new_messages_description := mod.widgets.SettingsSectionDescription {
+                    body: "" // set dynamically, see `PLAY_SOUND_FOR_ALL_NEW_MESSAGES_DESC`
                 }
             }
 
@@ -478,6 +493,7 @@ impl NotificationSettings {
             let permission = notifications::get_permission_state(cx);
             Self::update_notifications_status(cx, &self.view, permission, show);
             set_toggle_enabled(cx, &self.view, ids!(notification_content_setting), ids!(show_notification_content_toggle), show, Animate::Yes);
+            set_toggle_enabled(cx, &self.view, ids!(notification_sound_setting), ids!(play_sound_for_all_new_messages_toggle), show, Animate::Yes);
             app_state.app_prefs.on_show_system_notifications_changed(cx);
             if show {
                 notifications::request_permission(cx);
@@ -498,6 +514,20 @@ impl NotificationSettings {
             app_state.app_prefs.on_show_notification_content_changed(cx);
             enqueue_popup_notification(
                 "Updated message content in notifications.",
+                PopupKind::Success,
+                Some(3.0),
+            );
+        }
+
+        if is_shown
+            && let Some(is_enabled) = self.view.check_box(cx, ids!(play_sound_for_all_new_messages_toggle)).changed(actions)
+            && is_enabled != app_state.app_prefs.play_sound_for_all_new_messages
+        {
+            app_state.app_prefs.play_sound_for_all_new_messages = is_enabled;
+            update_toggle_description(cx, &self.view, ids!(play_sound_for_all_new_messages_description), is_enabled, PLAY_SOUND_FOR_ALL_NEW_MESSAGES_DESC);
+            app_state.app_prefs.on_play_sound_for_all_new_messages_changed(cx);
+            enqueue_popup_notification(
+                "Updated sounds for new messages.",
                 PopupKind::Success,
                 Some(3.0),
             );
@@ -652,6 +682,8 @@ impl NotificationSettings {
             .set_active(cx, prefs.show_system_notifications, Animate::No);
         self.view.check_box(cx, ids!(show_notification_content_toggle))
             .set_active(cx, prefs.show_notification_content, Animate::No);
+        self.view.check_box(cx, ids!(play_sound_for_all_new_messages_toggle))
+            .set_active(cx, prefs.play_sound_for_all_new_messages, Animate::No);
         self.show_account_rules(cx);
         submit_async_request(MatrixRequest::GetAccountNotificationRules);
     }
@@ -661,6 +693,8 @@ impl NotificationSettings {
         let view = &self.view;
         update_toggle_description(cx, view, ids!(show_notification_content_description), prefs.show_notification_content, SHOW_NOTIFICATION_CONTENT_DESC);
         set_toggle_enabled(cx, view, ids!(notification_content_setting), ids!(show_notification_content_toggle), prefs.show_system_notifications, Animate::No);
+        update_toggle_description(cx, view, ids!(play_sound_for_all_new_messages_description), prefs.play_sound_for_all_new_messages, PLAY_SOUND_FOR_ALL_NEW_MESSAGES_DESC);
+        set_toggle_enabled(cx, view, ids!(notification_sound_setting), ids!(play_sound_for_all_new_messages_toggle), prefs.show_system_notifications, Animate::No);
         let permission = notifications::get_permission_state(cx);
         Self::update_notifications_status(cx, view, permission, prefs.show_system_notifications);
         let push_status = push::get_push_status(cx);

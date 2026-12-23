@@ -83,11 +83,18 @@ pub struct PushPrefs {
     pub is_enabled: bool,
     /// The ID of the push service the user picked, or `None` for the device's default.
     pub provider_id: Option<String>,
+    /// Whether every message makes a sound, so even the pushes that the homeserver calls low priority can't wait
+    /// until a sleeping device wakes up. It calls them that if the message's push rule has no sound.
+    pub is_every_push_urgent: bool,
 }
 
 impl From<&AppPreferences> for PushPrefs {
     fn from(prefs: &AppPreferences) -> Self {
-        Self { is_enabled: prefs.show_system_notifications, provider_id: prefs.push_provider.clone() }
+        Self {
+            is_enabled: prefs.show_system_notifications,
+            provider_id: prefs.push_provider.clone(),
+            is_every_push_urgent: prefs.play_sound_for_all_new_messages,
+        }
     }
 }
 
@@ -360,6 +367,9 @@ impl PusherManager {
                         self.forget_failures(Some(provider_id)).await;
                     }
                     self.register().await;
+                } else {
+                    // The pusher tells the gateway whether every push is urgent.
+                    self.start_job(Job::Set);
                 }
             }
             PushRequest::RefreshStatus => {
@@ -714,15 +724,17 @@ impl PusherManager {
     /// Starts setting the pusher for our endpoint, or deleting one, replacing the job that's running
     /// and any job we were going to retry.
     fn start_job(&mut self, job: Job) {
-        let Some(Session { client, user_id, .. }) = &self.current else { return };
-        let (client, user_id) = (client.clone(), user_id.clone());
+        let Some(Session { client, user_id, prefs }) = &self.current else { return };
+        let (client, user_id, is_every_push_urgent) = (client.clone(), user_id.clone(), prefs.is_every_push_urgent);
         let is_set = matches!(job, Job::Set);
         let task = match job {
             Job::Set => {
                 // Without an endpoint there's nothing to set, so whatever runs goes on.
                 let Some(endpoint) = self.endpoint.clone() else { return };
                 let provider = self.status.provider.clone();
-                tokio::spawn(async move { JobOutcome::Set(provider, set_pusher(&client, &user_id, &endpoint).await) })
+                tokio::spawn(async move {
+                    JobOutcome::Set(provider, set_pusher(&client, &user_id, &endpoint, is_every_push_urgent).await)
+                })
             }
             Job::Delete(None) => tokio::spawn(async move {
                 JobOutcome::Deleted(delete_saved_pusher(&client, &user_id, HOMESERVER_TIMEOUT).await)

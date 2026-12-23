@@ -55,6 +55,9 @@ pub(crate) use self::{
 pub(crate) struct NotificationPrefs {
     pub is_enabled: bool,
     pub is_content_shown: bool,
+    /// Whether every message that notifies the user makes a sound, or only DMs, mentions, keywords,
+    /// and those in rooms that the user set to "All messages".
+    pub are_all_messages_noisy: bool,
     pub are_user_avatars_hidden: bool,
     pub are_room_avatars_hidden: bool,
     /// Where others' images show right away, which each room's media rules can override.

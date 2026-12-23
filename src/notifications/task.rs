@@ -2,7 +2,7 @@
 //!
 //! One runs per session from its first UI on, and each later UI in the same process takes it over.
 
-use std::{fmt::Display, mem, path::PathBuf, pin::pin, sync::Arc};
+use std::{fmt::Display, mem, path::PathBuf, pin::pin, sync::Arc, time::SystemTime};
 use futures_util::{StreamExt, stream};
 use makepad_widgets::{Cx, error, log, warning};
 use matrix_sdk::{
@@ -135,6 +135,8 @@ pub(crate) struct NotificationsTaskState {
     /// Whether a placeholder may be showing, from us, an earlier run or the notification service extension,
     /// which the next sync response takes down.
     pub may_have_placeholder: bool,
+    /// When a room that makes a sound last alerted for messages from while we were closed or offline.
+    pub last_catch_up_time: Option<SystemTime>,
     /// The files of the pushed events we took over, which go once the state they went into is saved.
     pub pushed_event_files: Vec<PathBuf>,
     /// This task's own request sender, which each new UI gets.
@@ -200,6 +202,9 @@ pub(crate) enum NotificationKind {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum RenderKind {
     Alert,
+    /// Alerts too, but only makes a sound for a DM, a mention, or a keyword, since we're catching up on many timelines
+    /// at once, and one of them just made a sound.
+    CatchUp,
     /// Only updates a notification that's still showing, without alerting.
     Quiet,
     /// Updates a notification that's still showing without alerting, or else shows it again silently.
@@ -353,6 +358,7 @@ async fn run_notifications_task(
         num_sync_responses: 0,
         is_sync_watch_stale: false,
         may_have_placeholder: true,
+        last_catch_up_time: None,
         pushed_event_files: Vec::new(),
         requests,
         is_waiting_for_ui: true,
@@ -927,7 +933,7 @@ impl NotificationsTaskState {
             self.num_pending_shows = self.num_pending_shows.saturating_sub(1);
         }
         match answer {
-            CrateAnswer::Shown { render: RenderKind::Alert | RenderKind::Repost, result: Ok(()), .. } => {
+            CrateAnswer::Shown { render: RenderKind::Alert | RenderKind::CatchUp | RenderKind::Repost, result: Ok(()), .. } => {
                 self.set_permission(PermissionState::Granted);
             }
             // A quiet post only replaces what's still showing, so it may have shown nothing at all.
