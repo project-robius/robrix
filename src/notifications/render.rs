@@ -215,7 +215,8 @@ impl NotificationsTaskState {
             .collect();
         let files = NotificationFiles { room_avatar_uri: room_avatar_uri.as_ref(), avatar_files: &avatar_files, image_files: &image_files };
         let thread_root_event_id = timeline.thread_root_event_id().map(|root| &**root);
-        build_timeline_notification(room, thread_root_event_id, &self.own_user_id, &state.messages, prefs, &files, render).await
+        let is_room_noisy = is_room_noisy(room, prefs).await;
+        build_timeline_notification(room, thread_root_event_id, &state.messages, is_room_noisy, prefs, &files, render).await
     }
 
     /// Builds the notification that lists the invites the user hasn't seen, or returns `None` if there are none.
@@ -384,7 +385,7 @@ pub(crate) struct NotificationFiles<'a> {
 ///
 /// This doesn't go by the sounds in the account's push rules: the ones behind the default "All messages"
 /// have a sound or not depending on how they were set, which the user can't see.
-async fn is_room_noisy(room: &Room, prefs: &NotificationPrefs) -> bool {
+pub(crate) async fn is_room_noisy(room: &Room, prefs: &NotificationPrefs) -> bool {
     prefs.are_all_messages_noisy || room.user_defined_notification_mode().await == Some(RoomNotificationMode::AllMessages)
 }
 
@@ -393,11 +394,12 @@ async fn is_room_noisy(room: &Room, prefs: &NotificationPrefs) -> bool {
 /// or returns `None` if it has no messages.
 ///
 /// The notification service extension builds its notifications with this too, so they look the same as ours.
+/// It can know from a push that [`is_room_noisy`] has changed since `room` was last synced, so that's an argument.
 pub(crate) async fn build_timeline_notification(
     room: &Room,
     thread_root_event_id: Option<&EventId>,
-    own_user_id: &UserId,
     messages: &[ShownMessage],
+    is_room_noisy: bool,
     prefs: &NotificationPrefs,
     files: &NotificationFiles<'_>,
     render: RenderKind,
@@ -430,7 +432,7 @@ pub(crate) async fn build_timeline_notification(
     let has_link = prefs.is_content_shown
         && matches!(&newest_message.body, MessageBody::Text(text) if utils::has_link(text));
     let mut notification = Notification::new()
-        .set_id(NotificationKey::for_timeline(own_user_id, &timeline).to_notification_id())
+        .set_id(NotificationKey::for_timeline(room.own_user_id(), &timeline).to_notification_id())
         .set_conversation(conversation)
         .set_message_layout(if has_valid_message_ids { MessageLayout::Native } else { MessageLayout::Combined })
         .set_channel(channel.into())
@@ -489,8 +491,7 @@ pub(crate) async fn build_timeline_notification(
     notification = match render {
         RenderKind::Alert | RenderKind::CatchUp => {
             let is_mention = messages.iter().any(|message| message.is_new && message.is_mention);
-            let is_noisy = is_mention || is_direct || num_people <= 2
-                || (render == RenderKind::Alert && is_room_noisy(room, prefs).await);
+            let is_noisy = is_mention || is_direct || num_people <= 2 || (is_room_noisy && render == RenderKind::Alert);
             let notification = notification.set_sound(if is_noisy { Sound::Default } else { Sound::Silent });
             if is_mention { notification.set_urgency(Urgency::High) } else { notification }
         }
