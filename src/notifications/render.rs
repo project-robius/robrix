@@ -389,6 +389,24 @@ pub(crate) async fn is_room_noisy(room: &Room, prefs: &NotificationPrefs) -> boo
     prefs.are_all_messages_noisy || room.user_defined_notification_mode().await == Some(RoomNotificationMode::AllMessages)
 }
 
+/// Returns whether any new message among `messages` makes a sound: they all do in a DM or if `is_room_noisy`,
+/// and otherwise only mentions and keywords do.
+pub(crate) async fn has_noisy_message(
+    room: &Room,
+    mut messages: impl Iterator<Item = &ShownMessage>,
+    is_room_noisy: bool,
+) -> bool {
+    is_room_noisy
+        || messages.any(|message| message.is_new && message.is_mention)
+        || get_num_people(room) <= 2
+        || room.is_direct().await.unwrap_or(false)
+}
+
+/// Returns how many people are in the room, leaving out its service members, like bridge bots.
+fn get_num_people(room: &Room) -> u64 {
+    room.active_members_count().saturating_sub(room.active_service_members_count().unwrap_or(0))
+}
+
 /// Builds the notification for the shown messages of a room's main timeline, or of the thread with the given root,
 /// along with the read targets it carries and the name of the image file it shows with each message,
 /// or returns `None` if it has no messages.
@@ -411,11 +429,10 @@ pub(crate) async fn build_timeline_notification(
     // Otherwise a DM with one other person is a one-to-one chat, and anything else is a group.
     let room_name = get_room_name(room).await;
     let is_direct = room.is_direct().await.unwrap_or(false);
-    let num_people = room.active_members_count().saturating_sub(room.active_service_members_count().unwrap_or(0));
     let (name, is_group) = if thread_root_event_id.is_some() {
         (format!("Thread in {room_name}"), true)
     } else {
-        (room_name, !(is_direct && num_people <= 2))
+        (room_name, !(is_direct && get_num_people(room) <= 2))
     };
     let mut conversation = Conversation::new(get_conversation_id(&timeline), name).set_group_conversation(is_group);
     if let Some(path) = files.room_avatar_uri.and_then(|uri| files.avatar_files.get(uri)) {
@@ -491,7 +508,7 @@ pub(crate) async fn build_timeline_notification(
     notification = match render {
         RenderKind::Alert | RenderKind::CatchUp => {
             let is_mention = messages.iter().any(|message| message.is_new && message.is_mention);
-            let is_noisy = is_mention || is_direct || num_people <= 2 || (is_room_noisy && render == RenderKind::Alert);
+            let is_noisy = has_noisy_message(room, messages.iter(), is_room_noisy && render == RenderKind::Alert).await;
             let notification = notification.set_sound(if is_noisy { Sound::Default } else { Sound::Silent });
             if is_mention { notification.set_urgency(Urgency::High) } else { notification }
         }

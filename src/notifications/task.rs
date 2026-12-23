@@ -317,7 +317,9 @@ async fn run_notifications_task(
         }
     };
 
-    let (saved_events, badge, invites, posted_events, posted_messages) = match load_notifications_state(&own_user_id).await {
+    let saved = load_notifications_state(&own_user_id).await;
+    let last_sync_time = saved.as_ref().and_then(|saved| saved.last_sync_time);
+    let (saved_events, badge, invites, posted_events, posted_messages) = match saved {
         Some(saved) => {
             let (posted_events, posted_messages) = (saved.get_posted_events(), saved.get_posted_messages());
             (Some(saved.handled_events), BadgeCount::new(saved.badge_rooms), Invites::new(saved.invites), posted_events, posted_messages)
@@ -342,7 +344,7 @@ async fn run_notifications_task(
         waiting: FxHashMap::default(),
         undecrypted: FxHashMap::default(),
         invites,
-        handled: HandledEvents::new(&client, saved_events, is_fresh_login),
+        handled: HandledEvents::new(&client, saved_events, last_sync_time, is_fresh_login),
         badge,
         avatars: AvatarCache::default(),
         images: ImageCache::default(),
@@ -429,6 +431,8 @@ async fn run_notifications_task(
                     }
                     state.num_sync_responses += 1;
                     state.remove_placeholder();
+                    // The others only cover the rooms at the top of the rooms list.
+                    state.handled.record_sync(matches!(list_state, RoomListState::Running));
                 }
                 if !state.is_initial_sync_done {
                     if matches!(list_state, RoomListState::SettingUp | RoomListState::Running) && !state.has_seen_first_sync {
@@ -680,10 +684,7 @@ impl NotificationsTaskState {
         if !was_app_active {
             self.clear_viewed_screens(&VisibleScreens::default());
             // The notification service extension may have shown a placeholder meanwhile.
-            if is_app_data_shared() {
-                self.is_sync_watch_stale |= !self.is_watching_syncs();
-                self.may_have_placeholder = true;
-            }
+            self.may_have_placeholder |= is_app_data_shared();
         }
         self.request_permission_if_needed();
     }
@@ -842,9 +843,10 @@ impl NotificationsTaskState {
     }
 
     /// Returns whether we watch each sync response: until the initial sync is done, while we handle pushes,
-    /// and while a placeholder may be showing.
+    /// and while a placeholder may be showing, or always if the notification service extension needs to know
+    /// when the last one came in.
     fn is_watching_syncs(&self) -> bool {
-        !self.is_initial_sync_done || self.has_push_work() || self.may_have_placeholder
+        !self.is_initial_sync_done || self.has_push_work() || self.may_have_placeholder || is_app_data_shared()
     }
 
     /// Returns whether the notification service extension shows pushes now, which it does while Robrix isn't active.

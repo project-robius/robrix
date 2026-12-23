@@ -11,7 +11,7 @@ use super::{pushed::delete_pushed_event_files, task::NotificationsTaskState};
 
 /// How many handled events each room remembers, which is the most events
 /// a sliding sync reset or a room re-subscription can send us again.
-const MAX_HANDLED_EVENTS_PER_ROOM: usize = DEFAULT_ROOM_SUBSCRIPTION_TIMELINE_LIMIT as usize;
+pub(crate) const MAX_HANDLED_EVENTS_PER_ROOM: usize = DEFAULT_ROOM_SUBSCRIPTION_TIMELINE_LIMIT as usize;
 
 /// The events we already handled in each room, and which events are too old to notify.
 #[derive(Default)]
@@ -19,6 +19,11 @@ pub(crate) struct HandledEvents {
     /// The newest events handled in each room, oldest first.
     rings: FxHashMap<OwnedRoomId, VecDeque<OwnedEventId>>,
     history: History,
+    /// When we asked for the last sync of every room that came in, which brought everything the homeserver had by then.
+    last_sync_time: Option<MilliSecondsSinceUnixEpoch>,
+    has_unsaved_sync_time: bool,
+    /// When we asked for the sync that's under way.
+    next_sync_time: Option<MilliSecondsSinceUnixEpoch>,
     pub has_unsaved_changes: bool,
 }
 
@@ -41,6 +46,7 @@ impl HandledEvents {
     pub(crate) fn new(
         client: &Client,
         saved_events: Option<FxHashMap<OwnedRoomId, VecDeque<OwnedEventId>>>,
+        last_sync_time: Option<MilliSecondsSinceUnixEpoch>,
         is_fresh_login: bool,
     ) -> Self {
         let history = if is_fresh_login {
@@ -50,7 +56,14 @@ impl HandledEvents {
         } else {
             History::Watermarks(get_newest_event_timestamps(client).collect())
         };
-        Self { rings: saved_events.unwrap_or_default(), history, has_unsaved_changes: false }
+        Self {
+            rings: saved_events.unwrap_or_default(),
+            history,
+            last_sync_time,
+            has_unsaved_sync_time: false,
+            next_sync_time: None,
+            has_unsaved_changes: false,
+        }
     }
 
     pub(crate) fn is_handled(&self, room_id: &RoomId, event_id: &EventId) -> bool {
@@ -65,6 +78,18 @@ impl HandledEvents {
         }
         ring.push_back(event_id.to_owned());
         self.has_unsaved_changes = true;
+    }
+
+    /// Remembers that a sync just came in, right after which we ask for the next one.
+    ///
+    /// The new time alone is no reason to save our state after each sync, so it goes with the next change, or once
+    /// the user leaves.
+    pub(crate) fn record_sync(&mut self, has_every_room: bool) {
+        let asked_at = self.next_sync_time.replace(MilliSecondsSinceUnixEpoch::now());
+        if has_every_room && asked_at.is_some() {
+            self.last_sync_time = asked_at;
+            self.has_unsaved_sync_time = true;
+        }
     }
 
     /// Returns whether an event in the given room, sent at `timestamp`, came before we started notifying.
@@ -123,11 +148,13 @@ impl NotificationsTaskState {
             return;
         }
         self.handled.has_unsaved_changes = false;
+        self.handled.has_unsaved_sync_time = false;
         self.badge.has_unsaved_changes = false;
         self.invites.has_unsaved_changes = false;
         self.has_unsaved_posted_events = false;
         let mut state = SavedNotificationsState {
             handled_events: self.handled.rings.clone(),
+            last_sync_time: self.handled.last_sync_time,
             badge_rooms: self.badge.rooms.clone(),
             invites: self.invites.pending.iter().map(|invite| (invite.room_id.clone(), invite.is_seen)).collect(),
             ..SavedNotificationsState::default()
@@ -149,6 +176,7 @@ impl NotificationsTaskState {
         if let Some(write) = self.state_write.take() {
             let _ = write.await;
         }
+        self.handled.has_unsaved_changes |= self.handled.has_unsaved_sync_time;
         self.save_state_if_changed();
         if let Some(write) = self.state_write.take() {
             let _ = write.await;

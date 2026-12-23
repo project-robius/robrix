@@ -1,0 +1,496 @@
+//! What the device got no push for, which the notification service extension shows along with the next push.
+//!
+//! While a device is off or offline, Apple only keeps the newest push for each app, and drops the ones before it.
+//! So the extension asks the homeserver what else it notified about since Robrix last synced. Homeservers only list that
+//! for a day at most, except for mentions and keywords, and some have no such list, so it looks for the rest in the rooms.
+
+use std::{pin::pin, time::Duration};
+use anyhow::{Context, anyhow};
+use futures_util::StreamExt;
+use makepad_widgets::warning;
+use matrix_sdk::{
+    Client, Room, RoomState, SlidingSyncBuilder, SlidingSyncList, SlidingSyncMode,
+    cross_process_lock::CrossProcessLockConfig,
+    deserialized_responses::{DisplayName, TimelineEvent},
+    event_cache::is_implicit_read_receipt,
+    serde_helpers::{extract_relation, extract_thread_root},
+    sync::{JoinedRoomUpdate, RoomUpdates},
+};
+use matrix_sdk_ui::{notification_client::NotificationClient, room_list_service::DEFAULT_ROOM_SUBSCRIPTION_TIMELINE_LIMIT};
+use ruma::{
+    EventId, MilliSecondsSinceUnixEpoch, OwnedEventId, OwnedRoomId, RoomId, UInt, UserId,
+    api::{
+        client::{
+            push::get_notifications,
+            sync::sync_events::msc4186::request::{AccountData, ExtensionRoomConfig, ListFilters, Receipts, RoomSubscription},
+        },
+        error::ErrorKind,
+    },
+    events::{
+        AnySyncEphemeralRoomEvent, AnySyncTimelineEvent, StateEventType, TimelineEventType,
+        receipt::{Receipt, ReceiptThread, ReceiptType},
+        relation::RelationType,
+        room::encrypted::OriginalSyncRoomEncryptedEvent,
+    },
+    push::Action,
+    serde::Raw,
+};
+use rustc_hash::FxHashSet;
+use tokio::time::{Instant, timeout_at};
+use crate::sliding_sync::{TimelineKind, is_listed_joined_room};
+use super::{
+    extension::{News, NewMessages, PROCESS_NAME, PushContext, REQUEST_TIMEOUT, has_joined_successor},
+    pipeline::{build_shown_message, get_newest_edit, get_notifying_message},
+    render::{get_message_content, is_room_noisy},
+};
+
+/// How many notifications we ask for at a time, going back. Usually, we already know the one before the push's own.
+/// Before going back further than this, or for longer than `MAX_LIST_TIME`, we look in the rooms instead.
+const PAGE_LENS: [u32; 5] = [8, 50, 100, 100, 100];
+const MAX_LIST_TIME: Duration = Duration::from_secs(2);
+/// The most missed events that show with one push, since the extension has little time and memory.
+const MAX_MISSED_EVENTS: usize = 50;
+/// How many rooms we fetch at a time, which limits the memory that their newest events take.
+const MAX_ROOMS_AT_ONCE: usize = 10;
+/// How many DMs, and how many other rooms, we fetch at a time to look for what the homeserver doesn't list.
+const MAX_LIST_ROOMS_AT_ONCE: usize = MAX_ROOMS_AT_ONCE / 2;
+/// How long homeservers list what they notified about, except for mentions and keywords, which they list for longer.
+const LISTED_TIME: Duration = Duration::from_secs(24 * 60 * 60);
+/// How many times we fetch more rooms to look for what the homeserver doesn't list.
+const MAX_ROOM_PAGES: usize = 10;
+/// How far the homeserver's clock can be off from ours before we take new events for ones that Robrix synced,
+/// or every push for a late one.
+const MAX_CLOCK_DIFFERENCE: Duration = Duration::from_secs(2 * 60);
+
+/// What the homeserver may have notified about without the device getting a push for it.
+pub(super) struct MissedEvents {
+    /// What it lists, newest first.
+    listed: Vec<MissedEvent>,
+    /// How many times we fetch more rooms to look for what it doesn't list.
+    num_room_pages: usize,
+    /// When we last knew about everything it notified about.
+    since: MilliSecondsSinceUnixEpoch,
+    /// When it got the pushed event, which came after all of them.
+    pub until: MilliSecondsSinceUnixEpoch,
+}
+
+impl MissedEvents {
+    /// Returns whether there's nothing to get.
+    pub fn is_empty(&self) -> bool {
+        self.listed.is_empty() && self.num_room_pages == 0
+    }
+}
+
+/// An event that the homeserver notified about, but the device got no push for.
+struct MissedEvent {
+    room_id: OwnedRoomId,
+    event_id: OwnedEventId,
+    raw_event: Raw<AnySyncTimelineEvent>,
+    /// When the homeserver got it, or when it was sent if it isn't listed.
+    received_at: MilliSecondsSinceUnixEpoch,
+}
+
+impl PushContext {
+    /// Asks the homeserver what it notified about before the pushed event that neither Robrix nor an earlier push
+    /// took care of, and returns that, or `None` if we can't tell.
+    pub(super) async fn find_missed_events(&self, client: &Client, pushed_event_id: &EventId) -> Option<MissedEvents> {
+        if !self.can_show_missed { return None }
+        // Without this, anything from before a login could look new.
+        let last_sync_time = self.saved.last_sync_time?;
+        let caught_up_until = self.caught_up.as_ref().map_or(last_sync_time, |caught_up| caught_up.received_at.max(last_sync_time));
+        let since = caught_up_until.to_system_time()?.checked_sub(MAX_CLOCK_DIFFERENCE)?;
+        let since = MilliSecondsSinceUnixEpoch::from_system_time(since)?;
+        self.fetch_missed_events(client, pushed_event_id, since).await
+            .inspect_err(|e| warning!("Couldn't check what the device got no push for: {e:#}"))
+            .ok()
+    }
+
+    /// Goes back from the homeserver's newest notification to the last one that Robrix synced, or that an earlier push
+    /// caught up to, and returns the ones in between that neither took care of.
+    async fn fetch_missed_events(
+        &self,
+        client: &Client,
+        pushed_event_id: &EventId,
+        since: MilliSecondsSinceUnixEpoch,
+    ) -> anyhow::Result<MissedEvents> {
+        let mut listed = Vec::new();
+        let mut is_list_complete = false;
+        let mut pushed_event_time = None;
+        let mut from = None;
+        let started_at = Instant::now();
+        'pages: for limit in PAGE_LENS {
+            if started_at.elapsed() > MAX_LIST_TIME { break }
+            let mut request = get_notifications::v3::Request::new();
+            request.limit = Some(limit.into());
+            request.from = from;
+            let response = match client.send(request).await {
+                Ok(response) => response,
+                // Some homeservers have no such list.
+                Err(e) if matches!(e.client_api_error_kind(), Some(ErrorKind::Unrecognized)) => break,
+                Err(e) => return Err(e.into()),
+            };
+            for notification in response.notifications {
+                let Ok(Some(event_id)) = notification.event.get_field::<OwnedEventId>("event_id") else { continue };
+                if event_id == pushed_event_id {
+                    // Newer ones get pushes of their own.
+                    listed.clear();
+                    pushed_event_time = Some(notification.ts);
+                    continue;
+                }
+                if notification.ts <= since || self.caught_up.as_ref().is_some_and(|caught_up| caught_up.event_id == event_id) {
+                    is_list_complete = true;
+                    break 'pages;
+                }
+                if self.is_handled(&notification.room_id, &event_id) || !can_show(&notification.event) { continue }
+                listed.push(MissedEvent {
+                    room_id: notification.room_id,
+                    event_id,
+                    raw_event: notification.event,
+                    received_at: notification.ts,
+                });
+                if listed.len() == MAX_MISSED_EVENTS && pushed_event_time.is_some() { break 'pages }
+            }
+            from = response.next_token;
+            if from.is_none() {
+                is_list_complete = true;
+                break;
+            }
+        }
+        listed.truncate(MAX_MISSED_EVENTS);
+        let num_room_pages = if listed.len() == MAX_MISSED_EVENTS {
+            0
+        } else if !is_list_complete || get_age(since) > LISTED_TIME {
+            // By then, even the newest push may have expired, so this one can be the first after days offline
+            // and still have come right away.
+            MAX_ROOM_PAGES
+        } else if self.has_placeholder() || pushed_event_time.is_none_or(|time| get_age(time) > MAX_CLOCK_DIFFERENCE) {
+            // The device was offline, or couldn't get the last push's event. A homeserver can drop the first one after a quiet
+            // day right away, but then it's in one of the first rooms.
+            1
+        } else {
+            // A push that came right away says that the device got the ones before it too.
+            0
+        };
+        let until = pushed_event_time.unwrap_or_else(MilliSecondsSinceUnixEpoch::now);
+        Ok(MissedEvents { listed, num_room_pages, since, until })
+    }
+
+    /// Returns what's still news of the missed events, except for the rooms that we can't get by the deadline.
+    pub(super) async fn load_missed_news(
+        &self,
+        client: &Client,
+        notification_client: &NotificationClient,
+        pushed_event_id: &EventId,
+        missed_events: &MissedEvents,
+        deadline: Instant,
+    ) -> News {
+        let mut news = News { is_caught_up: true, ..News::default() };
+        // The rooms with the newest ones come first.
+        let mut room_ids: Vec<&RoomId> = Vec::new();
+        for missed in &missed_events.listed {
+            if !room_ids.contains(&&*missed.room_id) { room_ids.push(&missed.room_id) }
+        }
+        for room_ids in room_ids.chunks(MAX_ROOMS_AT_ONCE) {
+            let events: Vec<&MissedEvent> = missed_events.listed.iter().rev().filter(|missed| room_ids.contains(&&*missed.room_id)).collect();
+            let result = timeout_at(deadline, async {
+                let (fetched_client, updates) = fetch_rooms(client, &events).await?;
+                anyhow::Ok(self.build_missed_news(client, notification_client, &fetched_client, &updates, pushed_event_id, &events).await)
+            }).await.unwrap_or_else(|_| Err(anyhow!("It took too long")));
+            match result {
+                Ok(older) => news.prepend(older),
+                Err(e) => {
+                    warning!("Couldn't get all that the device got no push for: {e:#}");
+                    news.is_caught_up = false;
+                    break;
+                }
+            }
+        }
+        if missed_events.num_room_pages > 0 && news.is_caught_up {
+            let add_unlisted_news = self.add_unlisted_news(client, notification_client, pushed_event_id, missed_events, &mut news);
+            match timeout_at(deadline, add_unlisted_news).await {
+                Ok(Ok(())) => {}
+                Ok(Err(e)) => {
+                    warning!("Couldn't get what the homeserver doesn't list: {e:#}");
+                    news.is_caught_up = false;
+                }
+                // It's likely the oldest ones that are left out then, so the next push doesn't look for them again.
+                Err(_) => warning!("Getting what the homeserver doesn't list took too long."),
+            }
+        }
+        // The timeline with the newest message comes last.
+        news.messages.sort_by_key(|new| new.messages.iter().map(|(message, _)| message.timestamp).max());
+        news
+    }
+
+    /// Goes through the DMs and the other rooms with the newest messages, and adds what's still news of the messages
+    /// and invites that the homeserver notified about, but doesn't list.
+    async fn add_unlisted_news(
+        &self,
+        client: &Client,
+        notification_client: &NotificationClient,
+        pushed_event_id: &EventId,
+        missed_events: &MissedEvents,
+        news: &mut News,
+    ) -> anyhow::Result<()> {
+        let build_list = |name: &str, is_dm: bool| {
+            let mut filters = ListFilters::default();
+            filters.is_dm = Some(is_dm);
+            SlidingSyncList::builder(name)
+                .sync_mode(SlidingSyncMode::new_paging(MAX_LIST_ROOMS_AT_ONCE as u32))
+                .filters(Some(filters))
+                .timeline_limit(DEFAULT_ROOM_SUBSCRIPTION_TIMELINE_LIMIT)
+                .required_state(get_required_state())
+        };
+        let (fetched_client, sync_builder) = build_rooms_sync(client).await?;
+        let mut all_updates = fetched_client.subscribe_to_all_room_updates();
+        let sliding_sync = sync_builder.add_list(build_list("dms", true)).add_list(build_list("others", false)).build().await?;
+        let mut syncs = pin!(sliding_sync.sync());
+        let is_new = |sent_at: MilliSecondsSinceUnixEpoch| sent_at > missed_events.since;
+        for _ in 0..missed_events.num_room_pages {
+            syncs.next().await.context("The sync ended")??;
+            let updates = all_updates.try_recv().context("The sync brought no rooms")?;
+            let mut num_active_rooms = updates.invited.len();
+            let mut unlisted = Vec::new();
+            for (room_id, update) in &updates.joined {
+                let events = &update.timeline.events;
+                if !events.iter().any(|event| event.timestamp().is_some_and(is_new)) { continue }
+                num_active_rooms += 1;
+                let Some(room) = fetched_client.get_room(room_id) else { continue };
+                let Some(push_context) = room.push_context().await? else { continue };
+                for event in events {
+                    let (Some(event_id), Some(sent_at)) = (event.event_id(), event.timestamp()) else { continue };
+                    if is_new(sent_at) && event_id != pushed_event_id
+                        && !self.is_handled(room_id, event_id) && !news.has_message(event_id)
+                        && can_show(event.raw()) && push_context.for_event(event.raw()).await.iter().any(Action::should_notify)
+                    {
+                        unlisted.push(MissedEvent {
+                            room_id: room_id.clone(),
+                            event_id: event_id.to_owned(),
+                            raw_event: event.raw().clone(),
+                            received_at: sent_at,
+                        });
+                    }
+                }
+            }
+            unlisted.sort_by_key(|missed| missed.received_at);
+            let num_left_out = (news.get_num_messages() + unlisted.len()).saturating_sub(MAX_MISSED_EVENTS);
+            let unlisted: Vec<&MissedEvent> = unlisted.iter().skip(num_left_out).collect();
+            news.prepend(self.build_missed_news(client, notification_client, &fetched_client, &updates, pushed_event_id, &unlisted).await);
+            let invited_rooms = updates.invited.keys().filter_map(|room_id| fetched_client.get_room(room_id));
+            news.prepend(News { invites: invited_rooms.map(|room| (room, None)).collect(), ..News::default() });
+            // Both lists are sorted by the newest messages, so there's only more if all these rooms of one of them have new ones.
+            if num_active_rooms < MAX_LIST_ROOMS_AT_ONCE || num_left_out > 0 { break }
+        }
+        Ok(())
+    }
+
+    /// Returns what's still news of these missed events, which are oldest first, going by their rooms as we just fetched them.
+    async fn build_missed_news(
+        &self,
+        client: &Client,
+        notification_client: &NotificationClient,
+        fetched_client: &Client,
+        updates: &RoomUpdates,
+        pushed_event_id: &EventId,
+        missed_events: &[&MissedEvent],
+    ) -> News {
+        let mut news = News::default();
+        let mut events = Vec::with_capacity(missed_events.len());
+        for missed in missed_events {
+            let Some(room) = fetched_client.get_room(&missed.room_id) else { continue };
+            if room.state() == RoomState::Invited {
+                news.invites.push((room, Some(missed.event_id.clone())));
+                continue;
+            }
+            // It's no news anymore once the user left the room, moved on to the one that replaced it,
+            // or read the event on another device.
+            let Some(update) = updates.joined.get(&missed.room_id).filter(|_| is_listed_joined_room(&room)) else { continue };
+            if has_joined_successor(client, &room).await || is_read(missed, update, room.own_user_id()) { continue }
+            // Newer ones than the pushed event in the same room get pushes of their own, which keeps them in order.
+            let get_position = |event_id: &EventId| update.timeline.events.iter().position(|event| event.event_id() == Some(event_id));
+            if get_position(pushed_event_id).is_some_and(|pushed| get_position(&missed.event_id) > Some(pushed)) { continue }
+            // The sync brought most of them, without what was deleted since. Older ones are as the homeserver notified about them.
+            let event = match update.timeline.events.iter().find(|event| event.event_id() == Some(&missed.event_id)) {
+                Some(event) => event.clone(),
+                None => decrypt(&room, TimelineEvent::from_plaintext(missed.raw_event.clone())).await,
+            };
+            events.push((room, update, &missed.event_id, event));
+        }
+
+        // Unless the pushed event was encrypted too, nothing has got the room keys that came in the meantime yet,
+        // and getting one brings them all.
+        let newest_undecrypted = events.iter().rev().find(|(.., event)| is_encrypted(event));
+        if let Some((room, _, event_id, _)) = newest_undecrypted {
+            if let Err(e) = notification_client.get_notification(room.room_id(), event_id).await {
+                warning!("Couldn't get the room key of a message that the device got no push for: {e}");
+            }
+            for (room, _, _, event) in &mut events {
+                *event = decrypt(room, event.clone()).await;
+            }
+        }
+
+        for (room, update, event_id, event) in events {
+            let Some(message) = get_notifying_message(event.raw()) else { continue };
+            // Without the room's push rules, all we know is that the homeserver says it notifies.
+            let actions = room.event_push_actions(event.raw()).await.ok().flatten().unwrap_or_else(|| vec![Action::Notify]);
+            if !actions.iter().any(Action::should_notify) || fetched_client.is_user_ignored(message.sender()).await { continue }
+            let mut edits = Vec::new();
+            for edit in &update.timeline.events {
+                if extract_relation(edit.raw()) == Some((RelationType::Replacement, event_id.clone())) {
+                    edits.push(decrypt(&room, edit.clone()).await);
+                }
+            }
+            let edit = get_newest_edit(&event, &edits);
+            let thread_root_event_id = extract_thread_root(event.raw());
+            let timeline = TimelineKind::new(room.room_id().to_owned(), thread_root_event_id.clone());
+            let shown = build_shown_message(&room, &message, thread_root_event_id, &actions, edit.as_ref()).await;
+            let Some((mut shown_message, session_id)) = shown else { continue };
+            // The sync only brought the members who wrote something lately, while Robrix saved everyone it knows in the room.
+            let name = DisplayName::new(&shown_message.sender_name);
+            if client.state_store().get_users_with_display_name(room.room_id(), &name).await
+                .is_ok_and(|user_ids| user_ids.iter().any(|user_id| *user_id != shown_message.sender_id))
+            {
+                shown_message.sender_name = format!("{} ({})", shown_message.sender_name, shown_message.sender_id);
+            }
+            match news.messages.iter_mut().find(|new| new.timeline == timeline) {
+                Some(new) => new.messages.push((shown_message, session_id)),
+                None => news.messages.push(NewMessages {
+                    timeline,
+                    messages: vec![(shown_message, session_id)],
+                    is_room_noisy: is_room_noisy(&room, &self.prefs).await,
+                    room,
+                }),
+            }
+        }
+        news
+    }
+}
+
+/// Returns the sync to fetch rooms with as they are now, along with the client that gets them.
+///
+/// That client only has these rooms, in memory, so this changes nothing that Robrix saved.
+async fn build_rooms_sync(client: &Client) -> anyhow::Result<(Client, SlidingSyncBuilder)> {
+    let client = client.notification_client(CrossProcessLockConfig::multi_process(PROCESS_NAME)).await?;
+    let mut account_data = AccountData::default();
+    account_data.enabled = Some(true);
+    let mut receipts = Receipts::default();
+    receipts.enabled = Some(true);
+    receipts.rooms = Some(vec![ExtensionRoomConfig::AllSubscribed]);
+    let sync_builder = client.sliding_sync("missed")?
+        .poll_timeout(Duration::ZERO)
+        .network_timeout(REQUEST_TIMEOUT)
+        .with_account_data_extension(account_data)
+        .with_receipt_extension(receipts);
+    Ok((client, sync_builder))
+}
+
+/// Returns the state that we need of each room.
+fn get_required_state() -> Vec<(StateEventType, String)> {
+    [
+        (StateEventType::RoomCreate, ""),
+        (StateEventType::RoomEncryption, ""),
+        (StateEventType::RoomName, ""),
+        (StateEventType::RoomCanonicalAlias, ""),
+        (StateEventType::RoomAvatar, ""),
+        (StateEventType::RoomPowerLevels, ""),
+        (StateEventType::RoomTombstone, ""),
+        (StateEventType::MemberHints, ""),
+        (StateEventType::RoomMember, "$LAZY"),
+        (StateEventType::RoomMember, "$ME"),
+    ].map(|(event_type, state_key)| (event_type, state_key.to_owned())).to_vec()
+}
+
+/// Fetches the rooms of the missed events, with their newest events and the user's read receipts.
+async fn fetch_rooms(client: &Client, missed_events: &[&MissedEvent]) -> anyhow::Result<(Client, RoomUpdates)> {
+    let (client, sync_builder) = build_rooms_sync(client).await?;
+    let mut updates = client.subscribe_to_all_room_updates();
+    let sliding_sync = sync_builder.build().await?;
+    let mut subscription = RoomSubscription::default();
+    subscription.timeline_limit = UInt::from(DEFAULT_ROOM_SUBSCRIPTION_TIMELINE_LIMIT);
+    subscription.required_state = get_required_state();
+    // The lazy members are only those who sent the newest events, which can leave out who sent the missed ones.
+    let senders: FxHashSet<String> = missed_events.iter()
+        .filter_map(|missed| missed.raw_event.get_field("sender").ok().flatten())
+        .collect();
+    subscription.required_state.extend(senders.into_iter().map(|sender| (StateEventType::RoomMember, sender)));
+    let room_ids: FxHashSet<&RoomId> = missed_events.iter().map(|missed| &*missed.room_id).collect();
+    sliding_sync.add_room_subscriptions(&Vec::from_iter(room_ids), Some(subscription), false);
+    let mut syncs = pin!(sliding_sync.sync());
+    syncs.next().await.context("The sync ended")??;
+    let updates = updates.try_recv().context("The sync brought no rooms")?;
+    Ok((client, updates))
+}
+
+/// Returns whether the user already read a missed event on another device, going by their own receipts and posts.
+fn is_read(missed: &MissedEvent, update: &JoinedRoomUpdate, own_user_id: &UserId) -> bool {
+    let thread_root_event_id = extract_thread_root(&missed.raw_event);
+    let events = &update.timeline.events;
+    let get_position = |event_id: &EventId| events.iter().position(|event| event.event_id() == Some(event_id));
+    let position = get_position(&missed.event_id);
+    // An event that isn't among the newest ones is older than all of them.
+    let is_covered_by = |receipt_event_id: &EventId, receipt: &Receipt| match (get_position(receipt_event_id), position) {
+        (Some(receipt_position), Some(position)) => receipt_position >= position,
+        (Some(_), None) => true,
+        (None, Some(_)) => false,
+        // Then the user likely had it on screen if they sent the receipt after it came.
+        (None, None) => receipt.ts.is_some_and(|ts| ts >= missed.received_at),
+    };
+    get_own_receipts(update, own_user_id).iter().any(|(event_id, receipt)| {
+        // Unthreaded receipts cover every timeline, while the others only cover their own.
+        let is_for_timeline = match &receipt.thread {
+            ReceiptThread::Unthreaded => true,
+            ReceiptThread::Main => thread_root_event_id.is_none(),
+            ReceiptThread::Thread(root) => thread_root_event_id.as_ref() == Some(root),
+            _ => false,
+        };
+        is_for_timeline && is_covered_by(event_id, receipt)
+    }) || events.iter().skip(position.map_or(0, |position| position + 1)).any(|later_event| {
+        is_implicit_read_receipt(later_event, own_user_id) && extract_thread_root(later_event.raw()) == thread_root_event_id
+    })
+}
+
+/// Returns the user's own read receipts that the sync brought for a room, along with the events they point to.
+fn get_own_receipts(update: &JoinedRoomUpdate, own_user_id: &UserId) -> Vec<(OwnedEventId, Receipt)> {
+    update.ephemeral.iter()
+        .filter_map(|event| match event.deserialize() {
+            Ok(AnySyncEphemeralRoomEvent::Receipt(event)) => Some(event.content.0),
+            _ => None,
+        })
+        .flatten()
+        .flat_map(|(event_id, receipts)| {
+            receipts.into_iter()
+                .filter(|(receipt_type, _)| matches!(receipt_type, ReceiptType::Read | ReceiptType::ReadPrivate))
+                .filter_map(move |(_, mut users)| Some((event_id.clone(), users.remove(own_user_id)?)))
+        })
+        .collect()
+}
+
+/// Returns `event` decrypted, or as it is if it isn't encrypted or we don't have its room key.
+async fn decrypt(room: &Room, event: TimelineEvent) -> TimelineEvent {
+    if !is_encrypted(&event) { return event }
+    match room.decrypt_event(event.raw().cast_ref_unchecked::<OriginalSyncRoomEncryptedEvent>(), None).await {
+        Ok(event) => event,
+        Err(e) => {
+            warning!("Couldn't decrypt a message that the device got no push for: {e}");
+            event
+        }
+    }
+}
+
+/// Returns whether a notification can show such an event. In rooms set to "All messages", homeservers also notify
+/// about every deletion and every change to the room.
+fn can_show(raw_event: &Raw<AnySyncTimelineEvent>) -> bool {
+    // The only membership changes that they notify about are invites.
+    matches!(raw_event.get_field("type"), Ok(Some(TimelineEventType::RoomMember)))
+        || get_notifying_message(raw_event).is_some_and(|message| get_message_content(&message, None, "").is_some())
+}
+
+/// Returns how long ago `time` was.
+fn get_age(time: MilliSecondsSinceUnixEpoch) -> Duration {
+    time.to_system_time().and_then(|time| time.elapsed().ok()).unwrap_or_default()
+}
+
+/// Returns whether `event` is still encrypted.
+fn is_encrypted(event: &TimelineEvent) -> bool {
+    matches!(event.raw().get_field("type"), Ok(Some(TimelineEventType::RoomEncrypted)))
+}

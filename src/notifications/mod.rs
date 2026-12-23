@@ -19,6 +19,7 @@ mod ids;
 mod images;
 mod interaction;
 mod journal;
+mod missed;
 mod pipeline;
 mod push_work;
 mod pushed;

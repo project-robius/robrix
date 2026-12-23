@@ -36,6 +36,10 @@ pub struct SavedNotificationsState {
     /// messages too, so all that a room's notifications showed belongs to the one of its main timeline.
     #[serde(default)]
     pub has_thread_notifications: bool,
+    /// When Robrix asked for the last sync that came in, which brought everything the homeserver had by then,
+    /// or `None` if none came in yet since Robrix saves this.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_sync_time: Option<MilliSecondsSinceUnixEpoch>,
 }
 
 impl SavedNotificationsState {

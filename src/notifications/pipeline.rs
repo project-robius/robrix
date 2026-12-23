@@ -1169,7 +1169,7 @@ pub(crate) async fn build_shown_message(
 }
 
 /// Returns the new content of the newest valid edit among `edits` of `event`, if it has one.
-fn get_newest_edit(event: &TimelineEvent, edits: &[TimelineEvent]) -> Option<MessageType> {
+pub(crate) fn get_newest_edit(event: &TimelineEvent, edits: &[TimelineEvent]) -> Option<MessageType> {
     edits.iter().rev()
         .filter(|edit| check_validity_of_replacement_events(
             event.raw(),

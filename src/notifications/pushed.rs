@@ -13,7 +13,7 @@ use std::{
 };
 use makepad_widgets::{error, warning};
 use robius_notifications::MAX_CONVERSATION_MESSAGES;
-use ruma::{OwnedEventId, OwnedRoomId, UserId};
+use ruma::{EventId, MilliSecondsSinceUnixEpoch, OwnedEventId, OwnedRoomId, RoomId, UserId};
 use rustc_hash::{FxHashMap, FxHashSet};
 use serde::{Deserialize, Serialize};
 use tokio::sync::oneshot;
@@ -28,36 +28,46 @@ use crate::{
 };
 use super::{
     NotificationKey, ReadTargets,
+    handled::MAX_HANDLED_EVENTS_PER_ROOM,
     pipeline::{UndecryptedEvent, remove_undecrypted_event},
     render::ShownMessage,
     task::{NotificationKind, NotificationsTaskState, TimelineNotification},
 };
 
 const PUSHED_EVENTS_DIR_NAME: &str = "pushed_events";
+const CAUGHT_UP_FILE_NAME: &str = "caught_up";
 const APP_MARKER_FILE_NAME: &str = "app_marker";
+const CATCH_UP_MARKER_FILE_NAME: &str = "catch_up_marker";
 const MAX_MARKER_LOCK_TRIES: usize = 10;
 const MARKER_LOCK_RETRY_DELAY: Duration = Duration::from_millis(5);
 /// How long we wait for the OS to say which notifications are showing.
 const ACTIVE_IDS_TIMEOUT: Duration = Duration::from_secs(2);
 
-/// What the notification service extension showed for one pushed event.
+/// What the notification service extension showed for one pushed event, or for one that the device got no push for.
 #[derive(Debug, Serialize, Deserialize)]
 pub(crate) struct PushedEvent {
     pub room_id: OwnedRoomId,
-    pub event_id: OwnedEventId,
+    /// The event, unless it's an invite that the homeserver no longer lists.
+    pub event_id: Option<OwnedEventId>,
     pub shown: PushedShown,
 }
 
 #[derive(Debug, Serialize, Deserialize)]
 pub(crate) enum PushedShown {
-    /// The notification of the pushed event's timeline, with all the messages it shows, oldest first,
-    /// the pushed event's being the newest.
+    /// The notification of the event's timeline, with all the messages it shows, oldest first,
+    /// the event's being the newest.
     Room { messages: Vec<SavedMessage> },
-    /// The invites notification, for the invite that the pushed event is.
+    /// The invites notification, for the invite that the event is.
     Invite,
 }
 
 impl PushedEvent {
+    /// Returns whether it showed the given event, on its own or among a notification's messages.
+    pub(crate) fn has_shown(&self, event_id: &EventId) -> bool {
+        self.event_id.as_deref() == Some(event_id)
+            || matches!(&self.shown, PushedShown::Room { messages } if messages.iter().any(|message| message.event_id == event_id))
+    }
+
     /// Returns the timeline whose notification it showed, along with the messages that notification shows,
     /// or `None` if it showed the invites notification.
     pub(crate) fn get_timeline_messages(&self) -> Option<(TimelineKind, &[SavedMessage])> {
@@ -131,6 +141,9 @@ pub(crate) fn save_pushed_event(user_id: &UserId, pushed: &PushedEvent) -> anyho
 
 /// Loads what the notification service extension showed that Robrix hasn't deleted yet, oldest first,
 /// along with each file, which is `None` for a file that can't be read.
+///
+/// This deletes the files that a newer one replaced, so about one for each notification stays,
+/// however many pushes came since Robrix last ran.
 pub(crate) async fn load_pushed_events(user_id: &UserId) -> Vec<(PathBuf, Option<PushedEvent>)> {
     let dir = get_pushed_events_dir(user_id);
     let mut entries = match tokio::fs::read_dir(&dir).await {
@@ -150,9 +163,11 @@ pub(crate) async fn load_pushed_events(user_id: &UserId) -> Vec<(PathBuf, Option
         }
     }
     paths.sort();
-    let mut pushed_events = Vec::with_capacity(paths.len());
-    for path in paths {
-        let pushed = match tokio::fs::read(&path).await {
+    let mut pushed_events: Vec<(PathBuf, Option<PushedEvent>)> = Vec::new();
+    let mut replaced_files = Vec::new();
+    // The newest come first, so what they replaced takes up no memory.
+    for path in paths.into_iter().rev() {
+        let pushed: Option<PushedEvent> = match tokio::fs::read(&path).await {
             Ok(bytes) => serde_json::from_slice(&bytes)
                 .inspect_err(|e| error!("Failed to parse the pushed event in {}: {e}", path.display()))
                 .ok(),
@@ -163,12 +178,45 @@ pub(crate) async fn load_pushed_events(user_id: &UserId) -> Vec<(PathBuf, Option
                 None
             }
         };
-        pushed_events.push((path, pushed));
+        // A timeline's newer file also has the older messages if its notification still showed them then.
+        let is_replaced = pushed.as_ref().and_then(|pushed| pushed.event_id.as_deref()).is_some_and(|event_id| {
+            pushed_events.iter().filter_map(|(_, newer)| newer.as_ref()).any(|newer| newer.has_shown(event_id))
+        });
+        if is_replaced {
+            replaced_files.push(path);
+        } else {
+            pushed_events.push((path, pushed));
+        }
     }
+    delete_pushed_event_files(replaced_files).await;
+    pushed_events.reverse();
     pushed_events
 }
 
-/// Deletes the files of pushed events whose state we saved.
+/// The last push for which the notification service extension also got everything before it that the device got no push for.
+#[derive(Debug, Serialize, Deserialize)]
+pub(crate) struct CaughtUp {
+    /// The event that the push was about.
+    pub event_id: OwnedEventId,
+    /// When the homeserver got that event.
+    pub received_at: MilliSecondsSinceUnixEpoch,
+}
+
+/// Remembers how far the notification service extension caught up, also after Robrix ran, and returns the file.
+pub(crate) fn save_caught_up(user_id: &UserId, caught_up: &CaughtUp) -> anyhow::Result<PathBuf> {
+    let path = get_pushed_events_dir(user_id).join(CAUGHT_UP_FILE_NAME);
+    // It isn't synced to disk, since the next push just looks further back without it.
+    write_file_atomically_blocking(&path, &serde_json::to_vec(caught_up)?, false)?;
+    Ok(path)
+}
+
+/// Returns how far the notification service extension caught up, if it ever did since the login.
+pub(crate) async fn load_caught_up(user_id: &UserId) -> Option<CaughtUp> {
+    let bytes = tokio::fs::read(get_pushed_events_dir(user_id).join(CAUGHT_UP_FILE_NAME)).await.ok()?;
+    serde_json::from_slice(&bytes).inspect_err(|e| error!("Failed to parse how far we caught up: {e}")).ok()
+}
+
+/// Deletes files of pushed events that we no longer need.
 pub(crate) async fn delete_pushed_event_files(paths: Vec<PathBuf>) {
     for path in paths {
         if let Err(e) = tokio::fs::remove_file(&path).await && e.kind() != ErrorKind::NotFound {
@@ -204,13 +252,15 @@ impl PushedBadge {
             rooms: saved.badge_rooms.clone(),
             invites: saved.invites.iter().map(|(room_id, _)| room_id.clone()).collect(),
         };
-        for pushed in pushed_events {
-            match pushed.shown {
-                PushedShown::Room { .. } => badge.rooms.insert(pushed.room_id.clone()),
-                PushedShown::Invite => badge.invites.insert(pushed.room_id.clone()),
-            };
-        }
+        pushed_events.iter().for_each(|pushed| badge.add(pushed));
         badge
+    }
+
+    pub(crate) fn add(&mut self, pushed: &PushedEvent) {
+        match pushed.shown {
+            PushedShown::Room { .. } => self.rooms.insert(pushed.room_id.clone()),
+            PushedShown::Invite => self.invites.insert(pushed.room_id.clone()),
+        };
     }
 
     pub(crate) fn get_count(&self) -> u32 {
@@ -258,19 +308,31 @@ impl NotificationsTaskState {
         if pushed_events.is_empty() { return }
         // A timeline's newest file has all the messages its notification shows.
         let mut pushed_messages: FxHashMap<TimelineKind, Vec<SavedMessage>> = FxHashMap::default();
+        let mut room_messages: FxHashMap<&RoomId, Vec<&SavedMessage>> = FxHashMap::default();
         for (_, pushed) in &pushed_events {
             let Some(pushed) = pushed else { continue };
-            self.handled.mark_event_as_handled(&pushed.room_id, &pushed.event_id);
-            match pushed.get_timeline_messages() {
-                Some((timeline, messages)) => {
-                    // What the extension showed before threads had notifications of their own can be from other threads too.
-                    let messages = messages.iter()
-                        .filter(|message| message.thread_root_event_id.as_ref() == timeline.thread_root_event_id())
-                        .cloned()
-                        .collect();
-                    pushed_messages.insert(timeline, messages);
+            let Some((timeline, messages)) = pushed.get_timeline_messages() else {
+                if let Some(event_id) = &pushed.event_id {
+                    self.handled.mark_event_as_handled(&pushed.room_id, event_id);
                 }
-                None => self.invites.add_pushed_invite(&pushed.room_id),
+                self.invites.add_pushed_invite(&pushed.room_id);
+                continue;
+            };
+            room_messages.entry(&pushed.room_id).or_default().extend(messages);
+            // What the extension showed before threads had notifications of their own can be from other threads too.
+            let messages = messages.iter()
+                .filter(|message| message.thread_root_event_id.as_ref() == timeline.thread_root_event_id())
+                .cloned()
+                .collect();
+            pushed_messages.insert(timeline, messages);
+        }
+        for (room_id, mut messages) in room_messages {
+            // They can be from several threads. We leave out what's more than a room remembers, since that would
+            // only make it forget newer events.
+            messages.sort_by_key(|message| message.content.as_ref().map(|content| content.timestamp));
+            let num_left_out = messages.len().saturating_sub(MAX_HANDLED_EVENTS_PER_ROOM);
+            for message in &messages[num_left_out..] {
+                self.handled.mark_event_as_handled(room_id, &message.event_id);
             }
         }
         for (timeline, messages) in pushed_messages {
@@ -396,6 +458,8 @@ impl AppMarker {
         match Self::lock() {
             Ok(marker) => {
                 marker.set_activity(activity);
+                // Robrix gets what the device got no push for itself now.
+                CatchUpMarker::delete();
                 Some(marker)
             }
             Err(e) => {
@@ -434,4 +498,37 @@ pub(crate) fn get_marked_app_activity() -> Option<AppActivity> {
     let mut marker = Vec::new();
     file.read_to_end(&mut marker).ok()?;
     Some(AppActivity::new(marker == AppActivity::Active.to_marker()))
+}
+
+/// Says that the notification service extension is getting what the device got no push for, by a file that's there
+/// until this is dropped.
+///
+/// If the extension crashes meanwhile, or the OS ends it for taking too much memory, the file stays, and the pushes
+/// after that only show their own events until Robrix runs. Otherwise the same would happen to each of them.
+pub(crate) struct CatchUpMarker;
+
+impl CatchUpMarker {
+    pub(crate) fn new() -> Self {
+        if let Err(e) = File::create(app_data_dir().join(CATCH_UP_MARKER_FILE_NAME)) {
+            warning!("Failed to mark that we're getting what the device got no push for: {e}");
+        }
+        Self
+    }
+
+    /// Returns whether the extension ended while there was one, and Robrix hasn't run since.
+    pub(crate) fn is_left_over() -> bool {
+        app_data_dir().join(CATCH_UP_MARKER_FILE_NAME).exists()
+    }
+
+    fn delete() {
+        if let Err(e) = std::fs::remove_file(app_data_dir().join(CATCH_UP_MARKER_FILE_NAME)) && e.kind() != ErrorKind::NotFound {
+            warning!("Failed to delete the marker for getting what the device got no push for: {e}");
+        }
+    }
+}
+
+impl Drop for CatchUpMarker {
+    fn drop(&mut self) {
+        if !thread::panicking() { Self::delete() }
+    }
 }
