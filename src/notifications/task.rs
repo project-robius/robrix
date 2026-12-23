@@ -430,7 +430,7 @@ async fn run_notifications_task(
                         state.judge_candidate(candidate).await;
                     }
                     state.num_sync_responses += 1;
-                    state.remove_placeholder();
+                    state.remove_placeholders();
                     // The others only cover the rooms at the top of the rooms list.
                     state.handled.record_sync(matches!(list_state, RoomListState::Running));
                 }

@@ -1,6 +1,7 @@
 //! Turning a timeline's shown messages, or the pending invites, into a `Notification`.
 
 use std::{mem, path::PathBuf, time::{Duration, SystemTime}};
+use makepad_widgets::warning;
 use matrix_sdk::{Room, RoomState, config::RequestConfig, notification_settings::RoomNotificationMode, serde_helpers::extract_thread_root};
 use matrix_sdk_ui::timeline::default_event_filter;
 use robius_notifications::{Action, Conversation, Message, MessageLayout, Notification, Person, SemanticAction, Sound, Urgency};
@@ -12,11 +13,11 @@ use rustc_hash::FxHashMap;
 use serde::{Deserialize, Serialize};
 use tokio::time::Instant;
 use crate::{
-    persistence::SavedMessage, room::RoomAvatar, settings::media_preview_config::get_room_media_rules,
+    is_app_data_shared, persistence::SavedMessage, room::RoomAvatar, settings::media_preview_config::get_room_media_rules,
     shared::avatar::AvatarKind, sliding_sync::TimelineKind, utils::{self, RoomNameId},
 };
 use super::{
-    INVITES_CHANNEL, MARK_AS_READ_ACTION_ID, MENTIONS_CHANNEL, MESSAGES_CHANNEL, META_EVENT_ID, META_READ_TARGETS, META_ROOM_ID, META_THREAD_ROOT_EVENT_ID,
+    INVITES_CHANNEL, LOCKED_PLACEHOLDER_ID, MARK_AS_READ_ACTION_ID, MENTIONS_CHANNEL, MESSAGES_CHANNEL, META_EVENT_ID, META_READ_TARGETS, META_ROOM_ID, META_THREAD_ROOT_EVENT_ID,
     NotificationKey, NotificationPrefs, REPLY_ACTION_ID, ReadTargets,
     actions::get_quick_reply_power_levels, get_conversation_id, get_event_id_metadata,
     images::MessageImage,
@@ -236,7 +237,7 @@ impl NotificationsTaskState {
     pub(crate) fn show_placeholder(&mut self, room_id: &RoomId) {
         if !self.is_available || !self.prefs.as_ref().is_some_and(|prefs| prefs.is_enabled) { return }
         let key = NotificationKey::Placeholder { user_id: self.own_user_id.clone() };
-        let notification = build_placeholder_notification(&self.own_user_id, room_id);
+        let notification = build_placeholder_notification(Some(&self.own_user_id), room_id);
         self.show_notification(key, notification, RenderKind::Alert);
         self.may_have_placeholder = true;
     }
@@ -249,10 +250,22 @@ impl NotificationsTaskState {
         self.show_notification(key, notification, RenderKind::Alert);
     }
 
-    /// Takes down the placeholder for the messages that a sync just brought in.
-    pub(crate) fn remove_placeholder(&mut self) {
+    /// Takes down what stands in for the messages that a sync just brought in.
+    pub(crate) fn remove_placeholders(&mut self) {
         if !mem::take(&mut self.may_have_placeholder) { return }
         self.cancel_notification(&NotificationKey::Placeholder { user_id: self.own_user_id.clone() });
+        if !is_app_data_shared() { return }
+        // The notification service extension may also have left some whose ids don't name an account: the one from before
+        // the first unlock, and any push that the OS showed as it came, since the extension didn't answer it.
+        let result = robius_notifications::get_active_notification_ids(|ids| {
+            let ids = ids.inspect_err(|e| warning!("Couldn't check what the notification service extension left: {e}"));
+            for id in ids.unwrap_or_default() {
+                if NotificationKey::from_notification_id(&id).is_none() && let Err(e) = robius_notifications::cancel(&id) {
+                    warning!("Couldn't take down a push that the notification service extension left: {e}");
+                }
+            }
+        });
+        self.handle_crate_result(result);
     }
 
     /// Shows a notification, and sends the OS's answer back into the task's loop.
@@ -345,11 +358,19 @@ pub(crate) fn build_invites_notification(
 }
 
 /// Builds the notification that stands in for a new message in `room_id` that we couldn't get in time.
-pub(crate) fn build_placeholder_notification(own_user_id: &UserId, room_id: &RoomId) -> Notification {
+///
+/// Without `own_user_id`, it's the one for when we can't tell which account it's for. That one only alerts once,
+/// since we don't know then which messages the user wants to hear either.
+pub(crate) fn build_placeholder_notification(own_user_id: Option<&UserId>, room_id: &RoomId) -> Notification {
+    let id = match own_user_id {
+        Some(user_id) => NotificationKey::Placeholder { user_id: user_id.to_owned() }.to_notification_id(),
+        None => LOCKED_PLACEHOLDER_ID.to_owned(),
+    };
     Notification::new()
-        .set_id(NotificationKey::Placeholder { user_id: own_user_id.to_owned() }.to_notification_id())
+        .set_id(id)
         .set_body("New message")
         .set_channel(MESSAGES_CHANNEL.into())
+        .set_only_alert_once(own_user_id.is_none())
         .add_metadata(META_ROOM_ID, room_id.as_str())
 }
 
