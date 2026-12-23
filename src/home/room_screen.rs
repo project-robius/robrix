@@ -7383,7 +7383,7 @@ fn populate_audio_message_content(
                 .unwrap_or_default(),
             info.mimetype
                 .as_ref()
-                .map(|m| format!("  {},", htmlize::escape_text(m)))
+                .map(|m| format!(",  {}", htmlize::escape_text(m)))
                 .unwrap_or_default(),
             info.size
                 .map(|bytes| format!("  ({})", utils::format_decimal_file_size(bytes.into())))
@@ -7401,7 +7401,7 @@ fn populate_audio_message_content(
 
     message_content_widget.show_message_html(
         cx,
-        &format!("<b>Audio: </b>{caption}File: <i>{filename}</i>{size}{mime}{duration}<br> → <i>Video playback not yet supported.</i>"),
+        &format!("<b>Audio: </b>{caption}File: <i>{filename}</i>{size}{mime}{duration}<br> → <i>Audio playback not yet supported.</i>"),
         should_show_media,
     );
     true
