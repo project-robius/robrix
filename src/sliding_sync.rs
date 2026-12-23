@@ -6858,8 +6858,9 @@ enum LocalSendKind {
 }
 
 impl LocalSendKind {
-    fn new(content: LocalEchoContent) -> Self {
-        match content {
+    /// Returns `None` for a cancelled event, since the send queue doesn't report failures of those.
+    fn new(content: LocalEchoContent) -> Option<Self> {
+        Some(match content {
             LocalEchoContent::Event { serialized_event, .. } => match serialized_event.deserialize() {
                 Ok(content) if is_edit(&content) => Self::Edit,
                 Ok(AnyMessageLikeEventContent::RoomMessage(msg)) => match msg.msgtype {
@@ -6877,7 +6878,8 @@ impl LocalSendKind {
             },
             LocalEchoContent::React { key, .. } => Self::Reaction { key },
             LocalEchoContent::Redaction { .. } => Self::Redaction,
-        }
+            LocalEchoContent::Cancelled => return None,
+        })
     }
 }
 
@@ -6895,7 +6897,7 @@ fn handle_send_queue_subscriber(client: Client, executor: ExecutorSender) -> Joi
         // Failed reactions and poll updates from a previous run would block their room's queue.
         match client.send_queue().local_echoes().await {
             Ok(echoes) => for (_, echoes) in echoes {
-                kinds.extend(echoes.iter().map(|echo| (echo.transaction_id.clone(), LocalSendKind::new(echo.content.clone()))));
+                kinds.extend(echoes.iter().filter_map(|echo| Some((echo.transaction_id.clone(), LocalSendKind::new(echo.content.clone())?))));
                 cancel_hidden_failed_sends(echoes).await
             }
             Err(e) => warning!("Couldn't check for previously failed send requests: {e}"),
@@ -6912,7 +6914,9 @@ fn handle_send_queue_subscriber(client: Client, executor: ExecutorSender) -> Joi
                 res = updates.recv() => match res {
                     Ok(SendQueueUpdate { room_id, update }) => match update {
                         RoomSendQueueUpdate::NewLocalEvent(echo) => {
-                            kinds.insert(echo.transaction_id, LocalSendKind::new(echo.content));
+                            if let Some(kind) = LocalSendKind::new(echo.content) {
+                                kinds.insert(echo.transaction_id, kind);
+                            }
                         }
                         RoomSendQueueUpdate::SentEvent { transaction_id, .. }
                         | RoomSendQueueUpdate::CancelledLocalEvent { transaction_id } => {
@@ -7018,13 +7022,16 @@ async fn cancel_hidden_failed_sends(echoes: Vec<LocalEcho>) {
 
 /// Returns whether a queued event shows up as its own timeline event, unlike an edit, a reaction, a vote or a poll end.
 pub(crate) fn has_own_timeline_item(serialized_event: &SerializableEventContent) -> bool {
-    match serialized_event.deserialize() {
-        Ok(AnyMessageLikeEventContent::Reaction(_)
+    serialized_event.deserialize().map_or(true, |content| is_own_timeline_item(&content))
+}
+
+/// Returns whether an event with this content shows up as its own timeline event, see [`has_own_timeline_item()`].
+pub(crate) fn is_own_timeline_item(content: &AnyMessageLikeEventContent) -> bool {
+    match content {
+        AnyMessageLikeEventContent::Reaction(_)
             | AnyMessageLikeEventContent::UnstablePollResponse(_)
-            | AnyMessageLikeEventContent::UnstablePollEnd(_)
-        ) => false,
-        Ok(content) => !is_edit(&content),
-        Err(_) => true,
+            | AnyMessageLikeEventContent::UnstablePollEnd(_) => false,
+        content => !is_edit(content),
     }
 }
 

@@ -22,7 +22,10 @@ use uuid::Uuid;
 use crate::{
     home::send_status_indicator::{stringify_deletion_error, stringify_send_error},
     shared::popup_list::{PopupItem, PopupKind, enqueue_popup_item},
-    sliding_sync::{SEND_QUEUE_RETRY_DELAY, TimelineKind, get_edited_event_id, get_room_event_cache, get_send_retry_delay, has_own_timeline_item},
+    sliding_sync::{
+        SEND_QUEUE_RETRY_DELAY, TimelineKind, get_edited_event_id, get_room_event_cache, get_send_retry_delay, has_own_timeline_item,
+        is_own_timeline_item,
+    },
     utils::{RoomNameId, UNKNOWN_ERROR_TEXT},
 };
 use super::{
@@ -351,7 +354,7 @@ impl UnsentMessages {
             LocalEchoContent::Redaction { redacts, .. } => {
                 self.tell_about_rejected_deletion(client, &room, redacts, stringify_deletion_error(error)).await;
             }
-            LocalEchoContent::React { .. } => return,
+            LocalEchoContent::React { .. } | LocalEchoContent::Cancelled => return,
         }
         if let Err(e) = send_handle.abort().await {
             error!("Failed to cancel rejected request {} in room {room_id}: {e}", echo.transaction_id);
@@ -774,9 +777,15 @@ impl UnsentRequest {
         Some(Self { text, ..Self::new(key) })
     }
 
-    /// Returns the request that deletes the given message, or `None` if that message is gone already, whoever deleted it.
+    /// Returns the request that deletes the given message, or `None` if that message is gone already, whoever deleted it,
+    /// or if it isn't a message, but e.g. a reaction that the user took back.
     async fn for_deletion_of(room: &Room, event_id: &EventId) -> Option<Self> {
-        if is_message_deleted(&room.client(), room.room_id(), event_id).await { return None }
+        if let Some(event) = find_message(&room.client(), room.room_id(), event_id).await
+            && let Ok(AnySyncTimelineEvent::MessageLike(event)) = event.deserialize()
+            && !event.original_content().is_some_and(|content| is_own_timeline_item(&content))
+        {
+            return None;
+        }
         Some(Self::new(NotificationKey::UnsentDeletion {
             user_id: room.own_user_id().to_owned(),
             timeline: find_timeline_of(room, event_id).await,
@@ -912,11 +921,14 @@ async fn get_echo(client: &Client, room_id: &RoomId, transaction_id: &Transactio
     echoes.into_iter().find(|echo| echo.transaction_id == transaction_id)
 }
 
-fn get_queued_at(content: &LocalEchoContent) -> MilliSecondsSinceUnixEpoch {
-    let (LocalEchoContent::Event { send_handle, .. }
-        | LocalEchoContent::React { send_handle, .. }
-        | LocalEchoContent::Redaction { send_handle, .. }) = content;
-    send_handle.created_at
+/// Returns `None` for a cancelled message, which stays in the queue until that knows whether the message was sent.
+fn get_queued_at(content: &LocalEchoContent) -> Option<MilliSecondsSinceUnixEpoch> {
+    match content {
+        LocalEchoContent::Event { send_handle, .. }
+            | LocalEchoContent::React { send_handle, .. }
+            | LocalEchoContent::Redaction { send_handle, .. } => Some(send_handle.created_at),
+        LocalEchoContent::Cancelled => None,
+    }
 }
 
 /// Returns the messages whose edits are in this queue, oldest first, each along with the text it gets.
