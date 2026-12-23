@@ -37,7 +37,7 @@ const TEST_TIMEOUT: Duration = Duration::from_secs(30);
 /// How long the gateway gets to take a test push.
 const GATEWAY_TIMEOUT: Duration = Duration::from_secs(15);
 /// How often we look for the notification service extension's record of a test push.
-const ARRIVAL_CHECK_INTERVAL: Duration = Duration::from_millis(500);
+const ARRIVAL_CHECK_INTERVAL: Duration = Duration::from_millis(100);
 /// How late a test can end before we take it that Robrix was paused meanwhile, like in the background,
 /// which could have kept its push from coming in.
 const MAX_LATENESS: Duration = Duration::from_secs(3);

@@ -19,7 +19,7 @@ use robius_notifications::{MAX_CONVERSATION_MESSAGES, Notification, PushedNotifi
 use ruma::{EventId, OwnedEventId, OwnedRoomId, OwnedUserId, RoomId, UserId, presence::PresenceState, push::Action};
 use rustc_hash::FxHashSet;
 use serde::Deserialize;
-use tokio::{sync::oneshot, time::{Instant, timeout}};
+use tokio::{sync::oneshot, time::{Instant, sleep, timeout}};
 use crate::{
     persistence::{
         self, FullSessionPersisted, SavedMessage, SavedNotificationsState, find_user_id_by_push_account_key,
@@ -29,7 +29,7 @@ use crate::{
     sliding_sync::{TimelineKind, is_listed_joined_room},
 };
 use super::{
-    NotificationKey, NotificationPrefs,
+    LOCKED_PLACEHOLDER_ID, NotificationKey, NotificationPrefs,
     avatars::get_or_fetch_avatar_files,
     images::get_images_dir,
     pipeline::{build_shown_message, get_notifying_message},
@@ -48,6 +48,10 @@ use super::{
 pub(super) const PROCESS_NAME: &str = "nse";
 /// How long a push can take before its placeholder shows, since the OS shows it as it came after about 30 seconds.
 const PUSH_TIME_LIMIT: Duration = Duration::from_secs(24);
+/// How long the first push after a restart waits for the user to unlock the device, since nobody can read our files before.
+/// Someone who just switched it on is likely about to do that.
+const UNLOCK_TIMEOUT: Duration = Duration::from_secs(10);
+const UNLOCK_CHECK_INTERVAL: Duration = Duration::from_millis(250);
 /// How much longer than its own event a push waits to hear what else the homeserver notified about.
 const MISSED_EVENTS_TIMEOUT: Duration = Duration::from_secs(3);
 /// How long a push can take before it shows without what the device got no push for, which leaves it enough time to show.
@@ -239,15 +243,26 @@ async fn get_answer(
         Some(AppActivity::Running) | None => {}
     }
     // Pushers that Robrix set before pushes said which account they're for are the most recent account's.
-    let user_id = match robrix_account {
-        Some(key) => find_user_id_by_push_account_key(&key).await,
-        None => most_recent_user_id().await,
+    let find_user_id = async || match &robrix_account {
+        Some(key) => find_user_id_by_push_account_key(key).await,
+        None => Ok(most_recent_user_id().await),
     };
+    let mut user_id = find_user_id().await;
+    if user_id.is_err() {
+        // Until the user first unlocks an iPhone that was restarted, we can't read whose push it is.
+        *placeholder = Some(build_placeholder_notification(None, &room_id));
+        // Only the first push waits for that, since the placeholder already shows for the others.
+        let is_first = !get_active_notification_ids().await.contains(LOCKED_PLACEHOLDER_ID);
+        while is_first && user_id.is_err() && received_at.elapsed() < UNLOCK_TIMEOUT {
+            sleep(UNLOCK_CHECK_INTERVAL).await;
+            user_id = find_user_id().await;
+        }
+    }
     // Without an account, it's a leftover push for one that logged out.
-    let Some(user_id) = user_id else { return Ok(Answer::default()) };
+    let Some(user_id) = user_id.context("Couldn't tell which account it's for")? else { return Ok(Answer::default()) };
     let prefs = load_saved_app_prefs(&user_id).await.map_or_else(NotificationPrefs::default, |prefs| NotificationPrefs::from(&prefs));
     if !prefs.is_enabled { return Ok(Answer::default()) }
-    *placeholder = Some(build_placeholder_notification(&user_id, &room_id));
+    *placeholder = Some(build_placeholder_notification(Some(&user_id), &room_id));
     let has_catch_up_failed = CatchUpMarker::is_left_over();
     if has_catch_up_failed { warning!("Getting what the device got no push for failed the last time, so this only shows the push itself."); }
     let context = PushContext {
@@ -340,24 +355,28 @@ impl PushContext {
             badge.get_count()
         });
         if !has_pushed_news {
-            let placeholder = build_placeholder_notification(&self.user_id, &room_id);
+            let placeholder = build_placeholder_notification(Some(&self.user_id), &room_id);
             notifications.push(self.new_notification(placeholder, Vec::new(), true));
-        } else if caught_up.is_some() && self.has_placeholder() {
-            // It stood for something that we have now.
-            if let Err(e) = robius_notifications::cancel(&self.get_placeholder_id()) {
-                warning!("Couldn't take down an earlier push's placeholder: {e}");
+        } else if caught_up.is_some() {
+            // They stood for something that we have now.
+            for id in self.get_active_placeholder_ids() {
+                if let Err(e) = robius_notifications::cancel(id) {
+                    warning!("Couldn't take down an earlier push's placeholder: {e}");
+                }
             }
         }
         Ok(Answer { notifications, badge, caught_up, is_original: false })
     }
 
-    fn get_placeholder_id(&self) -> String {
-        NotificationKey::Placeholder { user_id: self.user_id.clone() }.to_notification_id()
+    /// Returns the ids of the placeholders that show for earlier pushes, since we couldn't get their events.
+    fn get_active_placeholder_ids(&self) -> impl Iterator<Item = &str> {
+        let own_id = NotificationKey::Placeholder { user_id: self.user_id.clone() }.to_notification_id();
+        self.active_ids.iter().map(|id| &**id).filter(move |id| *id == own_id || *id == LOCKED_PLACEHOLDER_ID)
     }
 
-    /// Returns whether an earlier push's placeholder shows, since we couldn't get its event.
+    /// Returns whether an earlier push's placeholder shows.
     pub(super) fn has_placeholder(&self) -> bool {
-        self.active_ids.contains(&self.get_placeholder_id())
+        self.get_active_placeholder_ids().next().is_some()
     }
 
     /// Returns whether Robrix or an earlier push already showed the event or chose not to.
