@@ -41,7 +41,7 @@ use crate::{
     shared::{
         avatar::{AvatarWidgetExt, AvatarWidgetRefExt},
         collapsible_html::handle_link_clicked,
-        room_filter_input_bar::RoomFilterInputBarWidgetExt,
+        room_filter_input_bar::{RoomFilterInputBarWidgetExt, contains_keywords},
         styles::apply_lavender_button_style,
     },
     sliding_sync::{MatrixRequest, UserPowerLevelsUpdated, submit_async_request},
@@ -1466,12 +1466,12 @@ impl SpaceLobbyScreen {
 
     /// Returns whether the given [`SpaceRoomInfo`] matches the filter keywords.
     fn matches_filter(info: &SpaceRoomInfo, keywords: &str) -> bool {
-        info.room_name_id.display().to_lowercase().contains(keywords)
+        contains_keywords(&info.room_name_id.display(), keywords)
             || info.room_name_id.room_id().as_str().to_lowercase().contains(keywords)
             || info.canonical_alias.as_ref()
                 .is_some_and(|a| a.as_str().to_lowercase().contains(keywords))
             || info.topic.as_ref()
-                .is_some_and(|t| t.to_lowercase().contains(keywords))
+                .is_some_and(|t| contains_keywords(t, keywords))
     }
 
     /// Saves the current UI state to the cache. Call this when the screen is being hidden.

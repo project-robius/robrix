@@ -6,7 +6,7 @@ use matrix_sdk::ruma::{
     OwnedRoomAliasId, RoomAliasId, RoomId, events::tag::{TagName, Tags}
 };
 
-use crate::{home::rooms_list::{InvitedRoomInfo, JoinedRoomInfo}, home::spaces_bar::JoinedSpaceInfo, sliding_sync::UserPowerLevels};
+use crate::{home::rooms_list::{InvitedRoomInfo, JoinedRoomInfo}, home::spaces_bar::JoinedSpaceInfo, shared::room_filter_input_bar::contains_keywords, sliding_sync::UserPowerLevels};
 
 static EMPTY_TAGS: Tags = BTreeMap::new();
 
@@ -258,9 +258,7 @@ impl RoomDisplayFilterBuilder {
     }
 
     fn matches_room_name(room: &dyn FilterableRoom, keywords: &str) -> bool {
-        room.room_name()
-            .to_lowercase()
-            .contains(keywords)
+        contains_keywords(&room.room_name(), keywords)
     }
 
     fn matches_room_alias(room: &dyn FilterableRoom, keywords: &str) -> bool {
