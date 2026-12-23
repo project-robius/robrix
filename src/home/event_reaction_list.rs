@@ -236,6 +236,9 @@ impl Widget for ReactionList {
                         // update the reaction button before the timeline is updated
                         let mut reaction_button = button_ref.clone();
                         apply_reaction_button_colors(cx, &mut reaction_button, !reaction_data.includes_user);
+                        // If that fails before the next draw, the reactions are the same as before,
+                        // and `set_list()` still has to give this button its old colors back.
+                        self.last_reaction_counts = None;
                         self.do_hover_out(cx, scope, button_ref);
                     }
                     // Touch never sends a hover-out, so clear the highlight the long press set.
@@ -469,6 +472,11 @@ fn apply_reaction_button_colors(cx: &mut Cx, button: &mut ViewRef, includes_user
 /// Returns whether the given reaction is a custom emoji, which is the `mxc://` URI of its image.
 pub fn is_custom_emoji(reaction: &str) -> bool {
     <&MxcUri>::from(reaction).is_valid()
+}
+
+/// Returns what to call the given reaction in a sentence, as in "Couldn't send your 👍 reaction".
+pub fn get_reaction_name(reaction: &str) -> &str {
+    if is_custom_emoji(reaction) { "custom emoji" } else { reaction }
 }
 
 /// Returns the reaction that the user typed, or `None` if it's blank.

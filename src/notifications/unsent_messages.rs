@@ -12,7 +12,7 @@ use matrix_sdk::{
 use robius_notifications::{Completion, LockScreenVisibility, Notification, SettingsScope};
 use ruma::{
     EventId, MilliSecondsSinceUnixEpoch, OwnedEventId, OwnedRoomId, OwnedTransactionId, RoomId, TransactionId, UserId,
-    events::{AnyMessageLikeEventContent, AnySyncTimelineEvent, room::message::{MessageType, Relation}},
+    events::{AnyMessageLikeEventContent, AnySyncMessageLikeEvent, AnySyncTimelineEvent, room::message::{MessageType, Relation}},
     serde::Raw,
 };
 use rustc_hash::FxHashMap;
@@ -20,7 +20,10 @@ use serde::{Deserialize, Serialize};
 use tokio::{sync::{broadcast::{self, error::RecvError}, oneshot, watch}, time::Instant};
 use uuid::Uuid;
 use crate::{
-    home::send_status_indicator::{stringify_deletion_error, stringify_send_error},
+    home::{
+        event_reaction_list::get_reaction_name,
+        send_status_indicator::{stringify_deletion_error, stringify_send_error},
+    },
     shared::popup_list::{PopupItem, PopupKind, enqueue_popup_item},
     sliding_sync::{
         SEND_QUEUE_RETRY_DELAY, TimelineKind, get_edited_event_id, get_room_event_cache, get_send_retry_delay, has_own_timeline_item,
@@ -405,9 +408,24 @@ impl UnsentMessages {
         self.hold_popup(None, popup);
     }
 
-    /// Tells the user that a message they deleted is still there, if it is, since that deletion was rejected.
+    /// Tells the user that a message they deleted or a reaction they took back is still there, if it is,
+    /// since that deletion was rejected. For a reaction, a popup is enough.
     async fn tell_about_rejected_deletion(&mut self, client: &Client, room: &Room, event_id: &EventId, reason: &str) {
-        let Some(request) = UnsentRequest::for_deletion_of(room, event_id).await else { return };
+        let Some(request) = UnsentRequest::for_deletion_of(room, event_id).await else {
+            if let Some(reaction) = find_reaction(room, event_id).await {
+                enqueue_popup_item(PopupItem {
+                    message: format!(
+                        "Couldn't take back your {} reaction in {}: {reason}",
+                        get_reaction_name(&reaction),
+                        RoomNameId::from_room(room).await,
+                    ).into(),
+                    kind: PopupKind::Error,
+                    auto_dismissal_duration: Some(8.0),
+                    id: None,
+                });
+            }
+            return;
+        };
         let key = self.forget_rejected_change(client, room.room_id(), request).await;
         let popup = PopupItem {
             message: format!("Couldn't delete a message in {}: {reason}", RoomNameId::from_room(room).await).into(),
@@ -888,6 +906,13 @@ async fn build_notification(
 async fn find_message(client: &Client, room_id: &RoomId, event_id: &EventId) -> Option<Raw<AnySyncTimelineEvent>> {
     let (event_cache, _drop_handles) = get_room_event_cache(client, room_id).await?;
     event_cache.find_event(event_id).await.ok().flatten().map(|message| message.raw().clone())
+}
+
+/// Returns the reaction that was sent with the given event, if that's what it is.
+async fn find_reaction(room: &Room, event_id: &EventId) -> Option<String> {
+    let event = find_message(&room.client(), room.room_id(), event_id).await?;
+    let AnySyncTimelineEvent::MessageLike(AnySyncMessageLikeEvent::Reaction(reaction)) = event.deserialize().ok()? else { return None };
+    Some(reaction.as_original()?.content.relates_to.key.clone())
 }
 
 /// Returns the timeline that the given message is in: that of its thread, or else the room's main timeline.
