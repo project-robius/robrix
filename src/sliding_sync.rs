@@ -10,12 +10,12 @@ use makepad_widgets::{error, image_cache::image_size_by_data, log, warning, Cx, 
 use matrix_sdk_base::{crypto::{DecryptionSettings, TrustRequirement}, latest_event::LatestEventValue as BaseLatestEventValue};
 use matrix_sdk::{
     authentication::oauth::{error::{OAuthDiscoveryError, OAuthError}, registration::{ApplicationType, ClientMetadata, Localized, OAuthGrantType}, OAuthAuthorizationData}, config::RequestConfig, encryption::{identities::Device, recovery::{IdentityResetHandle, RecoveryError, RecoveryState}, secret_storage::SecretStorageError, CrossSigningResetAuthType, EncryptionSettings}, event_cache::{EventCacheDropHandles, RoomEventCache, ThreadEventCache}, event_handler::EventHandlerDropGuard, media::MediaRequestParameters, room::{edit::EditedContent, reply::Reply, Receipts, RoomMemberRole}, serde_helpers::{extract_relation, extract_thread_root}, ruma::{
-        api::{client::{alias::get_alias, authenticated_media::get_media_preview, discovery::get_authorization_server_metadata::v1::{AccountManagementAction, AccountManagementActionData, Prompt}, membership::joined_rooms, profile::{AvatarUrl, DisplayName}, receipt::create_receipt::v3::ReceiptType, session::get_login_types::v3::LoginType, uiaa::{self, AuthData, AuthType, MatrixUserIdentifier, UserIdentifier}}, error::{ErrorKind, RetryAfter}}, events::{
+        api::{client::{alias::get_alias, authenticated_media::get_media_preview, discovery::get_authorization_server_metadata::v1::{AccountManagementAction, AccountManagementActionData, Prompt}, membership::joined_rooms, profile::{AvatarUrl, DisplayName}, receipt::create_receipt::v3::ReceiptType, session::get_login_types::v3::LoginType, state::get_state_event_for_key, uiaa::{self, AuthData, AuthType, MatrixUserIdentifier, UserIdentifier}}, error::{ErrorKind, RetryAfter}}, events::{
             media_preview_config::MediaPreviewConfigEventContent,
             receipt::{ReceiptThread, ReceiptType as ReceiptEventType},
             relation::RelationType,
             room::{
-                encrypted::Relation as EncryptedRelation, member::MembershipState, message::{LocationMessageEventContent, MessageType, Relation, RoomMessageEventContent, TextMessageEventContent}, pinned_events::RoomPinnedEventsEventContent, power_levels::{RoomPowerLevels, SyncRoomPowerLevelsEvent}, redaction::SyncRoomRedactionEvent, tombstone::RoomTombstoneEventContent, MediaSource
+                encrypted::Relation as EncryptedRelation, member::{MembershipState, RoomMemberEventContent}, message::{LocationMessageEventContent, MessageType, Relation, RoomMessageEventContent, TextMessageEventContent}, pinned_events::RoomPinnedEventsEventContent, power_levels::{RoomPowerLevels, SyncRoomPowerLevelsEvent}, redaction::SyncRoomRedactionEvent, tombstone::RoomTombstoneEventContent, MediaSource
             }, poll::{unstable_end::UnstablePollEndEventContent, unstable_response::UnstablePollResponseEventContent, unstable_start::{NewUnstablePollStartEventContent, UnstablePollStartContentBlock, UnstablePollStartEventContent}}, AnyMessageLikeEventContent, AnySyncMessageLikeEvent, AnySyncTimelineEvent, MessageLikeEventType, StateEventType
         }, MilliSecondsSinceUnixEpoch, OwnedEventId, OwnedMxcUri, OwnedRoomId, OwnedTransactionId, OwnedUserId, RoomOrAliasId, TransactionId, UserId, serde::Raw
     }, notification_settings::RoomNotificationMode, send_queue::{LocalEcho, LocalEchoContent, RoomSendQueueUpdate, SendQueueUpdate}, sliding_sync::VersionBuilder, store::SerializableEventContent, Client, ClientBuildError, HttpError, OwnedServerName, Room, RoomDisplayName, RoomMemberships, RoomState, SessionChange, SuccessorRoom
@@ -24,7 +24,7 @@ use matrix_sdk::Error;
 #[cfg(not(target_os = "ios"))]
 use matrix_sdk::utils::local_server::{LocalServerBuilder, LocalServerResponse};
 use matrix_sdk_ui::{
-    RoomListService, Timeline, encryption_sync_service, room_list_service::{self, RoomListItem, RoomListLoadingState, filters}, sync_service::{self, SyncService}, timeline::{AttachmentSource, EventSendState, LatestEventValue, RedactError, RoomExt, TimelineEventItemId, TimelineFocus, TimelineItem, TimelineItemContent, TimelineReadReceiptTracking, TimelineDetails}
+    RoomListService, Timeline, encryption_sync_service, room_list_service::{self, RoomListItem, RoomListLoadingState, filters}, sync_service::{self, SyncService}, timeline::{AttachmentSource, EventSendState, LatestEventValue, Profile, RedactError, RoomExt, TimelineEventItemId, TimelineFocus, TimelineItem, TimelineItemContent, TimelineReadReceiptTracking, TimelineDetails}
 };
 use robius_notifications::{Completion, ProcessHold};
 use robius_push::PushMessage;
@@ -4282,8 +4282,8 @@ struct JoinedRoomDetails {
     room_info_subscriber: Option<RoomDataSubscriber<UnboundedSender<Option<RoomNotificationMode>>>>,
     /// The task that watches for this room's members' identity resets while this room is shown.
     identity_resets_subscriber: Option<JoinHandle<()>>,
-    /// The task that keeps this room's preview in the rooms list up to date while its latest message is a poll.
-    latest_poll_subscriber: Option<JoinHandle<()>>,
+    /// The task that keeps this room's preview in the rooms list up to date while its latest event stays the same.
+    latest_event_updater: Option<JoinHandle<()>>,
 }
 impl Drop for JoinedRoomDetails {
     fn drop(&mut self) {
@@ -4297,7 +4297,7 @@ impl Drop for JoinedRoomDetails {
         if let Some(task) = self.identity_resets_subscriber.take() {
             task.abort();
         }
-        if let Some(task) = self.latest_poll_subscriber.take() {
+        if let Some(task) = self.latest_event_updater.take() {
             task.abort();
         }
     }
@@ -6443,7 +6443,7 @@ async fn add_new_room(new_room: &RoomListServiceRoomInfo) -> Result<()> {
             threads_list_subscriber: None,
             room_info_subscriber: None,
             identity_resets_subscriber: None,
-            latest_poll_subscriber: None,
+            latest_event_updater: None,
         },
     );
     // A visible RoomScreen might still have this room's previous channel endpoints,
@@ -6473,7 +6473,7 @@ async fn add_new_room(new_room: &RoomListServiceRoomInfo) -> Result<()> {
         media_rules: new_room.media_rules,
     }));
     // Start this after the update above, so the rooms list knows about the room first.
-    start_latest_poll_subscriber(&new_room.room, latest_event);
+    start_latest_event_updater(&new_room.room, latest_event);
 
     Cx::post_action(AppStateAction::RoomLoadedSuccessfully {
         room_name_id,
@@ -7632,11 +7632,11 @@ async fn update_latest_event(room: &Room) {
             });
         }
     }
-    // Wait for the previous poll's task to stop, or else it could still replace this newer preview.
-    let old_subscriber = ALL_JOINED_ROOMS.lock().unwrap()
+    // Wait for the previous latest event's task to stop, or else it could still replace this newer preview.
+    let old_updater = ALL_JOINED_ROOMS.lock().unwrap()
         .get_mut(room.room_id())
-        .and_then(|jrd| jrd.latest_poll_subscriber.take());
-    if let Some(task) = old_subscriber {
+        .and_then(|jrd| jrd.latest_event_updater.take());
+    if let Some(task) = old_updater {
         task.abort();
         let _ = task.await;
     }
@@ -7644,31 +7644,89 @@ async fn update_latest_event(room: &Room) {
         room_id: room.room_id().to_owned(),
         latest,
     });
-    start_latest_poll_subscriber(room, latest_event);
+    start_latest_event_updater(room, latest_event);
 }
 
-/// If the given latest event of the given room is a poll, this starts the task that keeps
-/// the room's preview up to date with that poll. See [`latest_poll_subscriber_handler()`].
-fn start_latest_poll_subscriber(room: &Room, latest_event: LatestEventValue) {
-    let (LatestEventValue::Remote { content, .. } | LatestEventValue::Local { content, .. }) = &latest_event else { return };
-    if !content.is_poll() {
+/// Starts the task that updates the given room's preview after it first showed the given latest event, if needed:
+/// * If we don't know the event's sender yet, their name replaces their user ID once we've fetched it.
+///   The homeserver only tells us about those who sent a room's newest events, but the preview may show
+///   an older message, e.g., if others have reacted to it or joined the room since then.
+/// * If the event is a poll, see [`latest_poll_subscriber_handler()`].
+fn start_latest_event_updater(room: &Room, mut latest_event: LatestEventValue) {
+    let is_sender_unknown = matches!(
+        latest_event,
+        LatestEventValue::Remote { is_own: false, profile: TimelineDetails::Unavailable, .. }
+    );
+    let poll_id = get_latest_poll_id(room, &latest_event);
+    if !is_sender_unknown && poll_id.is_none() {
         return;
+    }
+    let mut all_joined_rooms = ALL_JOINED_ROOMS.lock().unwrap();
+    let Some(jrd) = all_joined_rooms.get_mut(room.room_id()) else { return };
+    let timeline = jrd.main_timeline.timeline.clone();
+    jrd.latest_event_updater = Some(Handle::current().spawn(async move {
+        let room = timeline.room();
+        if is_sender_unknown && let LatestEventValue::Remote { sender, profile, .. } = &mut latest_event {
+            match fetch_member_profile(room, sender).await {
+                Ok(sender_profile) => {
+                    *profile = TimelineDetails::Ready(sender_profile);
+                    enqueue_rooms_list_update(RoomsListUpdate::UpdateLatestEvent {
+                        room_id: room.room_id().to_owned(),
+                        latest: get_latest_event_details(&latest_event, None, room).await,
+                    });
+                }
+                Err(e) => warning!("Failed to fetch the name of {sender} for the preview of room {}: {e}", room.room_id()),
+            }
+        }
+        if let Some(poll_id) = poll_id {
+            latest_poll_subscriber_handler(timeline, poll_id, latest_event).await;
+        }
+    }));
+}
+
+/// Fetches the given member's profile in the given room, once there's a connection.
+///
+/// Unlike `Room::get_member()`, this doesn't fetch all other members of the room too.
+async fn fetch_member_profile(room: &Room, user_id: &UserId) -> Result<Profile> {
+    loop {
+        let request = get_state_event_for_key::v3::Request::new(
+            room.room_id().to_owned(),
+            StateEventType::RoomMember,
+            user_id.to_string(),
+        );
+        match room.client().send(request).await.map_err(Error::from) {
+            Ok(response) => {
+                let member = response.into_content().deserialize_as_unchecked::<RoomMemberEventContent>()?;
+                return Ok(Profile {
+                    display_name: member.displayname,
+                    avatar_url: member.avatar_url,
+                    ..Default::default()
+                });
+            }
+            Err(e) => if !wait_to_retry_if_offline(&e).await {
+                return Err(e.into());
+            }
+        }
+    }
+}
+
+/// If the given latest event of the given room is a poll, this returns that poll's ID.
+fn get_latest_poll_id(room: &Room, latest_event: &LatestEventValue) -> Option<OwnedEventId> {
+    let (LatestEventValue::Remote { content, .. } | LatestEventValue::Local { content, .. }) = latest_event else { return None };
+    if !content.is_poll() {
+        return None;
     }
     // Only the base room's version of the latest event includes its ID.
     // There isn't one until the poll has been sent, upon which we update the latest event again.
     let base_latest_event = room.deref().latest_event();
-    let Some(mut poll_id) = base_latest_event.event_id() else { return };
+    let poll_id = base_latest_event.event_id()?;
     // The latest event of an edited poll is its newest edit, but the timeline only has the poll itself.
     if let BaseLatestEventValue::Remote(event) = &base_latest_event
         && let Some((RelationType::Replacement, edited_poll_id)) = extract_relation(event.raw())
     {
-        poll_id = edited_poll_id;
+        return Some(edited_poll_id);
     }
-    let mut all_joined_rooms = ALL_JOINED_ROOMS.lock().unwrap();
-    let Some(jrd) = all_joined_rooms.get_mut(room.room_id()) else { return };
-    jrd.latest_poll_subscriber = Some(Handle::current().spawn(
-        latest_poll_subscriber_handler(jrd.main_timeline.timeline.clone(), poll_id, latest_event)
-    ));
+    Some(poll_id)
 }
 
 /// Updates a room's preview in the rooms list whenever the poll that it shows changes,
