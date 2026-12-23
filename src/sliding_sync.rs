@@ -1482,8 +1482,11 @@ async fn matrix_worker_task(
                 // Spawn a new async task that will make the actual edit request.
                 let _edit_task = Handle::current().spawn(async move {
                     log!("Sending request to edit message {timeline_event_item_id:?} in {timeline_kind}...");
-                    // Building the edit parses Markdown, so we do it here rather than on the UI thread.
-                    let result = timeline.edit(&timeline_event_item_id, edit.into_content()).await;
+                    let result = match load_message_again(&timeline, &timeline_event_item_id).await {
+                        // Building the edit parses Markdown, so we do it here rather than on the UI thread.
+                        Ok(()) => timeline.edit(&timeline_event_item_id, edit.into_content()).await,
+                        Err(e) => Err(e),
+                    };
                     match result {
                         Ok(_) => {
                             log!("Successfully edited message {timeline_event_item_id:?} in {timeline_kind}.");
@@ -3618,12 +3621,19 @@ async fn matrix_worker_task(
 
                 let _toggle_reaction_task = Handle::current().spawn(async move {
                     log!("Sending toggle reaction {reaction:?} to {timeline_kind}: ...");
-                    match timeline.toggle_reaction(&timeline_event_id, &reaction).await {
+                    let result = match load_message_again(&timeline, &timeline_event_id).await {
+                        Ok(()) => timeline.toggle_reaction(&timeline_event_id, &reaction).await,
+                        Err(e) => Err(e),
+                    };
+                    match result {
                         Ok(_send_handle) => {
                             log!("Sent toggle reaction {reaction:?} to {timeline_kind}.");
                             SignalToUI::set_ui_signal();
                         },
-                        Err(_e) => error!("Failed to send toggle reaction to {timeline_kind}; error: {_e:?}"),
+                        Err(e) => {
+                            error!("Failed to send toggle reaction to {timeline_kind}; error: {e:?}");
+                            enqueue_popup_notification(format!("Couldn't react to this message: {e}"), PopupKind::Error, Some(8.0));
+                        }
                     }
                 });
             },
@@ -3736,7 +3746,11 @@ async fn matrix_worker_task(
                 };
 
                 let _redact_task = Handle::current().spawn(async move {
-                    match timeline.redact(&timeline_event_id, reason.as_deref()).await {
+                    let result = match load_message_again(&timeline, &timeline_event_id).await {
+                        Ok(()) => timeline.redact(&timeline_event_id, reason.as_deref()).await,
+                        Err(e) => Err(e),
+                    };
+                    match result {
                         Ok(()) => log!("Requested redaction of {timeline_event_id:?} in {timeline_kind}."),
                         Err(e) => {
                             error!("Failed to redact message in {timeline_kind}; error: {e:?}");
@@ -4538,6 +4552,8 @@ async fn edit_poll(
     let TimelineEventItemId::EventId(event_id) = timeline_event_item_id else {
         return Err(PollEditError::Failed("the poll hasn't been sent yet.".into()));
     };
+    load_message_again(timeline, timeline_event_item_id).await
+        .map_err(|e| PollEditError::Failed(e.to_string()))?;
     let Some(item) = timeline.item_by_event_id(event_id).await else {
         return Err(PollEditError::Failed("the poll couldn't be found.".into()));
     };
@@ -4555,6 +4571,22 @@ async fn edit_poll(
     let edited_content = EditedContent::PollStart { fallback_text, new_content: poll };
     timeline.edit(timeline_event_item_id, edited_content).await
         .map_err(|e| PollEditError::Failed(e.to_string()))
+}
+
+/// Loads older messages until the given one is back in the timeline, if it isn't there.
+///
+/// If lots of messages come in at once, the SDK drops all older ones from the timeline. The user may still see those,
+/// since the UI keeps their place, but the SDK can only edit, delete, or react to a message that's in the timeline.
+async fn load_message_again(timeline: &Timeline, timeline_event_id: &TimelineEventItemId) -> Result<(), matrix_sdk_ui::timeline::Error> {
+    /// Loading 100 messages at a time, this gives up after 10,000 messages, in case it isn't there at all.
+    const MAX_PAGES: usize = 100;
+    let TimelineEventItemId::EventId(event_id) = timeline_event_id else { return Ok(()) };
+    for _ in 0..MAX_PAGES {
+        if timeline.item_by_event_id(event_id).await.is_some() || timeline.paginate_backwards(100).await? {
+            break;
+        }
+    }
+    Ok(())
 }
 
 /// Obtains the lock on `ALL_JOINED_ROOMS` and returns the timeline and timeline update sender for the given timeline kind.
