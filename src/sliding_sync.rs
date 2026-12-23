@@ -7030,10 +7030,18 @@ pub(crate) fn has_own_timeline_item(serialized_event: &SerializableEventContent)
 
 /// Returns whether this is an edit of a message or a poll.
 fn is_edit(content: &AnyMessageLikeEventContent) -> bool {
+    get_edited_event_id(content).is_some()
+}
+
+/// Returns the message or poll that this is an edit of, if it's one.
+pub(crate) fn get_edited_event_id(content: &AnyMessageLikeEventContent) -> Option<&EventId> {
     match content {
-        AnyMessageLikeEventContent::RoomMessage(msg) => matches!(msg.relates_to, Some(Relation::Replacement(_))),
-        AnyMessageLikeEventContent::UnstablePollStart(poll) => matches!(poll, UnstablePollStartEventContent::Replacement(_)),
-        _ => false,
+        AnyMessageLikeEventContent::RoomMessage(msg) => match &msg.relates_to {
+            Some(Relation::Replacement(edit)) => Some(&edit.event_id),
+            _ => None,
+        },
+        AnyMessageLikeEventContent::UnstablePollStart(UnstablePollStartEventContent::Replacement(edit)) => Some(&edit.relates_to.event_id),
+        _ => None,
     }
 }
 

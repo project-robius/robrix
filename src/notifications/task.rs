@@ -17,7 +17,7 @@ use matrix_sdk_base::{RoomInfoNotableUpdate, RoomInfoNotableUpdateReasons};
 use matrix_sdk_ui::{RoomListService, room_list_service::State as RoomListState};
 use robius_notifications::{Error as NotificationsError, NotificationSettings, PermissionOptions, SettingsScope};
 use ruma::{
-    MilliSecondsSinceUnixEpoch, OwnedEventId, OwnedRoomId, OwnedUserId, RoomId, TransactionId,
+    MilliSecondsSinceUnixEpoch, OwnedEventId, OwnedRoomId, OwnedUserId, RoomId,
     events::{
         RoomAccountDataEvent,
         media_preview_config::{MediaPreviewConfigEventContent, UnstableMediaPreviewConfigEventContent},
@@ -56,7 +56,7 @@ use super::{
     read_state::ThreadWatchers,
     render::ShownMessage,
     status::show_reply_update,
-    unsent_messages::is_message_deleted,
+    unsent_messages::{get_queued_edits, is_message_deleted},
 };
 
 /// Spawns this session's notifications task, returning once it's ready for the first sync.
@@ -609,7 +609,8 @@ impl NotificationsTaskState {
             NotificationsRequest::ShowUnsentMessage { key, notification } => {
                 let is_on_screen = self.is_app_active && match &key {
                     NotificationKey::UnsentMessage { timeline, .. } => self.visible.timelines_at_bottom.contains(timeline),
-                    NotificationKey::UnsentDeletion { event_id, .. } => self.visible.unsent_deletions.contains(event_id),
+                    NotificationKey::UnsentEdit { event_id, .. }
+                        | NotificationKey::UnsentDeletion { event_id, .. } => self.visible.unsent_changes.contains(event_id),
                     // A rejected edit only gets one while the user isn't using Robrix.
                     _ => false,
                 };
@@ -794,17 +795,9 @@ impl NotificationsTaskState {
                 NotificationKey::ReplyStatus { .. } => self.on_status_notice_shown(key),
                 // It stays until the user has sent the edit again or closed the editor.
                 NotificationKey::RejectedEdit { .. } => self.on_status_notice_shown(key),
-                // Opening its timeline does too, unless the message was sent or cancelled before we could take it down.
-                NotificationKey::UnsentMessage { ref timeline, ref transaction_id, .. } => {
-                    if is_enabled && self.is_message_queued(timeline.room_id(), transaction_id).await {
-                        self.on_status_notice_shown(key);
-                    } else {
-                        self.cancel_notification(&key);
-                    }
-                }
-                // Neither having it on screen nor a later sync can take it down if the message was deleted before we got here.
-                NotificationKey::UnsentDeletion { ref timeline, ref event_id, .. } => {
-                    if is_enabled && !is_message_deleted(&self.client, timeline.room_id(), event_id).await {
+                // Having that message on screen does too, but nothing would if all of this was over before we got here.
+                NotificationKey::UnsentMessage { .. } | NotificationKey::UnsentEdit { .. } | NotificationKey::UnsentDeletion { .. } => {
+                    if is_enabled && self.is_still_unsent(&key).await {
                         self.on_status_notice_shown(key);
                     } else {
                         self.cancel_notification(&key);
@@ -831,11 +824,21 @@ impl NotificationsTaskState {
         }
     }
 
-    /// Returns whether the message with this transaction ID is still in its room's send queue.
-    async fn is_message_queued(&self, room_id: &RoomId, transaction_id: &TransactionId) -> bool {
-        let Some(room) = self.client.get_room(room_id) else { return false };
-        room.send_queue().subscribe().await
-            .is_ok_and(|(echoes, _)| echoes.iter().any(|echo| echo.transaction_id == transaction_id))
+    /// Returns whether what a notification says about a message, an edit or a deletion that hasn't been sent is still true.
+    async fn is_still_unsent(&self, key: &NotificationKey) -> bool {
+        let Some(room) = key.room_id().and_then(|room_id| self.client.get_room(room_id)) else { return false };
+        match key {
+            NotificationKey::UnsentMessage { transaction_id, .. } => room.send_queue().subscribe().await
+                .is_ok_and(|(echoes, _)| echoes.iter().any(|echo| echo.transaction_id == *transaction_id)),
+            NotificationKey::UnsentEdit { event_id, .. } => {
+                room.send_queue().subscribe().await
+                    .is_ok_and(|(echoes, _)| get_queued_edits(&echoes).iter().any(|(edited_event_id, _)| edited_event_id == event_id))
+                    && !is_message_deleted(&self.client, room.room_id(), event_id).await
+            }
+            // This one can also say that the deletion was rejected.
+            NotificationKey::UnsentDeletion { event_id, .. } => !is_message_deleted(&self.client, room.room_id(), event_id).await,
+            _ => false,
+        }
     }
 
     /// Returns whether we watch each sync response: until the initial sync is done, while we handle pushes,

@@ -65,7 +65,7 @@ use crate::home::identity_reset_banner::{IdentityReset, IdentityResetBannerWidge
 use crate::home::message_action_bar::{ActionBarButton, MessageActionBarLayer, MessageActionBarRef, MessageActionBarWidgetRefExt};
 use crate::home::message_swipe::{MessageSwipe, ReplyOrEdit, SwipeUpdate};
 use crate::home::message_footer::{MessageFooterRef, link_footer_to_text};
-use crate::home::send_status_indicator::{SendStatusIndicatorAction, SendStatusIndicatorRef, SendStatusIndicatorWidgetExt, unsent_deletion_state};
+use crate::home::send_status_indicator::{SendStatusIndicatorAction, SendStatusIndicatorRef, SendStatusIndicatorWidgetExt, unsent_deletion_state, unsent_edit_state};
 use crate::room::room_input_bar::RoomInputBarWidgetExt;
 use crate::settings::app_preferences::{AppPreferencesAction, AppPreferencesGlobal, MarkAsReadBehavior, preferred_receipt_type};
 use crate::settings::media_preview_config::RoomMediaRules;
@@ -1943,7 +1943,7 @@ impl Widget for RoomScreen {
 
         let room_screen_widget_uid = self.widget_uid();
         let mut is_list_drawn = false;
-        let mut unsent_deletions = Vec::new();
+        let mut unsent_changes = Vec::new();
         while let Some(subview) = self.view.draw_walk(cx, scope, walk).step() {
             // Now that the list has placed its messages, we can draw the action bar over the hovered one,
             // and the icon beside the one that's being swiped. The pills that jump to unread messages get drawn after this.
@@ -2070,12 +2070,12 @@ impl Widget for RoomScreen {
                         ),
                         ItemDraw::Message { event: event_tl_item, content: msg_like_content, group_edge } => {
                             let is_newest_sent = tl_state.index_of_last_own_sent == Some(tl_idx);
-                            let is_deletion_unsent = unsent_deletion_state(event_tl_item).is_some();
-                            if is_deletion_unsent {
-                                unsent_deletions.extend(event_tl_item.event_id().map(ToOwned::to_owned));
+                            let is_change_unsent = unsent_deletion_state(event_tl_item).or_else(|| unsent_edit_state(event_tl_item)).is_some();
+                            if is_change_unsent {
+                                unsent_changes.extend(event_tl_item.event_id().map(ToOwned::to_owned));
                             }
-                            // A deletion was queued after that failed message, wherever the deleted message is.
-                            let is_blocked_by_failed_send = tl_state.index_of_first_own_failed.is_some_and(|i| i < tl_idx || is_deletion_unsent);
+                            // An edit or a deletion was queued after that failed message, wherever the message is that it changes.
+                            let is_blocked_by_failed_send = tl_state.index_of_first_own_failed.is_some_and(|i| i < tl_idx || is_change_unsent);
                             populate_message_view(
                                 cx,
                                 list,
@@ -2199,7 +2199,7 @@ impl Widget for RoomScreen {
             }
             jump_to_bottom_button.update_visibility_after_draw(cx, &portal_list);
             // Messages that haven't been sent yet are at the bottom, so whether we notify the user about those
-            // depends on this, like it depends on which messages they see for deletions that haven't been sent yet.
+            // depends on this, like it depends on which messages they see for edits and deletions that haven't been sent yet.
             // An ongoing smooth scroll could be on its way there, so we wait until it's done.
             if portal_list.is_smooth_scrolling().is_none()
                 && let Some(tl) = self.tl_state.as_ref()
@@ -2207,7 +2207,7 @@ impl Widget for RoomScreen {
             {
                 let is_at_bottom = tl.is_bottom_visible(cx, &portal_list);
                 crate::notifications::set_timeline_at_bottom(cx, app_state, &tl.kind, is_at_bottom);
-                crate::notifications::set_shown_unsent_deletions(cx, app_state, &tl.kind, unsent_deletions);
+                crate::notifications::set_shown_unsent_changes(cx, app_state, &tl.kind, unsent_changes);
             }
         }
 
@@ -8673,6 +8673,7 @@ fn show_edit_history(cx: &mut Cx, tl: &TimelineUiState, event_tl_item: &EventTim
         event_id: event_id.to_owned(),
         sender_name: utils::get_or_fetch_event_sender(event_tl_item, None),
         should_show_media,
+        has_unsent_edit: unsent_edit_state(event_tl_item).is_some(),
     }));
 }
 

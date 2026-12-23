@@ -11,7 +11,7 @@ use matrix_sdk::{
 };
 use robius_notifications::{Completion, LockScreenVisibility, Notification, SettingsScope};
 use ruma::{
-    EventId, MilliSecondsSinceUnixEpoch, OwnedRoomId, OwnedTransactionId, RoomId, TransactionId, UserId,
+    EventId, MilliSecondsSinceUnixEpoch, OwnedEventId, OwnedRoomId, OwnedTransactionId, RoomId, TransactionId, UserId,
     events::{AnyMessageLikeEventContent, AnySyncTimelineEvent, room::message::{MessageType, Relation}},
     serde::Raw,
 };
@@ -22,7 +22,7 @@ use uuid::Uuid;
 use crate::{
     home::send_status_indicator::{stringify_deletion_error, stringify_send_error},
     shared::popup_list::{PopupItem, PopupKind, enqueue_popup_item},
-    sliding_sync::{SEND_QUEUE_RETRY_DELAY, TimelineKind, get_room_event_cache, get_send_retry_delay, has_own_timeline_item},
+    sliding_sync::{SEND_QUEUE_RETRY_DELAY, TimelineKind, get_edited_event_id, get_room_event_cache, get_send_retry_delay, has_own_timeline_item},
     utils::{RoomNameId, UNKNOWN_ERROR_TEXT},
 };
 use super::{
@@ -43,7 +43,7 @@ const MAX_RETRY_DELAY: Duration = Duration::from_secs(5 * 60);
 /// How long quitting waits for the messages that are being sent.
 const QUIT_TIMEOUT: Duration = Duration::from_secs(2);
 
-/// What there is to tell the user about a message or a deletion that hasn't been sent.
+/// What there is to tell the user about a message, an edit or a deletion that hasn't been sent.
 ///
 /// The user hears about each of these once at most, and never about an earlier one after a later one.
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
@@ -87,7 +87,8 @@ pub(crate) struct UnsentMessages {
 /// A room with something in its send queue.
 #[derive(Default)]
 struct UnsentRoom {
-    /// The oldest message and the oldest deletion in there. Any others only wait for those, so the user just hears about these.
+    /// The oldest message, the oldest edit and the oldest deletion in there.
+    /// Any others only wait for those, so the user just hears about these.
     requests: Vec<UnsentRequest>,
     /// Whether the queue goes on without the user, which it doesn't once a message was rejected.
     can_send: bool,
@@ -97,10 +98,11 @@ struct UnsentRoom {
     hold: Option<Completion>,
 }
 
-/// A message or a deletion that hasn't been sent.
+/// A message, an edit or a deletion that hasn't been sent.
 struct UnsentRequest {
     key: NotificationKey,
-    /// The message's text, which its notification shows, if it has any. One about a deletion doesn't show what it deletes.
+    /// The text of the message or the edit, which its notification shows, if it has any.
+    /// One about a deletion doesn't show what it deletes.
     text: Option<String>,
     /// Why the message was rejected, if it was.
     rejection: Option<&'static str>,
@@ -274,20 +276,25 @@ impl UnsentMessages {
         let message = echoes.iter()
             .filter(|echo| self.quick_replies.values().all(|(_, transaction_id)| *transaction_id != echo.transaction_id))
             .find_map(|echo| UnsentRequest::from_message(echo, room_id, own_user_id));
-        let mut deletion = None;
+        let (mut edit, mut deletion) = (None, None);
         if let Some(room) = client.get_room(room_id) {
-            for echo in &echoes {
-                let LocalEchoContent::Redaction { redacts, send_error, .. } = &echo.content else { continue };
-                // The user knows about a rejected deletion already, which is just about to be cancelled.
-                if send_error.as_ref().is_some_and(is_rejection) { continue }
-                deletion = UnsentRequest::for_deletion_of(&room, redacts).await;
+            let (edits, deletions) = (get_queued_edits(&echoes), get_queued_deletions(&echoes));
+            for (event_id, _) in &edits {
+                // It doesn't matter anymore how a message was edited that the user has deleted since.
+                if deletions.contains(event_id) { continue }
+                let latest_text = edits.iter().rfind(|(edited_event_id, _)| edited_event_id == event_id).and_then(|(_, text)| text.clone());
+                edit = UnsentRequest::for_edit_of(&room, event_id, latest_text).await;
+                if edit.is_some() { break }
+            }
+            for event_id in &deletions {
+                deletion = UnsentRequest::for_deletion_of(&room, event_id).await;
                 if deletion.is_some() { break }
             }
         }
 
         let mut room = self.rooms.remove(room_id).unwrap_or_default();
         let mut old_requests = mem::take(&mut room.requests);
-        for mut request in message.into_iter().chain(deletion) {
+        for mut request in message.into_iter().chain(edit).chain(deletion) {
             if let Some(index) = old_requests.iter().position(|old_request| old_request.key == request.key) {
                 let old_request = old_requests.swap_remove(index);
                 request.told = old_request.told;
@@ -331,8 +338,8 @@ impl UnsentMessages {
     async fn cancel_rejected_request(&mut self, client: &Client, room_id: &RoomId, echo: &LocalEcho, error: Option<&matrix_sdk::Error>) {
         let (LocalEchoContent::Event { send_handle, send_error: Some(wedge_error), .. }
             | LocalEchoContent::Redaction { send_handle, send_error: Some(wedge_error), .. }) = &echo.content else { return };
+        if !is_rejection(wedge_error) { return }
         let Some(room) = client.get_room(room_id) else { return };
-        let is_rejection = is_rejection(wedge_error);
         // The queue itself only keeps a rough reason.
         let wedge_error = matrix_sdk::Error::SendQueueWedgeError(Box::new(wedge_error.clone()));
         let error = error.unwrap_or(&wedge_error);
@@ -341,10 +348,10 @@ impl UnsentMessages {
                 let Some(edit) = RejectedEdit::new(&room, echo.transaction_id.clone(), serialized_event).await else { return };
                 self.return_rejected_edit(client, &room, edit, serialized_event, stringify_send_error(error)).await;
             }
-            LocalEchoContent::Redaction { redacts, .. } if is_rejection => {
+            LocalEchoContent::Redaction { redacts, .. } => {
                 self.tell_about_rejected_deletion(client, &room, redacts, stringify_deletion_error(error)).await;
             }
-            _ => return,
+            LocalEchoContent::React { .. } => return,
         }
         if let Err(e) = send_handle.abort().await {
             error!("Failed to cancel rejected request {} in room {room_id}: {e}", echo.transaction_id);
@@ -363,6 +370,11 @@ impl UnsentMessages {
         if self.rejected_edits.iter().all(|known| known.transaction_id != edit.transaction_id) {
             self.rejected_edits.push(edit.clone());
             save_rejected_edits(client, &self.rejected_edits).await;
+        }
+        // From now on, this edit has a notification of its own, which stays until the user has dealt with it.
+        if let Some(request) = UnsentRequest::for_edit_of(room, &edit.event_id, None).await {
+            let key = self.forget_rejected_change(client, room.room_id(), request).await;
+            self.cancel_notice(key);
         }
         let is_loaded = edit.return_to_timeline().await;
 
@@ -391,14 +403,8 @@ impl UnsentMessages {
 
     /// Tells the user that a message they deleted is still there, if it is, since that deletion was rejected.
     async fn tell_about_rejected_deletion(&mut self, client: &Client, room: &Room, event_id: &EventId, reason: &str) {
-        let Some(mut request) = UnsentRequest::for_deletion_of(room, event_id).await else { return };
-        // They hear about all of it again if they delete that message again.
-        request.set_told(client, None).await;
-        let key = request.key;
-        if let Some(unsent_room) = self.rooms.get_mut(room.room_id()) {
-            unsent_room.requests.retain(|request| request.key != key);
-        }
-
+        let Some(request) = UnsentRequest::for_deletion_of(room, event_id).await else { return };
+        let key = self.forget_rejected_change(client, room.room_id(), request).await;
         let popup = PopupItem {
             message: format!("Couldn't delete a message in {}: {reason}", RoomNameId::from_room(room).await).into(),
             kind: PopupKind::Error,
@@ -412,6 +418,16 @@ impl UnsentMessages {
         let notification = build_notification(&key, room, format!("Couldn't delete a message: {reason}"), None, &prefs).await;
         self.show_notification(key, notification, self.quit.is_some());
         self.hold_popup(None, popup);
+    }
+
+    /// Forgets what the user knows about an edit or a deletion that was rejected, since they hear about all of it again
+    /// if they try again. Returns the key of the notification that said that it hasn't been sent yet.
+    async fn forget_rejected_change(&mut self, client: &Client, room_id: &RoomId, mut change: UnsentRequest) -> NotificationKey {
+        change.set_told(client, None).await;
+        if let Some(room) = self.rooms.get_mut(room_id) {
+            room.requests.retain(|request| request.key != change.key);
+        }
+        change.key
     }
 
     /// Returns the user's prefs if a notification should tell them about a rejected edit or deletion.
@@ -591,7 +607,7 @@ impl UnsentMessages {
     fn get_next_status(&self, room: &UnsentRoom, request: &UnsentRequest, is_sending: bool, now: Instant) -> Option<(UnsentStatus, Instant)> {
         let (status, due_at) = match (request.rejection, &room.failure) {
             (Some(_), _) => (UnsentStatus::Rejected, now),
-            // This deletion waits for a rejected message, which the user has to retry or cancel.
+            // This edit or deletion waits for a rejected message, which the user has to retry or cancel.
             // In the foreground, that room already says so.
             _ if !room.can_send && self.is_in_foreground => return None,
             _ if !room.can_send => (UnsentStatus::Paused, now),
@@ -678,7 +694,7 @@ impl UnsentMessages {
         request.notice_hold = None;
         request.set_told(client, Some(status)).await;
         // Someone else could have deleted that message by now.
-        if let NotificationKey::UnsentDeletion { event_id, .. } = &request.key
+        if let NotificationKey::UnsentEdit { event_id, .. } | NotificationKey::UnsentDeletion { event_id, .. } = &request.key
             && is_message_deleted(client, room.room_id(), event_id).await
         {
             return;
@@ -747,6 +763,17 @@ impl UnsentRequest {
         Self { key, text: None, rejection: None, told: None, notice_hold: None }
     }
 
+    /// Returns the request that changes the given message to this text, or `None` if that message is gone, whoever deleted it.
+    async fn for_edit_of(room: &Room, event_id: &EventId, text: Option<String>) -> Option<Self> {
+        if is_message_deleted(&room.client(), room.room_id(), event_id).await { return None }
+        let key = NotificationKey::UnsentEdit {
+            user_id: room.own_user_id().to_owned(),
+            timeline: find_timeline_of(room, event_id).await,
+            event_id: event_id.to_owned(),
+        };
+        Some(Self { text, ..Self::new(key) })
+    }
+
     /// Returns the request that deletes the given message, or `None` if that message is gone already, whoever deleted it.
     async fn for_deletion_of(room: &Room, event_id: &EventId) -> Option<Self> {
         if is_message_deleted(&room.client(), room.room_id(), event_id).await { return None }
@@ -783,7 +810,7 @@ impl UnsentRequest {
     async fn load_told(&mut self, client: &Client) {
         match client.state_store().get_custom_value(&self.get_told_key()).await {
             Ok(told) => self.told = told.and_then(|told| serde_json::from_slice(&told).ok()),
-            Err(e) => warning!("Couldn't load what the user knows about an unsent message or deletion: {e}"),
+            Err(e) => warning!("Couldn't load what the user knows about an unsent message, edit or deletion: {e}"),
         }
     }
 
@@ -795,7 +822,7 @@ impl UnsentRequest {
             None => client.state_store().remove_custom_value(&key).await.map(drop),
         };
         if let Err(e) = result {
-            warning!("Couldn't save what the user knows about an unsent message or deletion: {e}");
+            warning!("Couldn't save what the user knows about an unsent message, edit or deletion: {e}");
         }
     }
 
@@ -809,6 +836,7 @@ impl UnsentRequest {
     ) -> Option<Notification> {
         let prefs = get_notification_prefs(room, link).await?;
         let (not_yet, action) = match &self.key {
+            NotificationKey::UnsentEdit { .. } => ("Edit not sent yet", "send"),
             NotificationKey::UnsentDeletion { .. } => ("Message not deleted yet", "delete"),
             _ => ("Not sent yet", "send"),
         };
@@ -889,6 +917,30 @@ fn get_queued_at(content: &LocalEchoContent) -> MilliSecondsSinceUnixEpoch {
         | LocalEchoContent::React { send_handle, .. }
         | LocalEchoContent::Redaction { send_handle, .. }) = content;
     send_handle.created_at
+}
+
+/// Returns the messages whose edits are in this queue, oldest first, each along with the text it gets.
+///
+/// This skips rejected edits, which the user knows about already and which are just about to be cancelled.
+pub(super) fn get_queued_edits(echoes: &[LocalEcho]) -> Vec<(OwnedEventId, Option<String>)> {
+    echoes.iter()
+        .filter_map(|echo| {
+            let LocalEchoContent::Event { serialized_event, send_error, .. } = &echo.content else { return None };
+            if send_error.as_ref().is_some_and(is_rejection) { return None }
+            let content = serialized_event.deserialize().ok()?;
+            Some((get_edited_event_id(&content)?.to_owned(), get_message_text(&content)))
+        })
+        .collect()
+}
+
+/// Returns the messages whose deletions are in this queue, oldest first, without the rejected ones either.
+fn get_queued_deletions(echoes: &[LocalEcho]) -> Vec<OwnedEventId> {
+    echoes.iter()
+        .filter_map(|echo| match &echo.content {
+            LocalEchoContent::Redaction { redacts, send_error, .. } if !send_error.as_ref().is_some_and(is_rejection) => Some(redacts.clone()),
+            _ => None,
+        })
+        .collect()
 }
 
 /// Returns whether this is a message that failed for good, which holds back everything queued after it

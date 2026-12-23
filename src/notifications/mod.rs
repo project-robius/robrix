@@ -35,7 +35,7 @@ pub use self::{
     interaction::init_process,
     rejected_edits::RejectedEdit,
     ui::{
-        init, handle_action, on_visible_screens_changed, set_timeline_at_bottom, set_shown_unsent_deletions, clear_tapped_timeline,
+        init, handle_action, on_visible_screens_changed, set_timeline_at_bottom, set_shown_unsent_changes, clear_tapped_timeline,
         on_app_active_changed, on_background, on_foreground, save_state, on_shutdown, get_permission_state,
         request_permission, check_permission, open_system_settings, show_test_notification,
     },
@@ -102,8 +102,8 @@ pub(crate) struct VisibleScreens {
     pub timelines: Vec<TimelineKind>,
     /// Those of `timelines` that aren't scrolled up, so they show the user's messages that haven't been sent yet.
     pub timelines_at_bottom: Vec<TimelineKind>,
-    /// The messages in `timelines` that are on screen and that the user deleted, but whose deletion hasn't been sent yet.
-    pub unsent_deletions: Vec<OwnedEventId>,
+    /// The messages in `timelines` that are on screen and that the user edited or deleted, but where that hasn't been sent yet.
+    pub unsent_changes: Vec<OwnedEventId>,
     pub invites: Vec<OwnedRoomId>,
 }
 

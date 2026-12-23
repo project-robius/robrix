@@ -62,7 +62,7 @@ pub(crate) const INVITES_CHANNEL: NotificationChannelConst = NotificationChannel
 pub(crate) const UNSENT_CHANNEL: NotificationChannelConst = NotificationChannelConst {
     id: "unsent",
     name: "Unsent messages",
-    description: "Your messages and deletions that couldn't be sent",
+    description: "Your messages, edits and deletions that couldn't be sent",
     importance: Urgency::High,
 };
 
@@ -80,6 +80,8 @@ pub enum NotificationKey {
     UnsentMessage { user_id: OwnedUserId, timeline: TimelineKind, transaction_id: OwnedTransactionId },
     /// Says that one of the user's edits in a timeline was rejected.
     RejectedEdit { user_id: OwnedUserId, timeline: TimelineKind, transaction_id: OwnedTransactionId },
+    /// Says that a message in a timeline that the user edited still has its old text for others, since that edit hasn't been sent.
+    UnsentEdit { user_id: OwnedUserId, timeline: TimelineKind, event_id: OwnedEventId },
     /// Says that a message in a timeline that the user deleted is still there, since that deletion hasn't been sent or was rejected.
     UnsentDeletion { user_id: OwnedUserId, timeline: TimelineKind, event_id: OwnedEventId },
     /// Stands in for new messages that we couldn't get when their pushes came, until a sync brings them in.
@@ -113,6 +115,7 @@ impl NotificationKey {
                 | Self::ReplyStatus { .. }
                 | Self::UnsentMessage { .. }
                 | Self::RejectedEdit { .. }
+                | Self::UnsentEdit { .. }
                 | Self::UnsentDeletion { .. }
                 | Self::Placeholder { .. }
                 | Self::Test { .. } => None,
@@ -121,7 +124,7 @@ impl NotificationKey {
 
     /// Returns `m <user> <room>`, `h <user> <thread root> <room>`, `i <user>`, `r <user> <room> <entry>`,
     /// `u <user> <transaction> <conversation>` (see `get_conversation_id`), `d` with the same for a rejected edit,
-    /// `x <user> <event> <conversation>`, `p <user>` or `t <user>`.
+    /// `c <user> <event> <conversation>` for an unsent edit, `x` with the same for a deletion, `p <user>` or `t <user>`.
     ///
     /// The crate keeps U+001F for its message ids, so an id with one (only a hostile server makes such ids)
     /// gets its U+001F and `%` escaped behind an `e`, which no unescaped id starts with.
@@ -138,6 +141,9 @@ impl NotificationKey {
             }
             Self::RejectedEdit { user_id, timeline, transaction_id } => {
                 format!("d {user_id} {} {}", escape_spaces(transaction_id.as_str()), get_conversation_id(timeline))
+            }
+            Self::UnsentEdit { user_id, timeline, event_id } => {
+                format!("c {user_id} {} {}", escape_spaces(event_id.as_str()), get_conversation_id(timeline))
             }
             Self::UnsentDeletion { user_id, timeline, event_id } => {
                 format!("x {user_id} {} {}", escape_spaces(event_id.as_str()), get_conversation_id(timeline))
@@ -187,12 +193,13 @@ impl NotificationKey {
                     _ => Self::RejectedEdit { user_id, timeline, transaction_id },
                 })
             }
-            "x" => {
+            "c" | "x" => {
                 let (event_id, conversation_id) = rest.split_once(' ')?;
-                Some(Self::UnsentDeletion {
-                    user_id,
-                    timeline: parse_conversation_id(conversation_id)?,
-                    event_id: EventId::parse(unescape_spaces(event_id)).ok()?,
+                let timeline = parse_conversation_id(conversation_id)?;
+                let event_id = EventId::parse(unescape_spaces(event_id)).ok()?;
+                Some(match kind {
+                    "c" => Self::UnsentEdit { user_id, timeline, event_id },
+                    _ => Self::UnsentDeletion { user_id, timeline, event_id },
                 })
             }
             "p" if rest.is_empty() => Some(Self::Placeholder { user_id }),
@@ -209,6 +216,7 @@ impl NotificationKey {
                 | Self::ReplyStatus { user_id, .. }
                 | Self::UnsentMessage { user_id, .. }
                 | Self::RejectedEdit { user_id, .. }
+                | Self::UnsentEdit { user_id, .. }
                 | Self::UnsentDeletion { user_id, .. }
                 | Self::Placeholder { user_id }
                 | Self::Test { user_id } => user_id,
@@ -219,9 +227,10 @@ impl NotificationKey {
     pub fn thread_root_event_id(&self) -> Option<&EventId> {
         match self {
             Self::Thread { thread_root_event_id, .. } => Some(thread_root_event_id),
-            Self::UnsentMessage { timeline, .. } | Self::RejectedEdit { timeline, .. } | Self::UnsentDeletion { timeline, .. } => {
-                timeline.thread_root_event_id().map(|id| &**id)
-            }
+            Self::UnsentMessage { timeline, .. }
+                | Self::RejectedEdit { timeline, .. }
+                | Self::UnsentEdit { timeline, .. }
+                | Self::UnsentDeletion { timeline, .. } => timeline.thread_root_event_id().map(|id| &**id),
             _ => None,
         }
     }
@@ -229,9 +238,10 @@ impl NotificationKey {
     pub fn room_id(&self) -> Option<&RoomId> {
         match self {
             Self::Room { room_id, .. } | Self::Thread { room_id, .. } | Self::ReplyStatus { room_id, .. } => Some(room_id),
-            Self::UnsentMessage { timeline, .. } | Self::RejectedEdit { timeline, .. } | Self::UnsentDeletion { timeline, .. } => {
-                Some(timeline.room_id())
-            }
+            Self::UnsentMessage { timeline, .. }
+                | Self::RejectedEdit { timeline, .. }
+                | Self::UnsentEdit { timeline, .. }
+                | Self::UnsentDeletion { timeline, .. } => Some(timeline.room_id()),
             Self::Invites { .. } | Self::Placeholder { .. } | Self::Test { .. } => None,
         }
     }

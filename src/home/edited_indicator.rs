@@ -1,7 +1,7 @@
 //! An indicator that is shown nearby a message that has been edited.
 //!
 //! This widget is basically just a clickable label that shows the text "edited"
-//! with an underline to indicate that it is clickable.
+//! with an underline to indicate that it is clickable, or "editing..." until the user's own edit has been sent.
 //! Upon hover, it shows a tooltip with the date and time when the message was edited.
 //!
 //! On click, this widget opens a scrollable modal dialog that shows the full edit history
@@ -12,7 +12,7 @@ use chrono::{DateTime, Local};
 use makepad_widgets::*;
 use matrix_sdk_ui::timeline::EventTimelineItem;
 
-use crate::utils::{self, unix_time_millis_to_datetime};
+use crate::{home::send_status_indicator::unsent_edit_state, utils::{self, unix_time_millis_to_datetime}};
 
 script_mod! {
     use mod.prelude.widgets.*
@@ -48,6 +48,8 @@ script_mod! {
 pub struct EditedIndicator {
     #[deref] view: View,
     #[rust] latest_edit_ts: Option<DateTime<Local>>,
+    /// Whether the latest edit is one of the user's own that hasn't been sent yet.
+    #[rust] is_unsent: bool,
 }
 
 impl Widget for EditedIndicator {
@@ -74,7 +76,9 @@ impl Widget for EditedIndicator {
             _ => false,
         };
         if should_hover_in {
-            let text = if let Some(ts) = self.latest_edit_ts.as_ref() {
+            let text = if self.is_unsent {
+                "Your edit hasn't been sent yet.".to_string()
+            } else if let Some(ts) = self.latest_edit_ts.as_ref() {
                 format!("Last edited {}", format_edit_time(ts))
             } else {
                 "Last edit time unknown".to_string()
@@ -99,13 +103,17 @@ impl Widget for EditedIndicator {
 }
 
 impl EditedIndicator {
-    /// Sets this indicator to show the timestamp of the latest edit of the given `EventTimelineItem`.
+    /// Sets this indicator to show the timestamp of the latest edit of the given `EventTimelineItem`,
+    /// or that this edit hasn't been sent yet.
     pub fn set_latest_edit(&mut self, cx: &mut Cx, event_tl_item: &EventTimelineItem) {
         // Always replace the old time, since this indicator may have shown a different message before.
         self.latest_edit_ts = event_tl_item
             .latest_edit_json()
             .and_then(|json| json.deserialize().ok())
             .and_then(|aste| unix_time_millis_to_datetime(aste.origin_server_ts()));
+        self.is_unsent = unsent_edit_state(event_tl_item).is_some();
+        let html = if self.is_unsent { "<i><u>editing...</u></i>" } else { "<i><u>edited</u></i>" };
+        self.view.html(cx, ids!(edit_html)).set_text(cx, html);
         self.visible = true;
         self.redraw(cx);
     }
