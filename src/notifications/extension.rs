@@ -185,6 +185,7 @@ impl PushContext {
         }
 
         let client = build_client(&self.user_id, &room_id).await?;
+        if let Some(room) = client.get_room(&room_id) && has_joined_successor(&client, &room).await { return Ok(Answer::Hide) }
         let notification_client = NotificationClient::new(client.clone(), NotificationProcessSetup::MultipleProcesses).await?;
         let item = match notification_client.get_notification(&room_id, &event_id).await? {
             NotificationStatus::Event(item) => *item,
@@ -362,6 +363,15 @@ impl PushContext {
             .filter(|message| message.thread_root_event_id.as_ref() == timeline.thread_root_event_id())
             .collect()
     }
+}
+
+/// Returns whether the user joined the room that replaced this one, or left that since, so Robrix hides this one.
+///
+/// The client may not have loaded the newer one, so this goes by what Robrix saved.
+async fn has_joined_successor(client: &Client, room: &Room) -> bool {
+    let Some(successor) = room.successor_room() else { return false };
+    client.state_store().get_room_infos(&RoomLoadSettings::One(successor.room_id)).await
+        .is_ok_and(|rooms| rooms.iter().any(|room| matches!(room.state(), RoomState::Joined | RoomState::Left | RoomState::Banned)))
 }
 
 /// Builds a client for the saved session of `user_id`, with only `room_id` loaded from what Robrix saved.

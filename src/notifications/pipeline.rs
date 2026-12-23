@@ -1140,7 +1140,7 @@ pub(crate) fn get_notifying_message(raw_event: &Raw<AnySyncTimelineEvent>) -> Op
 }
 
 /// Returns the message a notification shows for `event`, along with its session while we can't decrypt it,
-/// or `None` if it was redacted.
+/// or `None` if it was redacted or isn't a message.
 ///
 /// The `actions` are its push actions, and the `edit` is the new content of its newest valid edit, if it has one.
 pub(crate) async fn build_shown_message(

@@ -7252,7 +7252,7 @@ pub async fn get_room_event_cache(client: &Client, room_id: &RoomId) -> Option<(
 }
 
 /// Returns the number of unread mentions in the given room, including the ones in its threads.
-fn get_num_unread_mentions(room: &Room) -> u64 {
+pub(crate) fn get_num_unread_mentions(room: &Room) -> u64 {
     room.num_unread_mentions() + room.num_unread_thread_mentions()
 }
 

@@ -41,7 +41,7 @@ use crate::{
     persistence::{self, SavedMessage, delete_notifications_state, load_notifications_state},
     room::BasicRoomDetails,
     settings::app_preferences::AutoShowMedia,
-    sliding_sync::{TimelineKind, is_listed_joined_room},
+    sliding_sync::{TimelineKind, get_num_unread_mentions, is_listed_joined_room},
     utils::RoomNameId,
 };
 use super::{
@@ -890,7 +890,7 @@ impl NotificationsTaskState {
         self.badge.rooms = rooms;
     }
 
-    /// A joined room counts while it has unread notifications, unread mentions in threads, or a notification up,
+    /// A joined room counts while it has unread messages that notify, unread mentions, or a notification up,
     /// unless the rooms list hides it.
     fn is_counted_in_badge(&self, room: &Room) -> bool {
         let has_unread_messages = self.get_room_notifications(room.room_id()).any(|(_, notification)| match notification.kind {
@@ -898,8 +898,10 @@ impl NotificationsTaskState {
             NotificationKind::Legacy => true,
             NotificationKind::Replied => false,
         });
+        // Unread notifications alone can also be deletions, for example.
+        let has_notifying_messages = room.num_unread_messages() > 0 && room.num_unread_notifications() > 0;
         is_listed_joined_room(room)
-            && (room.num_unread_notifications() > 0 || room.num_unread_thread_mentions() > 0 || has_unread_messages)
+            && (has_notifying_messages || get_num_unread_mentions(room) > 0 || has_unread_messages)
     }
 
     /// Gives the OS the badge count if it changed, which is 0 while notifications are off.
