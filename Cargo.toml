@@ -213,13 +213,13 @@ ruma = { git = "https://github.com/project-robius/ruma.git", branch = "tsp" }
 ## (also in its threads), showing a message's most recent edit, hearing sooner that a deletion failed,
 ## deleting a message that was cancelled too late, applying read receipts and tags before they're sent,
 ## taking back reactions without a connection, keeping unsent changes when a timeline is reset,
-## and fixes for room names, unread counts, read receipts, the read marker, and joining a space's rooms again
+## and fixes for room names, member counts, unread counts, read receipts, the read marker, and joining a space's rooms again
 ## (including <https://github.com/matrix-org/matrix-rust-sdk/pull/7651>).
 ## Remove this once they're all merged upstream.
 [patch."https://github.com/matrix-org/matrix-rust-sdk"]
-matrix-sdk = { git = "https://github.com/project-robius/matrix-rust-sdk", branch = "robrix_reaction_removal" }
-matrix-sdk-base = { git = "https://github.com/project-robius/matrix-rust-sdk", branch = "robrix_reaction_removal" }
-matrix-sdk-ui = { git = "https://github.com/project-robius/matrix-rust-sdk", branch = "robrix_reaction_removal" }
+matrix-sdk = { git = "https://github.com/project-robius/matrix-rust-sdk", branch = "robrix_full_member_counts" }
+matrix-sdk-base = { git = "https://github.com/project-robius/matrix-rust-sdk", branch = "robrix_full_member_counts" }
+matrix-sdk-ui = { git = "https://github.com/project-robius/matrix-rust-sdk", branch = "robrix_full_member_counts" }
 
 [build-dependencies]
 toml = "1"

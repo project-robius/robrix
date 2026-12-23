@@ -342,11 +342,8 @@ pub async fn space_service_loop(client: Client, mut is_media_preview_config_load
                     }
                 }
                 SpaceRequest::GetSpaceDetails { space_id } => {
-                    let space_opt = match all_joined_spaces.iter().find(|s| s.room_id == space_id) {
-                        Some(space) => Some(space.clone()),
-                        None => space_service.get_space_room(&space_id).await,
-                    };
-                    if let Some(space) = space_opt {
+                    // The one in `all_joined_spaces` might not have the latest member count.
+                    if let Some(space) = space_service.get_space_room(&space_id).await {
                         Cx::post_action(SpaceRoomListAction::SpaceDetails(space));
                     } else {
                         error!("GetSpaceDetails: space {space_id} is unknown to the space service");

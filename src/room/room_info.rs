@@ -249,6 +249,7 @@ pub struct RoomInfoDetails {
     /// The room's canonical alias, or else its first alternative alias.
     pub alias: Option<OwnedRoomAliasId>,
     pub is_encrypted: Option<bool>,
+    /// This is 0 if we don't know the number yet.
     pub num_joined_members: u64,
     /// The older room that this room replaced, if this room is the newer version of an upgraded room.
     pub predecessor_room: Option<PredecessorRoomDetails>,
@@ -458,6 +459,7 @@ impl RoomInfoView {
         };
         self.view.label(cx, ids!(room_encryption)).set_text(cx, encryption);
         let member_count = match details.num_joined_members {
+            0 => String::from("👥  ?? members"),
             1 => String::from("👥  1 member"),
             n => format!("👥  {n} members"),
         };
