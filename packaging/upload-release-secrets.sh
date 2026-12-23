@@ -101,7 +101,6 @@ echo "-- Google Play (optional) --"
 set_file_b64 ANDROID_UPLOAD_KEYSTORE          "${ANDROID_UPLOAD_KEYSTORE_FILE:-}"
 set_str      ANDROID_UPLOAD_KEYSTORE_PASSWORD "${ANDROID_UPLOAD_KEYSTORE_PASSWORD:-}"
 set_variable ANDROID_UPLOAD_KEY_ALIAS         "${ANDROID_UPLOAD_KEY_ALIAS:-}"
-set_file     GOOGLE_PLAY_SERVICE_ACCOUNT      "${GOOGLE_PLAY_SERVICE_ACCOUNT_FILE:-}"
 set_variable GOOGLE_PLAY_TRACK                "${GOOGLE_PLAY_TRACK:-}"
 
 # It's in every app build, so it's a repository variable rather than a secret.

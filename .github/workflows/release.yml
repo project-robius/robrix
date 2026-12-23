@@ -678,6 +678,13 @@ jobs:
     ## names the track to upload to (see packaging/google-play.md).
     if: ${{ always() && ((github.event_name == 'push' && vars.GOOGLE_PLAY_TRACK != '' && needs.check_tag_version.result == 'success') || (github.event_name == 'workflow_dispatch' && github.event.inputs.build_google_play == 'true')) }}
     runs-on: ubuntu-22.04
+    permissions:
+      contents: read
+      ## Lets the job log in to Google without a stored key.
+      id-token: write
+    env:
+      ## A manual run only uploads when asked, as Google Play takes each version code once.
+      GOOGLE_PLAY_TRACK: ${{ (github.event_name == 'push' || github.event.inputs.upload_google_play == 'true') && (vars.GOOGLE_PLAY_TRACK || 'internal') || '' }}
     steps:
       - uses: actions/checkout@v5
 
@@ -690,29 +697,22 @@ jobs:
       - name: Install Android toolchain
         run: cargo makepad android --abi=aarch64,armv7 install-toolchain --full-ndk
 
-      - name: Write the upload keystore and the service account's key
+      - name: Write the upload keystore
         env:
           ANDROID_UPLOAD_KEYSTORE: ${{ secrets.ANDROID_UPLOAD_KEYSTORE }}
-          GOOGLE_PLAY_SERVICE_ACCOUNT: ${{ secrets.GOOGLE_PLAY_SERVICE_ACCOUNT }}
         run: |
           umask 077
           printf '%s' "$ANDROID_UPLOAD_KEYSTORE" | base64 --decode > "$RUNNER_TEMP/upload.keystore"
-          printf '%s' "$GOOGLE_PLAY_SERVICE_ACCOUNT" > "$RUNNER_TEMP/google-play-service-account.json"
 
-      - name: Build, sign, and upload to Google Play
+      - name: Build and sign the bundle
         env:
           ANDROID_UPLOAD_KEYSTORE: ${{ runner.temp }}/upload.keystore
           ANDROID_UPLOAD_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_UPLOAD_KEYSTORE_PASSWORD }}
           ANDROID_UPLOAD_KEY_ALIAS: ${{ vars.ANDROID_UPLOAD_KEY_ALIAS }}
           ## The same as the release's APKs have.
           ANDROID_VERSION_CODE: ${{ needs.determine_matrices.outputs.android_version_code }}
-          GOOGLE_PLAY_SERVICE_ACCOUNT: ${{ runner.temp }}/google-play-service-account.json
-          ## A manual run only uploads when asked, as Google Play takes each version code once.
-          GOOGLE_PLAY_TRACK: ${{ (github.event_name == 'push' || github.event.inputs.upload_google_play == 'true') && (vars.GOOGLE_PLAY_TRACK || 'internal') || '' }}
           ROBRIX_PUSH_GATEWAY: ${{ vars.ROBRIX_PUSH_GATEWAY }}
-        run: |
-          chmod +x ./packaging/build-google-play.sh
-          ./packaging/build-google-play.sh
+        run: ./packaging/build-google-play.sh
 
       ## Not a release asset, since Android can't install a bundle.
       - name: Save the bundle
@@ -721,6 +721,24 @@ jobs:
           name: robrix-google-play
           path: target/android/makepad-android-aab/robrix/*.aab
           if-no-files-found: error
+
+      ## Google only accepts this from this workflow, on `main` or a release tag.
+      - name: Log in to Google
+        id: google
+        if: env.GOOGLE_PLAY_TRACK != ''
+        uses: google-github-actions/auth@v3
+        with:
+          workload_identity_provider: projects/112443403508/locations/global/workloadIdentityPools/github/providers/robrix-releases
+          service_account: google-play-releases@robrix-releases.iam.gserviceaccount.com
+          token_format: access_token
+          access_token_scopes: https://www.googleapis.com/auth/androidpublisher
+          create_credentials_file: false
+
+      - name: Upload to Google Play
+        if: env.GOOGLE_PLAY_TRACK != ''
+        env:
+          GOOGLE_PLAY_ACCESS_TOKEN: ${{ steps.google.outputs.access_token }}
+        run: ./packaging/upload-google-play.sh target/android/makepad-android-aab/robrix/*.aab
 
   for_ios:
     name: Release Robrix for iOS
