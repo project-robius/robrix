@@ -9,6 +9,9 @@ export ANDROID_UPLOAD_KEYSTORE_PASSWORD=...
 ./packaging/build-google-play.sh
 ```
 
+The bundle also contains the names of all functions, so that the Play Console can show them in crash
+reports. They aren't part of what users download.
+
 The release workflow runs it for each release tag once the repository variable `GOOGLE_PLAY_TRACK`
 is set, and releases the bundle to that track (`internal`, `alpha`, `beta` or `production`) with
 `upload-google-play.sh`. To try it without a release, run the workflow manually with "Build Android
