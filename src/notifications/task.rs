@@ -46,7 +46,8 @@ use crate::{
 };
 use super::{
     ExecutorRequest, ExecutorSender, NotificationKey, NotificationPrefs, NotificationsAction, NotificationsRequest,
-    NotificationsRequestSender, NotificationsTask, PermissionState, ReadTargets, SessionEnd, TappedTimeline, VisibleScreens,
+    NotificationsRequestSender, NotificationsTask, PermissionState, ReadTargets, RoomToOpen, SessionEnd, TappedTimeline,
+    VisibleScreens,
     avatars::{AvatarCache, delete_avatar_files, get_avatars_dir},
     handled::HandledEvents,
     images::{ImageCache, delete_image_files},
@@ -564,15 +565,20 @@ impl NotificationsTaskState {
                 self.handle_crate_result(result);
             }
             NotificationsRequest::ImportPushed => self.import_pushed_events().await,
-            NotificationsRequest::OpenRoom { room_id, thread_root_event_id, timeline_event_id, is_notification_tap } => {
+            NotificationsRequest::OpenRoom(room_to_open) => {
                 // A tap can be on what the notification service extension showed.
                 self.import_pushed_events().await;
-                let Some(room) = self.client.get_room(&room_id) else { return };
-                let is_joined_room = room.state() == RoomState::Joined && !room.is_space();
-                if !is_joined_room && room.state() != RoomState::Invited { return }
+                let is_joined_room = |room: &Room| room.state() == RoomState::Joined && !room.is_space();
+                let room = self.client.get_room(&room_to_open.room_id)
+                    .filter(|room| is_joined_room(room) || room.state() == RoomState::Invited);
+                let Some(room) = room else {
+                    Cx::post_action(NotificationsAction::OpenOnceLoaded(room_to_open));
+                    return;
+                };
+                let RoomToOpen { room_id, thread_root_event_id, timeline_event_id, is_notification_tap } = room_to_open;
                 let destination_room = BasicRoomDetails::Name(RoomNameId::from_room(&room).await);
                 // We post the tap before navigating, so the UI can forget it if that navigation gets dropped.
-                if is_joined_room && is_notification_tap {
+                if is_joined_room(&room) && is_notification_tap {
                     let timeline_kind = match thread_root_event_id.clone() {
                         Some(thread_root_event_id) => TimelineKind::Thread { room_id, thread_root_event_id },
                         None => TimelineKind::MainRoom { room_id },

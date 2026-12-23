@@ -24,7 +24,8 @@ use crate::{
 };
 use super::{
     NotificationPrefs, NotificationsAction, NotificationsRequest, NotificationsRequestSender,
-    ParsedInteraction, ParsedInteractionKind, PermissionState, TappedTimeline, TappedTimelineShown, VisibleScreens, interaction,
+    ParsedInteraction, ParsedInteractionKind, PermissionState, RoomToOpen, TappedTimeline, TappedTimelineShown, VisibleScreens,
+    interaction,
     pushed::{AppActivity, AppMarker},
 };
 
@@ -46,6 +47,8 @@ struct NotificationsUiState {
     unsent_changes: FxHashMap<TimelineKind, Vec<OwnedEventId>>,
     /// The timeline a notification tap is opening, until it's on screen or something else gets opened.
     tapped_timeline: Option<TappedTimeline>,
+    /// What opens as soon as its room is loaded, unless the user opens something else first.
+    awaited_room: Option<RoomToOpen>,
     permission: PermissionState,
     /// Dropping it makes the crate hold taps again until the next UI's Startup.
     _ui_handler: Option<UiHandlerGuard>,
@@ -131,8 +134,26 @@ pub fn handle_action(cx: &mut Cx, action: &Action, app_state: &AppState, ui: &Wi
                 // It may be on screen already.
                 on_visible_screens_changed(cx, app_state);
             }
+            NotificationsAction::OpenOnceLoaded(room) => cx.global::<NotificationsUiState>().awaited_room = Some(room.clone()),
         }
         return true;
+    }
+
+    let state = cx.global::<NotificationsUiState>();
+    if let Some(AppStateAction::RoomLoadedSuccessfully { room_name_id, .. }) = action.downcast_ref()
+        && let Some(room) = state.awaited_room.take_if(|room| room.room_id == *room_name_id.room_id())
+    {
+        state.send_request(NotificationsRequest::OpenRoom(room));
+    }
+    if state.awaited_room.is_some() {
+        let is_opening_something_else = match action.downcast_ref() {
+            Some(AppStateAction::NavigateToRoom { .. } | AppStateAction::NavigateToSpace { .. }) => true,
+            _ => matches!(action.downcast_ref(), Some(NavigationBarAction::TabSelected(tab)) if !matches!(tab, SelectedTab::Home))
+                || matches!(action.as_widget_action().cast_ref(), RoomsListAction::Selected(_)),
+        };
+        if is_opening_something_else {
+            state.awaited_room = None;
+        }
     }
 
     // A tap only counts for the timeline it opens, so opening anything else ends it.
@@ -194,6 +215,7 @@ pub fn handle_action(cx: &mut Cx, action: &Action, app_state: &AppState, ui: &Wi
         state.session = None;
         state.parked_interactions.clear();
         state.tapped_timeline = None;
+        state.awaited_room = None;
         update_app_marker(cx);
     }
     false
@@ -257,6 +279,7 @@ pub fn on_app_active_changed(cx: &mut Cx, is_app_active: bool) {
 pub fn on_background(cx: &mut Cx) {
     let state = cx.global::<NotificationsUiState>();
     state.is_in_background = true;
+    state.awaited_room = None;
     if state.session.is_some() {
         // We ask for that time here, since the OS could suspend us before the session finds out what's left to send.
         let hold = Some(robius_notifications::begin_work());
@@ -340,23 +363,23 @@ fn route_interaction(cx: &mut Cx, parsed: ParsedInteraction) {
         ParsedInteractionKind::OpenRoom { room_id, thread_root_event_id, timeline_event_id } => {
             // A tap on another account's notification only raises the window.
             if parsed.user_id.as_ref() == Some(&session.user_id) {
-                state.send_request(NotificationsRequest::OpenRoom {
+                state.send_request(NotificationsRequest::OpenRoom(RoomToOpen {
                     room_id,
                     thread_root_event_id,
                     timeline_event_id,
                     is_notification_tap: true,
-                });
+                }));
             }
         }
         ParsedInteractionKind::OpenConversation { room_id, thread_root_event_id } => {
             // A shortcut isn't a tap, even when it opens the timeline a tap was still opening.
             state.tapped_timeline = None;
-            state.send_request(NotificationsRequest::OpenRoom {
+            state.send_request(NotificationsRequest::OpenRoom(RoomToOpen {
                 room_id,
                 thread_root_event_id,
                 timeline_event_id: None,
                 is_notification_tap: false,
-            });
+            }));
         }
         ParsedInteractionKind::OpenSettings => {
             // Both actions go through the queue, so they land after LoginSuccess's GoToHome.
