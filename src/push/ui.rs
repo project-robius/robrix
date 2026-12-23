@@ -101,11 +101,7 @@ pub fn handle_action(cx: &mut Cx, action: &Action) -> bool {
     }
     if matches!(
         action.downcast_ref(),
-        Some(
-            AppPreferencesAction::ShowSystemNotificationsChanged(_)
-            | AppPreferencesAction::PlaySoundForAllNewMessagesChanged(_)
-            | AppPreferencesAction::PushProviderChanged(_)
-        )
+        Some(AppPreferencesAction::ShowSystemNotificationsChanged(_) | AppPreferencesAction::PushProviderChanged(_))
     ) {
         let prefs = PushPrefs::from(&cx.global::<AppPreferencesGlobal>().0);
         submit_async_request(MatrixRequest::Push(PushRequest::SetPrefs(prefs)));

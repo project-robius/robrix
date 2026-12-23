@@ -394,6 +394,7 @@ impl UnsentMessages {
             message: format!("Couldn't send your edit in {room_name}: {reason}\n\n{outcome}").into(),
             kind: PopupKind::Error,
             auto_dismissal_duration: is_loaded.then_some(8.0),
+            id: None,
         };
         let Some(prefs) = self.get_rejection_notification_prefs(room).await else { return enqueue_popup_item(popup) };
         let key = edit.get_key(room.own_user_id());
@@ -420,6 +421,7 @@ impl UnsentMessages {
                     ).into(),
                     kind: PopupKind::Error,
                     auto_dismissal_duration: Some(8.0),
+                    id: None,
                 });
             }
             return;
@@ -429,6 +431,7 @@ impl UnsentMessages {
             message: format!("Couldn't delete a message in {}: {reason}", RoomNameId::from_room(room).await).into(),
             kind: PopupKind::Error,
             auto_dismissal_duration: Some(8.0),
+            id: None,
         };
         let Some(prefs) = self.get_rejection_notification_prefs(room).await else {
             self.cancel_notice(key);

@@ -6948,7 +6948,7 @@ fn handle_send_queue_subscriber(client: Client, executor: ExecutorSender) -> Joi
                                 Some(LocalSendKind::PollEnd) => format!("Couldn't end the poll in {room_name}: {desc}"),
                                 None => format!("Couldn't send to {room_name}: {desc}"),
                             };
-                            let popup = PopupItem { message: msg.into(), kind: PopupKind::Error, auto_dismissal_duration: Some(8.0) };
+                            let popup = PopupItem { message: msg.into(), kind: PopupKind::Error, auto_dismissal_duration: Some(8.0), id: None };
                             if is_message {
                                 let _ = executor.send(ExecutorRequest::ShowRejectionPopup { room_id, popup });
                             } else {

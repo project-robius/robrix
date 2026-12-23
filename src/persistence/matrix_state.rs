@@ -1,6 +1,6 @@
 //! Handles app persistence by saving and restoring client session data to/from the filesystem.
 
-use std::path::PathBuf;
+use std::{io::ErrorKind, path::PathBuf};
 use anyhow::bail;
 use makepad_widgets::{error, log, warning, Cx};
 use matrix_sdk::{
@@ -161,17 +161,29 @@ pub async fn get_or_create_push_account_key(user_id: &UserId) -> std::io::Result
 }
 
 /// Returns the user ID of the saved account whose push key is `key`, if there is one.
-pub async fn find_user_id_by_push_account_key(key: &str) -> Option<OwnedUserId> {
-    let mut entries = tokio::fs::read_dir(app_data_dir()).await.ok()?;
-    while let Ok(Some(entry)) = entries.next_entry().await {
+///
+/// Fails if we can't tell since a file can't be read, like on an iPhone from a restart until the user first unlocks it.
+pub async fn find_user_id_by_push_account_key(key: &str) -> anyhow::Result<Option<OwnedUserId>> {
+    let mut entries = match tokio::fs::read_dir(app_data_dir()).await {
+        Ok(entries) => entries,
+        Err(e) if e.kind() == ErrorKind::NotFound => return Ok(None),
+        Err(e) => return Err(e.into()),
+    };
+    while let Some(entry) = entries.next_entry().await? {
         let state_dir = entry.path().join("persistent_state");
-        let Ok(saved_key) = tokio::fs::read_to_string(state_dir.join(PUSH_ACCOUNT_KEY_FILE_NAME)).await else { continue };
-        if saved_key.trim() != key { continue }
-        let session = tokio::fs::read(state_dir.join("session")).await.ok()?;
-        let session: FullSessionPersisted = serde_json::from_slice(&session).ok()?;
-        return Some(session.user_session.meta.user_id);
+        let read_file = async |file_name: &str| match tokio::fs::read(state_dir.join(file_name)).await {
+            Ok(bytes) => Ok(Some(bytes)),
+            // Not every entry is the folder of an account that's logged in.
+            Err(e) if matches!(e.kind(), ErrorKind::NotFound | ErrorKind::NotADirectory) => Ok(None),
+            Err(e) => Err(e),
+        };
+        let Some(saved_key) = read_file(PUSH_ACCOUNT_KEY_FILE_NAME).await? else { continue };
+        if saved_key.trim_ascii() != key.as_bytes() { continue }
+        let Some(session) = read_file("session").await? else { continue };
+        let session: FullSessionPersisted = serde_json::from_slice(&session)?;
+        return Ok(Some(session.user_session.meta.user_id));
     }
-    None
+    Ok(None)
 }
 
 /// Deletes the push key of the given user's account once it logged out, so pushes that still come for it show nothing.

@@ -638,8 +638,8 @@ pub fn text_preview_of_other_state(
         AnyOtherStateEventContentChange::RoomThirdPartyInvite(StateEventContentChange::Redacted(_)) => {
             String::from("updated an email invitation.")
         }
-        AnyOtherStateEventContentChange::RoomTombstone(StateEventContentChange::Original { content, .. }) => {
-            format!("closed this room and upgraded it to {}.", content.replacement_room.matrix_to_uri())
+        AnyOtherStateEventContentChange::RoomTombstone(StateEventContentChange::Original { .. }) => {
+            String::from("closed this room and upgraded it to a new one.")
         }
         AnyOtherStateEventContentChange::RoomTombstone(StateEventContentChange::Redacted(_)) => {
             String::from("closed this room.")

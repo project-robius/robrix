@@ -39,9 +39,11 @@ use rustc_hash::FxHashSet;
 use tokio::time::{Instant, timeout_at};
 use crate::sliding_sync::{TimelineKind, is_listed_joined_room};
 use super::{
-    extension::{News, NewMessages, PROCESS_NAME, PushContext, REQUEST_TIMEOUT, has_joined_successor},
-    pipeline::{build_shown_message, get_newest_edit, get_notifying_message},
-    render::{get_message_content, is_room_noisy},
+    NotificationLevel, NotifyAbout,
+    extension::{NewInvite, NewMessages, News, PROCESS_NAME, PushContext, REQUEST_TIMEOUT, has_joined_successor},
+    levels::{are_room_upgrades_off, makes_sound},
+    pipeline::{build_shown_message, get_newest_edit, get_notifying_event},
+    render::get_message_content,
 };
 
 /// How many notifications we ask for at a time, going back. Usually, we already know the one before the push's own.
@@ -86,6 +88,8 @@ struct MissedEvent {
     room_id: OwnedRoomId,
     event_id: OwnedEventId,
     raw_event: Raw<AnySyncTimelineEvent>,
+    /// How the homeserver notified about it.
+    actions: Vec<Action>,
     /// When the homeserver got it, or when it was sent if it isn't listed.
     received_at: MilliSecondsSinceUnixEpoch,
 }
@@ -146,6 +150,7 @@ impl PushContext {
                     room_id: notification.room_id,
                     event_id,
                     raw_event: notification.event,
+                    actions: notification.actions,
                     received_at: notification.ts,
                 });
                 if listed.len() == MAX_MISSED_EVENTS && pushed_event_time.is_some() { break 'pages }
@@ -259,14 +264,18 @@ impl PushContext {
                 let Some(push_context) = room.push_context().await? else { continue };
                 for event in events {
                     let (Some(event_id), Some(sent_at)) = (event.event_id(), event.timestamp()) else { continue };
-                    if is_new(sent_at) && event_id != pushed_event_id
-                        && !self.is_handled(room_id, event_id) && !news.has_message(event_id)
-                        && can_show(event.raw()) && push_context.for_event(event.raw()).await.iter().any(Action::should_notify)
+                    if !is_new(sent_at) || event_id == pushed_event_id || self.is_handled(room_id, event_id)
+                        || news.has_message(event_id) || !can_show(event.raw())
                     {
+                        continue;
+                    }
+                    let actions = push_context.for_event(event.raw()).await;
+                    if actions.iter().any(Action::should_notify) {
                         unlisted.push(MissedEvent {
                             room_id: room_id.clone(),
                             event_id: event_id.to_owned(),
                             raw_event: event.raw().clone(),
+                            actions,
                             received_at: sent_at,
                         });
                     }
@@ -276,8 +285,15 @@ impl PushContext {
             let num_left_out = (news.get_num_messages() + unlisted.len()).saturating_sub(MAX_MISSED_EVENTS);
             let unlisted: Vec<&MissedEvent> = unlisted.iter().skip(num_left_out).collect();
             news.prepend(self.build_missed_news(client, notification_client, &fetched_client, &updates, pushed_event_id, &unlisted).await);
-            let invited_rooms = updates.invited.keys().filter_map(|room_id| fetched_client.get_room(room_id));
-            news.prepend(News { invites: invited_rooms.map(|room| (room, None)).collect(), ..News::default() });
+            // The homeserver notified about every invite the same way.
+            let invites_level = NotifyAbout::Invites.get_level(&fetched_client.account().push_rules().await?);
+            if invites_level != Some(NotificationLevel::Off) {
+                let has_sound = invites_level == Some(NotificationLevel::Sound);
+                let invites = updates.invited.keys()
+                    .filter_map(|room_id| Some(NewInvite { room: fetched_client.get_room(room_id)?, event_id: None, has_sound }))
+                    .collect();
+                news.prepend(News { invites, ..News::default() });
+            }
             // Both lists are sorted by the newest messages, so there's only more if all these rooms of one of them have new ones.
             if num_active_rooms < MAX_LIST_ROOMS_AT_ONCE || num_left_out > 0 { break }
         }
@@ -299,7 +315,8 @@ impl PushContext {
         for missed in missed_events {
             let Some(room) = fetched_client.get_room(&missed.room_id) else { continue };
             if room.state() == RoomState::Invited {
-                news.invites.push((room, Some(missed.event_id.clone())));
+                let has_sound = missed.actions.iter().any(|action| action.sound().is_some());
+                news.invites.push(NewInvite { room, event_id: Some(missed.event_id.clone()), has_sound });
                 continue;
             }
             // It's no news anymore once the user left the room, moved on to the one that replaced it,
@@ -314,14 +331,14 @@ impl PushContext {
                 Some(event) => event.clone(),
                 None => decrypt(&room, TimelineEvent::from_plaintext(missed.raw_event.clone())).await,
             };
-            events.push((room, update, &missed.event_id, event));
+            events.push((room, update, *missed, event));
         }
 
         // Unless the pushed event was encrypted too, nothing has got the room keys that came in the meantime yet,
         // and getting one brings them all.
         let newest_undecrypted = events.iter().rev().find(|(.., event)| is_encrypted(event));
-        if let Some((room, _, event_id, _)) = newest_undecrypted {
-            if let Err(e) = notification_client.get_notification(room.room_id(), event_id).await {
+        if let Some((room, _, missed, _)) = newest_undecrypted {
+            if let Err(e) = notification_client.get_notification(room.room_id(), &missed.event_id).await {
                 warning!("Couldn't get the room key of a message that the device got no push for: {e}");
             }
             for (room, _, _, event) in &mut events {
@@ -329,21 +346,27 @@ impl PushContext {
             }
         }
 
-        for (room, update, event_id, event) in events {
-            let Some(message) = get_notifying_message(event.raw()) else { continue };
-            // Without the room's push rules, all we know is that the homeserver says it notifies.
-            let actions = room.event_push_actions(event.raw()).await.ok().flatten().unwrap_or_else(|| vec![Action::Notify]);
-            if !actions.iter().any(Action::should_notify) || fetched_client.is_user_ignored(message.sender()).await { continue }
+        for (room, update, missed, event) in events {
+            let Some(notifying_event) = get_notifying_event(event.raw()) else { continue };
+            // Without the room's push rules, all we know is how the homeserver notified about it.
+            let actions = room.event_push_actions(event.raw()).await.ok().flatten().unwrap_or_else(|| missed.actions.clone());
+            if !actions.iter().any(Action::should_notify)
+                || fetched_client.is_user_ignored(notifying_event.sender()).await
+                || (matches!(notifying_event, AnySyncTimelineEvent::State(_)) && are_room_upgrades_off(fetched_client).await)
+            {
+                continue;
+            }
+            let has_sound = makes_sound(&room, &notifying_event, event.raw(), &actions).await;
             let mut edits = Vec::new();
             for edit in &update.timeline.events {
-                if extract_relation(edit.raw()) == Some((RelationType::Replacement, event_id.clone())) {
+                if extract_relation(edit.raw()) == Some((RelationType::Replacement, missed.event_id.clone())) {
                     edits.push(decrypt(&room, edit.clone()).await);
                 }
             }
             let edit = get_newest_edit(&event, &edits);
             let thread_root_event_id = extract_thread_root(event.raw());
             let timeline = TimelineKind::new(room.room_id().to_owned(), thread_root_event_id.clone());
-            let shown = build_shown_message(&room, &message, thread_root_event_id, &actions, edit.as_ref()).await;
+            let shown = build_shown_message(&room, &notifying_event, thread_root_event_id, &actions, has_sound, edit.as_ref()).await;
             let Some((mut shown_message, session_id)) = shown else { continue };
             // The sync only brought the members who wrote something lately, while Robrix saved everyone it knows in the room.
             let name = DisplayName::new(&shown_message.sender_name);
@@ -354,12 +377,7 @@ impl PushContext {
             }
             match news.messages.iter_mut().find(|new| new.timeline == timeline) {
                 Some(new) => new.messages.push((shown_message, session_id)),
-                None => news.messages.push(NewMessages {
-                    timeline,
-                    messages: vec![(shown_message, session_id)],
-                    is_room_noisy: is_room_noisy(&room, &self.prefs).await,
-                    room,
-                }),
+                None => news.messages.push(NewMessages { room, timeline, messages: vec![(shown_message, session_id)] }),
             }
         }
         news
@@ -482,7 +500,7 @@ async fn decrypt(room: &Room, event: TimelineEvent) -> TimelineEvent {
 fn can_show(raw_event: &Raw<AnySyncTimelineEvent>) -> bool {
     // The only membership changes that they notify about are invites.
     matches!(raw_event.get_field("type"), Ok(Some(TimelineEventType::RoomMember)))
-        || get_notifying_message(raw_event).is_some_and(|message| get_message_content(&message, None, "").is_some())
+        || get_notifying_event(raw_event).is_some_and(|event| get_message_content(&event, None, "").is_some())
 }
 
 /// Returns how long ago `time` was.

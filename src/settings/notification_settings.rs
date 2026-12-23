@@ -1,19 +1,19 @@
 //! Notification settings within the SettingsScreen: the notifications shown on this device,
 //! whether new messages are pushed to it, and the account's notification rules.
 
-use std::{borrow::Cow, cell::RefCell, collections::VecDeque};
+use std::{cell::RefCell, collections::VecDeque};
 
 use indexmap::IndexSet;
 use makepad_widgets::*;
-use matrix_sdk::{Client, NotificationSettingsError, config::RequestConfig, notification_settings::{IsEncrypted, IsOneToOne, RoomNotificationMode}, ruma::{api::client::push::set_pushrule_actions, events::push_rules::PushRulesEventContent, push::{Action, HighlightTweakValue, PredefinedOverrideRuleId, RuleKind, SoundTweakValue, Tweak}}};
+use matrix_sdk::{Client, NotificationSettingsError, ruma::{events::push_rules::PushRulesEventContent, push::RuleKind}};
 use tokio::{runtime::Handle, sync::{broadcast::{self, error::RecvError}, mpsc::UnboundedSender, watch}};
 
 use crate::{
     app::{AppState, ConfirmDeleteAction},
-    notifications::{self, NotificationsAction, PermissionState, SessionState},
+    notifications::{self, NotificationLevel, NotificationsAction, NotifyAbout, PermissionState, SessionState, are_bot_messages_on, set_bot_messages_on},
     push::{self, PushAction, PushState, PushStatus, PushTest},
-    settings::{is_settings_screen_shown, set_input_enabled, set_toggle_enabled, update_toggle_description, app_preferences::{AppPreferences, AppPreferencesGlobal}, settings_widgets::SettingsItemWidgetExt},
-    shared::{confirmation_modal::ConfirmationModalContent, icon_button::set_icon_button_enabled, popup_list::{enqueue_popup_notification, PopupKind}},
+    settings::{is_settings_screen_shown, set_input_enabled, set_toggle_enabled, update_toggle_description, app_preferences::{AppPreferences, AppPreferencesGlobal}, segmented_control::{SegmentedControlWidgetExt, SegmentedControlWidgetRefExt}, settings_widgets::SettingsItemWidgetExt},
+    shared::{confirmation_modal::ConfirmationModalContent, icon_button::set_icon_button_enabled, popup_list::{PopupItem, PopupKind, enqueue_popup_item, enqueue_popup_notification}},
     sliding_sync::{MatrixRequest, submit_async_request},
 };
 
@@ -32,47 +32,49 @@ const SHOW_NOTIFICATION_CONTENT_DESC: (&str, &str) = (
     "Currently: notifications show the sender and content of a new message.",
     "Currently: notifications only show who sent a new message.",
 );
-const PLAY_SOUND_FOR_ALL_NEW_MESSAGES_DESC: (&str, &str) = (
-    "Currently: every message that notifies you makes a sound, in any room.",
-    "Currently: only DMs, mentions, keywords, and rooms you individually set to \"All messages\" make a sound.",
-);
-const NOTIFY_ROOM_MENTIONS_DESC: (&str, &str) = (
-    "Currently: a message that mentions @room notifies you.",
-    "Currently: @room mentions don't notify you.",
-);
-const NOTIFY_INVITES_DESC: (&str, &str) = (
-    "Currently: you're notified when someone invites you to a room.",
-    "Currently: invites don't notify you.",
-);
-const NOTIFY_KEYWORDS_DESC: (&str, &str) = (
-    "Currently: a message with any of the keywords below notifies you.",
-    "Currently: keywords don't notify you.",
-);
 
 const NOTIFICATIONS_STATUS_DESC_DENIED: &str =
     "Notifications are disabled for Robrix in your system settings. Please enable them!";
 const NOTIFICATIONS_STATUS_DESC_UNAVAILABLE: &str =
     "Robrix can't show notifications here.";
 
-/// The radio buttons of the choices in [`NotifyFor::ALL`], in the same order.
-const NOTIFY_FOR_RADIOS: &[&[LiveId]] = ids_array!(notify_all_messages_radio, notify_direct_messages_radio, notify_mentions_only_radio);
-
-/// Each kind of room that has its own default notification mode.
-const ROOM_KINDS: [(IsEncrypted, IsOneToOne); 4] = [
-    (IsEncrypted::Yes, IsOneToOne::Yes),
-    (IsEncrypted::No, IsOneToOne::Yes),
-    (IsEncrypted::Yes, IsOneToOne::No),
-    (IsEncrypted::No, IsOneToOne::No),
-];
-
-/// The older rule for @room mentions, which a server may have along with the newer one, or instead of it.
-#[allow(deprecated)]
-const LEGACY_ROOM_MENTION_RULE: PredefinedOverrideRuleId = PredefinedOverrideRuleId::RoomNotif;
+/// The setting for each of [`NotifyAbout::ALL`], in the same order.
+const LEVEL_SETTINGS: &[&[LiveId]] = ids_array!(
+    direct_messages_setting, room_messages_setting, mentions_setting, room_mentions_setting,
+    invites_setting, calls_setting, room_upgrades_setting, keywords_setting
+);
 
 
 script_mod! {
     use mod.prelude.widgets.*
     use mod.widgets.*
+
+    // Whether something notifies the user, and with a sound or without one.
+    mod.widgets.NotificationLevelSetting = mod.widgets.SettingsItem {
+        row := mod.widgets.SettingsRow {
+            // Also between the control and `mixed_note`, which lines up with the label where it wraps below that.
+            spacing: 9
+            label := mod.widgets.SettingsRowLabel {
+                // Just wider than "@room mentions", the longest of these labels.
+                width: Fit{min: FitBound.Abs(127.0)}
+                padding: Inset{top: theme.space_1, bottom: theme.space_1}
+            }
+            level := mod.widgets.RobrixSettingsSegmentedControl {
+                labels: ["Off" "Silent" "Sound"]
+            }
+            // Shown while no single level is right.
+            mixed_note := Label {
+                visible: false
+                padding: 0
+                flow: Flow.Right{wrap: false}
+                text: "Currently: different in encrypted rooms."
+                draw_text +: {
+                    color: (COLOR_TEXT_MUTED)
+                    text_style: MESSAGE_TEXT_STYLE { font_size: 11 }
+                }
+            }
+        }
+    }
 
     mod.widgets.NotificationSettings = #(NotificationSettings::register_widget(vm)) {
         width: Fill, height: Fit
@@ -123,17 +125,6 @@ script_mod! {
                 }
                 show_notification_content_description := mod.widgets.SettingsSectionDescription {
                     body: "" // set dynamically, see `SHOW_NOTIFICATION_CONTENT_DESC`
-                }
-            }
-
-            // Disabled while `show_system_notifications_toggle` is off.
-            notification_sound_setting := mod.widgets.SettingsItem {
-                play_sound_for_all_new_messages_toggle := mod.widgets.RobrixSettingsToggle {
-                    active: false,
-                    text: "Play a sound for all new messages"
-                }
-                play_sound_for_all_new_messages_description := mod.widgets.SettingsSectionDescription {
-                    body: "" // set dynamically, see `PLAY_SOUND_FOR_ALL_NEW_MESSAGES_DESC`
                 }
             }
 
@@ -217,56 +208,39 @@ script_mod! {
 
         // Disabled until we know the account's notification rules.
         mod.widgets.SettingsCard {
-            default_notifications_setting := mod.widgets.SettingsItem {
-                mod.widgets.SettingsItemLabel {
-                    margin: Inset{top: 8, bottom: 5}
-                    text: "Notify me about:"
-                }
-                View {
-                    width: Fill, height: Fit
-                    flow: Down,
-                    margin: Inset{bottom: 4},
-                    spacing: 4,
-
-                    notify_all_messages_radio := mod.widgets.RobrixSettingsRadioButton {
-                        text: "All messages"
-                    }
-                    notify_direct_messages_radio := mod.widgets.RobrixSettingsRadioButton {
-                        text: "People (DMs), mentions, and keywords"
-                    }
-                    notify_mentions_only_radio := mod.widgets.RobrixSettingsRadioButton {
-                        text: "Mentions and keywords only"
-                    }
+            direct_messages_setting := mod.widgets.NotificationLevelSetting {
+                row +: { label +: { text: "Direct messages" } }
+            }
+            room_messages_setting := mod.widgets.NotificationLevelSetting {
+                row +: { label +: { text: "Room messages" } }
+            }
+            // While these are on, they notify the user the way that other messages do.
+            bot_messages_setting := mod.widgets.NotificationLevelSetting {
+                row +: {
+                    label +: { text: "Bot messages" }
+                    level +: { labels: ["Off" "On"] }
                 }
             }
-
-            room_mentions_setting := mod.widgets.SettingsItem {
-                notify_room_mentions_toggle := mod.widgets.RobrixSettingsToggle {
-                    active: true,
-                    text: "Notify me about @room mentions"
-                }
-                notify_room_mentions_description := mod.widgets.SettingsSectionDescription {
-                    body: "" // set dynamically, see `NOTIFY_ROOM_MENTIONS_DESC`
-                }
+            mentions_setting := mod.widgets.NotificationLevelSetting {
+                row +: { label +: { text: "Mentions" } }
+            }
+            room_mentions_setting := mod.widgets.NotificationLevelSetting {
+                row +: { label +: { text: "@room mentions" } }
+            }
+            invites_setting := mod.widgets.NotificationLevelSetting {
+                row +: { label +: { text: "Invites" } }
+            }
+            calls_setting := mod.widgets.NotificationLevelSetting {
+                row +: { label +: { text: "Calls" } }
+            }
+            room_upgrades_setting := mod.widgets.NotificationLevelSetting {
+                row +: { label +: { text: "Room upgrades" } }
             }
 
-            invite_notifications_setting := mod.widgets.SettingsItem {
-                notify_invites_toggle := mod.widgets.RobrixSettingsToggle {
-                    active: true,
-                    text: "Notify me about invites"
-                }
-                notify_invites_description := mod.widgets.SettingsSectionDescription {
-                    body: "" // set dynamically, see `NOTIFY_INVITES_DESC`
-                }
-            }
-
-            keywords_setting := mod.widgets.SettingsItem {
-                notify_keywords_toggle := mod.widgets.RobrixSettingsToggle {
-                    active: true,
-                    text: "Notify me when someone uses a keyword"
-                }
-                notify_keywords_description := mod.widgets.SettingsSectionDescription {
-                    body: "" // set dynamically, see `NOTIFY_KEYWORDS_DESC`
+            keywords_setting := mod.widgets.NotificationLevelSetting {
+                row +: {
+                    label +: { text: "Keywords" }
+                    mixed_note +: { text: "Currently: different for some keywords." }
                 }
 
                 no_keywords_label := mod.widgets.SettingsEmptyListLabel {
@@ -324,33 +298,11 @@ script_mod! {
 }
 
 
-/// Which new messages notify the user by default, in rooms without their own notification setting.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum NotifyFor {
-    AllMessages,
-    DirectMessagesMentionsAndKeywords,
-    MentionsAndKeywordsOnly,
-}
-
-impl NotifyFor {
-    const ALL: [Self; 3] = [Self::AllMessages, Self::DirectMessagesMentionsAndKeywords, Self::MentionsAndKeywordsOnly];
-
-    /// Returns the default mode this gives one-to-one rooms, or else all other rooms.
-    fn get_mode(self, is_one_to_one: IsOneToOne) -> RoomNotificationMode {
-        match (self, is_one_to_one) {
-            (Self::AllMessages, _) | (Self::DirectMessagesMentionsAndKeywords, IsOneToOne::Yes) => RoomNotificationMode::AllMessages,
-            (Self::DirectMessagesMentionsAndKeywords, IsOneToOne::No) | (Self::MentionsAndKeywordsOnly, _) => RoomNotificationMode::MentionsAndKeywordsOnly,
-        }
-    }
-}
-
 #[derive(Clone, Debug)]
 struct AccountNotificationRules {
-    /// Which of our choices the default notification modes match, if any.
-    notify_for: Option<NotifyFor>,
-    notify_room_mentions: bool,
-    notify_invites: bool,
-    notify_keywords: bool,
+    /// The level of each of [`NotifyAbout::ALL`], in the same order, or `None` if no single one is right.
+    levels: [Option<NotificationLevel>; NotifyAbout::ALL.len()],
+    are_bot_messages_on: bool,
     /// Newest first, like the server lists them.
     keywords: IndexSet<String>,
 }
@@ -359,10 +311,8 @@ impl AccountNotificationRules {
     /// Makes the given change to these rules, the same way the server makes it.
     fn apply(&mut self, change: &AccountNotificationRulesChange) {
         match change {
-            AccountNotificationRulesChange::NotifyFor(notify_for) => self.notify_for = Some(*notify_for),
-            AccountNotificationRulesChange::NotifyRoomMentions(is_enabled) => self.notify_room_mentions = *is_enabled,
-            AccountNotificationRulesChange::NotifyInvites(is_enabled) => self.notify_invites = *is_enabled,
-            AccountNotificationRulesChange::NotifyKeywords(is_enabled) => self.notify_keywords = *is_enabled,
+            AccountNotificationRulesChange::SetLevel(about, level) => self.levels[*about as usize] = Some(*level),
+            AccountNotificationRulesChange::SetBotMessagesOn(are_on) => self.are_bot_messages_on = *are_on,
             AccountNotificationRulesChange::AddKeyword(keyword) => {
                 if !self.keywords.contains(keyword) {
                     self.keywords.shift_insert(0, keyword.clone());
@@ -375,10 +325,8 @@ impl AccountNotificationRules {
 
 #[derive(Clone, Debug)]
 pub enum AccountNotificationRulesChange {
-    NotifyFor(NotifyFor),
-    NotifyRoomMentions(bool),
-    NotifyInvites(bool),
-    NotifyKeywords(bool),
+    SetLevel(NotifyAbout, NotificationLevel),
+    SetBotMessagesOn(bool),
     AddKeyword(String),
     RemoveKeyword(String),
 }
@@ -493,7 +441,6 @@ impl NotificationSettings {
             let permission = notifications::get_permission_state(cx);
             Self::update_notifications_status(cx, &self.view, permission, show);
             set_toggle_enabled(cx, &self.view, ids!(notification_content_setting), ids!(show_notification_content_toggle), show, Animate::Yes);
-            set_toggle_enabled(cx, &self.view, ids!(notification_sound_setting), ids!(play_sound_for_all_new_messages_toggle), show, Animate::Yes);
             app_state.app_prefs.on_show_system_notifications_changed(cx);
             if show {
                 notifications::request_permission(cx);
@@ -514,20 +461,6 @@ impl NotificationSettings {
             app_state.app_prefs.on_show_notification_content_changed(cx);
             enqueue_popup_notification(
                 "Updated message content in notifications.",
-                PopupKind::Success,
-                Some(3.0),
-            );
-        }
-
-        if is_shown
-            && let Some(is_enabled) = self.view.check_box(cx, ids!(play_sound_for_all_new_messages_toggle)).changed(actions)
-            && is_enabled != app_state.app_prefs.play_sound_for_all_new_messages
-        {
-            app_state.app_prefs.play_sound_for_all_new_messages = is_enabled;
-            update_toggle_description(cx, &self.view, ids!(play_sound_for_all_new_messages_description), is_enabled, PLAY_SOUND_FOR_ALL_NEW_MESSAGES_DESC);
-            app_state.app_prefs.on_play_sound_for_all_new_messages_changed(cx);
-            enqueue_popup_notification(
-                "Updated sounds for new messages.",
                 PopupKind::Success,
                 Some(3.0),
             );
@@ -562,23 +495,16 @@ impl NotificationSettings {
             }
         }
 
-        if is_shown
-            && let Some(index) = self.view.radio_button_set(cx, NOTIFY_FOR_RADIOS).selected(cx, actions)
-            && let Some(&notify_for) = NotifyFor::ALL.get(index)
-        {
-            self.change_account_rules(cx, AccountNotificationRulesChange::NotifyFor(notify_for));
-        }
-
-        if is_shown && let Some(is_enabled) = self.view.check_box(cx, ids!(notify_room_mentions_toggle)).changed(actions) {
-            self.change_account_rules(cx, AccountNotificationRulesChange::NotifyRoomMentions(is_enabled));
-        }
-
-        if is_shown && let Some(is_enabled) = self.view.check_box(cx, ids!(notify_invites_toggle)).changed(actions) {
-            self.change_account_rules(cx, AccountNotificationRulesChange::NotifyInvites(is_enabled));
-        }
-
-        if is_shown && let Some(is_enabled) = self.view.check_box(cx, ids!(notify_keywords_toggle)).changed(actions) {
-            self.change_account_rules(cx, AccountNotificationRulesChange::NotifyKeywords(is_enabled));
+        if is_shown {
+            for (about, setting) in NotifyAbout::ALL.into_iter().zip(LEVEL_SETTINGS) {
+                let level = self.view.widget(cx, setting).segmented_control(cx, ids!(row.level));
+                if let Some(&level) = level.changed(actions).and_then(|index| NotificationLevel::ALL.get(index)) {
+                    self.change_account_rules(cx, AccountNotificationRulesChange::SetLevel(about, level));
+                }
+            }
+            if let Some(index) = self.view.segmented_control(cx, ids!(bot_messages_setting.row.level)).changed(actions) {
+                self.change_account_rules(cx, AccountNotificationRulesChange::SetBotMessagesOn(index == 1));
+            }
         }
 
         if is_shown {
@@ -682,8 +608,6 @@ impl NotificationSettings {
             .set_active(cx, prefs.show_system_notifications, Animate::No);
         self.view.check_box(cx, ids!(show_notification_content_toggle))
             .set_active(cx, prefs.show_notification_content, Animate::No);
-        self.view.check_box(cx, ids!(play_sound_for_all_new_messages_toggle))
-            .set_active(cx, prefs.play_sound_for_all_new_messages, Animate::No);
         self.show_account_rules(cx);
         submit_async_request(MatrixRequest::GetAccountNotificationRules);
     }
@@ -693,8 +617,6 @@ impl NotificationSettings {
         let view = &self.view;
         update_toggle_description(cx, view, ids!(show_notification_content_description), prefs.show_notification_content, SHOW_NOTIFICATION_CONTENT_DESC);
         set_toggle_enabled(cx, view, ids!(notification_content_setting), ids!(show_notification_content_toggle), prefs.show_system_notifications, Animate::No);
-        update_toggle_description(cx, view, ids!(play_sound_for_all_new_messages_description), prefs.play_sound_for_all_new_messages, PLAY_SOUND_FOR_ALL_NEW_MESSAGES_DESC);
-        set_toggle_enabled(cx, view, ids!(notification_sound_setting), ids!(play_sound_for_all_new_messages_toggle), prefs.show_system_notifications, Animate::No);
         let permission = notifications::get_permission_state(cx);
         Self::update_notifications_status(cx, view, permission, prefs.show_system_notifications);
         let push_status = push::get_push_status(cx);
@@ -777,7 +699,6 @@ impl NotificationSettings {
             }
             self.account_rules_changes.push_back(change);
         }
-        // A disabled radio button still takes clicks, so this also undoes those.
         self.show_account_rules(cx);
     }
 
@@ -785,31 +706,21 @@ impl NotificationSettings {
     fn show_account_rules(&mut self, cx: &mut Cx) {
         let rules = self.account_rules.as_ref();
         let is_known = rules.is_some();
-        let notify_for = rules.and_then(|rules| rules.notify_for);
-        for (radio, choice) in self.view.radio_button_set(cx, NOTIFY_FOR_RADIOS).iter().zip(NotifyFor::ALL) {
-            let radio_ref = radio.as_radio_button();
-            let is_selected = notify_for == Some(choice);
-            // Setting the state a control already has would cut its animation short.
-            if radio_ref.active(cx) != is_selected {
-                radio_ref.set_active(cx, is_selected, Animate::No);
-            }
-            radio.set_disabled(cx, !is_known);
+        for (index, setting) in LEVEL_SETTINGS.iter().enumerate() {
+            let setting = self.view.settings_item(cx, setting);
+            let level = rules.and_then(|rules| rules.levels[index]);
+            let selected = level.and_then(|level| NotificationLevel::ALL.iter().position(|choice| *choice == level));
+            let control = setting.segmented_control(cx, ids!(row.level));
+            control.set_selected(cx, selected, Animate::Yes);
+            control.set_disabled(cx, !is_known);
+            setting.label(cx, ids!(row.mixed_note)).set_visible(cx, is_known && level.is_none());
+            setting.set_enabled(cx, is_known);
         }
-        self.view.settings_item(cx, ids!(default_notifications_setting)).set_enabled(cx, is_known);
-
-        // Until we know them, these show the server's defaults.
-        for (setting, toggle, description, is_on, descriptions) in [
-            (ids!(room_mentions_setting), ids!(notify_room_mentions_toggle), ids!(notify_room_mentions_description), rules.is_none_or(|rules| rules.notify_room_mentions), NOTIFY_ROOM_MENTIONS_DESC),
-            (ids!(invite_notifications_setting), ids!(notify_invites_toggle), ids!(notify_invites_description), rules.is_none_or(|rules| rules.notify_invites), NOTIFY_INVITES_DESC),
-            (ids!(keywords_setting), ids!(notify_keywords_toggle), ids!(notify_keywords_description), rules.is_none_or(|rules| rules.notify_keywords), NOTIFY_KEYWORDS_DESC),
-        ] {
-            let toggle_ref = self.view.check_box(cx, toggle);
-            if toggle_ref.active(cx) != is_on {
-                toggle_ref.set_active(cx, is_on, Animate::No);
-            }
-            set_toggle_enabled(cx, &self.view, setting, toggle, is_known, Animate::No);
-            update_toggle_description(cx, &self.view, description, is_on, descriptions);
-        }
+        let bot_messages_setting = self.view.settings_item(cx, ids!(bot_messages_setting));
+        let control = bot_messages_setting.segmented_control(cx, ids!(row.level));
+        control.set_selected(cx, rules.map(|rules| rules.are_bot_messages_on as usize), Animate::Yes);
+        control.set_disabled(cx, !is_known);
+        bot_messages_setting.set_enabled(cx, is_known);
 
         self.view.view(cx, ids!(no_keywords_label)).set_visible(cx, rules.is_some_and(|rules| rules.keywords.is_empty()));
         set_input_enabled(cx, &self.view, ids!(add_keyword_row.input), is_known, Animate::No);
@@ -873,8 +784,8 @@ pub(crate) fn spawn_account_notification_rules_handler(mut session_state: watch:
         let mut session_settings: Option<(Client, matrix_sdk::notification_settings::NotificationSettings, broadcast::Receiver<()>)> = None;
         // A new login's settings only have the SDK's defaults until its first sync brings the account's own rules.
         let mut has_account_rules = false;
-        // Only keywords' own rules store whether keywords notify, so we remember it while there are none.
-        let mut notify_keywords = true;
+        // Only keywords' own rules store their level, so we remember it for the next keyword while there are none.
+        let mut keywords_level = NotificationLevel::Sound;
         loop {
             // A `None` change just asks for the rules.
             let change = tokio::select! {
@@ -893,7 +804,7 @@ pub(crate) fn spawn_account_notification_rules_handler(mut session_state: watch:
                     None => break,
                 },
             };
-            let (client, notification_settings, _) = match &mut session_settings {
+            let (_, notification_settings, _) = match &mut session_settings {
                 Some(session_settings) => session_settings,
                 None => {
                     // This marks the session as seen, so only a later session makes `changed()` drop these settings.
@@ -903,7 +814,7 @@ pub(crate) fn spawn_account_notification_rules_handler(mut session_state: watch:
                     };
                     let notification_settings = client.notification_settings().await;
                     let rules_changes = notification_settings.subscribe_to_changes();
-                    notify_keywords = true;
+                    keywords_level = NotificationLevel::Sound;
                     has_account_rules = match client.account().account_data::<PushRulesEventContent>().await {
                         Ok(push_rules) => push_rules.is_some(),
                         Err(error) => {
@@ -921,58 +832,43 @@ pub(crate) fn spawn_account_notification_rules_handler(mut session_state: watch:
             };
             let Some(change) = change else {
                 if has_account_rules {
-                    Cx::post_action(AccountNotificationRulesAction::Fetched(get_account_notification_rules(notification_settings, &mut notify_keywords).await));
+                    Cx::post_action(AccountNotificationRulesAction::Fetched(get_account_notification_rules(notification_settings, &mut keywords_level).await));
                 }
                 continue;
             };
             let result = match &change {
-                AccountNotificationRulesChange::NotifyFor(notify_for) => {
-                    let mut result = Ok(());
-                    for (is_encrypted, is_one_to_one) in ROOM_KINDS {
-                        result = notification_settings.set_default_room_notification_mode(is_encrypted, is_one_to_one, notify_for.get_mode(is_one_to_one)).await;
-                        if result.is_err() { break }
+                AccountNotificationRulesChange::SetLevel(about, level) => {
+                    if *about == NotifyAbout::Keywords {
+                        keywords_level = *level;
                     }
-                    result
+                    about.set_level(notification_settings, *level).await
                 }
-                // The SDK switches the older rule along with this newer one, which some servers lack.
-                AccountNotificationRulesChange::NotifyRoomMentions(is_enabled) => {
-                    match notification_settings.set_push_rule_enabled(RuleKind::Override, PredefinedOverrideRuleId::IsRoomMention, *is_enabled).await {
-                        Err(error) if error.is_rule_not_found() => notification_settings.set_push_rule_enabled(RuleKind::Override, LEGACY_ROOM_MENTION_RULE, *is_enabled).await,
-                        result => result,
-                    }
-                }
-                AccountNotificationRulesChange::NotifyInvites(is_enabled) => {
-                    notification_settings.set_push_rule_enabled(RuleKind::Override, PredefinedOverrideRuleId::InviteForMe, *is_enabled).await
-                }
-                AccountNotificationRulesChange::NotifyKeywords(is_enabled) => {
-                    notify_keywords = *is_enabled;
-                    set_keyword_rules_enabled(notification_settings, None, *is_enabled).await
-                }
-                AccountNotificationRulesChange::AddKeyword(keyword) => async {
-                    notification_settings.add_keyword(keyword.clone()).await?;
-                    highlight_keyword(client, notification_settings, keyword).await?;
-                    // A keyword's rule starts out on, so we turn it off while keywords don't notify.
-                    if !notify_keywords {
-                        set_keyword_rules_enabled(notification_settings, Some(keyword.as_str()), false).await?;
-                    }
-                    Ok::<_, NotificationSettingsError>(())
-                }.await,
+                AccountNotificationRulesChange::SetBotMessagesOn(are_on) => set_bot_messages_on(notification_settings, *are_on).await,
+                AccountNotificationRulesChange::AddKeyword(keyword) => add_keyword(notification_settings, keyword, keywords_level).await,
                 AccountNotificationRulesChange::RemoveKeyword(keyword) => notification_settings.remove_keyword(keyword).await,
             };
-            let (past_verb, verb, what): (_, _, Cow<str>) = match &change {
-                AccountNotificationRulesChange::NotifyFor(_) => ("Updated", "update", "which messages notify you".into()),
-                AccountNotificationRulesChange::NotifyRoomMentions(_) => ("Updated", "update", "notifications for @room mentions".into()),
-                AccountNotificationRulesChange::NotifyInvites(_) => ("Updated", "update", "notifications for invites".into()),
-                AccountNotificationRulesChange::NotifyKeywords(_) => ("Updated", "update", "notifications for keywords".into()),
-                AccountNotificationRulesChange::AddKeyword(keyword) => ("Added", "add", format!("the keyword \"{keyword}\"").into()),
-                AccountNotificationRulesChange::RemoveKeyword(keyword) => ("Removed", "remove", format!("the keyword \"{keyword}\"").into()),
+            let (past_verb, verb, what) = match &change {
+                AccountNotificationRulesChange::SetLevel(about, _) => ("Updated", "update", format!("notifications for {}", match about {
+                    NotifyAbout::DirectMessages => "direct messages",
+                    NotifyAbout::RoomMessages => "room messages",
+                    NotifyAbout::Mentions => "mentions",
+                    NotifyAbout::RoomMentions => "@room mentions",
+                    NotifyAbout::Invites => "invites",
+                    NotifyAbout::Calls => "calls",
+                    NotifyAbout::RoomUpgrades => "room upgrades",
+                    NotifyAbout::Keywords => "keywords",
+                })),
+                AccountNotificationRulesChange::SetBotMessagesOn(_) => ("Updated", "update", "notifications for bot messages".to_owned()),
+                AccountNotificationRulesChange::AddKeyword(keyword) => ("Added", "add", format!("the keyword \"{keyword}\"")),
+                AccountNotificationRulesChange::RemoveKeyword(keyword) => ("Removed", "remove", format!("the keyword \"{keyword}\"")),
             };
             match result {
-                Ok(()) => enqueue_popup_notification(
-                    format!("{past_verb} {what}."),
-                    PopupKind::Success,
-                    Some(3.0),
-                ),
+                Ok(()) => enqueue_popup_item(PopupItem {
+                    message: format!("{past_verb} {what}.").into(),
+                    kind: PopupKind::Success,
+                    auto_dismissal_duration: Some(3.0),
+                    id: Some(live_id!(changed_account_notification_rules)),
+                }),
                 Err(error) => {
                     error!("Failed to {verb} {what}: {error}");
                     enqueue_popup_notification(
@@ -982,7 +878,7 @@ pub(crate) fn spawn_account_notification_rules_handler(mut session_state: watch:
                     );
                 }
             }
-            Cx::post_action(AccountNotificationRulesAction::Changed(get_account_notification_rules(notification_settings, &mut notify_keywords).await));
+            Cx::post_action(AccountNotificationRulesAction::Changed(get_account_notification_rules(notification_settings, &mut keywords_level).await));
         }
     });
     sender
@@ -990,54 +886,28 @@ pub(crate) fn spawn_account_notification_rules_handler(mut session_state: watch:
 
 /// Returns the account's notification rules, as the given settings see them.
 ///
-/// The account can't store whether keywords notify without any keywords, so `notify_keywords` keeps that for us.
-async fn get_account_notification_rules(notification_settings: &matrix_sdk::notification_settings::NotificationSettings, notify_keywords: &mut bool) -> AccountNotificationRules {
-    let mut modes = Vec::with_capacity(ROOM_KINDS.len());
-    for (is_encrypted, is_one_to_one) in ROOM_KINDS {
-        modes.push((is_one_to_one, notification_settings.get_default_room_notification_mode(is_encrypted, is_one_to_one).await));
-    }
+/// The account can't store the keywords' level without any keywords, so `keywords_level` keeps that for us.
+async fn get_account_notification_rules(notification_settings: &matrix_sdk::notification_settings::NotificationSettings, keywords_level: &mut NotificationLevel) -> AccountNotificationRules {
     let ruleset = notification_settings.ruleset().await;
-    // Every content rule that isn't one of the server's defaults is a keyword.
-    let keyword_rules: Vec<_> = ruleset.content.iter().filter(|rule| !rule.default).collect();
-    if !keyword_rules.is_empty() {
-        *notify_keywords = keyword_rules.iter().any(|rule| rule.enabled);
+    let keywords: IndexSet<String> = ruleset.content.iter().filter(|rule| !rule.default).map(|rule| rule.pattern.clone()).collect();
+    let mut levels = NotifyAbout::ALL.map(|about| about.get_level(&ruleset));
+    let level = &mut levels[NotifyAbout::Keywords as usize];
+    if keywords.is_empty() {
+        *level = Some(*keywords_level);
+    } else {
+        // If the keywords have different levels, a new one gets a sound, like the very first one does.
+        *keywords_level = level.unwrap_or(NotificationLevel::Sound);
     }
-    AccountNotificationRules {
-        notify_for: NotifyFor::ALL.into_iter().find(|notify_for| modes.iter().all(|&(is_one_to_one, mode)| notify_for.get_mode(is_one_to_one) == mode)),
-        // A server may lack any of these rules, which counts as off.
-        notify_room_mentions: notification_settings.is_push_rule_enabled(RuleKind::Override, PredefinedOverrideRuleId::IsRoomMention).await.unwrap_or(false)
-            || notification_settings.is_push_rule_enabled(RuleKind::Override, LEGACY_ROOM_MENTION_RULE).await.unwrap_or(false),
-        notify_invites: notification_settings.is_push_rule_enabled(RuleKind::Override, PredefinedOverrideRuleId::InviteForMe).await.unwrap_or(false),
-        notify_keywords: *notify_keywords,
-        keywords: keyword_rules.iter().map(|rule| rule.pattern.clone()).collect(),
-    }
+    AccountNotificationRules { levels, are_bot_messages_on: are_bot_messages_on(&ruleset), keywords }
 }
 
-/// Makes the rules of the given keyword highlight the messages they apply to, as a mention's rule does.
-///
-/// The SDK makes a keyword's rule only notify with a sound.
-async fn highlight_keyword(client: &Client, notification_settings: &matrix_sdk::notification_settings::NotificationSettings, keyword: &str) -> Result<(), NotificationSettingsError> {
+/// Adds a keyword that notifies the user with the given level.
+async fn add_keyword(notification_settings: &matrix_sdk::notification_settings::NotificationSettings, keyword: &str, level: NotificationLevel) -> Result<(), NotificationSettingsError> {
+    notification_settings.add_keyword(keyword.to_owned()).await?;
+    // The SDK always gives a new keyword's rule a sound, but no highlight.
     let ruleset = notification_settings.ruleset().await;
-    for rule in ruleset.content.iter().filter(|rule| !rule.default && rule.pattern == keyword && !rule.actions.iter().any(Action::is_highlight)) {
-        let actions = vec![
-            Action::Notify,
-            Action::SetTweak(Tweak::Sound(SoundTweakValue::Default)),
-            Action::SetTweak(Tweak::Highlight(HighlightTweakValue::Yes)),
-        ];
-        let request = set_pushrule_actions::v3::Request::new(RuleKind::Content, rule.rule_id.clone(), actions);
-        client.send(request).with_request_config(RequestConfig::short_retry()).await.map_err(|error| {
-            error!("Failed to make the rule for keyword \"{keyword}\" highlight messages: {error}");
-            NotificationSettingsError::UnableToUpdatePushRule
-        })?;
-    }
-    Ok(())
-}
-
-/// Turns the rules of the given keyword on or off, or of every keyword if it's `None`.
-async fn set_keyword_rules_enabled(notification_settings: &matrix_sdk::notification_settings::NotificationSettings, keyword: Option<&str>, is_enabled: bool) -> Result<(), NotificationSettingsError> {
-    let ruleset = notification_settings.ruleset().await;
-    for rule in ruleset.content.iter().filter(|rule| !rule.default && rule.enabled != is_enabled && keyword.is_none_or(|keyword| rule.pattern == keyword)) {
-        notification_settings.set_push_rule_enabled(RuleKind::Content, &rule.rule_id, is_enabled).await?;
+    for rule in ruleset.content.iter().filter(|rule| !rule.default && rule.pattern == keyword) {
+        NotifyAbout::Keywords.set_rule_level(notification_settings, RuleKind::Content, &rule.rule_id, level).await?;
     }
     Ok(())
 }

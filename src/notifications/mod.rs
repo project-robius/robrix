@@ -19,6 +19,7 @@ mod ids;
 mod images;
 mod interaction;
 mod journal;
+mod levels;
 mod missed;
 mod pipeline;
 mod push_work;
@@ -35,6 +36,7 @@ mod unsent_room_actions;
 pub use self::{
     ids::*,
     interaction::init_process,
+    levels::{NotificationLevel, NotifyAbout},
     rejected_edits::RejectedEdit,
     ui::{
         init, handle_action, on_visible_screens_changed, set_timeline_at_bottom, set_shown_unsent_changes, clear_tapped_timeline,
@@ -47,6 +49,7 @@ pub(crate) use self::{
     extension::handle_pushed_notification,
     images::MessageImage,
     interaction::APP_ID,
+    levels::{are_bot_messages_on, set_bot_messages_on},
     render::{MessageBody, TEST_NOTIFICATION_TITLE, get_message_type_text, get_test_notification_body},
     task::spawn_notifications_task,
     unsent_messages::is_rejected_message,
@@ -59,9 +62,6 @@ pub(crate) use self::{
 pub(crate) struct NotificationPrefs {
     pub is_enabled: bool,
     pub is_content_shown: bool,
-    /// Whether every message that notifies the user makes a sound, or only DMs, mentions, keywords,
-    /// and those in rooms that the user set to "All messages".
-    pub are_all_messages_noisy: bool,
     pub are_user_avatars_hidden: bool,
     pub are_room_avatars_hidden: bool,
     /// Where others' images show right away, which each room's media rules can override.
@@ -120,6 +120,18 @@ pub(crate) enum NotificationsAction {
     Interaction(ParsedInteraction),
     /// A notification tap is opening this timeline, which counts as reading what it shows once it's on screen.
     OpenedFromTap(TappedTimeline),
+    /// We don't know this room yet, like when the user was invited to it while Robrix was closed.
+    OpenOnceLoaded(RoomToOpen),
+}
+
+/// What a tap on a notification or on a shortcut opens.
+#[derive(Clone, Debug)]
+pub(crate) struct RoomToOpen {
+    pub room_id: OwnedRoomId,
+    pub thread_root_event_id: Option<OwnedEventId>,
+    /// The message to go to there.
+    pub timeline_event_id: Option<TimelineEventItemId>,
+    pub is_notification_tap: bool,
 }
 
 /// A timeline that a notification tap opens.
@@ -320,14 +332,9 @@ pub(crate) enum NotificationsRequest {
     SetVisibleScreens(VisibleScreens),
     RequestPermission,
     CheckPermission,
-    /// Opens a joined room or an invite, ignoring any other room so we never offer to join it.
-    OpenRoom {
-        room_id: OwnedRoomId,
-        thread_root_event_id: Option<OwnedEventId>,
-        /// The message to go to there.
-        timeline_event_id: Option<TimelineEventItemId>,
-        is_notification_tap: bool,
-    },
+    /// Opens a joined room or an invite. We never offer to join any other room,
+    /// but answer with [`NotificationsAction::OpenOnceLoaded`], since the sync may still bring it.
+    OpenRoom(RoomToOpen),
     UiAttached,
     UiDetached { ack: oneshot::Sender<()> },
     /// From the UI's pause, background and quit, after which the OS can stop Robrix without warning.

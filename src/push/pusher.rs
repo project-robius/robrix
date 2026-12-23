@@ -101,14 +101,7 @@ pub(super) fn get_register_options(user_id: &UserId) -> RegisterOptions {
 }
 
 /// Sets the account's pusher for `endpoint`, replacing the one we set for an older endpoint.
-///
-/// With `is_every_push_urgent`, it asks our gateway to also send low-priority pushes right away.
-pub(super) async fn set_pusher(
-    client: &Client,
-    user_id: &UserId,
-    endpoint: &Endpoint,
-    is_every_push_urgent: bool,
-) -> Result<SavedPusher, PusherError> {
+pub(super) async fn set_pusher(client: &Client, user_id: &UserId, endpoint: &Endpoint) -> Result<SavedPusher, PusherError> {
     let pusher = get_pusher_for_endpoint(client, user_id, endpoint).await?;
     // A pusher for an older endpoint would keep pushing to it.
     if let Some(old_pusher) = load_saved_pusher(user_id).await
@@ -124,10 +117,6 @@ pub(super) async fn set_pusher(
     // The notifications task gets the message from sync, so the push only needs to say which one it's about.
     data.format = Some(PushFormat::EventIdOnly);
     data.data = pusher.data.clone();
-    // The saved pusher doesn't have this, since turning it on or off doesn't call for another test of whether pushes come.
-    if is_every_push_urgent {
-        data.data.insert("prio".into(), "high".into());
-    }
     let device_display_name = match client.encryption().get_own_device().await {
         Ok(Some(device)) => device.display_name().map(ToOwned::to_owned),
         _ => None,

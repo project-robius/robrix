@@ -382,6 +382,7 @@ impl UnsentRoomActions {
             message: action.get_rejection_text(&RoomNameId::from_room(room).await, stringify_matrix_error(error)).into(),
             kind: PopupKind::Error,
             auto_dismissal_duration: Some(8.0),
+            id: None,
         });
     }
 
