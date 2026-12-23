@@ -72,6 +72,9 @@ struct PushPayload {
     event_id: Option<OwnedEventId>,
     /// The key of the account it's for, which Robrix puts into its APNs pushers' payload.
     robrix_account: Option<String>,
+    /// Whether it's a test push that the user asked for.
+    #[serde(default)]
+    robrix_is_requested_test: bool,
 }
 
 /// What a push shows.
@@ -83,6 +86,8 @@ struct Answer {
     badge: Option<u32>,
     /// How far the account has caught up with it, if we could check that.
     caught_up: Option<(OwnedUserId, CaughtUp)>,
+    /// Whether it shows what was pushed instead.
+    is_original: bool,
 }
 
 /// A notification to show, along with what Robrix takes over from it.
@@ -188,6 +193,7 @@ pub(crate) async fn handle_pushed_notification(mut pushed: PushedNotification, r
         Ok(answer)
     });
     let result = match answer {
+        Ok(answer) if answer.is_original => return pushed.show_original(),
         Ok(answer) => {
             pushed.set_badge(answer.badge);
             pushed.show_all(answer.notifications.iter().map(|new| &*new.notification))
@@ -214,14 +220,17 @@ async fn get_answer(
     received_at: Instant,
     placeholder: &mut Option<Notification>,
 ) -> anyhow::Result<Answer> {
-    let PushPayload { room_id, event_id, robrix_account } = serde_json::from_slice(pushed.payload()).context("Couldn't parse the push")?;
+    let PushPayload { room_id, event_id, robrix_account, robrix_is_requested_test } =
+        serde_json::from_slice(pushed.payload()).context("Couldn't parse the push")?;
     let (Some(room_id), Some(event_id)) = (room_id, event_id) else { bail!("It isn't about an event") };
     let can_hide = pushed.can_hide();
     let app_activity = get_marked_app_activity();
-    // Robrix's test push only has to say that it came, and whether the OS shows it anyway, so Robrix doesn't
-    // show the test notification too.
-    let is_shown = !can_hide && app_activity != Some(AppActivity::Active);
-    if record_test_push_arrival(room_id.as_str(), event_id.as_str(), is_shown) { return Ok(Answer::default()) }
+    // Robrix's test push only has to say that it came. One that the user asked for is also the test notification
+    // if Robrix can't show that itself right now.
+    let is_shown = robrix_is_requested_test && app_activity.is_none();
+    if record_test_push_arrival(room_id.as_str(), event_id.as_str(), is_shown) {
+        return Ok(Answer { is_original: is_shown, ..Answer::default() });
+    }
     // While Robrix runs, it shows what it should itself. A push that we can't hide shows its message anyway,
     // which Robrix takes over.
     match app_activity {
@@ -339,7 +348,7 @@ impl PushContext {
                 warning!("Couldn't take down an earlier push's placeholder: {e}");
             }
         }
-        Ok(Answer { notifications, badge, caught_up })
+        Ok(Answer { notifications, badge, caught_up, is_original: false })
     }
 
     fn get_placeholder_id(&self) -> String {
