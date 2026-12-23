@@ -253,7 +253,7 @@ pub fn on_app_active_changed(cx: &mut Cx, is_app_active: bool) {
 }
 
 /// Call when the app goes to the background, where the OS may suspend it, so the notification service extension
-/// shows pushes from now on, and the messages that haven't been sent yet get some more time.
+/// shows pushes from now on, and whatever hasn't been sent yet gets some more time.
 pub fn on_background(cx: &mut Cx) {
     let state = cx.global::<NotificationsUiState>();
     state.is_in_background = true;

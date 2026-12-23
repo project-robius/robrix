@@ -3777,7 +3777,7 @@ dependencies = [
 [[package]]
 name = "matrix-sdk"
 version = "0.20.0"
-source = "git+https://github.com/project-robius/matrix-rust-sdk?branch=robrix_cancel_sending#5216be684dfba6914eed6905c1f2633d0a45d992"
+source = "git+https://github.com/project-robius/matrix-rust-sdk?branch=robrix_room_actions#9a4f967809181a8298905ceee2428a0e09a3bcb7"
 dependencies = [
  "anymap3",
  "as_variant",
@@ -3832,7 +3832,7 @@ dependencies = [
 [[package]]
 name = "matrix-sdk-base"
 version = "0.20.0"
-source = "git+https://github.com/project-robius/matrix-rust-sdk?branch=robrix_cancel_sending#5216be684dfba6914eed6905c1f2633d0a45d992"
+source = "git+https://github.com/project-robius/matrix-rust-sdk?branch=robrix_room_actions#9a4f967809181a8298905ceee2428a0e09a3bcb7"
 dependencies = [
  "as_variant",
  "async-trait",
@@ -3860,7 +3860,7 @@ dependencies = [
 [[package]]
 name = "matrix-sdk-common"
 version = "0.20.0"
-source = "git+https://github.com/project-robius/matrix-rust-sdk?branch=robrix_cancel_sending#5216be684dfba6914eed6905c1f2633d0a45d992"
+source = "git+https://github.com/project-robius/matrix-rust-sdk?branch=robrix_room_actions#9a4f967809181a8298905ceee2428a0e09a3bcb7"
 dependencies = [
  "eyeball-im",
  "futures-core",
@@ -3883,7 +3883,7 @@ dependencies = [
 [[package]]
 name = "matrix-sdk-crypto"
 version = "0.20.0"
-source = "git+https://github.com/project-robius/matrix-rust-sdk?branch=robrix_cancel_sending#5216be684dfba6914eed6905c1f2633d0a45d992"
+source = "git+https://github.com/project-robius/matrix-rust-sdk?branch=robrix_room_actions#9a4f967809181a8298905ceee2428a0e09a3bcb7"
 dependencies = [
  "aes 0.9.4",
  "as_variant",
@@ -3921,7 +3921,7 @@ dependencies = [
 [[package]]
 name = "matrix-sdk-indexeddb"
 version = "0.20.0"
-source = "git+https://github.com/project-robius/matrix-rust-sdk?branch=robrix_cancel_sending#5216be684dfba6914eed6905c1f2633d0a45d992"
+source = "git+https://github.com/project-robius/matrix-rust-sdk?branch=robrix_room_actions#9a4f967809181a8298905ceee2428a0e09a3bcb7"
 dependencies = [
  "async-trait",
  "base64 0.23.1",
@@ -3954,7 +3954,7 @@ dependencies = [
 [[package]]
 name = "matrix-sdk-sqlite"
 version = "0.20.0"
-source = "git+https://github.com/project-robius/matrix-rust-sdk?branch=robrix_cancel_sending#5216be684dfba6914eed6905c1f2633d0a45d992"
+source = "git+https://github.com/project-robius/matrix-rust-sdk?branch=robrix_room_actions#9a4f967809181a8298905ceee2428a0e09a3bcb7"
 dependencies = [
  "as_variant",
  "async-trait",
@@ -3983,7 +3983,7 @@ dependencies = [
 [[package]]
 name = "matrix-sdk-store-encryption"
 version = "0.20.0"
-source = "git+https://github.com/project-robius/matrix-rust-sdk?branch=robrix_cancel_sending#5216be684dfba6914eed6905c1f2633d0a45d992"
+source = "git+https://github.com/project-robius/matrix-rust-sdk?branch=robrix_room_actions#9a4f967809181a8298905ceee2428a0e09a3bcb7"
 dependencies = [
  "base64 0.23.1",
  "blake3",
@@ -4005,7 +4005,7 @@ dependencies = [
 [[package]]
 name = "matrix-sdk-ui"
 version = "0.20.0"
-source = "git+https://github.com/project-robius/matrix-rust-sdk?branch=robrix_cancel_sending#5216be684dfba6914eed6905c1f2633d0a45d992"
+source = "git+https://github.com/project-robius/matrix-rust-sdk?branch=robrix_room_actions#9a4f967809181a8298905ceee2428a0e09a3bcb7"
 dependencies = [
  "as_variant",
  "async-rx",

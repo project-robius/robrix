@@ -2,7 +2,7 @@
 //! or long-presses on a room in the room list.
 
 use makepad_widgets::*;
-use crate::{app::AppStateAction, home::invite_modal::InviteModalAction, room::{BasicRoomDetails, room_pane::{self, RoomPaneKind}}, settings::app_preferences::preferred_receipt_type, shared::context_menu::{ContextMenuClosed, expected_menu_size, is_context_menu_cancelled, is_tap_outside}, sliding_sync::{MatrixRequest, TimelineKind, submit_async_request}, utils::RoomNameId};
+use crate::{app::AppStateAction, home::invite_modal::InviteModalAction, room::{BasicRoomDetails, room_pane::{self, RoomPaneKind}}, shared::context_menu::{ContextMenuClosed, expected_menu_size, is_context_menu_cancelled, is_tap_outside}, sliding_sync::{MatrixRequest, TimelineKind, submit_async_request}, utils::RoomNameId};
 
 /// The number of buttons and dividers in the DSL below, including any that `show()` hides.
 const NUM_BUTTONS: usize = 8;
@@ -132,7 +132,6 @@ impl WidgetMatchEvent for RoomContextMenu {
                 // Send a read receipt for the latest event to clear the unread counts.
                 submit_async_request(MatrixRequest::MarkRoomAsRead {
                     room_id: details.room_name_id.room_id().clone(),
-                    receipt_type: preferred_receipt_type(),
                 });
             } else {
                 submit_async_request(MatrixRequest::SetUnreadFlag {

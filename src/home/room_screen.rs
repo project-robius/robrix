@@ -2826,17 +2826,6 @@ impl RoomScreen {
                         tl.content_drawn_since_last_update.clear();
                     }
                 }
-                TimelineUpdate::ReadReceiptSendFailed { receipt_type, event_id } => {
-                    let last_sent = if matches!(receipt_type, ReceiptType::FullyRead) {
-                        &mut tl.last_sent_fully_read
-                    } else {
-                        &mut tl.last_sent_read_receipt
-                    };
-                    // Only clear it if a newer receipt hasn't replaced it already.
-                    if last_sent.as_deref() == Some(&event_id) {
-                        *last_sent = None; // allow this receipt to be re-sent later
-                    }
-                }
                 TimelineUpdate::UserReadReceiptFetched { user_id, event_id } => {
                     if self.pending_read_receipt_jump.take_if(|u| *u == user_id).is_none() {
                         continue;
@@ -5251,11 +5240,6 @@ pub enum TimelineUpdate {
     MediaRules(RoomMediaRules),
     /// The account's notification keywords, sent before this timeline's first items and again after they change.
     KeywordRules(KeywordRules),
-    /// A read receipt failed to send, so the UI should allow retrying it.
-    ReadReceiptSendFailed {
-        receipt_type: ReceiptType,
-        event_id: OwnedEventId,
-    },
     /// The search for the given user's read receipt (last-seen event) finished.
     UserReadReceiptFetched {
         user_id: OwnedUserId,

@@ -223,11 +223,6 @@ pub enum RoomsListUpdate {
         unread_messages: UnreadMessageCount,
         unread_mentions: u64,
     },
-    /// Update only the mark-as-unread flag without affecting unread counts.
-    UpdateMarkedUnread {
-        room_id: OwnedRoomId,
-        is_marked_unread: bool,
-    },
     /// Update the displayable name for the given room.
     UpdateRoomName {
         new_room_name: RoomNameId,
@@ -926,14 +921,6 @@ impl RoomsList {
                         self.add_or_remove_displayed_joined_room(&room_id);
                     } else {
                         warning!("Warning: couldn't find room {} to update unread messages count", room_id);
-                    }
-                }
-                RoomsListUpdate::UpdateMarkedUnread { room_id, is_marked_unread } => {
-                    if let Some(room) = self.all_joined_rooms.get_mut(&room_id) {
-                        room.is_marked_unread = is_marked_unread;
-                        self.add_or_remove_displayed_joined_room(&room_id);
-                    } else {
-                        warning!("Warning: couldn't find room {} to update marked-unread flag", room_id);
                     }
                 }
                 RoomsListUpdate::UpdateRoomName { new_room_name } => {
