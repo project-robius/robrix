@@ -33,7 +33,10 @@ use super::{
         AppActivity, PushedBadge, PushedEvent, PushedShown, delete_pushed_event_files, get_active_notification_ids,
         get_marked_app_activity, load_pushed_events, save_pushed_event,
     },
-    render::{NotificationFiles, ShownMessage, build_invites_notification, build_placeholder_notification, build_timeline_notification, get_avatar_uris, get_invite_details},
+    render::{
+        NotificationFiles, ShownMessage, build_invites_notification, build_placeholder_notification, build_timeline_notification,
+        get_avatar_uris, get_invite_details, is_room_noisy,
+    },
     task::RenderKind,
 };
 
@@ -178,7 +181,7 @@ impl PushContext {
             // The push has to show something, so it quietly takes the place of the newest message.
             let client = build_client(&self.user_id, &room_id).await?;
             let room = client.get_room(&room_id).filter(is_listed_joined_room).context("Robrix doesn't know the room")?;
-            return self.answer_room(&client, &room, &timeline, shown_messages, None).await;
+            return self.answer_room(&client, &room, &timeline, shown_messages, None, false).await;
         }
 
         let client = build_client(&self.user_id, &room_id).await?;
@@ -215,12 +218,14 @@ impl PushContext {
             Some(fetched_room) if !matches!(room.get_member_no_sync(event.sender()).await, Ok(Some(_))) => fetched_room,
             _ => &room,
         };
+        // The user may have changed the room's notification mode on another device since Robrix last synced.
+        let is_room_noisy = is_room_noisy(fetched_room.as_ref().unwrap_or(&room), &self.prefs).await;
         let thread_root_event_id = extract_thread_root(&raw_event);
         let timeline = TimelineKind::new(room_id, thread_root_event_id.clone());
         let new_message = build_shown_message(profile_room, &event, thread_root_event_id, &actions, None).await;
         let Some(new_message) = new_message else { return Ok(Answer::Hide) };
         let shown_messages = self.get_shown_messages(&timeline);
-        self.answer_room(&client, &room, &timeline, shown_messages, Some(new_message)).await
+        self.answer_room(&client, &room, &timeline, shown_messages, Some(new_message), is_room_noisy).await
     }
 
     /// Answers with the timeline's notification, with `new_message` after the messages it shows now if there's one,
@@ -232,6 +237,7 @@ impl PushContext {
         timeline: &TimelineKind,
         shown_messages: Vec<SavedMessage>,
         new_message: Option<(ShownMessage, Option<String>)>,
+        is_room_noisy: bool,
     ) -> anyhow::Result<Answer> {
         let mut messages = Vec::with_capacity(shown_messages.len() + 1);
         let mut session_ids = Vec::with_capacity(shown_messages.len() + 1);
@@ -264,7 +270,7 @@ impl PushContext {
         let avatar_files = get_or_fetch_avatar_files(client, &avatar_uris, AVATAR_FETCH_TIMEOUT).await;
         let files = NotificationFiles { room_avatar_uri: room_avatar_uri.as_ref(), avatar_files: &avatar_files, image_files: &image_files };
         let thread_root_event_id = timeline.thread_root_event_id().map(|root| &**root);
-        let built = build_timeline_notification(room, thread_root_event_id, &self.user_id, &messages, &self.prefs, &files, render).await;
+        let built = build_timeline_notification(room, thread_root_event_id, &messages, is_room_noisy, &self.prefs, &files, render).await;
         let Some((notification, _, shown_image_files)) = built else { return Ok(Answer::Hide) };
         // A quiet answer changes nothing that Robrix has to take over.
         if render == RenderKind::Quiet {
