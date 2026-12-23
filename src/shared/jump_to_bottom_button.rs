@@ -174,7 +174,7 @@ impl JumpToBottomButton {
     /// Updates the visibility of the jump to bottom button and the unread message badge
     /// based on the given actions and the state of the portal list.
     ///
-    /// Also handles the click event on the jump to bottom button.
+    /// Also handles the click event on the jump to bottom button, and returns whether it was clicked.
     ///
     /// Redraws the jump to bottom button if its visibility changes.
     pub fn update_from_actions(
@@ -182,14 +182,15 @@ impl JumpToBottomButton {
         cx: &mut Cx,
         portal_list: &PortalListRef,
         actions: &Actions,
-    ) {
+    ) -> bool {
         let was_visible = self.visible;
         // Note: here, we could choose to set visibility ONLY IF the portallist was scrolled.
         //       However, we intentionally skip that check, as it's actually more expensive
         //       to check if the portallist has been scrolled than to just directly
         //       query how far the portallist is from its end and set the visibility accordingly.
 
-        if self.child_refs(cx).inner_button.clicked(actions) {
+        let was_clicked = self.child_refs(cx).inner_button.clicked(actions);
+        if was_clicked {
             portal_list.smooth_scroll_to_end(
                 cx,
                 SCROLL_TO_BOTTOM_SPEED,
@@ -201,6 +202,7 @@ impl JumpToBottomButton {
         if self.visible != was_visible {
             self.redraw(cx);
         }
+        was_clicked
     }
 
     /// Updates the visibility of the jump to bottom button after the portal list has been drawn.
@@ -234,10 +236,8 @@ impl JumpToBottomButtonRef {
         cx: &mut Cx,
         portal_list: &PortalListRef,
         actions: &Actions,
-    ) {
-        if let Some(mut inner) = self.borrow_mut() {
-            inner.update_from_actions(cx, portal_list, actions);
-        }
+    ) -> bool {
+        self.borrow_mut().is_some_and(|mut inner| inner.update_from_actions(cx, portal_list, actions))
     }
 
     /// See [`JumpToBottomButton::update_visibility_after_draw()`].

@@ -358,13 +358,15 @@ pub(super) struct UnreadJumps {
     read_marker: Option<OwnedEventId>,
     /// The last message that the user has read according to that marker.
     last_read_event_id: Option<OwnedEventId>,
-    /// The last message that they had read before we moved the marker past messages that they hadn't seen yet.
+    /// If we moved the marker past messages that they hadn't seen yet, the last one that they've read before those.
     skipped_from: Option<OwnedEventId>,
     /// Whether there have been unread messages since the user got here, or since the marker was moved somewhere else.
     ///
     /// They may have read those since then without seeing them, e.g., by sending a message.
     had_unread_messages: bool,
     first_unread_state: FirstUnreadState,
+    /// Whether the user jumped further down after they had seen the first unread message, so they skipped the ones in between.
+    has_jumped_ahead: bool,
     /// The first unread message, if the user could jump there when the timeline was last drawn.
     first_unread: Option<FirstUnread>,
     /// Whether the first unread message was on screen when the timeline was last drawn.
@@ -405,8 +407,9 @@ pub(super) struct FirstUnread {
 enum FirstUnreadState {
     #[default]
     Unseen,
-    /// The user has seen it, e.g., by jumping there, so the pill only goes back there from more than a viewport away.
-    /// If they skipped further ahead from there, it keeps going back there until they scroll down to the end or send a message.
+    /// The user has seen it, e.g., by jumping there, so the pill only goes back there from more than a viewport away,
+    /// and not while they scroll down from there, since everything they scroll past is about to be marked as read.
+    /// If they jumped further ahead from there, it keeps going back there until they scroll down to the end or send a message.
     Seen,
     /// The user scrolled down to the end or sent a message after seeing it, so they're done with the new messages,
     /// and the next ones start after wherever the read marker moves to next.
@@ -483,7 +486,7 @@ impl UnreadJumps {
 
     /// Call this when the user has read everything up to the given event, e.g., when moving the room's read marker there.
     ///
-    /// If the pill goes to the first unread message right now, e.g., because the user scrolled far past it,
+    /// If the pill goes to the first unread message right now, e.g., because the user jumped far past it,
     /// they skipped the messages after it, so the pill still goes there. Otherwise, the next message is the new first one.
     pub fn on_read_up_to(&mut self, event_id: &OwnedEventId) {
         self.skipped_from = match self.first_unread_state {
@@ -495,6 +498,24 @@ impl UnreadJumps {
         }
         self.read_marker = Some(event_id.clone());
         self.last_read_event_id = Some(event_id.clone());
+    }
+
+    /// Call this when the user has read everything up to the given event, but the room's read marker is further down already.
+    ///
+    /// If that's because they had skipped messages when we moved it there, the next one of those is the new first unread message.
+    pub fn on_skipped_read_up_to(&mut self, event_id: &OwnedEventId, items: &Vector<Arc<TimelineItem>>) {
+        // Like above, if the pill goes to the first unread message right now, the user has only skipped ahead again.
+        if self.first_unread.is_some() { return }
+        let index_of = |event_id: &OwnedEventId| index_of_event(items, event_id, items.len(), usize::MAX);
+        if let Some(skipped_from) = &mut self.skipped_from && index_of(event_id) > index_of(skipped_from) {
+            *skipped_from = event_id.clone();
+            self.first_unread_state = FirstUnreadState::Unseen;
+        }
+    }
+
+    /// Call this when the user jumps further down in the timeline, rather than scrolling there.
+    pub fn on_jump_ahead(&mut self) {
+        self.has_jumped_ahead = true;
     }
 
     /// Call this when the user leaves the timeline while it stays open.
@@ -590,6 +611,7 @@ impl UnreadJumps {
         self.mentions.retain(|entry| entry.is_unread || entry.is_skipped);
         if std::mem::take(&mut self.is_first_unread_on_screen) {
             self.first_unread_state = FirstUnreadState::Seen;
+            self.has_jumped_ahead = false;
         }
     }
 
@@ -613,7 +635,8 @@ impl UnreadJumps {
     /// Updates which of the unread messages are on screen. Call this after the timeline's list was drawn.
     ///
     /// `is_fully_paginated` is whether the timeline's oldest message is loaded,
-    /// and `did_scroll_down` is whether the user scrolled down since the last draw.
+    /// `did_scroll_down` is whether the user scrolled down since the last draw,
+    /// and `will_mark_as_read` is whether what's on screen gets marked as read once they're done scrolling.
     pub fn update_after_draw(
         &mut self,
         cx: &mut Cx,
@@ -623,6 +646,7 @@ impl UnreadJumps {
         portal_list: &PortalListRef,
         is_fully_paginated: bool,
         did_scroll_down: bool,
+        will_mark_as_read: bool,
     ) {
         self.is_away = false;
         if did_scroll_down {
@@ -714,7 +738,9 @@ impl UnreadJumps {
         match self.first_unread_state {
             FirstUnreadState::Dismissed | FirstUnreadState::ReadThrough => {}
             FirstUnreadState::Unseen if is_above || first_unread.is_below => self.first_unread = Some(first_unread),
-            FirstUnreadState::Seen if let Some(is_below) = far_direction() => {
+            FirstUnreadState::Seen if let Some(is_below) = far_direction()
+                && (is_below || self.has_jumped_ahead || !will_mark_as_read) =>
+            {
                 first_unread.is_below = is_below;
                 self.first_unread = Some(first_unread);
             }

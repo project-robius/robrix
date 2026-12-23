@@ -6,7 +6,7 @@ use std::{borrow::Cow, cell::RefCell, ops::{DerefMut, Range}, path::PathBuf, syn
 use bitflags::bitflags;
 use hashbrown::{HashMap, HashSet};
 use imbl::Vector;
-use makepad_widgets::{image_cache::ImageBuffer, makepad_platform::event::finger::TouchState, *};
+use makepad_widgets::{image_cache::ImageBuffer, makepad_platform::event::finger::{TAP_COUNT_DISTANCE, TouchState}, *};
 use matrix_sdk::reqwest::StatusCode;
 use matrix_sdk::{
     RoomState, media::{MediaFormat, MediaRequestParameters}, room::{RoomMember, reply::{EnforceThread, Reply}}, serde_helpers::extract_bundled_thread, ruma::{
@@ -918,59 +918,89 @@ script_mod! {
     }
 }
 
+/// What the user last did with a timeline, which decides whether they've seen what's on screen once it stops moving.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+enum TimelineInput {
+    /// Nothing that counts, e.g., they haven't scrolled far enough yet.
+    #[default]
+    None,
+    /// They pressed on it, which only counts once it turns out to be a tap or a scroll.
+    Press,
+    /// They tapped or clicked on it, or did something else that means that they've seen what's on screen.
+    Tap,
+    ScrollUp,
+    ScrollDown,
+}
+
 /// Tracks when the user has seen a timeline event, for sending read receipts.
 ///
-/// A short timer starts upon direct user interaction with the timeline.
+/// A short timer starts upon direct user interaction with the timeline,
+/// and starts over for as long as the timeline keeps moving.
 /// When the timer fires, receipts are sent for the visible events,
 /// unless the user was scrolling up towards earlier/older messages.
 #[derive(Default)]
 struct ReadReceiptState {
     timer: Timer,
-    /// Whether the pending timer came from direct user input (`true`)
-    /// or programmatic movement (`false`). We only send read receipts if true.
-    from_user_input: bool,
-    /// The timeline's `user_scroll_travel` when the timer was started.
-    user_scroll_travel_at_timer_start: f64,
+    last_input: TimelineInput,
+    /// The timeline's `user_scroll_travel` where the user could last have turned around.
+    ///
+    /// They have to scroll further from there than a tap may move before it counts. Otherwise, a finger
+    /// that slips a bit as it's lifted off the screen would count as having scrolled the other way.
+    turning_point: f64,
+    /// Where the timeline was before the user scrolled it, unless they started by scrolling up.
+    /// See [`Self::position_from_end()`].
+    scroll_start: Option<(usize, f64)>,
     /// The timeline's `user_scroll_travel` when we last sampled it.
     last_user_scroll_travel: f64,
     /// The timeline's first item and its scroll offset when it was last drawn.
     last_drawn_position: (usize, f64),
     /// When that position last changed.
     last_moved_at: Option<Instant>,
-    /// Whether the user last scrolled down, and the timeline hasn't come to rest since.
-    is_scrolling_down: bool,
-    /// The timeline's `user_scroll_travel` when the user pressed on it, until that press ends.
-    ///
-    /// A press only counts as the user looking at what's on screen once it turns out to be a tap or a click,
-    /// since it might start a drag that scrolls up, which doesn't mean the user read anything.
-    press_travel: Option<f64>,
 }
 
 impl ReadReceiptState {
-    /// Starts the read receipt timer for a direct user interaction.
-    ///
-    /// If a timer was already running, it gets restarted because that means
-    /// the scrolling action has continued.
-    fn start_timer(&mut self, cx: &mut Cx, portal_list: &PortalListRef) {
-        let was_already_pending = !self.timer.is_empty() && self.from_user_input;
+    /// Returns whether the timer is running, i.e., the user's latest interaction with the timeline isn't over yet.
+    fn is_pending(&self) -> bool {
+        !self.timer.is_empty()
+    }
+
+    /// Starts the timer, or starts it over if it's already running.
+    fn start_timer(&mut self, cx: &mut Cx) {
         cx.stop_timer(self.timer);
         self.timer = cx.start_timeout(READ_RECEIPT_SEND_DELAY);
-        self.from_user_input = true;
-        if !was_already_pending {
-            self.user_scroll_travel_at_timer_start = portal_list.user_scroll_travel();
+    }
+
+    /// Returns how many items there are from the first one on screen to the timeline's end, and the scroll offset of that first one.
+    ///
+    /// This only gets smaller as the timeline scrolls down, no matter how many older items are added above.
+    fn position_from_end(portal_list: &PortalListRef, num_items: usize) -> (usize, f64) {
+        (num_items.saturating_sub(portal_list.first_id()), portal_list.scroll_position())
+    }
+
+    /// Call this when the user presses on the timeline or scrolls it, before the timeline handles that.
+    fn on_input(&mut self, input: TimelineInput, portal_list: &PortalListRef, num_items: usize) {
+        // Until the timeline comes to rest, this is still part of the last scroll, e.g., a press that stops it.
+        if self.is_pending() && self.last_input != TimelineInput::None {
+            return;
+        }
+        self.last_input = input;
+        self.scroll_start = Some(Self::position_from_end(portal_list, num_items));
+        if input == TimelineInput::Press {
+            self.turning_point = portal_list.user_scroll_travel();
         }
     }
 
-    /// Call this when the user presses on the timeline, which only starts the timer once it ends without scrolling.
-    fn on_press(&mut self, portal_list: &PortalListRef) {
-        self.press_travel = Some(portal_list.user_scroll_travel());
+    /// Call this when the user stops pressing on the timeline.
+    fn on_press_ended(&mut self, cx: &mut Cx) {
+        if self.last_input == TimelineInput::Press {
+            self.on_tap(cx);
+        }
     }
 
-    /// Call this when the user stops pressing on the timeline. Starts the timer if the press was a tap or a click.
-    fn on_press_ended(&mut self, cx: &mut Cx, portal_list: &PortalListRef) {
-        if self.press_travel.take() == Some(portal_list.user_scroll_travel()) {
-            self.start_timer(cx, portal_list);
-        }
+    /// Call this when the user taps on the timeline, or does something else that means that they've seen what's on screen.
+    fn on_tap(&mut self, cx: &mut Cx) {
+        self.last_input = TimelineInput::Tap;
+        self.start_timer(cx);
     }
 
     /// Cancels any pending read receipt send.
@@ -982,7 +1012,33 @@ impl ReadReceiptState {
     /// Forgets a pending read receipt send, but doesn't stop the timer.
     fn clear(&mut self) {
         self.timer = Timer::empty();
-        self.from_user_input = false;
+        self.last_input = TimelineInput::None;
+    }
+
+    /// Updates which way the user last scrolled. Returns whether they scrolled at all since the last time.
+    fn update_scroll_direction(&mut self, portal_list: &PortalListRef) -> bool {
+        let travel = portal_list.user_scroll_travel();
+        if travel == std::mem::replace(&mut self.last_user_scroll_travel, travel) {
+            return false;
+        }
+        let distance = travel - self.turning_point;
+        let is_going_on = match self.last_input {
+            TimelineInput::ScrollUp => distance > 0.0,
+            TimelineInput::ScrollDown => distance < 0.0,
+            _ => false,
+        };
+        if is_going_on || distance.abs() > TAP_COUNT_DISTANCE {
+            self.turning_point = travel;
+            if distance < 0.0 {
+                self.last_input = TimelineInput::ScrollDown;
+            } else {
+                if !matches!(self.last_input, TimelineInput::ScrollUp | TimelineInput::ScrollDown) {
+                    self.scroll_start = None;
+                }
+                self.last_input = TimelineInput::ScrollUp;
+            }
+        }
+        true
     }
 
     /// Reacts to the timeline having scrolled since it was last drawn,
@@ -990,33 +1046,21 @@ impl ReadReceiptState {
     ///
     /// Returns whether the user scrolled down.
     fn handle_scroll(&mut self, cx: &mut Cx, portal_list: &PortalListRef) -> bool {
+        let did_user_scroll = self.update_scroll_direction(portal_list);
         let position = (portal_list.first_id(), portal_list.scroll_position());
-        if position == std::mem::replace(&mut self.last_drawn_position, position) {
-            return false;
+        let has_moved = position != std::mem::replace(&mut self.last_drawn_position, position);
+        if has_moved {
+            self.last_moved_at = Some(Instant::now());
         }
-        // Once the user lets go, the timeline keeps moving for a while, which `user_scroll_travel()` doesn't include.
-        let is_still_moving = !self.is_timeline_at_rest() && portal_list.is_smooth_scrolling().is_none();
-        self.last_moved_at = Some(Instant::now());
-        let user_travel = portal_list.user_scroll_travel();
-        let did_scroll_up = user_travel > self.last_user_scroll_travel;
-        let did_scroll_down = user_travel < self.last_user_scroll_travel;
-        self.last_user_scroll_travel = user_travel;
-        self.is_scrolling_down = did_scroll_down || (self.is_scrolling_down && is_still_moving && !did_scroll_up);
-        if did_scroll_up {
-            // Scrolling up to earlier messages doesn't mean the user read them!
-            // they might've just been scrolling up to find an old message quickly.
-            self.cancel_timer(cx);
+        // If this movement wasn't from a user interaction, e.g., because the timeline keeps moving after they let go,
+        // restart the timer unless we're at the bottom of a room where new messages are being appended.
+        if did_user_scroll || (has_moved && self.is_pending() && !portal_list.is_at_end()) {
+            self.start_timer(cx);
         }
-        else if did_scroll_down {
-            self.start_timer(cx, portal_list);
-        }
-        // If this movement wasn't from a user interaction, restart the timer
-        // unless we're at the bottom of a room where new messages are being appended.
-        else if !self.timer.is_empty() && !portal_list.is_at_end() {
-            cx.stop_timer(self.timer);
-            self.timer = cx.start_timeout(READ_RECEIPT_SEND_DELAY);
-        }
-        self.is_scrolling_down
+        has_moved
+            && self.is_pending()
+            && self.last_input == TimelineInput::ScrollDown
+            && portal_list.is_smooth_scrolling().is_none()
     }
 
     /// Returns whether the timeline has been still for long enough that the user has seen what's on screen.
@@ -1024,21 +1068,26 @@ impl ReadReceiptState {
         self.last_moved_at.is_none_or(|at| at.elapsed().as_secs_f64() >= READ_RECEIPT_SEND_DELAY)
     }
 
-    /// If this is a timer event, clears the pending send and returns whether
-    /// read receipts should actually be sent for the currently-visible events.
-    fn should_send_on_timer_event(&mut self, event: &Event, portal_list: &PortalListRef) -> bool {
-        if self.timer.is_event(event).is_none() {
-            return false;
-        }
-        let from_user_input = self.from_user_input;
-        let did_scroll_up = portal_list.user_scroll_travel() > self.user_scroll_travel_at_timer_start;
-        self.clear();
-        from_user_input && !did_scroll_up
+    /// If the given event is from our timer, returns whether read receipts should be sent for the currently-visible events.
+    fn handle_timer(&mut self, event: &Event, portal_list: &PortalListRef, num_items: usize) -> Option<bool> {
+        self.timer.is_event(event)?;
+        self.timer = Timer::empty();
+        self.update_scroll_direction(portal_list);
+        Some(match self.last_input {
+            TimelineInput::None | TimelineInput::Press => false,
+            TimelineInput::Tap | TimelineInput::ScrollDown => true,
+            // Scrolling up to earlier messages doesn't mean the user read them!
+            // they might've just been scrolling up to find an old message quickly.
+            // But if they only went back up a bit after scrolling down, they did see everything down to here.
+            TimelineInput::ScrollUp => self.scroll_start
+                .is_some_and(|start| Self::position_from_end(portal_list, num_items) < start),
+        })
     }
 
     /// Reads the last user scroll travel when a new timeline is first shown.
     fn on_timeline_shown(&mut self, portal_list: &PortalListRef) {
         self.last_user_scroll_travel = portal_list.user_scroll_travel();
+        self.turning_point = self.last_user_scroll_travel;
     }
 }
 
@@ -1180,6 +1229,7 @@ impl Widget for RoomScreen {
         let is_pane_shown = loading_pane.is_currently_shown(cx)
             || user_profile_sliding_pane.is_currently_shown(cx);
         let is_popup_menu_open = room_input_popup_menu.is_open();
+        let num_items = self.tl_state.as_ref().map_or(0, |tl| tl.items.len());
 
         // Only direct interaction with the timeline itself can send a read receipt;
         // the direction of any scrolling gets checked later via `user_scroll_travel()`.
@@ -1202,19 +1252,23 @@ impl Widget for RoomScreen {
                 tl.unread_jumps.mark_on_screen_as_seen();
             }
             if let Event::Scroll(_) = event {
-                self.read_receipt_state.start_timer(cx, &portal_list);
+                // We only know which way the user scrolled once the timeline has handled this.
+                self.read_receipt_state.on_input(TimelineInput::None, &portal_list, num_items);
+                self.read_receipt_state.start_timer(cx);
             }
             // Pressing a pill that jumps to an unread message isn't about the messages that are on screen now.
             else if !interaction_pos.is_some_and(|pos| unread_pills.jumps_at(cx, pos)) {
-                self.read_receipt_state.on_press(&portal_list);
+                self.read_receipt_state.on_input(TimelineInput::Press, &portal_list, num_items);
             }
         }
         match event {
-            Event::MouseUp(_) => self.read_receipt_state.on_press_ended(cx, &portal_list),
+            Event::MouseUp(_) => self.read_receipt_state.on_press_ended(cx),
             Event::TouchUpdate(e) => match e.touches.first().map(|t| t.state) {
-                Some(TouchState::Stop) => self.read_receipt_state.on_press_ended(cx, &portal_list),
+                Some(TouchState::Stop) => self.read_receipt_state.on_press_ended(cx),
                 // The system took the touch over, so it's no tap.
-                Some(TouchState::Cancel) => self.read_receipt_state.press_travel = None,
+                Some(TouchState::Cancel) if self.read_receipt_state.last_input == TimelineInput::Press => {
+                    self.read_receipt_state.last_input = TimelineInput::None;
+                }
                 _ => {}
             },
             _ => {}
@@ -1222,13 +1276,15 @@ impl Widget for RoomScreen {
         // we wanna make sure to check that direct user input occurred to avoid
         // sending read receipts for auto-tailed messages that appeared on screen
         // but that the user may not have necessarily seen.
-        if self.read_receipt_state.should_send_on_timer_event(event, &portal_list)
-            && !loading_pane.is_currently_shown(cx)
-        {
-            if let Some(tl) = self.tl_state.as_mut() {
-                tl.unread_jumps.mark_on_screen_as_seen();
+        if let Some(should_send) = self.read_receipt_state.handle_timer(event, &portal_list, num_items) {
+            if should_send && !loading_pane.is_currently_shown(cx) {
+                if let Some(tl) = self.tl_state.as_mut() {
+                    tl.unread_jumps.mark_on_screen_as_seen();
+                }
+                self.send_read_receipts_for_visible_events(cx, &portal_list);
             }
-            self.send_read_receipts_for_visible_events(cx, &portal_list);
+            // The pills depend on what the user has read, and on whether they're done scrolling.
+            portal_list.redraw(cx);
         }
 
         // Draw the next step of the read marker's animation.
@@ -1693,11 +1749,16 @@ impl Widget for RoomScreen {
             self.send_pagination_request_on_reached_start(cx, actions, &portal_list);
 
             // Handle the jump to bottom button: update its visibility, and handle clicks.
-            jump_to_bottom_button.update_from_actions(
+            let is_jumping_to_bottom = jump_to_bottom_button.update_from_actions(
                 cx,
                 &portal_list,
                 actions,
             );
+            if is_jumping_to_bottom && let Some(tl) = self.tl_state.as_mut() {
+                tl.unread_jumps.on_jump_ahead();
+                // The user wants to see what's at the bottom, even if they were still scrolling up when they clicked this.
+                self.read_receipt_state.on_tap(cx);
+            }
 
             // Handle the pills that jump to unread messages.
             if unread_pills.mentions_clicked(cx, actions) {
@@ -2134,7 +2195,7 @@ impl Widget for RoomScreen {
         if is_list_drawn {
             if self.start_read_receipt_timer_on_draw && self.tl_state.as_ref().is_some_and(|tl| !tl.items.is_empty()) {
                 self.start_read_receipt_timer_on_draw = false;
-                self.read_receipt_state.start_timer(cx, &portal_list);
+                self.read_receipt_state.on_tap(cx);
             }
             jump_to_bottom_button.update_visibility_after_draw(cx, &portal_list);
             // Messages that haven't been sent yet are at the bottom, so whether we notify the user about those
@@ -2369,7 +2430,7 @@ impl RoomScreen {
                     // The user just sent a message, so they've seen what's on screen, like when they click on it.
                     if is_append && new_items.last().and_then(|item| item.as_event()).is_some_and(|event| event.is_local_echo()) {
                         tl.unread_jumps.on_message_sent(&tl.kind, &new_items);
-                        self.read_receipt_state.start_timer(cx, portal_list);
+                        self.read_receipt_state.on_tap(cx);
                     }
                     let anchors_moved = anchors.refind(&tl.items, &new_items, added_at_front);
 
@@ -3700,6 +3761,9 @@ impl RoomScreen {
             // but not after jumping to new messages, which the user still has to read.
             self.start_read_receipt_timer_on_draw = true;
         }
+        if index > portal_list.first_id() && portal_list.drawn_slot(index).is_none() {
+            tl.unread_jumps.on_jump_ahead();
+        }
         // Some of the pills that jump to unread messages may only show up once we're there.
         let top_offset = if is_unread_target || tl.unread_jumps.may_show_pills() { JUMP_TO_UNREAD_TOP_OFFSET } else { JUMP_TOP_OFFSET };
         let viewport_height = portal_list.area().rect(cx).size.y;
@@ -3956,6 +4020,8 @@ impl RoomScreen {
     /// `did_scroll_down` is whether the user scrolled down since the last draw.
     fn update_unread_pills(&mut self, cx: &mut Cx, portal_list: &PortalListRef, did_scroll_down: bool) {
         let RoomScreenWidgetRefs { top_space, unread_pills, .. } = self.cached_widget_refs(cx);
+        let will_mark_as_read = self.read_receipt_state.is_pending()
+            && cx.global::<AppPreferencesGlobal>().0.mark_as_read_behavior != MarkAsReadBehavior::Manual;
         let mut num_mentions = 0;
         let mut first_unread = None;
         // There's nowhere to jump from until the timeline shows something,
@@ -3969,6 +4035,7 @@ impl RoomScreen {
                 portal_list,
                 tl.backwards_pagination.is_fully_paginated(),
                 did_scroll_down,
+                will_mark_as_read,
             );
             if tl.unread_jumps.first_unread().is_some_and(|first_unread| first_unread.event_id.is_some())
                 && let Some(event_id) = tl.withheld_fully_read.take()
@@ -4756,17 +4823,7 @@ impl RoomScreen {
 
         // FullyRead moves the room-wide read marker; do NOT send it from a thread.
         if !matches!(tl_state.kind, TimelineKind::MainRoom { .. }) { return; }
-        // A "New Messages" marker still below what we've seen means there are
-        // unread messages further down, so don't claim to have read past it.
-        // (No marker at all just means the fully-read event isn't loaded.)
-        let num_items_below_view = tl_state.items.len() - 1 - index_of_last_seen;
-        let is_marker_below_view = tl_state.items
-            .iter()
-            .rev()
-            .take(num_items_below_view)
-            .any(|item| is_read_marker(item));
-        if is_marker_below_view { return; }
-        // Likewise, unread messages above what we've seen mean that the user jumped past them,
+        // Unread messages above what we've seen mean that the user jumped past them,
         // so the marker stays there until they've gone back to it or reached the bottom.
         if let Some(first_unread) = tl_state.unread_jumps.first_unread() {
             if !portal_list.is_at_end() { return; }
@@ -4777,9 +4834,18 @@ impl RoomScreen {
             }
         }
 
+        // A "New Messages" marker still below what we've seen means there are
+        // unread messages further down, so don't claim to have read past it.
+        // (No marker at all just means the fully-read event isn't loaded.)
+        let num_items_below_view = tl_state.items.len() - 1 - index_of_last_seen;
+        let is_marker_below_view = tl_state.items
+            .iter()
+            .rev()
+            .take(num_items_below_view)
+            .any(|item| is_read_marker(item));
         // Never move the marker backwards past a FullyRead we already sent.
         // Look backwards from the end to find the last-sent FullyRead event.
-        let mut advances = true;
+        let mut advances = !is_marker_below_view;
         if let Some(last_sent_id) = tl_state.last_sent_fully_read.as_deref() {
             for item in tl_state.items.iter().rev() {
                 let Some(ev_id) = item.as_event().and_then(|ev| ev.event_id()) else { continue };
@@ -4794,8 +4860,8 @@ impl RoomScreen {
         }
         if advances {
             tl_state.move_read_marker(target_event_id);
-            // The pills depend on where the marker is.
-            portal_list.redraw(cx);
+        } else {
+            tl_state.unread_jumps.on_skipped_read_up_to(&target_event_id, &tl_state.items);
         }
     }
 
