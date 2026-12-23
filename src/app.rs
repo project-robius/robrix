@@ -212,6 +212,8 @@ script_mod! {
 
                         // A modal to preview and confirm file uploads.
                         file_upload_modal := Modal {
+                            // The preview shrinks to keep the buttons above the soft keyboard.
+                            keyboard_resize: true
                             content := FileUploadModal {}
                         }
 
