@@ -86,8 +86,6 @@ pub(crate) struct PendingInvite {
     pub is_seen: bool,
     /// Whether the next post of the invites notification alerts for it.
     pub is_new: bool,
-    /// Whether its push rules ask for a sound.
-    pub is_noisy: bool,
 }
 
 impl Invites {
@@ -103,7 +101,7 @@ impl Invites {
         let known_invites: Vec<_> = still_pending.chain(invited_room_ids.iter().map(|room_id| (room_id.clone(), false))).collect();
         for (room_id, is_seen) in known_invites {
             if !self.contains(&room_id) {
-                self.pending.push(PendingInvite { room_id, is_seen, is_new: false, is_noisy: false });
+                self.pending.push(PendingInvite { room_id, is_seen, is_new: false });
             }
         }
         self.has_unsaved_changes |= self.pending.iter()
@@ -115,7 +113,7 @@ impl Invites {
     /// Adds an invite that the notification service extension showed, which doesn't alert again.
     pub(crate) fn add_pushed_invite(&mut self, room_id: &RoomId) {
         if self.contains(room_id) { return }
-        self.pending.push(PendingInvite { room_id: room_id.to_owned(), is_seen: false, is_new: false, is_noisy: false });
+        self.pending.push(PendingInvite { room_id: room_id.to_owned(), is_seen: false, is_new: false });
         self.has_unsaved_changes = true;
     }
 
@@ -295,7 +293,6 @@ impl NotificationsTaskState {
                             (message.body, message.image) = get_message_content(decrypted.as_ref()?, edit.as_ref(), &message.sender_name)?;
                             message.tap_event_id = tap_event_id;
                             message.is_mention = actions.iter().any(Action::is_highlight);
-                            message.is_noisy = actions.iter().any(|action| action.sound().is_some());
                             Some(())
                         })
                         .is_some();
@@ -631,7 +628,6 @@ impl NotificationsTaskState {
                 image,
                 timestamp: message.origin_server_ts().min(MilliSecondsSinceUnixEpoch::now()),
                 is_mention: actions.map_or(saved.is_mention, |actions| actions.iter().any(Action::is_highlight)),
-                is_noisy: actions.map_or(saved.is_noisy, |actions| actions.iter().any(|action| action.sound().is_some())),
                 is_new: false,
             });
         }
@@ -708,8 +704,8 @@ impl NotificationsTaskState {
     async fn judge_candidate_if_cached(&mut self, candidate: Candidate) -> Option<Candidate> {
         let event_id = match &candidate {
             // Invites don't have an event cache to wait for.
-            Candidate::Notified { room, event: RawAnySyncOrStrippedTimelineEvent::Stripped(event), actions } => {
-                self.judge_invite(room, event, actions).await;
+            Candidate::Notified { room, event: RawAnySyncOrStrippedTimelineEvent::Stripped(event), .. } => {
+                self.judge_invite(room, event).await;
                 return None;
             }
             Candidate::Notified { event: RawAnySyncOrStrippedTimelineEvent::Sync(event), .. } => {
@@ -824,7 +820,7 @@ impl NotificationsTaskState {
     }
 
     /// Adds a new invite to the invites notification.
-    async fn judge_invite(&mut self, room: &Room, event: &Raw<AnyStrippedStateEvent>, actions: &[Action]) {
+    async fn judge_invite(&mut self, room: &Room, event: &Raw<AnyStrippedStateEvent>) {
         let room_id = room.room_id();
         if room.state() != RoomState::Invited || self.invites.contains(room_id) { return }
         if let Ok(Some(inviter_id)) = event.get_field::<OwnedUserId>("sender")
@@ -838,7 +834,7 @@ impl NotificationsTaskState {
             && self.invites.known_recency_stamp.is_some_and(|known_recency_stamp| recency_stamp <= known_recency_stamp)
         {
             let is_seen = self.invites.saved.iter().any(|(saved_room_id, is_seen)| saved_room_id == room_id && *is_seen);
-            self.invites.pending.insert(0, PendingInvite { room_id: room_id.to_owned(), is_seen, is_new: false, is_noisy: false });
+            self.invites.pending.insert(0, PendingInvite { room_id: room_id.to_owned(), is_seen, is_new: false });
             return;
         }
         // With notifications off it counts as seen, so turning them on doesn't show it.
@@ -847,7 +843,6 @@ impl NotificationsTaskState {
             room_id: room_id.to_owned(),
             is_seen,
             is_new: !is_seen,
-            is_noisy: actions.iter().any(|action| action.sound().is_some()),
         });
         if !is_seen {
             self.invites.needs_render = true;
@@ -1162,7 +1157,6 @@ pub(crate) async fn build_shown_message(
         image,
         timestamp: event.origin_server_ts().min(MilliSecondsSinceUnixEpoch::now()),
         is_mention: actions.iter().any(Action::is_highlight),
-        is_noisy: actions.iter().any(|action| action.sound().is_some()),
         is_new: true,
     };
     Some((message, get_session_id(event)))

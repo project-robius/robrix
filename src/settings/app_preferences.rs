@@ -108,6 +108,10 @@ pub struct AppPreferences {
     /// Whether system notifications show what each message says, not just who sent it.
     #[serde(default = "default_true", deserialize_with = "deserialize_or_true")]
     pub show_notification_content: bool,
+    /// Whether every new message that notifies the user makes a sound, or only DMs, mentions, keywords,
+    /// and those in rooms that the user set to "All messages".
+    #[serde(default, deserialize_with = "crate::utils::deserialize_or_default")]
+    pub play_sound_for_all_new_messages: bool,
     /// The ID of the push service the user picked to bring new messages while Robrix isn't running,
     /// or `None` for the device's default one. Another one takes over while it fails.
     #[serde(default, deserialize_with = "crate::utils::deserialize_or_default")]
@@ -151,6 +155,7 @@ impl Default for AppPreferences {
             show_invites_in_unread_filters: false,
             show_system_notifications: true,
             show_notification_content: true,
+            play_sound_for_all_new_messages: false,
             push_provider: None,
             paused_room_info: None,
         }
@@ -162,6 +167,7 @@ impl From<&AppPreferences> for NotificationPrefs {
         Self {
             is_enabled: prefs.show_system_notifications,
             is_content_shown: prefs.show_notification_content,
+            are_all_messages_noisy: prefs.play_sound_for_all_new_messages,
             are_user_avatars_hidden: prefs.hide_user_avatars,
             are_room_avatars_hidden: prefs.hide_room_avatars,
             auto_show_media: prefs.auto_show_media,
@@ -400,6 +406,12 @@ impl AppPreferences {
         cx.action(AppPreferencesAction::ShowNotificationContentChanged(self.show_notification_content));
     }
 
+    /// Applies the current `play_sound_for_all_new_messages` value.
+    pub fn on_play_sound_for_all_new_messages_changed(&self, cx: &mut Cx) {
+        cx.global::<AppPreferencesGlobal>().0.play_sound_for_all_new_messages = self.play_sound_for_all_new_messages;
+        cx.action(AppPreferencesAction::PlaySoundForAllNewMessagesChanged(self.play_sound_for_all_new_messages));
+    }
+
     /// Applies the current `push_provider` value.
     pub fn on_push_provider_changed(&self, cx: &mut Cx) {
         cx.global::<AppPreferencesGlobal>().0.push_provider = self.push_provider.clone();
@@ -446,6 +458,7 @@ impl AppPreferences {
         self.on_show_invites_in_unread_filters_changed(cx);
         self.on_show_system_notifications_changed(cx);
         self.on_show_notification_content_changed(cx);
+        self.on_play_sound_for_all_new_messages_changed(cx);
         self.on_push_provider_changed(cx);
         self.on_paused_room_info_changed(cx);
     }
@@ -798,6 +811,7 @@ pub enum AppPreferencesAction {
     ReadReceiptsPrivacyChanged(ReadReceiptsPrivacy),
     ShowSystemNotificationsChanged(bool),
     ShowNotificationContentChanged(bool),
+    PlaySoundForAllNewMessagesChanged(bool),
     PushProviderChanged(Option<String>),
 }
 
