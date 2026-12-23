@@ -120,6 +120,18 @@ pub(crate) enum NotificationsAction {
     Interaction(ParsedInteraction),
     /// A notification tap is opening this timeline, which counts as reading what it shows once it's on screen.
     OpenedFromTap(TappedTimeline),
+    /// We don't know this room yet, like when the user was invited to it while Robrix was closed.
+    OpenOnceLoaded(RoomToOpen),
+}
+
+/// What a tap on a notification or on a shortcut opens.
+#[derive(Clone, Debug)]
+pub(crate) struct RoomToOpen {
+    pub room_id: OwnedRoomId,
+    pub thread_root_event_id: Option<OwnedEventId>,
+    /// The message to go to there.
+    pub timeline_event_id: Option<TimelineEventItemId>,
+    pub is_notification_tap: bool,
 }
 
 /// A timeline that a notification tap opens.
@@ -320,14 +332,9 @@ pub(crate) enum NotificationsRequest {
     SetVisibleScreens(VisibleScreens),
     RequestPermission,
     CheckPermission,
-    /// Opens a joined room or an invite, ignoring any other room so we never offer to join it.
-    OpenRoom {
-        room_id: OwnedRoomId,
-        thread_root_event_id: Option<OwnedEventId>,
-        /// The message to go to there.
-        timeline_event_id: Option<TimelineEventItemId>,
-        is_notification_tap: bool,
-    },
+    /// Opens a joined room or an invite. We never offer to join any other room,
+    /// but answer with [`NotificationsAction::OpenOnceLoaded`], since the sync may still bring it.
+    OpenRoom(RoomToOpen),
     UiAttached,
     UiDetached { ack: oneshot::Sender<()> },
     /// From the UI's pause, background and quit, after which the OS can stop Robrix without warning.
