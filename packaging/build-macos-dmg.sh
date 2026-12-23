@@ -278,8 +278,26 @@ trap 'mv "$CARGO_TOML.bak" "$CARGO_TOML" 2>/dev/null && echo "Restored Cargo.tom
 
 TS_MARKER=$(mktemp)
 
+# On GitHub's Intel Macs, `hdiutil create` sometimes fails with "Resource busy". cargo-packager
+# doesn't try it again, so it gets an `hdiutil` that does.
+HDIUTIL_DIR=$(mktemp -d)
+cat > "$HDIUTIL_DIR/hdiutil" <<'EOF'
+#!/bin/bash
+if [[ "$1" == "create" ]]; then
+    for _ in 1 2 3 4; do
+        /usr/bin/hdiutil "$@" && exit 0
+        echo "  -> Couldn't create the disk image; trying again in 15s..." >&2
+        sleep 15
+        rm -f "${!#}"
+    done
+fi
+exec /usr/bin/hdiutil "$@"
+EOF
+chmod +x "$HDIUTIL_DIR/hdiutil"
+
 echo "==> Running cargo packager (unsigned: we sign + notarize ourselves with retries)..."
-env -u APPLE_ID -u APPLE_PASSWORD -u APPLE_TEAM_ID cargo packager --release
+env -u APPLE_ID -u APPLE_PASSWORD -u APPLE_TEAM_ID PATH="$HDIUTIL_DIR:$PATH" cargo packager --release
+rm -rf "$HDIUTIL_DIR"
 
 APP_PATH="$PROJECT_DIR/dist/Robrix.app"
 DMG_FILE=$(find "$PROJECT_DIR/dist" -maxdepth 1 -name '*.dmg' -newer "$TS_MARKER" -print -quit)
@@ -448,8 +466,16 @@ done
 # --- Step 8: Staple and verify ------------------------------------------------
 
 echo "==> Stapling notarization ticket to DMG..."
-xcrun stapler staple "$DMG_FILE"
-xcrun stapler validate "$DMG_FILE"
+# `stapler` sometimes loses its connection to Apple, so try a few times.
+for attempt in 1 2 3 4 5; do
+    xcrun stapler staple "$DMG_FILE" && xcrun stapler validate "$DMG_FILE" && break
+    if (( attempt == 5 )); then
+        echo "Error: couldn't staple the notarization ticket." >&2
+        exit 1
+    fi
+    echo "  -> Couldn't staple the ticket; trying again in 15s..." >&2
+    sleep 15
+done
 
 echo "==> Verifying DMG with spctl..."
 spctl --assess --type open --context context:primary-signature --verbose "$DMG_FILE" || true
