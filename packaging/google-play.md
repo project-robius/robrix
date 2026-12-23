@@ -19,6 +19,11 @@ machine can be uploaded in the Play Console.
 Google Play takes each version code only once. Robrix uses the build's date and hour (`YYYYMMDDHH`),
 so two uploads need to be at least an hour apart.
 
+"What's new" on Google Play is the introduction of the release's notes: everything above the first
+heading in `docs/RELEASE_NOTES_<tag>.md`, which also becomes the description of the release on GitHub.
+Google allows 500 characters, so paragraphs that don't fit are left out. Without that file, it's a link
+to the releases on GitHub.
+
 ## Setup
 
 1. **Upload key.** Google signs the APKs that users get with its own copy of the app signing key. The

@@ -19,6 +19,27 @@ if [[ ! -s "$AAB" ]]; then
 fi
 PACKAGE="rs.robius.robrix"
 
+# "What's new" on Google Play is the introduction of our release notes: everything above their first
+# heading, without the Markdown. It can only have 500 characters, so this leaves out the paragraphs
+# at its end that don't fit.
+REPO_ROOT="$(cd "$(dirname "$0")/.." && pwd)"
+VERSION=$(cargo metadata --no-deps --format-version 1 --manifest-path "$REPO_ROOT/Cargo.toml" \
+  | jq -r '.packages[] | select(.name=="robrix") | .version')
+RELEASE_NOTES="$REPO_ROOT/docs/RELEASE_NOTES_v$VERSION.md"
+WHATS_NEW=""
+if [[ -s "$RELEASE_NOTES" ]]; then
+    WHATS_NEW=$(jq --raw-input --slurp --raw-output --arg version "$VERSION" '
+        gsub("\r"; "") | gsub("@VERSION@"; $version)
+        | "\n" + . | split("\n#")[0]
+        | gsub("\\[(?<text>[^\\]]*)\\]\\([^)]*\\)"; .text) | gsub("\\*\\*|`"; "")
+        | split("\n\n") | map(ltrimstr("\n") | rtrimstr("\n") | select(. != "")) as $paragraphs
+        | [range($paragraphs | length; 0; -1) as $count | $paragraphs[:$count] | join("\n\n")
+            | select(length <= 500)][0] // ""
+    ' "$RELEASE_NOTES")
+fi
+WHATS_NEW="${WHATS_NEW:-The list of changes is at https://github.com/project-robius/robrix/releases}"
+echo "==> What's new: $WHATS_NEW"
+
 # Sends a request and prints the response, or Google's error message if it fails.
 play () {  # method, path under the app, more curl arguments
     local method="$1" path="$2" response
@@ -46,7 +67,9 @@ VERSION_CODE=$(UPLOAD=upload/ play POST "edits/$EDIT/bundles?uploadType=media" \
 release () {  # status
     local body
     body=$(jq -n --arg track "$TRACK" --arg code "$VERSION_CODE" --arg status "$1" \
-      '{track: $track, releases: [{versionCodes: [$code], status: $status}]}')
+      --arg whats_new "$WHATS_NEW" \
+      '{track: $track, releases: [{versionCodes: [$code], status: $status,
+        releaseNotes: [{language: "en-US", text: $whats_new}]}]}')
     play PUT "edits/$EDIT/tracks/$TRACK" --header 'Content-Type: application/json' --data "$body" > /dev/null \
       && play POST "edits/$EDIT:commit?changesInReviewBehavior=ERROR_IF_IN_REVIEW" \
         --header 'Content-Length: 0' > /dev/null
