@@ -194,10 +194,12 @@ impl MainDesktopUI {
         let dock = self.view.dock(cx, ids!(dock));
         let current_tab_id = self.most_recently_selected_room.as_ref()
             .map_or(id!(home_tab), SelectedRoom::tab_id);
-        if room.as_ref().map_or(id!(home_tab), SelectedRoom::tab_id) != current_tab_id {
+        let new_tab_id = room.as_ref().map_or(id!(home_tab), SelectedRoom::tab_id);
+        if new_tab_id != current_tab_id {
             self.previously_selected_tab = Some(current_tab_id);
             cancel_all_dictation();
             dock.item(current_tab_id).as_room_screen().cancel_pending_actions();
+            dock.item(new_tab_id).as_room_screen().mark_as_opened(cx);
         }
         if let Some(room) = room {
             dock.select_tab(cx, room.tab_id());
@@ -222,12 +224,13 @@ impl MainDesktopUI {
 
     /// Focuses on a room if it is already open, otherwise creates a new tab for the room.
     fn focus_or_create_tab(&mut self, cx: &mut Cx, room: SelectedRoom) {
-        // Do nothing if the room to select is already created and focused.
+        // If the room to select is already created and focused, we only need to clear its unread flag.
         if self.most_recently_selected_room.as_ref().is_some_and(|sr| sr == &room) {
             if matches!(room, SelectedRoom::RoomPane { .. }) {
                 // A pane that was popped out into a focused dock tab needs to be initialized.
                 self.init_tab_if_needed(cx, room.tab_id());
             }
+            self.view.dock(cx, ids!(dock)).item(room.tab_id()).as_room_screen().mark_as_opened(cx);
             return;
         }
 
@@ -878,9 +881,14 @@ impl WidgetMatchEvent for MainDesktopUI {
                     self.init_tab_if_needed(cx, tab_id);
                     should_save_dock_action = true;
                 }
-                // Clicking (not tapping) on a tab focuses its room's input bar.
-                DockAction::TabWasClicked { tab_id, device } if !device.is_touch() => {
-                    self.view.dock(cx, ids!(dock)).item(tab_id).as_room_screen().focus_input_bar_when_shown(cx);
+                DockAction::TabWasClicked { tab_id, device } => {
+                    let room_screen = self.view.dock(cx, ids!(dock)).item(tab_id).as_room_screen();
+                    // Clicking on the tab that's already selected clears its room's unread flag too.
+                    room_screen.mark_as_opened(cx);
+                    // Clicking (not tapping) on a tab focuses its room's input bar.
+                    if !device.is_touch() {
+                        room_screen.focus_input_bar_when_shown(cx);
+                    }
                 }
                 DockAction::TabCloseWasPressed(tab_id) => {
                     let current_screen = self.most_recently_selected_room.clone();

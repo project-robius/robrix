@@ -4986,14 +4986,15 @@ impl RoomScreenRef {
         inner.is_revealed_by_swipe = true;
     }
 
-    /// Mark this screen's room as fully opened now (e.g., after a swipe gesture completed),
-    /// for purposes of clearing the unread flag on this room.
+    /// Marks this screen's room as opened, which clears its unread flag.
+    ///
+    /// Loading a room's timeline already does this, so it's only needed for a room that was loaded earlier,
+    /// e.g., one whose tab was already open, or one that was revealed by a swipe gesture that just completed.
     pub fn mark_as_opened(&self, cx: &mut Cx) {
         let Some(mut inner) = self.borrow_mut() else { return };
-        if !std::mem::take(&mut inner.is_revealed_by_swipe) {
-            return;
-        }
+        inner.is_revealed_by_swipe = false;
         if inner.is_loaded
+            && inner.not_joined.is_none()
             && let Some(TimelineKind::MainRoom { room_id }) = inner.timeline_kind.as_ref()
         {
             clear_unread_flag_on_open(cx, room_id);
