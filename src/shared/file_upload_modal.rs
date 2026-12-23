@@ -47,7 +47,8 @@ script_mod! {
     mod.widgets.FileUploadModal = set_type_default() do #(FileUploadModal::register_widget(vm)) {
         ..mod.widgets.LargeModal
 
-        height: Fill
+        // The minimum still fits everything but the file's preview.
+        height: Fill { min: 225 }
         spacing: 12
 
         header := View {
