@@ -143,6 +143,8 @@ jobs:
       - name: Build matrix from inputs
         id: set
         uses: actions/github-script@v8
+        env:
+          GOOGLE_PLAY_TRACK: ${{ vars.GOOGLE_PLAY_TRACK }}
         with:
           script: |
             const isPush = context.eventName === 'push';
@@ -169,8 +171,11 @@ jobs:
               addMacos('macos-15', 'aarch64');
               addMacos('macos-15-intel', 'x86_64');
               addWindows();
-              addAndroid('aarch64', 'aarch64-linux-android');
-              addAndroid('armv7', 'armv7-linux-androideabi');
+              // Once releases go to Google Play, `for_google_play_apk` adds the APK that comes from there.
+              if (!process.env.GOOGLE_PLAY_TRACK) {
+                addAndroid('aarch64', 'aarch64-linux-android');
+                addAndroid('armv7', 'armv7-linux-androideabi');
+              }
             } else {
               if (enabled(inputs.build_ubuntu_24_x86_64)) addLinux('ubuntu-24.04', 'x86_64');
               if (enabled(inputs.build_ubuntu_24_aarch64)) addLinux('ubuntu-24.04-arm', 'aarch64');
@@ -212,6 +217,7 @@ jobs:
             needs.determine_matrices.outputs.run_macos == 'true' ||
             needs.determine_matrices.outputs.run_windows == 'true' ||
             needs.determine_matrices.outputs.run_android == 'true' ||
+            (github.event.inputs.build_google_play == 'true' && github.event.inputs.upload_google_play == 'true') ||
             github.event.inputs.build_ios == 'true'
           )
         )
@@ -622,7 +628,7 @@ jobs:
   for_android:
     name: Release Robrix for Android (${{ matrix.abi }})
     needs: [check_tag_version, determine_matrices, create_release]
-    if: ${{ always() && ((github.event_name == 'push' && needs.check_tag_version.result == 'success') || (github.event_name == 'workflow_dispatch' && needs.determine_matrices.outputs.run_android == 'true')) }}
+    if: ${{ always() && needs.determine_matrices.outputs.run_android == 'true' && ((github.event_name == 'push' && needs.check_tag_version.result == 'success') || github.event_name == 'workflow_dispatch') }}
     runs-on: ubuntu-22.04
     strategy:
       fail-fast: false
@@ -695,6 +701,8 @@ jobs:
       contents: read
       ## Lets the job log in to Google without a stored key.
       id-token: write
+    outputs:
+      track: ${{ env.GOOGLE_PLAY_TRACK }}
     env:
       ## A manual run only uploads when asked, as Google Play takes each version code once.
       GOOGLE_PLAY_TRACK: ${{ (github.event_name == 'push' || github.event.inputs.upload_google_play == 'true') && (vars.GOOGLE_PLAY_TRACK || 'internal') || '' }}
@@ -744,7 +752,7 @@ jobs:
         id: google
         if: env.GOOGLE_PLAY_TRACK != ''
         uses: google-github-actions/auth@v3
-        with:
+        with: &google_login
           workload_identity_provider: projects/112443403508/locations/global/workloadIdentityPools/github/providers/robrix-releases
           service_account: google-play-releases@robrix-releases.iam.gserviceaccount.com
           token_format: access_token
@@ -756,6 +764,51 @@ jobs:
         env:
           GOOGLE_PLAY_ACCESS_TOKEN: ${{ steps.google.outputs.access_token }}
         run: ./packaging/upload-google-play.sh target/android/makepad-android-aab/robrix/*.aab
+
+  ## Google Play signs the APK that it makes from the bundle with the same key as the app there, so people
+  ## can switch between GitHub and Google Play without uninstalling Robrix, and only we can release updates.
+  ## This is a job of its own so that it can be re-run: Google wouldn't take the same bundle again.
+  for_google_play_apk:
+    name: Add Google Play's APK to the release
+    needs: [determine_matrices, create_release, for_google_play]
+    if: ${{ !cancelled() && needs.for_google_play.result == 'success' && needs.for_google_play.outputs.track != '' }}
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      ## Lets the job log in to Google without a stored key.
+      id-token: write
+    steps:
+      - uses: actions/checkout@v5
+
+      - name: Log in to Google
+        id: google
+        uses: google-github-actions/auth@v3
+        with: *google_login
+
+      - name: Download the APK
+        env:
+          GOOGLE_PLAY_ACCESS_TOKEN: ${{ steps.google.outputs.access_token }}
+          VERSION_CODE: ${{ needs.determine_matrices.outputs.android_version_code }}
+        run: |
+          VERSION=$(cargo metadata --no-deps --format-version 1 | jq -r '.packages[] | select(.name=="robrix") | .version')
+          ./packaging/download-google-play-apk.sh "$VERSION_CODE" "Robrix-$VERSION-android.apk"
+
+      - name: Upload the APK to the release
+        if: ${{ needs.create_release.outputs.release_id != '' }}
+        env:
+          GH_TOKEN: ${{ secrets.ROBRIX_RELEASE }}
+        run: |
+          gh release upload "${{ needs.create_release.outputs.tag }}" Robrix-*.apk --clobber \
+            --repo ${{ github.repository }}
+
+      ## Without a release, the APK can be downloaded from the run's page, to try it out.
+      - name: Save the APK
+        if: ${{ needs.create_release.outputs.release_id == '' }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: robrix-google-play-apk
+          path: Robrix-*.apk
+          if-no-files-found: error
 
   for_ios:
     name: Release Robrix for iOS
