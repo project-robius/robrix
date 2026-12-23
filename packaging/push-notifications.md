@@ -35,7 +35,7 @@ export ROBRIX_PUSH_GATEWAY=https://push.example.org/_matrix/push/v1/notify
 ```
 
 When it's unset or empty, builds use `DEFAULT_PUSH_GATEWAY` in `src/push/pusher.rs`, the gateway
-that GOSIM runs on Cloudflare, at `https://robius-push-gateway.gosim-foundation.workers.dev/_matrix/push/v1/notify`.
+that GOSIM runs on Cloudflare, at `https://push.robius.rs/_matrix/push/v1/notify`.
 `PUSH_GATEWAY_VAPID_KEY` there is the gateway's VAPID public key: a gateway with another key pair
 needs it changed too. Every Android device that uses Google Play services then registers
 again, with a new endpoint.

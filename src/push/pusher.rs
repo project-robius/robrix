@@ -26,7 +26,7 @@ const UNIFIEDPUSH_MATRIX_GATEWAY: &str = "https://matrix.gateway.unifiedpush.org
 const PUSH_GATEWAY_PATH: &str = "/_matrix/push/v1/notify";
 /// The push gateway that builds without `ROBRIX_PUSH_GATEWAY` use: robius-push-gateway as GOSIM deploys it
 /// (see `packaging/push-notifications.md`).
-const DEFAULT_PUSH_GATEWAY: Option<&str> = Some("https://robius-push-gateway.gosim-foundation.workers.dev/_matrix/push/v1/notify");
+const DEFAULT_PUSH_GATEWAY: Option<&str> = Some("https://push.robius.rs/_matrix/push/v1/notify");
 /// The Matrix push gateway that sends this build's pushes to APNs and to Google Play services, set at build time.
 /// An empty value, like an unset GitHub variable gives, means the default.
 const PUSH_GATEWAY: Option<&str> = match option_env!("ROBRIX_PUSH_GATEWAY") {
