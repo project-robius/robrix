@@ -212,13 +212,13 @@ ruma = { git = "https://github.com/project-robius/ruma.git", branch = "tsp" }
 ## MSC4306 thread subscriptions in push actions, sending under a known transaction id, lists of a room's unread mentions
 ## (also in its threads), showing a message's most recent edit, hearing sooner that a deletion failed,
 ## deleting a message that was cancelled too late, applying read receipts and tags before they're sent,
-## and fixes for room names, unread counts, read receipts, and the read marker
+## and fixes for room names, unread counts, read receipts, the read marker, and joining a space's rooms again
 ## (including <https://github.com/matrix-org/matrix-rust-sdk/pull/7651>).
 ## Remove this once they're all merged upstream.
 [patch."https://github.com/matrix-org/matrix-rust-sdk"]
-matrix-sdk = { git = "https://github.com/project-robius/matrix-rust-sdk", branch = "robrix_room_actions" }
-matrix-sdk-base = { git = "https://github.com/project-robius/matrix-rust-sdk", branch = "robrix_room_actions" }
-matrix-sdk-ui = { git = "https://github.com/project-robius/matrix-rust-sdk", branch = "robrix_room_actions" }
+matrix-sdk = { git = "https://github.com/project-robius/matrix-rust-sdk", branch = "robrix_space_rooms" }
+matrix-sdk-base = { git = "https://github.com/project-robius/matrix-rust-sdk", branch = "robrix_space_rooms" }
+matrix-sdk-ui = { git = "https://github.com/project-robius/matrix-rust-sdk", branch = "robrix_space_rooms" }
 
 [build-dependencies]
 toml = "1"
