@@ -621,6 +621,10 @@ jobs:
     steps:
       - uses: actions/checkout@v5
 
+      ## Optimizing the whole app at once (fat LTO) takes up to 19 GB of memory.
+      - name: Add swap space
+        uses: ./.github/actions/add-swap
+
       - name: Install Rust Stable
         uses: dtolnay/rust-toolchain@stable
 
@@ -687,6 +691,10 @@ jobs:
       GOOGLE_PLAY_TRACK: ${{ (github.event_name == 'push' || github.event.inputs.upload_google_play == 'true') && (vars.GOOGLE_PLAY_TRACK || 'internal') || '' }}
     steps:
       - uses: actions/checkout@v5
+
+      ## Optimizing the whole app at once (fat LTO) takes up to 19 GB of memory.
+      - name: Add swap space
+        uses: ./.github/actions/add-swap
 
       - name: Install Rust Stable
         uses: dtolnay/rust-toolchain@stable
