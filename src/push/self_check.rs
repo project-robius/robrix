@@ -12,7 +12,7 @@ use std::{
 };
 use makepad_widgets::{error, log, warning};
 use matrix_sdk::Client;
-use ruma::UserId;
+use ruma::{UserId, serde::JsonObject};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use tokio::{
@@ -44,10 +44,10 @@ const MAX_LATENESS: Duration = Duration::from_secs(3);
 /// How long a push service that failed is skipped, after which it gets another chance.
 const FAILURE_EXPIRY: Duration = Duration::from_secs(24 * 60 * 60);
 const ARRIVALS_DIR_NAME: &str = "push_test_arrivals";
-/// What the record of a test push holds if the OS showed it, since the notification service extension couldn't hide it.
+/// What the record of a test push holds if the notification service extension showed it as the test notification.
 const SHOWN_RECORD: &[u8] = b"shown";
-/// What a test push that the user didn't ask for says on Apple platforms if it shows, e.g. once Robrix went
-/// to the background, since the notification service extension can't hide it.
+/// What a test push that the user didn't ask for says on Apple platforms if the notification service extension
+/// fails to hide it.
 const TEST_PUSH_TEXT: &str = "Robrix checked that notifications reach this device.";
 const CHECKS_FILE_NAME: &str = "push_checks.json";
 
@@ -55,7 +55,7 @@ const CHECKS_FILE_NAME: &str = "push_checks.json";
 #[derive(Debug)]
 pub(super) enum TestOutcome {
     Arrived {
-        /// Whether the OS showed it, since the notification service extension couldn't hide it.
+        /// Whether the notification service extension showed it as the test notification.
         is_shown: bool,
     },
     NotArrived,
@@ -85,14 +85,20 @@ impl RunningTest {
     pub fn start(client: &Client, provider: PushProvider, pusher: SavedPusher, is_requested: bool) -> Self {
         let nonce = Uuid::new_v4().simple().to_string();
         let event_id = format!("{TEST_EVENT_ID_PREFIX}{nonce}");
-        // Where the OS shows the push, a test the user asked for shows the test notification.
-        let alert = if is_requested {
-            json!({"title": TEST_NOTIFICATION_TITLE, "body": get_test_notification_body(&provider.name)})
-        } else {
-            json!({"body": TEST_PUSH_TEXT})
-        };
+        let mut data = pusher.data.clone();
+        if let Some(Value::Object(payload)) = data.get_mut("default_payload") {
+            // If the notification service extension shows a test the user asked for, it's the test notification.
+            if let Some(alert) = payload.get_mut("aps").and_then(|aps| aps.get_mut("alert")) {
+                *alert = if is_requested {
+                    json!({"title": TEST_NOTIFICATION_TITLE, "body": get_test_notification_body(&provider.name)})
+                } else {
+                    json!({"body": TEST_PUSH_TEXT})
+                };
+            }
+            payload.insert("robrix_is_requested_test".into(), is_requested.into());
+        }
         let (arrived, arrival) = oneshot::channel();
-        let task = tokio::spawn(run_test(client.clone(), pusher.clone(), event_id.clone(), alert, nonce, arrival));
+        let task = tokio::spawn(run_test(client.clone(), pusher.clone(), event_id.clone(), data, nonce, arrival));
         Self { event_id, provider, pusher, is_requested, arrived: Some(arrived), task }
     }
 
@@ -115,8 +121,8 @@ pub(crate) fn is_test_push(room_id: &str, event_id: &str) -> bool {
     room_id == TEST_ROOM_ID && event_id.starts_with(TEST_EVENT_ID_PREFIX)
 }
 
-/// Leaves a record that the test push about `event_id` in `room_id` came, and whether the OS shows it,
-/// for the app's test to find. Returns whether it is a test push, which the extension hides if it can.
+/// Leaves a record that the test push about `event_id` in `room_id` came, and whether it shows as the test
+/// notification, for the app's test to find. Returns whether it is a test push.
 ///
 /// The notification service extension calls this, since only it gets Apple's pushes.
 pub(crate) fn record_test_push_arrival(room_id: &str, event_id: &str, is_shown: bool) -> bool {
@@ -141,7 +147,7 @@ async fn run_test(
     client: Client,
     pusher: SavedPusher,
     event_id: String,
-    alert: Value,
+    data: JsonObject,
     nonce: String,
     arrival: oneshot::Receiver<()>,
 ) -> TestOutcome {
@@ -149,7 +155,7 @@ async fn run_test(
     if let Err(e) = tokio::fs::remove_dir_all(get_arrivals_dir()).await && e.kind() != ErrorKind::NotFound {
         warning!("Failed to delete the records of earlier test pushes: {e}");
     }
-    if let Err(outcome) = send_test_push(&client, &pusher, &event_id, alert).await {
+    if let Err(outcome) = send_test_push(&client, &pusher, &event_id, data).await {
         return outcome;
     }
     let deadline = Instant::now() + TEST_TIMEOUT;
@@ -178,15 +184,11 @@ async fn run_test(
     outcome
 }
 
-/// Sends `pusher`'s gateway a test push the way the homeserver would send it a notification, with `alert`
-/// in place of what an APNs push shows.
-async fn send_test_push(client: &Client, pusher: &SavedPusher, event_id: &str, alert: Value) -> Result<(), TestOutcome> {
+/// Sends `pusher`'s gateway a test push the way the homeserver would send it a notification, with `data`
+/// as the pusher's data.
+async fn send_test_push(client: &Client, pusher: &SavedPusher, event_id: &str, mut data: JsonObject) -> Result<(), TestOutcome> {
     // The homeserver sends the pusher's data without its URL.
-    let mut data = pusher.data.clone();
     data.insert("format".into(), "event_id_only".into());
-    if let Some(pushed_alert) = data.get_mut("default_payload").and_then(|payload| payload.pointer_mut("/aps/alert")) {
-        *pushed_alert = alert;
-    }
     let notification = json!({
         "notification": {
             "event_id": event_id,
