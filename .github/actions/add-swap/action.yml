@@ -1,0 +1,14 @@
+name: Add swap space
+description: Let a build use more memory than GitHub's Linux machines have (16 GB).
+runs:
+  using: composite
+  steps:
+    - name: Add swap space
+      shell: bash
+      run: |
+        sudo fallocate -l 12G /robrix-swap
+        sudo chmod 600 /robrix-swap
+        sudo mkswap /robrix-swap
+        sudo swapon /robrix-swap
+        free -h
+        df -h /
