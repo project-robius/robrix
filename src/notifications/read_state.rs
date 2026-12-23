@@ -106,7 +106,7 @@ pub(crate) async fn get_read_events<'a>(
 }
 
 /// Returns the events the user's public and private read receipts in a thread point to.
-async fn load_own_receipts(room: &Room, thread: ReceiptThread) -> Vec<OwnedEventId> {
+pub(super) async fn load_own_receipts(room: &Room, thread: ReceiptThread) -> Vec<OwnedEventId> {
     let mut receipts = Vec::new();
     for receipt_type in [ReceiptType::Read, ReceiptType::ReadPrivate] {
         if let Ok(Some((event_id, _))) = room.load_user_receipt(receipt_type, &thread, room.own_user_id()).await {

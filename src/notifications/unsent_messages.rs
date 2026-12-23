@@ -1,7 +1,7 @@
 //! Tells the user about messages, edits and deletions that haven't been sent, unless those are on screen, and keeps trying
 //! to send them for as long as the OS lets Robrix run in the background.
 
-use std::{mem, time::Duration};
+use std::{mem, sync::Arc, time::Duration};
 use makepad_widgets::{error, warning};
 use matrix_sdk::{
     Client, QueueWedgeError, Room, RoomState,
@@ -41,10 +41,10 @@ const NOT_SENT_YET_DELAY: Duration = Duration::from_secs(10);
 /// How long we ask the OS to keep Robrix running in the background while sending keeps failing,
 /// which is a bit less than the 30 seconds that iOS gives us.
 const BACKGROUND_RETRY_DURATION: Duration = Duration::from_secs(25);
-/// The longest that we wait between two tries in the background.
-const MAX_RETRY_DELAY: Duration = Duration::from_secs(5 * 60);
-/// How long quitting waits for the messages that are being sent.
-const QUIT_TIMEOUT: Duration = Duration::from_secs(2);
+/// The longest that we wait between two tries.
+pub(super) const MAX_RETRY_DELAY: Duration = Duration::from_secs(5 * 60);
+/// How long quitting waits for what's being sent.
+pub(super) const QUIT_TIMEOUT: Duration = Duration::from_secs(2);
 
 /// What there is to tell the user about a message, an edit or a deletion that hasn't been sent.
 ///
@@ -83,8 +83,8 @@ pub(crate) struct UnsentMessages {
     waiting_popups: Vec<(Option<OwnedRoomId>, PopupItem)>,
     /// When Robrix went to the background, or when the OS last started it to finish its work there.
     background_since: Instant,
-    /// While Robrix is quitting: how long that waits for messages to be sent, and what lets it go on.
-    quit: Option<(Instant, oneshot::Sender<()>)>,
+    /// While Robrix is quitting: how long that waits for messages to be sent, and what lets it go on once this drops.
+    quit: Option<(Instant, Arc<oneshot::Sender<()>>)>,
 }
 
 /// A room with something in its send queue.
@@ -483,9 +483,8 @@ impl UnsentMessages {
         }
     }
 
-    /// Records whether Robrix is in the foreground. Outside of it, whatever is left to send needs the OS's time,
-    /// which `hold` gives us until we've asked for it.
-    pub(crate) async fn set_in_foreground(&mut self, is_in_foreground: bool, hold: Option<Completion>) {
+    /// Records whether Robrix is in the foreground. Outside of it, whatever is left to send needs the OS's time.
+    pub(crate) async fn set_in_foreground(&mut self, is_in_foreground: bool) {
         if mem::replace(&mut self.is_in_foreground, is_in_foreground) == is_in_foreground { return }
         if is_in_foreground {
             for failure in self.rooms.values_mut().filter_map(|room| room.failure.as_mut()) {
@@ -496,7 +495,6 @@ impl UnsentMessages {
             self.retry_in_background().await;
             self.do_due_work().await;
         }
-        drop(hold);
     }
 
     /// Records whether the user is using Robrix right now. Once they're back, they get the popups that waited for them,
@@ -568,8 +566,8 @@ impl UnsentMessages {
     }
 
     /// Gives the messages that are being sent a moment to go out before Robrix quits,
-    /// then tells the user about the ones that didn't, and answers on `ack`.
-    pub(crate) async fn prepare_to_quit(&mut self, ack: oneshot::Sender<()>) {
+    /// then tells the user about the ones that didn't, and drops `ack`.
+    pub(crate) async fn prepare_to_quit(&mut self, ack: Arc<oneshot::Sender<()>>) {
         self.is_app_active = false;
         // Where only the UI goes away, Robrix went to the background first, which took care of them already.
         if self.is_in_foreground && let Some(client) = self.get_client() {
@@ -676,9 +674,9 @@ impl UnsentMessages {
             }
         }
         self.rooms = rooms;
-        if is_quitting_now && let Some((_, ack)) = self.quit.take() {
+        if is_quitting_now {
             self.is_in_foreground = false;
-            let _ = ack.send(());
+            self.quit = None;
         }
     }
 

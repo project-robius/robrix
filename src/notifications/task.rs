@@ -647,9 +647,9 @@ impl NotificationsTaskState {
                 }
                 drop(completion);
             }
-            NotificationsRequest::OwnReceiptSent { user_id, receipt } => {
+            NotificationsRequest::OwnReceiptAdded { user_id, receipt } => {
                 if user_id == self.own_user_id {
-                    self.on_own_receipt_sent(receipt).await;
+                    self.on_own_receipt_added(receipt).await;
                 }
             }
             NotificationsRequest::EndSession { end, ack } => {

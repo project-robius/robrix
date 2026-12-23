@@ -475,8 +475,8 @@ impl NotificationsTaskState {
         }
     }
 
-    /// Removes what one of the user's own receipts covers as soon as the server takes it, before sync brings it back.
-    pub(crate) async fn on_own_receipt_sent(&mut self, receipt: OwnReceipt) {
+    /// Removes what one of the user's own receipts covers right away, before sync brings it back.
+    pub(crate) async fn on_own_receipt_added(&mut self, receipt: OwnReceipt) {
         match receipt {
             OwnReceipt::Timeline { timeline, event_id } => {
                 self.take_over_room_notifications(timeline.room_id()).await;

@@ -29,6 +29,7 @@ mod status;
 mod task;
 mod ui;
 mod unsent_messages;
+mod unsent_room_actions;
 
 pub use self::{
     ids::*,
@@ -48,6 +49,7 @@ pub(crate) use self::{
     render::{MessageBody, TEST_NOTIFICATION_TITLE, get_message_type_text, get_test_notification_body},
     task::spawn_notifications_task,
     unsent_messages::is_rejected_message,
+    unsent_room_actions::RoomAction,
 };
 
 
@@ -223,8 +225,12 @@ pub(crate) enum ExecutorRequest {
     ReplayLoaded { entries: Vec<JournalEntry> },
     Finished { entry_id: Uuid, keep_entry: bool },
     Dismissed { key: NotificationKey, completion: Completion },
-    /// From the matrix worker: the server took one of the user's own receipts, which we pass on to the notifications task.
-    OwnReceiptSent { user_id: OwnedUserId, receipt: OwnReceipt },
+    /// From the matrix worker: what the user did in a room, in the order in which their homeserver should hear about it.
+    RoomActions { user_id: OwnedUserId, room_id: OwnedRoomId, actions: Vec<RoomAction> },
+    /// From the UI's session: we're up to date with the homeserver again, or for the first time.
+    Synced,
+    /// From the matrix worker: the user has read something, which we pass on to the notifications task.
+    OwnReceiptAdded { user_id: OwnedUserId, receipt: OwnReceipt },
     SetNotificationsTask(Option<NotificationsRequestSender>),
     SetPrefs(NotificationPrefs),
     /// From the UI, see `NotificationsRequest::SetInForeground`.
@@ -239,7 +245,8 @@ pub(crate) enum ExecutorRequest {
     GetRejectedEdits { timeline_kind: TimelineKind },
     /// From the UI: the user has sent this rejected edit again or given up on it.
     ForgetRejectedEdit { transaction_id: OwnedTransactionId },
-    /// The UI went away, which waits for the ack while we tell the user about messages that haven't been sent.
+    /// The UI went away, which waits until the ack drops while we finish sending what we can
+    /// and tell the user about messages that haven't been sent.
     UiDetached { ack: oneshot::Sender<()> },
 }
 
@@ -305,7 +312,7 @@ pub(crate) enum NotificationsRequest {
     UiReady { is_app_active: bool, is_in_foreground: bool, visible: VisibleScreens },
     SetAppActive { is_app_active: bool },
     /// Whether the app is in the foreground, outside of which the OS may stop it at any time.
-    /// The `hold` is what keeps it running until we know if there's anything left to send.
+    /// The `hold` is what keeps it running until everything is sent.
     SetInForeground { is_in_foreground: bool, hold: Option<Completion> },
     /// Takes over what the notification service extension showed, before sync starts again.
     ImportPushed,
@@ -341,8 +348,8 @@ pub(crate) enum NotificationsRequest {
     },
     /// Dropping `completion` tells the OS that we're done with the dismissal.
     Dismissed { key: NotificationKey, completion: Completion },
-    /// The server took one of the user's own receipts, so what it covers goes without waiting for sync to bring it back.
-    OwnReceiptSent { user_id: OwnedUserId, receipt: OwnReceipt },
+    /// The user has read something, so what that covers goes without waiting for sync to bring back their receipt.
+    OwnReceiptAdded { user_id: OwnedUserId, receipt: OwnReceipt },
     EndSession { end: SessionEnd, ack: oneshot::Sender<()> },
     /// A push came for this event, or without one for new unread counts, so we judge candidates even without a UI
     /// until it's handled or `deadline` passes, and then answer on `done`.

@@ -30,7 +30,7 @@ use robius_notifications::{Completion, ProcessHold};
 use robius_push::PushMessage;
 #[cfg(not(target_os = "ios"))]
 use robius_open::Uri;
-use ruma::{EventId, OwnedRoomAliasId, OwnedRoomOrAliasId, RoomId, events::{fully_read::FullyReadEventContent, tag::Tags}, room::JoinRuleSummary};
+use ruma::{EventId, OwnedRoomAliasId, OwnedRoomOrAliasId, RoomId, events::{fully_read::FullyReadEventContent, tag::{TagName, Tags}}, room::JoinRuleSummary};
 use rustc_hash::FxBuildHasher;
 use serde::{Deserialize, Serialize};
 use tokio::{
@@ -45,7 +45,7 @@ use crate::deep_links::{LOGIN_REDIRECT_SCHEME, LOGIN_REDIRECT_URI};
 use crate::{
     app::AppStateAction, app_data_dir, cache_dir, avatar_cache::AvatarUpdate, event_preview::{BeforeText, TextPreview, text_preview_of_poll_with_votes, text_preview_of_raw_timeline_event, text_preview_of_timeline_item}, home::{
         add_room::KnockResultAction, create_room_modal::{CreateRoomAction, NewRoomDetails, create_room}, editing_pane::MessageEdit, invite_screen::{JoinRoomResultAction, LeaveRoomResultAction}, keyword_highlights::observe_keyword_rules, link_preview::LinkPreviewData, main_desktop_ui::MainDesktopUiAction, navigation_tab_bar::NavigationBarAction, poll::{ChosenPollVote, PollData, PollVoteStatus, poll_end_fallback_text}, poll_editor_modal::{PollEditError, PollEditorModalAction, PollVoters}, room_screen::{InviteResultAction, RoomLink, RoomLinkDestination, RoomLinkResolved, TimelineUpdate}, rooms_list::{self, InvitedRoomInfo, InviterInfo, JoinedRoomInfo, LatestEventPreview, RoomsListUpdate, enqueue_rooms_list_update}, rooms_list_header::{RoomListSyncStatus, RoomsListHeaderAction}, send_status_indicator::{stringify_send_error, stringify_timeline_send_error, upload_percent}, timeline_items::index_of_event, tombstone_footer::SuccessorRoomDetails
-    }, image_utils::{ImageUploadInfo, get_image_upload_info}, login::login_screen::LoginAction, logout::{delete_account_modal::DeleteAccountModalAction, logout_confirm_modal::LogoutAction, logout_state_machine::{AccountDeletion, LogoutConfig, delete_account_with_state_machine, is_logout_in_progress, is_logout_past_point_of_no_return, logout_with_state_machine}}, media_cache::{MediaCacheEntry, MediaCacheEntryRef}, moderation::{self, MemberModeration, ReportTarget, UserMessage}, notifications::{self, ExecutorRequest, ExecutorSender, NotificationKey, NotificationPrefs, NotificationsRequestSender, NotificationsTask, OwnReceipt, PendingAction, SessionEnd, SessionState}, persistence::{self, ClientSessionPersisted, load_app_state}, profile::{
+    }, image_utils::{ImageUploadInfo, get_image_upload_info}, login::login_screen::LoginAction, logout::{delete_account_modal::DeleteAccountModalAction, logout_confirm_modal::LogoutAction, logout_state_machine::{AccountDeletion, LogoutConfig, delete_account_with_state_machine, is_logout_in_progress, is_logout_past_point_of_no_return, logout_with_state_machine}}, media_cache::{MediaCacheEntry, MediaCacheEntryRef}, moderation::{self, MemberModeration, ReportTarget, UserMessage}, notifications::{self, ExecutorRequest, ExecutorSender, NotificationKey, NotificationPrefs, NotificationsRequestSender, NotificationsTask, OwnReceipt, PendingAction, RoomAction, SessionEnd, SessionState}, persistence::{self, ClientSessionPersisted, load_app_state}, profile::{
         user_profile::UserProfile,
         user_profile_cache::{UserProfileUpdate, enqueue_user_profile_update},
         user_verification_cache::{UserVerificationState, UserVerificationUpdate, enqueue_user_verification_update},
@@ -789,7 +789,6 @@ pub enum MatrixRequest {
     /// That receipt covers older thread replies too, and each thread with newer replies gets its own.
     MarkRoomAsRead {
         room_id: OwnedRoomId,
-        receipt_type: ReceiptType,
     },
     /// Request to set the favorite flag for the given room.
     SetIsFavorite {
@@ -1001,7 +1000,7 @@ pub enum MatrixRequest {
         subscribe: bool,
     },
     /// Move the given room's read marker to the given event after the user left the room,
-    /// unless they've marked the room as unread meanwhile, since a receipt would undo that.
+    /// unless they've marked the room as unread meanwhile, since they want to come back to where they were.
     MoveReadMarkerAfterLeaving {
         room_id: OwnedRoomId,
         event_id: OwnedEventId,
@@ -2205,22 +2204,10 @@ async fn matrix_worker_task(
                     log!("BUG: skipping set unread flag request for not-yet-known room {room_id}");
                     continue;
                 };
-                let _set_unread_task = Handle::current().spawn(async move {
-                    let result = main_timeline.room().set_unread_flag(mark_as_unread).await;
-                    match result {
-                        Ok(_) => {
-                            log!("Set unread flag to {} for room {}", mark_as_unread, room_id);
-                            enqueue_rooms_list_update(RoomsListUpdate::UpdateMarkedUnread {
-                                room_id,
-                                is_marked_unread: mark_as_unread,
-                            });
-                        }
-                        Err(e) => error!("Failed to set unread flag to {} for room {}: {:?}", mark_as_unread, room_id, e),
-                    }
-                });
+                submit_room_actions(&executor, main_timeline.room(), vec![RoomAction::SetUnreadFlag { is_marked_unread: mark_as_unread }]);
             }
 
-            MatrixRequest::MarkRoomAsRead { room_id, receipt_type } => {
+            MatrixRequest::MarkRoomAsRead { room_id } => {
                 let Some(main_timeline) = get_room_timeline(&room_id) else {
                     log!("BUG: skipping mark-as-read request for not-yet-known room {room_id}");
                     continue;
@@ -2228,69 +2215,48 @@ async fn matrix_worker_task(
                 let executor = executor.clone();
                 let _mark_read_task = Handle::current().spawn(async move {
                     let room = main_timeline.room();
-                    let Some(latest_event_id) = main_timeline.latest_event_id().await else {
+                    let mut actions = Vec::new();
+                    if let Some(latest_event_id) = main_timeline.latest_event_id().await {
+                        // The room's receipt covers older events in threads too, so only threads with newer events need their own,
+                        // at their newest event from someone else.
+                        let mut main_receipt_event_id = latest_event_id.clone();
+                        let mut thread_targets: Vec<(OwnedEventId, OwnedEventId)> = Vec::new();
+                        for (event_id, root_event_id) in get_newest_events(room).await {
+                            let Some(root_event_id) = root_event_id else {
+                                main_receipt_event_id = event_id;
+                                break;
+                            };
+                            if !thread_targets.iter().any(|(root, _)| *root == root_event_id) {
+                                thread_targets.push((root_event_id, event_id));
+                            }
+                        }
+                        actions.extend(thread_targets.into_iter().map(|(root_event_id, event_id)| RoomAction::Read {
+                            thread: ReceiptThread::Thread(root_event_id),
+                            event_id,
+                            fallback_event_id: None,
+                        }));
+                        actions.push(RoomAction::Read {
+                            thread: ReceiptThread::Unthreaded,
+                            event_id: main_receipt_event_id,
+                            fallback_event_id: None,
+                        });
+                        // The fully-read marker has to stay on an event that the timeline shows.
+                        actions.push(RoomAction::MoveReadMarker { event_id: latest_event_id });
+                    } else {
                         if room.num_unread_messages() > 0 {
                             warning!("Room {room_id} has unread messages but no timeline events, so we can only clear its unread flag.");
                         }
                         // Any events we do have are in threads, so a receipt on the newest one covers the unread mentions in them.
                         if let Some((event_cache, _drop_handles)) = get_room_event_cache(&room.client(), &room_id).await
                             && let Ok(Some(event_id)) = event_cache.rfind_map_event_in_memory_by(|event| event.event_id().map(ToOwned::to_owned)).await
-                            && let Err(e) = room.send_single_receipt(receipt_type, ReceiptThread::Unthreaded, event_id).await
                         {
-                            error!("Failed to mark the threads in room {room_id} as read: {e:?}");
-                        }
-                        // If we can't get the latest event, just mark it as read.
-                        match room.set_unread_flag(false).await {
-                            Ok(_) => enqueue_rooms_list_update(RoomsListUpdate::UpdateMarkedUnread {
-                                room_id,
-                                is_marked_unread: false,
-                            }),
-                            Err(e) => error!("Failed to clear unread flag for empty room {room_id}: {e:?}"),
-                        }
-                        return;
-                    };
-
-                    // The room (unlike the timeline) always puts the main receipt on that event, which covers older events in
-                    // threads, so only threads with newer events need their own, at their newest event from someone else.
-                    let mut main_receipt_event_id = latest_event_id.clone();
-                    let mut thread_targets: Vec<(OwnedEventId, OwnedEventId)> = Vec::new();
-                    for (event_id, root_event_id) in get_newest_events(room).await {
-                        let Some(root_event_id) = root_event_id else {
-                            main_receipt_event_id = event_id;
-                            break;
-                        };
-                        if !thread_targets.iter().any(|(root, _)| *root == root_event_id) {
-                            thread_targets.push((root_event_id, event_id));
+                            actions.push(RoomAction::Read { thread: ReceiptThread::Unthreaded, event_id, fallback_event_id: None });
                         }
                     }
-
-                    // The threads go first, or else their unread mentions would show up again after the room's badge was cleared.
-                    join_all(thread_targets.into_iter().map(|(root_event_id, event_id)| {
-                        let (receipt_type, room_id) = (receipt_type.clone(), &room_id);
-                        async move {
-                            if let Err(e) = room.send_single_receipt(receipt_type, ReceiptThread::Thread(root_event_id), event_id).await {
-                                error!("Failed to mark a thread in room {room_id} as read: {e:?}");
-                            }
-                        }
-                    })).await;
-
-                    // The fully-read marker has to stay on an event that the timeline shows.
-                    let receipts = build_read_receipts(main_receipt_event_id, &receipt_type).fully_read_marker(latest_event_id);
-                    match room.send_multiple_receipts(receipts).await {
-                        Ok(()) => {
-                            log!("Marked room {room_id} as fully read");
-                            let user_id = room.own_user_id().to_owned();
-                            let receipt = OwnReceipt::Room { room_id: room_id.clone() };
-                            let _ = executor.send(ExecutorRequest::OwnReceiptSent { user_id, receipt });
-                            enqueue_rooms_list_update(RoomsListUpdate::UpdateNumUnreadMessages {
-                                room_id: room_id.clone(),
-                                is_marked_unread: Some(false),
-                                unread_messages: UnreadMessageCount::Known(0),
-                                unread_mentions: 0,
-                            });
-                        }
-                        Err(e) => error!("Failed to mark room {room_id} as fully read: {e:?}"),
-                    }
+                    actions.push(RoomAction::SetUnreadFlag { is_marked_unread: false });
+                    submit_room_actions(&executor, room, actions);
+                    let user_id = room.own_user_id().to_owned();
+                    let _ = executor.send(ExecutorRequest::OwnReceiptAdded { user_id, receipt: OwnReceipt::Room { room_id } });
                 });
             }
 
@@ -2299,13 +2265,7 @@ async fn matrix_worker_task(
                     log!("BUG: skipping set favorite flag request for not-yet-known room {room_id}");
                     continue;
                 };
-                let _set_favorite_task = Handle::current().spawn(async move {
-                    let result = main_timeline.room().set_is_favourite(is_favorite, None).await;
-                    match result {
-                        Ok(_) => log!("Set favorite to {} for room {}", is_favorite, room_id),
-                        Err(e) => error!("Failed to set favorite to {} for room {}: {:?}", is_favorite, room_id, e),
-                    }
-                });
+                submit_room_actions(&executor, main_timeline.room(), vec![RoomAction::SetTag { tag: TagName::Favorite, is_set: is_favorite }]);
             }
 
             MatrixRequest::SetIsLowPriority { room_id, is_low_priority } => {
@@ -2313,13 +2273,7 @@ async fn matrix_worker_task(
                     log!("BUG: skipping set low priority flag request for not-yet-known room {room_id}");
                     continue;
                 };
-                let _set_lp_task = Handle::current().spawn(async move {
-                    let result = main_timeline.room().set_is_low_priority(is_low_priority, None).await;
-                    match result {
-                        Ok(_) => log!("Set low priority to {} for room {}", is_low_priority, room_id),
-                        Err(e) => error!("Failed to set low priority to {} for room {}: {:?}", is_low_priority, room_id, e),
-                    }
-                });
+                submit_room_actions(&executor, main_timeline.room(), vec![RoomAction::SetTag { tag: TagName::LowPriority, is_set: is_low_priority }]);
             }
 
             MatrixRequest::SetRoomNotificationMode { room_id, mode } => {
@@ -3500,7 +3454,7 @@ async fn matrix_worker_task(
                 });
             }
             MatrixRequest::ReadReceipt { timeline_kind, event_id, receipt_type } => {
-                let Some((timeline, sender)) = get_timeline_and_sender(&timeline_kind) else {
+                let Some(timeline) = get_timeline(&timeline_kind) else {
                     log!("BUG: {timeline_kind} not found when sending read receipt, {event_id}");
                     continue;
                 };
@@ -3509,33 +3463,28 @@ async fn matrix_worker_task(
                 // Unread counts get refreshed by the own_user_read_receipts subscriber,
                 // so we don't need to send any updates to the UI here.
                 let _send_rr_task = Handle::current().spawn(async move {
-                    // The fully-read marker has to stay on an event that the timeline shows.
-                    let newest_event_id = match receipt_type {
-                        ReceiptType::FullyRead => None,
-                        _ => get_newest_seen_event_id(&timeline, &timeline_kind, &event_id).await,
-                    };
-                    let mut target_event_id = newest_event_id.unwrap_or_else(|| event_id.clone());
-                    let mut result = timeline.send_single_receipt(receipt_type.clone(), target_event_id.clone()).await;
-                    // The homeserver rejects an event that it thinks is in another timeline, but not one that the timeline shows.
-                    if result.is_err() && target_event_id != event_id {
-                        target_event_id = event_id.clone();
-                        result = timeline.send_single_receipt(receipt_type.clone(), target_event_id.clone()).await;
-                    }
-                    match result {
-                        Ok(sent) => {
-                            log!("{} {receipt_type} read receipt to {timeline_kind} for event {target_event_id}", if sent { "Sent" } else { "Already sent" });
-                            let user_id = timeline.room().own_user_id().to_owned();
-                            let receipt = OwnReceipt::Timeline { timeline: timeline_kind, event_id: target_event_id };
-                            let _ = executor.send(ExecutorRequest::OwnReceiptSent { user_id, receipt });
+                    let mut actions = Vec::new();
+                    let mut read_event_id = event_id.clone();
+                    if matches!(receipt_type, ReceiptType::FullyRead) {
+                        // The fully-read marker has to stay on an event that the timeline shows.
+                        if let Some((_, event_id)) = timeline.receipt_target(receipt_type, &event_id).await {
+                            actions.push(RoomAction::MoveReadMarker { event_id });
                         }
-                        Err(_e) => {
-                            error!("Failed to send {receipt_type} read receipt to {timeline_kind} for event {event_id}; error: {_e:?}");
-                            // Tell the RoomScreen to forget that it sent this read receipt so it can retry later.
-                            if sender.send(TimelineUpdate::ReadReceiptSendFailed { receipt_type, event_id }).is_ok() {
-                                SignalToUI::set_ui_signal();
-                            }
+                        actions.push(RoomAction::SetUnreadFlag { is_marked_unread: false });
+                    } else {
+                        if let Some(newest_event_id) = get_newest_seen_event_id(&timeline, &timeline_kind, &event_id).await {
+                            read_event_id = newest_event_id;
+                        }
+                        if let Some((thread, target_event_id)) = timeline.receipt_target(receipt_type, &read_event_id).await {
+                            // The homeserver rejects an event that it thinks is in another timeline, but not one that the timeline shows.
+                            let fallback_event_id = (target_event_id != event_id).then_some(event_id);
+                            actions.push(RoomAction::Read { thread, event_id: target_event_id, fallback_event_id });
                         }
                     }
+                    submit_room_actions(&executor, timeline.room(), actions);
+                    let user_id = timeline.room().own_user_id().to_owned();
+                    let receipt = OwnReceipt::Timeline { timeline: timeline_kind, event_id: read_event_id };
+                    let _ = executor.send(ExecutorRequest::OwnReceiptAdded { user_id, receipt });
                 });
             },
 
@@ -3544,11 +3493,11 @@ async fn matrix_worker_task(
                     log!("BUG: skipping move read marker request for not-yet-known room {room_id}");
                     continue;
                 };
+                let executor = executor.clone();
                 let _move_marker_task = Handle::current().spawn(async move {
                     if timeline.room().is_marked_unread() { return }
-                    match timeline.send_single_receipt(ReceiptType::FullyRead, event_id.clone()).await {
-                        Ok(_) => log!("Moved the read marker of room {room_id} to {event_id} after the user left it"),
-                        Err(e) => error!("Failed to move the read marker of room {room_id} to {event_id}: {e:?}"),
+                    if let Some((_, event_id)) = timeline.receipt_target(ReceiptType::FullyRead, &event_id).await {
+                        submit_room_actions(&executor, timeline.room(), vec![RoomAction::MoveReadMarker { event_id }]);
                     }
                 });
             }
@@ -4017,6 +3966,12 @@ async fn matrix_worker_task(
 
     error!("matrix_worker_task task ended unexpectedly");
     bail!("matrix_worker_task task ended unexpectedly")
+}
+
+/// Has what the user did in the given room count right away, and tells their homeserver about it, even if that takes a while.
+fn submit_room_actions(executor: &ExecutorSender, room: &Room, actions: Vec<RoomAction>) {
+    let (user_id, room_id) = (room.own_user_id().to_owned(), room.room_id().to_owned());
+    let _ = executor.send(ExecutorRequest::RoomActions { user_id, room_id, actions });
 }
 
 /// Builds the receipts that mark a room as read up to `event_id`:
@@ -5070,7 +5025,7 @@ impl UiTasks {
                 handle_blocked_user_list_subscriber(client.clone()),
                 handle_recent_emojis_subscriber(client.clone()),
                 handle_media_preview_config_subscriber(client.clone(), app_state_load, room_list_service.state(), is_media_preview_config_loaded_sender),
-                handle_room_list_service_state_subscriber(room_list_service.state()),
+                handle_room_list_service_state_subscriber(room_list_service.state(), executor.clone()),
                 handle_sync_service_state_subscriber(sync_service.state(), executor.clone()),
             ],
             room_list_service_task: Some(Handle::current().spawn(room_list_service_loop(room_list_service, is_media_preview_config_loaded.clone()))),
@@ -7115,7 +7070,7 @@ fn handle_sync_service_state_subscriber(
     })
 }
 
-fn handle_room_list_service_state_subscriber(mut subscriber: Subscriber<room_list_service::State>) -> JoinHandle<()> {
+fn handle_room_list_service_state_subscriber(mut subscriber: Subscriber<room_list_service::State>, executor: ExecutorSender) -> JoinHandle<()> {
     /// How long the room list service can go without a sync response while it's running
     /// before we stop calling it fully synced: 30s for the server to answer an idle long-poll, plus slack for slow networks.
     const STALLED_SYNC_TIMEOUT: Duration = Duration::from_secs(40);
@@ -7124,10 +7079,15 @@ fn handle_room_list_service_state_subscriber(mut subscriber: Subscriber<room_lis
     log!("Initial room list service state is {state:?}");
     Handle::current().spawn(async move {
         let (last_synced_at_sender, last_synced_at_receiver) = watch::channel(None);
-        let post_sync_status = |is_fully_synced| Cx::post_action(RoomsListHeaderAction::SetSyncStatus(RoomListSyncStatus {
-            is_fully_synced,
-            last_sync_time: last_synced_at_receiver.clone(),
-        }));
+        let post_sync_status = |is_fully_synced| {
+            Cx::post_action(RoomsListHeaderAction::SetSyncStatus(RoomListSyncStatus {
+                is_fully_synced,
+                last_sync_time: last_synced_at_receiver.clone(),
+            }));
+            if is_fully_synced {
+                let _ = executor.send(ExecutorRequest::Synced);
+            }
+        };
         let mut is_fully_synced = matches!(state, room_list_service::State::Running);
         post_sync_status(is_fully_synced);
         loop {
@@ -7385,8 +7345,8 @@ async fn resolve_room_link(
 async fn get_newest_seen_event_id(timeline: &Timeline, timeline_kind: &TimelineKind, seen_event_id: &EventId) -> Option<OwnedEventId> {
     let is_newest_item = timeline.items().await.iter().rev()
         .filter_map(|item| item.as_event())
-        .take_while(|event| event.event_id() != Some(seen_event_id))
-        .all(|event| event.event_id().is_none() || event.content().is_redacted());
+        .find(|event| event.event_id() == Some(seen_event_id) || (event.event_id().is_some() && !event.content().is_redacted()))
+        .is_some_and(|event| event.event_id() == Some(seen_event_id));
     if !is_newest_item { return None }
 
     let room = timeline.room();
