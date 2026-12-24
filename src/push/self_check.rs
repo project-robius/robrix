@@ -93,13 +93,16 @@ impl RunningTest {
         let event_id = format!("{TEST_EVENT_ID_PREFIX}{nonce}");
         let mut data = pusher.data.clone();
         if let Some(Value::Object(payload)) = data.get_mut("default_payload") {
-            // If the notification service extension shows a test the user asked for, it's the test notification.
-            if let Some(alert) = payload.get_mut("aps").and_then(|aps| aps.get_mut("alert")) {
-                *alert = if is_requested {
+            // If the notification service extension shows a test the user asked for, it's the test notification,
+            // which makes a sound like Robrix's own.
+            if let Some(Value::Object(aps)) = payload.get_mut("aps") {
+                let alert = if is_requested {
+                    aps.insert("sound".into(), "default".into());
                     json!({"title": TEST_NOTIFICATION_TITLE, "body": get_test_notification_body(&provider.name)})
                 } else {
                     json!({"body": TEST_PUSH_TEXT})
                 };
+                aps.insert("alert".into(), alert);
             }
             payload.insert("robrix_is_requested_test".into(), is_requested.into());
         }
