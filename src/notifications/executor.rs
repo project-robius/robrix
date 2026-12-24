@@ -131,7 +131,7 @@ impl Executor {
                     Err(_) => is_session_open = false,
                 },
                 update = self.unsent_messages.next_update() => self.unsent_messages.handle_update(update).await,
-                send_try = self.unsent_room_actions.next_try() => self.unsent_room_actions.handle_try(send_try).await,
+                update = self.unsent_room_actions.next_update() => self.unsent_room_actions.handle_update(update).await,
                 _ = async { if let Some(deadline) = unsent_deadline { sleep_until(deadline).await } }, if unsent_deadline.is_some() => {}
             }
             self.unsent_messages.do_due_work().await;

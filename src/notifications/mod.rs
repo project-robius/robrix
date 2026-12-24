@@ -53,7 +53,7 @@ pub(crate) use self::{
     render::{MessageBody, TEST_NOTIFICATION_TITLE, get_message_type_text, get_test_notification_body},
     task::spawn_notifications_task,
     unsent_messages::is_rejected_message,
-    unsent_room_actions::RoomAction,
+    unsent_room_actions::{PinChanges, RoomAction},
 };
 
 

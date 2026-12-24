@@ -15,7 +15,7 @@ use matrix_sdk::{
             receipt::{ReceiptThread, ReceiptType as ReceiptEventType},
             relation::RelationType,
             room::{
-                encrypted::Relation as EncryptedRelation, member::{MembershipState, RoomMemberEventContent}, message::{LocationMessageEventContent, MessageType, Relation, RoomMessageEventContent, TextMessageEventContent}, pinned_events::RoomPinnedEventsEventContent, power_levels::{RoomPowerLevels, SyncRoomPowerLevelsEvent}, redaction::SyncRoomRedactionEvent, tombstone::RoomTombstoneEventContent, MediaSource
+                encrypted::Relation as EncryptedRelation, member::{MembershipState, RoomMemberEventContent}, message::{LocationMessageEventContent, MessageType, Relation, RoomMessageEventContent, TextMessageEventContent}, power_levels::{RoomPowerLevels, SyncRoomPowerLevelsEvent}, redaction::SyncRoomRedactionEvent, tombstone::RoomTombstoneEventContent, MediaSource
             }, poll::{unstable_end::UnstablePollEndEventContent, unstable_response::UnstablePollResponseEventContent, unstable_start::{NewUnstablePollStartEventContent, UnstablePollStartContentBlock, UnstablePollStartEventContent}}, AnyMessageLikeEventContent, AnySyncMessageLikeEvent, AnySyncTimelineEvent, MessageLikeEventType, StateEventType
         }, MilliSecondsSinceUnixEpoch, OwnedEventId, OwnedMxcUri, OwnedRoomId, OwnedTransactionId, OwnedUserId, RoomOrAliasId, TransactionId, UserId, serde::Raw
     }, notification_settings::RoomNotificationMode, send_queue::{LocalEcho, LocalEchoContent, RoomSendQueueUpdate, SendQueueUpdate}, sliding_sync::VersionBuilder, store::SerializableEventContent, Client, ClientBuildError, HttpError, OwnedServerName, Room, RoomDisplayName, RoomMemberships, RoomState, SessionChange, SuccessorRoom
@@ -45,7 +45,7 @@ use crate::deep_links::{LOGIN_REDIRECT_SCHEME, LOGIN_REDIRECT_URI};
 use crate::{
     app::AppStateAction, app_data_dir, cache_dir, avatar_cache::AvatarUpdate, event_preview::{BeforeText, TextPreview, text_preview_of_poll_with_votes, text_preview_of_raw_timeline_event, text_preview_of_timeline_item}, home::{
         add_room::KnockResultAction, create_room_modal::{CreateRoomAction, NewRoomDetails, create_room}, editing_pane::MessageEdit, event_reaction_list::get_reaction_name, invite_screen::{JoinRoomResultAction, LeaveRoomResultAction}, keyword_highlights::observe_keyword_rules, link_preview::LinkPreviewData, main_desktop_ui::MainDesktopUiAction, navigation_tab_bar::NavigationBarAction, poll::{ChosenPollVote, PollData, PollVoteStatus, poll_end_fallback_text}, poll_editor_modal::{PollEditError, PollEditorModalAction, PollVoters}, room_screen::{InviteResultAction, RoomLink, RoomLinkDestination, RoomLinkResolved, TimelineUpdate}, rooms_list::{self, InvitedRoomInfo, InviterInfo, JoinedRoomInfo, LatestEventPreview, RoomsListUpdate, enqueue_rooms_list_update}, rooms_list_header::{RoomListSyncStatus, RoomsListHeaderAction}, send_status_indicator::{stringify_send_error, stringify_timeline_send_error, upload_percent}, timeline_items::index_of_event, tombstone_footer::SuccessorRoomDetails
-    }, image_utils::{ImageUploadInfo, get_image_upload_info}, login::login_screen::LoginAction, logout::{delete_account_modal::DeleteAccountModalAction, logout_confirm_modal::LogoutAction, logout_state_machine::{AccountDeletion, LogoutConfig, delete_account_with_state_machine, is_logout_in_progress, is_logout_past_point_of_no_return, logout_with_state_machine}}, media_cache::{MediaCacheEntry, MediaCacheEntryRef}, moderation::{self, MemberModeration, ReportTarget, UserMessage}, notifications::{self, ExecutorRequest, ExecutorSender, NotificationKey, NotificationPrefs, NotificationsRequestSender, NotificationsTask, OwnReceipt, PendingAction, RoomAction, SessionEnd, SessionState}, persistence::{self, ClientSessionPersisted, load_app_state}, profile::{
+    }, image_utils::{ImageUploadInfo, get_image_upload_info}, login::login_screen::LoginAction, logout::{delete_account_modal::DeleteAccountModalAction, logout_confirm_modal::LogoutAction, logout_state_machine::{AccountDeletion, LogoutConfig, delete_account_with_state_machine, is_logout_in_progress, is_logout_past_point_of_no_return, logout_with_state_machine}}, media_cache::{MediaCacheEntry, MediaCacheEntryRef}, moderation::{self, MemberModeration, ReportTarget, UserMessage}, notifications::{self, ExecutorRequest, ExecutorSender, NotificationKey, NotificationPrefs, NotificationsRequestSender, NotificationsTask, OwnReceipt, PendingAction, PinChanges, RoomAction, SessionEnd, SessionState}, persistence::{self, ClientSessionPersisted, load_app_state}, profile::{
         user_profile::UserProfile,
         user_profile_cache::{UserProfileUpdate, enqueue_user_profile_update},
         user_verification_cache::{UserVerificationState, UserVerificationUpdate, enqueue_user_verification_update},
@@ -1190,7 +1190,7 @@ pub enum MatrixRequest {
         timeline_kind: TimelineKind,
         timeline_event_id: TimelineEventItemId,
     },
-    /// Pin or unpin the given event in the given room.
+    /// Pin or unpin the given event in the given room, even without a connection.
     ///
     /// The result is shown to the user as a popup notification.
     #[doc(alias("unpin"))]
@@ -1199,7 +1199,7 @@ pub enum MatrixRequest {
         event_id: OwnedEventId,
         pin: bool,
     },
-    /// Unpin all of the pinned events in the given room.
+    /// Unpin all of the pinned events in the given room, even without a connection.
     ///
     /// The result is shown to the user as a popup notification.
     UnpinAllEvents {
@@ -3850,54 +3850,22 @@ async fn matrix_worker_task(
             },
 
             MatrixRequest::PinEvent { room_id, event_id, pin } => {
-                let Some(client) = get_client() else { continue };
-                let _pin_task = Handle::current().spawn(async move {
-                    let Some(room) = client.get_room(&room_id) else {
-                        error!("Room {room_id} not found for pin event request");
-                        return;
-                    };
-                    let result = if pin {
-                        room.pin_event(&event_id).await
-                    } else {
-                        room.unpin_event(&event_id).await
-                    };
-                    let (message, kind, auto_dismissal_duration) = match result {
-                        Ok(true) => (
-                            format!("Successfully {} message.", if pin { "pinned" } else { "unpinned" }),
-                            PopupKind::Success,
-                            Some(4.0),
-                        ),
-                        Ok(false) => (
-                            format!("Message was already {}.", if pin { "pinned" } else { "unpinned" }),
-                            PopupKind::Info,
-                            Some(4.0),
-                        ),
-                        Err(e) => (
-                            format!("Failed to {} message. Error: {e}", if pin { "pin" } else { "unpin" }),
-                            PopupKind::Error,
-                            None,
-                        ),
-                    };
-                    enqueue_popup_notification(message, kind, auto_dismissal_duration);
-                });
+                let Some(room) = get_client().and_then(|client| client.get_room(&room_id)) else {
+                    error!("Room {room_id} not found for pin event request");
+                    continue;
+                };
+                let changes = if pin { PinChanges::pin(event_id) } else { PinChanges::unpin(vec![event_id]) };
+                submit_room_actions(&executor, &room, vec![RoomAction::ChangePins(changes)]);
             }
 
             MatrixRequest::UnpinAllEvents { room_id } => {
-                let Some(client) = get_client() else { continue };
-                let _unpin_all_task = Handle::current().spawn(async move {
-                    let Some(room) = client.get_room(&room_id) else {
-                        error!("Room {room_id} not found for unpin all events request");
-                        return;
-                    };
-                    match room.send_state_event(RoomPinnedEventsEventContent::new(Vec::new())).await {
-                        Ok(_) => enqueue_popup_notification("Unpinned all messages.", PopupKind::Success, Some(4.0)),
-                        Err(e) => enqueue_popup_notification(
-                            format!("Failed to unpin all messages. Error: {e}"),
-                            PopupKind::Error,
-                            None,
-                        ),
-                    }
-                });
+                let Some(room) = get_client().and_then(|client| client.get_room(&room_id)) else {
+                    error!("Room {room_id} not found for unpin all events request");
+                    continue;
+                };
+                // If someone pins another message before this gets sent, that one stays pinned.
+                let changes = PinChanges::unpin(room.pinned_event_ids().unwrap_or_default());
+                submit_room_actions(&executor, &room, vec![RoomAction::ChangePins(changes)]);
             }
 
             MatrixRequest::GetUrlPreview { url, on_fetched, destination, update_sender } => {
