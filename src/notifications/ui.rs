@@ -26,7 +26,7 @@ use super::{
     NotificationPrefs, NotificationsAction, NotificationsRequest, NotificationsRequestSender,
     ParsedInteraction, ParsedInteractionKind, PermissionState, RoomToOpen, TappedTimeline, TappedTimelineShown, VisibleScreens,
     interaction,
-    pushed::{AppActivity, AppMarker},
+    pushed::AppMarker,
 };
 
 /// The notifications state of one UI, kept in a `cx.global`.
@@ -72,18 +72,14 @@ impl NotificationsUiState {
     }
 }
 
-/// Tells the notification service extension what Robrix is doing now.
-///
-/// It shows pushes itself unless there's a session to do that and the OS lets us run.
+/// Tells the notification service extension whether Robrix shows new messages itself now, which takes a session,
+/// and that the OS lets us run.
 fn update_app_marker(cx: &mut Cx) {
-    let activity = AppActivity::new(cx.is_app_active());
     let state = cx.global::<NotificationsUiState>();
     if state.session.is_none() || state.is_in_background {
         state.app_marker = None;
-    } else if let Some(marker) = &state.app_marker {
-        marker.set_activity(activity);
-    } else {
-        state.app_marker = AppMarker::new(activity);
+    } else if state.app_marker.is_none() {
+        state.app_marker = AppMarker::new();
     }
 }
 
@@ -269,7 +265,6 @@ pub fn clear_tapped_timeline(cx: &mut Cx) {
 
 /// Tells the running session whether the user is using Robrix right now.
 pub fn on_app_active_changed(cx: &mut Cx, is_app_active: bool) {
-    update_app_marker(cx);
     cx.global::<NotificationsUiState>().send_request(NotificationsRequest::SetAppActive { is_app_active });
 }
 

@@ -7,15 +7,15 @@
 
 use std::{
     fs::{File, TryLockError},
-    io::{self, ErrorKind, Read, Seek, Write},
+    io::{self, ErrorKind},
     mem,
     path::PathBuf,
     thread,
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
 use makepad_widgets::{error, warning};
-use robius_notifications::MAX_CONVERSATION_MESSAGES;
-use ruma::{EventId, MilliSecondsSinceUnixEpoch, OwnedEventId, OwnedRoomId, UserId};
+use robius_notifications::{MAX_CONVERSATION_MESSAGES, PushedNotification};
+use ruma::{EventId, MilliSecondsSinceUnixEpoch, OwnedEventId, OwnedRoomId, RoomId, UserId};
 use rustc_hash::{FxHashMap, FxHashSet};
 use serde::{Deserialize, Serialize};
 use tokio::{sync::oneshot, time::sleep};
@@ -31,17 +31,20 @@ use crate::{
 use super::{
     NotificationKey, ReadTargets,
     pipeline::{UndecryptedEvent, remove_undecrypted_event},
-    render::ShownMessage,
+    render::{ShownMessage, build_placeholder_notification},
     task::{NotificationKind, NotificationsTaskState, TimelineNotification},
 };
 
 const PUSHED_EVENTS_DIR_NAME: &str = "pushed_events";
 const CAUGHT_UP_FILE_NAME: &str = "caught_up";
 const APP_MARKER_FILE_NAME: &str = "app_marker";
-const CATCH_UP_MARKER_FILE_NAME: &str = "catch_up_marker";
+const PUSH_MARKER_FILE_NAME: &str = "push_marker";
 const SHOW_MARKER_FILE_NAME: &str = "show_marker";
 const MAX_MARKER_LOCK_TRIES: usize = 10;
 const MARKER_LOCK_RETRY_DELAY: Duration = Duration::from_millis(5);
+/// How long after a push came its placeholder shows if the extension crashed on it, which is past the 30 seconds or so
+/// that the OS gives it.
+const CRASH_PLACEHOLDER_DELAY: Duration = Duration::from_secs(35);
 /// How long the notification service extension can take to show a push along with what the device got no push for.
 const MAX_SHOW_TIME: Duration = Duration::from_secs(15);
 const SHOW_CHECK_INTERVAL: Duration = Duration::from_millis(100);
@@ -455,51 +458,27 @@ impl NotificationsTaskState {
     }
 }
 
-/// What Robrix is doing, as its marker file tells the notification service extension.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum AppActivity {
-    /// The user is using Robrix, so the OS doesn't show pushes.
-    Active,
-    /// Robrix shows new messages itself, but the OS still shows pushes, like on a desktop while another app is in front.
-    Running,
-}
-
-impl AppActivity {
-    pub(crate) fn new(is_app_active: bool) -> Self {
-        if is_app_active { Self::Active } else { Self::Running }
-    }
-
-    /// Returns what the marker file holds for it.
-    fn to_marker(self) -> &'static [u8; 1] {
-        match self {
-            Self::Active => b"1",
-            Self::Running => b"0",
-        }
-    }
-}
-
-/// Says what Robrix is doing, by holding a lock on a marker file until this is dropped.
+/// Says that Robrix shows new messages itself, by holding a lock on a marker file until this is dropped.
 /// The OS releases the lock if Robrix ends in any other way, like in a crash.
 ///
 /// The notification service extension then leaves each push to Robrix, which shows what it should itself.
 /// The OS may end an app that it suspends while it holds such a lock, so this must go before that.
 pub(crate) struct AppMarker {
-    file: File,
+    _file: File,
 }
 
 impl AppMarker {
     /// Returns a new marker, or `None` where no extension can see it.
-    pub(crate) fn new(activity: AppActivity) -> Option<Self> {
+    pub(crate) fn new() -> Option<Self> {
         if !is_app_data_shared() { return None }
         match Self::lock() {
             Ok(marker) => {
-                marker.set_activity(activity);
                 // Robrix gets what the device got no push for itself now.
-                CatchUpMarker::delete();
+                PushMarker::delete_left_over();
                 Some(marker)
             }
             Err(e) => {
-                error!("Failed to lock the marker that says what Robrix is doing: {e}");
+                error!("Failed to lock the marker that says that Robrix is running: {e}");
                 None
             }
         }
@@ -516,56 +495,66 @@ impl AppMarker {
             if num_tries == MAX_MARKER_LOCK_TRIES { return Err(e.into()) }
             thread::sleep(MARKER_LOCK_RETRY_DELAY);
         }
-        Ok(Self { file })
-    }
-
-    pub(crate) fn set_activity(&self, activity: AppActivity) {
-        let mut file = &self.file;
-        if let Err(e) = file.rewind().and_then(|()| file.write_all(activity.to_marker())) {
-            warning!("Failed to write the marker that says what Robrix is doing: {e}");
-        }
+        Ok(Self { _file: file })
     }
 }
 
-/// Returns what Robrix is doing right now, going by its marker, or `None` if it can't show new messages itself.
-pub(crate) fn get_marked_app_activity() -> Option<AppActivity> {
-    let mut file = File::open(app_data_dir().join(APP_MARKER_FILE_NAME)).ok()?;
-    if !matches!(file.try_lock_shared(), Err(TryLockError::WouldBlock)) { return None }
-    let mut marker = Vec::new();
-    file.read_to_end(&mut marker).ok()?;
-    Some(AppActivity::new(marker == AppActivity::Active.to_marker()))
+/// Returns whether Robrix shows new messages itself right now, going by its marker.
+pub(crate) fn is_app_running() -> bool {
+    File::open(app_data_dir().join(APP_MARKER_FILE_NAME))
+        .is_ok_and(|file| matches!(file.try_lock_shared(), Err(TryLockError::WouldBlock)))
 }
 
-/// Says that the notification service extension is getting what the device got no push for, by a file that's there
-/// until this is dropped.
+/// Says that the notification service extension is working on a push, by a file that's there until this is dropped.
 ///
 /// If the extension crashes meanwhile, or the OS ends it for taking too much memory, the file stays, and the pushes
-/// after that only show their own events until Robrix runs. Otherwise the same would happen to each of them.
-pub(crate) struct CatchUpMarker;
+/// after that only show their own events until Robrix runs. Otherwise the same could happen to each of them.
+/// An extension that may hide pushes shows nothing for the one it crashed on, so a placeholder shows a while later.
+pub(crate) struct PushMarker {
+    placeholder_id: String,
+    /// Whether the extension crashed on an earlier push, and Robrix hasn't run since.
+    pub has_crashed_before: bool,
+}
 
-impl CatchUpMarker {
-    pub(crate) fn new() -> Self {
-        if let Err(e) = File::create(app_data_dir().join(CATCH_UP_MARKER_FILE_NAME)) {
-            warning!("Failed to mark that we're getting what the device got no push for: {e}");
+impl PushMarker {
+    pub(crate) fn new(pushed: &PushedNotification, room_id: &RoomId, event_id: &EventId) -> Self {
+        let marker = Self { placeholder_id: format!("crash {event_id}"), has_crashed_before: Self::get_path().exists() };
+        if marker.has_crashed_before {
+            warning!("The extension crashed on an earlier push, so this one only shows its own event.");
+        } else if let Err(e) = std::fs::write(Self::get_path(), &marker.placeholder_id) {
+            warning!("Failed to mark that we're working on a push: {e}");
         }
-        Self
+        if pushed.can_hide() {
+            let result = build_placeholder_notification(None, room_id)
+                .set_id(&marker.placeholder_id)
+                .set_scheduled_time(SystemTime::now() + CRASH_PLACEHOLDER_DELAY)
+                .show();
+            if let Err(e) = result { warning!("Couldn't schedule the placeholder for a push: {e}") }
+        }
+        marker
     }
 
-    /// Returns whether the extension ended while there was one, and Robrix hasn't run since.
-    pub(crate) fn is_left_over() -> bool {
-        app_data_dir().join(CATCH_UP_MARKER_FILE_NAME).exists()
+    /// Deletes the file that a crash left, along with that push's placeholder.
+    fn delete_left_over() {
+        if let Ok(placeholder_id) = std::fs::read_to_string(Self::get_path()) {
+            drop(Self { placeholder_id, has_crashed_before: false });
+        }
     }
 
-    fn delete() {
-        if let Err(e) = std::fs::remove_file(app_data_dir().join(CATCH_UP_MARKER_FILE_NAME)) && e.kind() != ErrorKind::NotFound {
-            warning!("Failed to delete the marker for getting what the device got no push for: {e}");
-        }
+    fn get_path() -> PathBuf {
+        app_data_dir().join(PUSH_MARKER_FILE_NAME)
     }
 }
 
-impl Drop for CatchUpMarker {
+impl Drop for PushMarker {
     fn drop(&mut self) {
-        if !thread::panicking() { Self::delete() }
+        if let Err(e) = robius_notifications::cancel(&self.placeholder_id) {
+            warning!("Couldn't take back the placeholder for a push: {e}");
+        }
+        if self.has_crashed_before || thread::panicking() { return }
+        if let Err(e) = std::fs::remove_file(Self::get_path()) && e.kind() != ErrorKind::NotFound {
+            warning!("Failed to delete the marker for working on a push: {e}");
+        }
     }
 }
 

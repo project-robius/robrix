@@ -77,13 +77,6 @@ pub(super) struct MissedEvents {
     pub until: MilliSecondsSinceUnixEpoch,
 }
 
-impl MissedEvents {
-    /// Returns whether there's nothing to get.
-    pub fn is_empty(&self) -> bool {
-        self.listed.is_empty() && self.num_room_pages == 0
-    }
-}
-
 /// An event that the homeserver notified about, but the device got no push for.
 struct MissedEvent {
     room_id: OwnedRoomId,

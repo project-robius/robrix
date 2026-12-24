@@ -40,8 +40,8 @@ use super::{
     levels::{are_room_upgrades_off, makes_sound},
     pipeline::{build_shown_message, get_notifying_event},
     pushed::{
-        AppActivity, CatchUpMarker, CaughtUp, PushedBadge, PushedEvent, PushedShown, ShowMarker, delete_pushed_event_files,
-        get_active_notification_ids, get_marked_app_activity, load_caught_up, load_pushed_events, save_caught_up, save_pushed_event,
+        CaughtUp, PushMarker, PushedBadge, PushedEvent, PushedShown, ShowMarker, delete_pushed_event_files,
+        get_active_notification_ids, is_app_running, load_caught_up, load_pushed_events, save_caught_up, save_pushed_event,
     },
     render::{
         NotificationFiles, ShownMessage, build_invites_notification, build_placeholder_notification, build_timeline_notification,
@@ -194,7 +194,7 @@ pub(crate) async fn handle_pushed_notification(mut pushed: PushedNotification, r
     let mut saved_files = Vec::new();
     let answer = answer.and_then(|mut answer| {
         // If the user opened Robrix in the meantime, it shows what the device got no push for itself.
-        if get_marked_app_activity().is_some() {
+        if is_app_running() {
             answer.notifications.drain(..answer.notifications.len().saturating_sub(1));
             answer.caught_up = None;
         }
@@ -243,21 +243,15 @@ async fn get_answer(
     let PushPayload { room_id, event_id, robrix_account, robrix_is_requested_test } =
         serde_json::from_slice(pushed.payload()).context("Couldn't parse the push")?;
     let (Some(room_id), Some(event_id)) = (room_id, event_id) else { bail!("It isn't about an event") };
-    let can_hide = pushed.can_hide();
-    let app_activity = get_marked_app_activity();
+    let is_app_running = is_app_running();
     // Robrix's test push only has to say that it came. One that the user asked for is also the test notification
     // if Robrix can't show that itself right now.
-    let is_shown = robrix_is_requested_test && app_activity.is_none();
+    let is_shown = robrix_is_requested_test && !is_app_running;
     if record_test_push_arrival(room_id.as_str(), event_id.as_str(), is_shown) {
         return Ok(Answer { is_original: is_shown, ..Answer::default() });
     }
-    // While Robrix runs, it shows what it should itself. A push that we can't hide shows its message anyway,
-    // which Robrix takes over.
-    match app_activity {
-        Some(AppActivity::Active) => return Ok(Answer::default()),
-        Some(AppActivity::Running) if can_hide => return Ok(Answer::default()),
-        Some(AppActivity::Running) | None => {}
-    }
+    // While Robrix runs, it shows what it should itself.
+    if is_app_running { return Ok(Answer::default()) }
     // Pushers that Robrix set before pushes said which account they're for are the most recent account's.
     let find_user_id = async || match &robrix_account {
         Some(key) => find_user_id_by_push_account_key(key).await,
@@ -279,8 +273,8 @@ async fn get_answer(
     let prefs = load_saved_app_prefs(&user_id).await.map_or_else(NotificationPrefs::default, |prefs| NotificationPrefs::from(&prefs));
     if !prefs.is_enabled { return Ok(Answer::default()) }
     *placeholder = Some(build_placeholder_notification(Some(&user_id), &room_id));
-    let has_catch_up_failed = CatchUpMarker::is_left_over();
-    if has_catch_up_failed { warning!("Getting what the device got no push for failed the last time, so this only shows the push itself."); }
+    // Where the extension can only show the push itself, the OS shows it as it came after a crash.
+    let marker = pushed.can_show_several().then(|| PushMarker::new(pushed, &room_id, &event_id));
     let context = PushContext {
         saved: load_notifications_state(&user_id).await.unwrap_or_default(),
         pushed_events: load_pushed_events(&user_id).await.into_iter().filter_map(|(_, pushed)| pushed).collect(),
@@ -288,9 +282,9 @@ async fn get_answer(
         active_ids: get_active_notification_ids().await,
         user_id,
         prefs,
-        can_show_missed: pushed.can_show_several() && app_activity.is_none() && !has_catch_up_failed,
+        can_show_missed: marker.as_ref().is_some_and(|marker| !marker.has_crashed_before),
     };
-    context.get_answer(room_id, event_id, can_hide, received_at).await
+    context.get_answer(room_id, event_id, received_at).await
 }
 
 /// What Robrix and earlier pushes left for a push to go by.
@@ -306,7 +300,7 @@ pub(super) struct PushContext {
     /// The ids of the notifications showing now.
     active_ids: FxHashSet<String>,
     /// Whether we can also show what the device got no push for: not where the extension can only show
-    /// the push itself, not while Robrix runs, which shows that then, and not if the extension ended while it tried.
+    /// the push itself, and not if the extension ended while it tried.
     pub can_show_missed: bool,
 }
 
@@ -315,26 +309,9 @@ impl PushContext {
         &self,
         room_id: OwnedRoomId,
         event_id: OwnedEventId,
-        can_hide: bool,
         received_at: Instant,
     ) -> anyhow::Result<Answer> {
-        if self.is_handled(&room_id, &event_id) {
-            if can_hide { return Ok(Answer::default()) }
-            let Some((timeline, shown_messages)) = self.get_notification_to_show_again(&room_id, &event_id) else {
-                return Ok(Answer::default());
-            };
-            // The push has to show something, so it quietly takes the place of the newest message.
-            let client = build_client(&self.user_id, &room_id).await?;
-            let room = client.get_room(&room_id).filter(is_listed_joined_room).context("Robrix doesn't know the room")?;
-            let messages = self.get_messages_to_show_again(&client, shown_messages).await;
-            let built = self.build_timeline(&client, &room, &timeline, messages, RenderKind::Quiet).await;
-            // It changes nothing that Robrix has to take over.
-            let notifications = built.into_iter()
-                .map(|(notification, _)| self.new_notification(notification, Vec::new(), false))
-                .collect();
-            return Ok(Answer { notifications, ..Answer::default() });
-        }
-
+        if self.is_handled(&room_id, &event_id) { return Ok(Answer::default()) }
         let client = build_client(&self.user_id, &room_id).await?;
         let timeouts = NotificationClientTimeouts { sync_poll_timeout: PUSHED_EVENT_POLL_TIMEOUT, ..Default::default() };
         let notification_client = NotificationClient::new(client.clone(), NotificationProcessSetup::MultipleProcesses).await?
@@ -350,8 +327,6 @@ impl PushContext {
         };
         let pushed_news = pushed_news.inspect_err(|e| error!("Couldn't get a push's event: {e:#}")).ok();
         let has_pushed_news = pushed_news.is_some();
-        // It stays until the notifications are built, which takes the most memory.
-        let _catch_up_marker = missed_events.as_ref().is_some_and(|missed_events| !missed_events.is_empty()).then(CatchUpMarker::new);
         let mut news = match &missed_events {
             Some(missed_events) => {
                 let deadline = received_at + MISSED_NEWS_TIME_LIMIT;
@@ -604,22 +579,6 @@ impl PushContext {
             .filter(|key| key.user_id() == self.user_id && key.room_id() == Some(room_id))
             .filter_map(|key| key.timeline())
             .collect()
-    }
-
-    /// Returns the timeline and messages of the notification that a push about the room's handled event `event_id`
-    /// shows again, which is the one that shows that event, or else another of the room's that shows now.
-    fn get_notification_to_show_again(&self, room_id: &RoomId, event_id: &EventId) -> Option<(TimelineKind, Vec<SavedMessage>)> {
-        let shown_notifications: Vec<(TimelineKind, Vec<SavedMessage>)> = self.get_shown_timelines(room_id).into_iter()
-            .map(|timeline| {
-                let messages = self.get_shown_messages(&timeline);
-                (timeline, messages)
-            })
-            .filter(|(_, messages)| !messages.is_empty())
-            .collect();
-        let index = shown_notifications.iter()
-            .position(|(_, messages)| messages.iter().any(|message| message.event_id == event_id))
-            .unwrap_or(0);
-        shown_notifications.into_iter().nth(index)
     }
 
     /// Returns the messages the timeline's notification shows now, oldest first: what the newest push showed there,
