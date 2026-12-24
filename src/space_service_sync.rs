@@ -3,7 +3,7 @@
 
 use std::{iter::Peekable, sync::Arc};
 use eyeball_im::VectorDiff;
-use futures_util::{FutureExt, StreamExt};
+use futures_util::{FutureExt, StreamExt, future::join_all};
 use imbl::Vector;
 use makepad_widgets::*;
 use matrix_sdk::{Client, RoomDisplayName, RoomState, ruma::api::error::ErrorKind};
@@ -11,7 +11,7 @@ use matrix_sdk_ui::spaces::{SpaceRoom, SpaceRoomList, SpaceService, room_list::S
 use ruma::{OwnedRoomId, RoomId, room::RoomType};
 use rustc_hash::{FxBuildHasher, FxHashMap, FxHashSet};
 use tokio::{runtime::Handle, sync::{mpsc::{UnboundedReceiver, UnboundedSender}, watch}, task::JoinHandle};
-use crate::{app::AppStateAction, home::{rooms_list::{RoomsListUpdate, enqueue_rooms_list_update}, spaces_bar::{JoinedSpaceInfo, SpacesListUpdate, enqueue_spaces_list_update}}, persistence, room::RoomAvatar, sliding_sync::{is_room_private, refresh_rooms_restricted_to, wait_for_create_event}, utils::{RoomNameId, stringify_matrix_error}};
+use crate::{app::AppStateAction, home::{rooms_list::{RoomsListUpdate, enqueue_rooms_list_update}, spaces_bar::{JoinedSpaceInfo, SpacesListUpdate, enqueue_spaces_list_update}}, persistence, room::{RoomAvatar, leave_warning::LeaveImpact}, sliding_sync::{is_room_private, refresh_rooms_restricted_to, wait_for_create_event}, utils::{RoomNameId, stringify_matrix_error}};
 
 /// Whether to enable verbose logging of all spaces service diff updates.
 const LOG_SPACE_SERVICE_DIFFS: bool = cfg!(feature = "log_space_service_diffs");
@@ -43,6 +43,13 @@ pub enum SpaceRequest {
     /// This will result in a [`SpaceRoomListAction::JoinedRoomsInSpace`] action being emitted.
     GetJoinedRoomsInSpace {
         space_id: OwnedRoomId,
+    },
+    /// Work out what leaving each of the given rooms and subspaces within the given space would mean for it.
+    ///
+    /// This will result in a [`SpaceRoomListAction::LeaveImpacts`] action being emitted.
+    GetLeaveImpacts {
+        space_id: OwnedRoomId,
+        room_ids: Vec<OwnedRoomId>,
     },
     /// Leave the given space, along with the given rooms and subspaces within it.
     ///
@@ -298,8 +305,27 @@ pub async fn space_service_loop(client: Client, mut is_media_preview_config_load
                                 other_spaces.insert(room_id.to_owned(), names);
                             }
                         }
-                        let is_private = client.get_room(&space_id).is_none_or(|space| is_room_private(&space));
-                        Cx::post_action(SpaceRoomListAction::JoinedRoomsInSpace { space_id, is_private, children, other_spaces });
+                        let space = client.get_room(&space_id);
+                        let is_private = space.as_ref().is_none_or(is_room_private);
+                        let impact = match space {
+                            Some(space) => LeaveImpact::of_leaving(&space).await,
+                            None => LeaveImpact::default(),
+                        };
+                        Cx::post_action(SpaceRoomListAction::JoinedRoomsInSpace { space_id, is_private, impact, children, other_spaces });
+                    });
+                }
+                SpaceRequest::GetLeaveImpacts { space_id, room_ids } => {
+                    let client = client.clone();
+                    // The user could have selected lots of rooms, so spawn this in a new task.
+                    Handle::current().spawn(async move {
+                        let impacts = join_all(room_ids.into_iter().map(async |room_id| {
+                            let impact = match client.get_room(&room_id) {
+                                Some(room) => LeaveImpact::of_leaving(&room).await,
+                                None => LeaveImpact::default(),
+                            };
+                            (room_id, impact)
+                        })).await;
+                        Cx::post_action(SpaceRoomListAction::LeaveImpacts { space_id, impacts });
                     });
                 }
                 SpaceRequest::LeaveSpace { space_name_id, rooms_to_leave } => {
@@ -1063,10 +1089,19 @@ pub enum SpaceRoomListAction {
         space_id: OwnedRoomId,
         /// Whether the user would need an invite to join this space again after leaving it.
         is_private: bool,
+        /// What leaving this space would mean for it.
+        impact: LeaveImpact,
         /// The joined rooms and subspaces directly within each space, keyed by that space's ID.
         children: FxHashMap<OwnedRoomId, Vector<SpaceRoom>>,
         /// The names of the other joined top-level spaces that a given room is also in.
         other_spaces: FxHashMap<OwnedRoomId, Vec<String>>,
+    },
+    /// What leaving each of the requested rooms and subspaces within the given space would mean for it.
+    ///
+    /// This is sent in response to a [`SpaceRequest::GetLeaveImpacts`] request.
+    LeaveImpacts {
+        space_id: OwnedRoomId,
+        impacts: Vec<(OwnedRoomId, LeaveImpact)>,
     },
     /// The result of a [`SpaceRequest::LeaveSpace`].
     LeaveSpaceResult {
@@ -1118,12 +1153,19 @@ impl std::fmt::Debug for SpaceRoomListAction {
                     .field("was_invite", was_invite)
                     .finish()
             }
-            SpaceRoomListAction::JoinedRoomsInSpace { space_id, is_private, children, other_spaces } => {
+            SpaceRoomListAction::JoinedRoomsInSpace { space_id, is_private, impact, children, other_spaces } => {
                 f.debug_struct("SpaceRoomListAction::JoinedRoomsInSpace")
                     .field("space_id", space_id)
                     .field("is_private", is_private)
+                    .field("impact", impact)
                     .field("num_parent_spaces", &children.len())
                     .field("num_rooms_in_other_spaces", &other_spaces.len())
+                    .finish()
+            }
+            SpaceRoomListAction::LeaveImpacts { space_id, impacts } => {
+                f.debug_struct("SpaceRoomListAction::LeaveImpacts")
+                    .field("space_id", space_id)
+                    .field("num_rooms", &impacts.len())
                     .finish()
             }
             SpaceRoomListAction::LeaveSpaceResult { space_name_id, result } => {

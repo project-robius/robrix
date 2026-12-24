@@ -1125,11 +1125,8 @@ impl Widget for SpaceLobbyScreen {
                         if *is_space {
                             cx.action(LeaveSpaceModalAction::Open(self.known_space_name_id(room_id)));
                         } else {
-                            cx.action(JoinLeaveRoomModalAction::Open {
-                                kind: JoinLeaveModalKind::LeaveRoom(
-                                    self.basic_room_details_for(room_id)
-                                ),
-                                show_tip: false,
+                            submit_async_request(MatrixRequest::ConfirmLeavingRoom {
+                                details: self.basic_room_details_for(room_id),
                             });
                         }
                     }

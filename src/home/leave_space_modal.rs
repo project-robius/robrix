@@ -14,6 +14,7 @@ use crate::{
         rooms_list::RoomsListRef,
         space_tree::{SpaceRoomInfo, TreeEntry, TreeFilter, build_filtered_tree, set_tree_row_position},
     },
+    room::leave_warning::{LeaveImpact, LeaveWarningWidgetExt},
     shared::{
         avatar::AvatarWidgetRefExt,
         icon_button::set_icon_button_enabled,
@@ -48,6 +49,8 @@ script_mod! {
         warning := ModalWarning {
             text: "This is a private space, so you won't be able to join it again without being re-invited."
         }
+
+        leave_warning := LeaveWarning {}
 
         select_view := View {
             visible: false
@@ -247,6 +250,8 @@ pub struct LeaveSpaceModal {
 
     #[rust] state: LeaveSpaceModalState,
     #[rust] space_name_id: Option<RoomNameId>,
+    /// What leaving the space would mean for it.
+    #[rust] impact: LeaveImpact,
     /// The rooms and subspaces directly within each space, as far as we know.
     #[rust] children_cache: FxHashMap<OwnedRoomId, Vector<SpaceRoom>>,
     /// The names of the other joined top-level spaces that a given room is also in.
@@ -258,8 +263,11 @@ pub struct LeaveSpaceModal {
     /// The indices of the rows whose content has been fully set, including their avatars.
     #[rust] populated_rows: FxHashSet<usize>,
     #[rust] selected_rooms: FxHashSet<OwnedRoomId>,
-    /// The rooms to leave along with the space, which are set while we ask the user to confirm leaving it.
-    #[rust] rooms_to_confirm: Option<Vec<OwnedRoomId>>,
+    /// Whether we're waiting to find out what leaving each of the selected rooms would mean for it.
+    #[rust] is_checking_rooms: bool,
+    /// The rooms to leave along with the space, and what that'd mean for each of them,
+    /// which are set while we ask the user to confirm leaving the space.
+    #[rust] rooms_to_confirm: Option<FxHashMap<OwnedRoomId, LeaveImpact>>,
     /// Whether we might not have found all of the rooms in this space yet.
     #[rust] is_loading_rooms: bool,
     #[rust] hovered_row: Option<LiveId>,
@@ -345,6 +353,11 @@ impl WidgetMatchEvent for LeaveSpaceModal {
             cx.action(LeaveSpaceModalAction::Close);
             return;
         }
+        let leave_warning = self.view.leave_warning(cx, ids!(leave_warning));
+        if actions.iter().any(|a| matches!(a.downcast_ref(), Some(ModalAction::Dismissed))) {
+            leave_warning.hide(cx);
+            return;
+        }
 
         let Some(shown_space_id) = self.space_name_id.as_ref().map(|sni| sni.room_id().clone()) else { return };
 
@@ -352,17 +365,27 @@ impl WidgetMatchEvent for LeaveSpaceModal {
         let mut did_loading_change = false;
         for action in actions {
             match action.downcast_ref() {
-                Some(SpaceRoomListAction::JoinedRoomsInSpace { space_id, is_private, children, other_spaces })
+                Some(SpaceRoomListAction::JoinedRoomsInSpace { space_id, is_private, impact, children, other_spaces })
                     if *space_id == shown_space_id && self.state == LeaveSpaceModalState::WaitingForRooms =>
                 {
                     self.state = LeaveSpaceModalState::WaitingForUserInput;
-                    self.view.label(cx, ids!(warning)).set_visible(cx, *is_private);
+                    self.impact = *impact;
+                    leave_warning.show(cx, *impact, true, &[]);
+                    // If nobody's left in the space, there's nobody to re-invite the user either.
+                    self.view.label(cx, ids!(warning)).set_visible(cx, *is_private && !impact.leaves_nobody_behind());
                     self.other_spaces = other_spaces.clone();
                     for (parent_id, children) in children {
                         self.add_children(cx, parent_id, children);
                     }
                     self.set_negative_button_enabled(cx, ids!(leave_button), true);
                     did_children_change = true;
+                }
+                Some(SpaceRoomListAction::LeaveImpacts { space_id, impacts })
+                    if *space_id == shown_space_id && self.is_checking_rooms =>
+                {
+                    self.is_checking_rooms = false;
+                    self.rooms_to_confirm = Some(impacts.iter().cloned().collect());
+                    self.set_confirmation_visible(cx, true);
                 }
                 Some(SpaceRoomListAction::DetailedChildren { space_id, children, .. })
                     if self.requested_spaces.contains(space_id) =>
@@ -445,14 +468,25 @@ impl WidgetMatchEvent for LeaveSpaceModal {
         }
 
         if self.view.button(cx, ids!(leave_button)).clicked(actions) {
-            self.set_confirmation_visible(cx, true);
+            self.is_checking_rooms = true;
+            self.set_negative_button_enabled(cx, ids!(leave_button), false);
+            let room_ids = self.selected_rooms.iter().cloned().collect();
+            if !Self::send_space_request(cx, SpaceRequest::GetLeaveImpacts { space_id: shown_space_id, room_ids }) {
+                self.show_final_state(cx, "Error leaving space!", "Failed to check your rooms in this space.\n\nPlease restart Robrix.");
+                return;
+            }
         }
         if self.view.button(cx, ids!(back_button)).clicked(actions) {
             self.set_confirmation_visible(cx, false);
         }
+        if leave_warning.phrase_changed(cx, actions) {
+            self.set_negative_button_enabled(cx, ids!(confirm_button), leave_warning.is_phrase_typed(cx));
+        }
 
         let confirm_button = self.view.button(cx, ids!(confirm_button));
-        if confirm_button.clicked(actions)
+        let is_confirmed = (confirm_button.clicked(actions) && leave_warning.is_confirmed_by_click(cx))
+            || (leave_warning.phrase_returned(cx, actions) && leave_warning.is_phrase_typed(cx));
+        if is_confirmed
             && let Some(rooms_to_leave) = self.rooms_to_confirm.take()
             && let Some(space_name_id) = self.space_name_id.clone()
         {
@@ -462,6 +496,7 @@ impl WidgetMatchEvent for LeaveSpaceModal {
                 Waiting for confirmation from the homeserver...",
             ));
             self.view.label(cx, ids!(warning)).set_visible(cx, false);
+            leave_warning.hide(cx);
             self.view.button(cx, ids!(back_button)).set_visible(cx, false);
             confirm_button.set_text(cx, "Leaving...");
             self.set_negative_button_enabled(cx, ids!(confirm_button), false);
@@ -474,6 +509,7 @@ impl WidgetMatchEvent for LeaveSpaceModal {
             self.requested_spaces.clear();
             self.redraw(cx);
 
+            let rooms_to_leave = rooms_to_leave.into_keys().collect();
             if !Self::send_space_request(cx, SpaceRequest::LeaveSpace { space_name_id, rooms_to_leave }) {
                 self.show_final_state(cx, "Error leaving space!", "Failed to send leave space request.\n\nPlease restart Robrix.");
             }
@@ -522,19 +558,23 @@ impl LeaveSpaceModal {
         self.view.view(cx, ids!(rooms_view)).set_visible(cx, is_visible && has_rooms);
     }
 
-    /// Swaps between choosing which rooms to leave and confirming exactly what will be left.
-    /// Going back keeps the same rooms selected.
+    /// Swaps between choosing which rooms to leave and confirming exactly what will be left,
+    /// which are the current `rooms_to_confirm`. Going back keeps the same rooms selected.
     fn set_confirmation_visible(&mut self, cx: &mut Cx, is_visible: bool) {
         let Some(space_name_id) = self.space_name_id.clone() else { return };
+        let leave_warning = self.view.leave_warning(cx, ids!(leave_warning));
         if is_visible {
+            let Some(rooms_to_confirm) = self.rooms_to_confirm.as_ref() else { return };
             let (mut num_rooms, mut num_subspaces) = (0, 0);
             let mut counted = FxHashSet::default();
+            let mut rooms_within = Vec::new();
             for entry in &self.tree_entries {
                 if let TreeEntry::Item { info, .. } = entry
-                    && self.selected_rooms.contains(info.room_name_id.room_id())
+                    && let Some(impact) = rooms_to_confirm.get(info.room_name_id.room_id())
                     && counted.insert(info.room_name_id.room_id())
                 {
                     if info.is_space() { num_subspaces += 1 } else { num_rooms += 1 }
+                    rooms_within.push((info.room_name_id.clone(), *impact));
                 }
             }
             let count = |num: usize, noun: &str| format!("{num} {noun}{}", if num == 1 { "" } else { "s" });
@@ -548,12 +588,14 @@ impl LeaveSpaceModal {
                     count(subspaces, "subspace"),
                 ),
             };
-            self.rooms_to_confirm = Some(self.selected_rooms.iter().cloned().collect());
-            self.view.label(cx, ids!(title)).set_text(cx, "Are you sure?");
+            leave_warning.show(cx, self.impact, true, &rooms_within);
+            leave_warning.start_confirmation(cx);
+            self.view.label(cx, ids!(title)).set_text(cx, leave_warning.confirmation_title());
             self.view.label(cx, ids!(body)).set_text(cx, &body);
         } else {
             self.rooms_to_confirm = None;
             self.show_selection_text(cx, &space_name_id);
+            leave_warning.show(cx, self.impact, true, &[]);
         }
         self.set_selection_visible(cx, !is_visible);
         for (button, is_shown) in [
@@ -566,6 +608,8 @@ impl LeaveSpaceModal {
             button.set_visible(cx, is_shown);
             button.reset_hover(cx);
         }
+        self.set_negative_button_enabled(cx, ids!(leave_button), true);
+        self.set_negative_button_enabled(cx, ids!(confirm_button), leave_warning.is_phrase_typed(cx));
         self.redraw(cx);
     }
 
@@ -587,6 +631,7 @@ impl LeaveSpaceModal {
         self.view.label(cx, ids!(title)).set_text(cx, title);
         self.view.label(cx, ids!(body)).set_text(cx, description);
         self.view.view(cx, ids!(rooms_view)).set_visible(cx, false);
+        self.view.leave_warning(cx, ids!(leave_warning)).hide(cx);
         for button in [ids!(cancel_button), ids!(back_button), ids!(leave_button), ids!(confirm_button)] {
             self.view.button(cx, button).set_visible(cx, false);
         }
@@ -615,6 +660,7 @@ impl LeaveSpaceModal {
 
         // Reset the UI state
         self.view.label(cx, ids!(warning)).set_visible(cx, false);
+        self.view.leave_warning(cx, ids!(leave_warning)).hide(cx);
         self.view.view(cx, ids!(select_view)).set_visible(cx, true);
         self.view.view(cx, ids!(loading_view)).set_visible(cx, true);
         let rooms_view = self.view.view(cx, ids!(rooms_view));
@@ -635,6 +681,8 @@ impl LeaveSpaceModal {
         confirm_button.set_visible(cx, false);
         self.set_negative_button_enabled(cx, ids!(confirm_button), true);
         self.view.button(cx, ids!(okay_button)).set_visible(cx, false);
+        self.impact = LeaveImpact::default();
+        self.is_checking_rooms = false;
         self.rooms_to_confirm = None;
         self.children_cache.clear();
         self.other_spaces.clear();

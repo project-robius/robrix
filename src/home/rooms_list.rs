@@ -1566,8 +1566,9 @@ impl RoomsList {
             // Details-related space actions are handled by SpaceLobbyScreen, not RoomsList.
             SpaceRoomListAction::DetailedChildren { .. }
             | SpaceRoomListAction::SpaceDetails(_) => { }
-            // The LeaveSpaceModal asks for this and handles it.
-            SpaceRoomListAction::JoinedRoomsInSpace { .. } => { }
+            // The LeaveSpaceModal asks for these and handles them.
+            SpaceRoomListAction::JoinedRoomsInSpace { .. }
+            | SpaceRoomListAction::LeaveImpacts { .. } => { }
         }
     }
 
