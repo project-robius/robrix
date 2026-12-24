@@ -31,7 +31,7 @@ use super::{
     images::{MessageImage, get_strictness},
     levels::{are_room_upgrades_off, makes_sound},
     read_state::{ReadCheck, get_read_events},
-    render::{MessageBody, ShownMessage, get_message_content, get_message_type_text, get_sender_profile, get_tap_event_id},
+    render::{MessageBody, ShownMessage, get_invite_details, get_message_content, get_message_type_text, get_sender_profile, get_tap_event_id},
     task::{NotificationKind, NotificationsTaskState, TimelineNotification},
     unsent_messages::is_message_deleted,
 };
@@ -73,6 +73,8 @@ pub(crate) struct UndecryptedEvent {
 pub(crate) struct Invites {
     /// The ones pending before we started come first, then the rest in the order they arrived.
     pub pending: Vec<PendingInvite>,
+    /// The ones from users the user ignores, which stay hidden until the user stops ignoring them.
+    ignored: Vec<PendingInvite>,
     pub needs_render: bool,
     pub has_unsaved_changes: bool,
     /// The invites an earlier run saved, along with whether the user had seen each one.
@@ -98,7 +100,7 @@ impl Invites {
 
     /// Adds the invites that were already pending when this task started, which never alert,
     /// in the order an earlier run saved them and seen if the user had seen them.
-    pub(crate) fn add_known_invites(&mut self, client: &Client) {
+    pub(crate) async fn add_known_invites(&mut self, client: &Client) {
         let invited_room_ids: Vec<OwnedRoomId> = client.invited_rooms().iter().map(|room| room.room_id().to_owned()).collect();
         let still_pending = self.saved.iter().filter(|(room_id, _)| invited_room_ids.contains(room_id)).cloned();
         let known_invites: Vec<_> = still_pending.chain(invited_room_ids.iter().map(|room_id| (room_id.clone(), false))).collect();
@@ -107,10 +109,30 @@ impl Invites {
                 self.pending.push(PendingInvite { room_id, is_seen, has_sound: false, is_new: false });
             }
         }
+        self.update_ignored_invites(client).await;
         self.has_unsaved_changes |= self.pending.iter()
             .map(|invite| (&invite.room_id, invite.is_seen))
             .ne(self.saved.iter().map(|(room_id, is_seen)| (room_id, *is_seen)));
         self.known_recency_stamp = client.rooms().iter().filter_map(|room| room.recency_stamp()).max();
+    }
+
+    /// Hides the invites from users the user ignores, and brings back the ones from users they don't ignore anymore.
+    async fn update_ignored_invites(&mut self, client: &Client) {
+        let mut invites = mem::take(&mut self.ignored);
+        // We don't keep track of what happened to these.
+        invites.retain(|invite| client.get_room(&invite.room_id).is_some_and(|room| room.state() == RoomState::Invited));
+        invites.append(&mut self.pending);
+        for invite in invites {
+            let is_ignored = match client.get_room(&invite.room_id) {
+                Some(room) => get_invite_details(&room).await.is_none(),
+                None => false,
+            };
+            if is_ignored {
+                self.ignored.push(PendingInvite { is_new: false, ..invite });
+            } else if !self.contains(&invite.room_id) {
+                self.pending.push(invite);
+            }
+        }
     }
 
     /// Adds an invite that the notification service extension showed, which doesn't alert again.
@@ -323,15 +345,14 @@ impl NotificationsTaskState {
     }
 
     /// Removes the shown messages of users the user now ignores, and hides their invites.
-    pub(crate) fn on_ignored_users_changed(&mut self, ignored_user_ids: &[OwnedUserId]) {
+    pub(crate) async fn on_ignored_users_changed(&mut self, ignored_user_ids: &[OwnedUserId]) {
         let room_ids: FxHashSet<OwnedRoomId> = self.timelines.keys().map(|timeline| timeline.room_id().clone()).collect();
         for room_id in room_ids {
             self.remove_shown_messages(&room_id, |message| ignored_user_ids.contains(&message.sender_id));
         }
-        // Rendering leaves out invites from ignored users.
-        if self.invites.get_unseen_invites().next().is_some() {
-            self.invites.needs_render = true;
-        }
+        self.invites.update_ignored_invites(&self.client).await;
+        self.invites.needs_render = true;
+        self.invites.has_unsaved_changes = true;
     }
 
     /// Records what's on screen now, and clears what the user just opened that doesn't need to stay up.

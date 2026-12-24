@@ -6,7 +6,7 @@ use matrix_sdk::ruma::{
     OwnedRoomAliasId, RoomAliasId, RoomId, events::tag::{TagName, Tags}
 };
 
-use crate::{home::rooms_list::{InvitedRoomInfo, JoinedRoomInfo}, home::spaces_bar::JoinedSpaceInfo, shared::room_filter_input_bar::contains_keywords, sliding_sync::UserPowerLevels};
+use crate::{home::rooms_list::{InvitedRoomInfo, JoinedRoomInfo}, home::spaces_bar::JoinedSpaceInfo, shared::room_filter_input_bar::contains_keywords, sliding_sync::{UserPowerLevels, is_user_blocked}};
 
 static EMPTY_TAGS: Tags = BTreeMap::new();
 
@@ -23,6 +23,11 @@ pub trait FilterableRoom {
     fn is_direct(&self) -> bool;
     fn is_invite(&self) -> bool;
     fn user_power_levels(&self) -> Option<UserPowerLevels>;
+
+    /// Returns whether this is an invite from a user that we've blocked, which should be hidden.
+    fn is_invite_from_blocked_user(&self) -> bool {
+        false
+    }
 
     /// Returns whether this room has any unread messages or mentions, or is marked as unread.
     fn has_unreads(&self) -> bool {
@@ -119,6 +124,10 @@ impl FilterableRoom for InvitedRoomInfo {
 
     fn user_power_levels(&self) -> Option<UserPowerLevels> {
         None
+    }
+
+    fn is_invite_from_blocked_user(&self) -> bool {
+        self.inviter_info.as_ref().is_some_and(|inviter| is_user_blocked(&inviter.user_id))
     }
 }
 
