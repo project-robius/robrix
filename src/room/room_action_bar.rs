@@ -1,4 +1,4 @@
-//! Room actions shared by the mobile stack header and desktop room tabs.
+//! Room actions shared by the mobile stack header, desktop room tabs, and the hover cards of those tabs.
 
 use makepad_widgets::{makepad_platform::event::finger::TouchState, *};
 
@@ -271,7 +271,7 @@ script_mod! {
 ///
 /// This also defines the ordering of the buttons, from right to left
 /// so that buttons don't move around when the bar's width changes.
-const ACTIONS: [(LiveId, &str, RoomActionBarAction); ACTION_COUNT] = [
+pub(super) const ACTIONS: [(LiveId, &str, RoomActionBarAction); ACTION_COUNT] = [
     (id!(room_info_button), "Room info", RoomActionBarAction::TogglePane(RoomPaneKind::RoomInfo)),
     // (id!(room_settings_button), "Room settings", RoomActionBarAction::None),
     (id!(room_threads_button), "Threads", RoomActionBarAction::TogglePane(RoomPaneKind::Threads)),
@@ -279,6 +279,12 @@ const ACTIONS: [(LiveId, &str, RoomActionBarAction); ACTION_COUNT] = [
     (id!(room_pinned_messages_button), "Pinned messages", RoomActionBarAction::TogglePane(RoomPaneKind::PinnedMessages)),
     (id!(room_invite_button), "Invite", RoomActionBarAction::Invite),
 ];
+
+/// Returns whether the user can invite others to the given room.
+pub(super) fn can_invite_to_room(cx: &mut Cx, room_id: &OwnedRoomId) -> bool {
+    cx.has_global::<RoomsListRef>()
+        && cx.get_global::<RoomsListRef>().get_user_power_levels(room_id).is_some_and(UserPowerLevels::can_invite)
+}
 
 pub fn show_room_action_placeholder(label: &'static str) {
     // TODO: implement the features for these buttons
@@ -668,13 +674,9 @@ impl RoomActionBarRef {
     /// and only show the Invite button if the user can invite others to that room.
     pub fn set_room_id(&self, cx: &mut Cx, room_id: Option<OwnedRoomId>) {
         let Some(mut inner) = self.borrow_mut() else { return };
-        let user_power_levels = room_id.as_ref().and_then(|room_id|
-            cx.has_global::<RoomsListRef>()
-                .then(|| cx.get_global::<RoomsListRef>().get_user_power_levels(room_id))
-                .flatten()
-        );
+        let can_invite = room_id.as_ref().is_some_and(|room_id| can_invite_to_room(cx, room_id));
         inner.room_id = room_id;
-        inner.set_can_invite(cx, user_power_levels.is_some_and(UserPowerLevels::can_invite));
+        inner.set_can_invite(cx, can_invite);
         inner.redraw(cx);
     }
 

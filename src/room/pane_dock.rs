@@ -462,6 +462,10 @@ pub struct SavedRoomPane {
 }
 
 impl SavedRoomPane {
+    pub fn kind(&self) -> &RoomPaneKind {
+        &self.kind
+    }
+
     /// Drops this pane's loaded data and stops its data subscription.
     pub fn drop_data(&mut self) {
         self.content.drop_data();
@@ -820,6 +824,10 @@ impl RoomPaneDock {
         self.panes.iter().any(|pane| &pane.kind == kind)
     }
 
+    fn shown_panes(&self) -> Vec<RoomPaneKind> {
+        self.panes.iter().map(|pane| pane.kind.clone()).collect()
+    }
+
     /// Updates the room name used by each pane's content, e.g., when showing a member's profile.
     fn set_room_name(&mut self, cx: &mut Cx, room_name_id: &RoomNameId) {
         if self.room_name_id.as_ref().is_none_or(|r| r.room_id() != room_name_id.room_id()) {
@@ -1108,7 +1116,7 @@ impl RoomPaneDock {
     fn notify_shown_panes(&self, cx: &mut Cx) {
         cx.widget_action(
             self.widget_uid(),
-            RoomPaneDockAction::ShownPanesChanged(self.panes.iter().map(|pane| pane.kind.clone()).collect()),
+            RoomPaneDockAction::ShownPanesChanged(self.shown_panes()),
         );
     }
 
@@ -1274,6 +1282,11 @@ impl RoomPaneDockRef {
     /// Returns whether the given kind of pane is docked here.
     pub fn has_pane(&self, kind: &RoomPaneKind) -> bool {
         self.borrow().is_some_and(|inner| inner.has_pane(kind))
+    }
+
+    /// Returns the kinds of panes that are docked here.
+    pub fn shown_panes(&self) -> Vec<RoomPaneKind> {
+        self.borrow().map(|inner| inner.shown_panes()).unwrap_or_default()
     }
 
     /// See [`RoomPaneDock::save_state()`].

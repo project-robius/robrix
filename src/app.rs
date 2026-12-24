@@ -1603,6 +1603,16 @@ impl SelectedRoom {
         true
     }
 
+    /// Returns the timeline shown for this room or thread, or `None` if this is anything else.
+    pub fn timeline_kind(&self) -> Option<TimelineKind> {
+        let thread_root_event_id = match self {
+            SelectedRoom::JoinedRoom { .. } => None,
+            SelectedRoom::Thread { thread_root_event_id, .. } => Some(thread_root_event_id.clone()),
+            _ => return None,
+        };
+        Some(TimelineKind::new(self.room_id().clone(), thread_root_event_id))
+    }
+
     /// Returns the `LiveId` of the room tab corresponding to this `SelectedRoom`.
     pub fn tab_id(&self) -> LiveId {
         match self {

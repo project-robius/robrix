@@ -4764,7 +4764,14 @@ impl RoomScreen {
     fn handle_room_action_bar_action(&mut self, cx: &mut Cx, action: RoomActionBarAction) {
         match action {
             RoomActionBarAction::TogglePane(kind) => {
-                self.view.room_pane_dock(cx, ids!(room_pane_dock)).toggle(cx, kind);
+                // A pane can only be docked in a loaded timeline, so if ours is still loading, it opens after that.
+                if self.tl_state.is_none() && self.not_joined.is_none()
+                    && let Some(timeline_kind) = self.timeline_kind.clone()
+                {
+                    room_pane::dock_when_shown(cx, timeline_kind, kind, None);
+                } else {
+                    self.view.room_pane_dock(cx, ids!(room_pane_dock)).toggle(cx, kind);
+                }
             }
             RoomActionBarAction::Invite => {
                 let Some(room_name_id) = self.room_name_id.clone() else { return };
@@ -5123,6 +5130,19 @@ impl RoomScreenRef {
     pub fn handle_room_action_bar_action(&self, cx: &mut Cx, action: RoomActionBarAction) {
         let Some(mut inner) = self.borrow_mut() else { return };
         inner.handle_room_action_bar_action(cx, action);
+    }
+
+    /// Returns the kinds of panes that are docked in the given timeline, which this RoomScreen is showing,
+    /// or will show once it's initialized (if it's in a background dock tab after dock restore).
+    ///
+    /// Returns `None` if no pane can be docked there, as we aren't in that room and its timeline never got loaded.
+    pub fn shown_panes(&self, cx: &mut Cx, timeline_kind: &TimelineKind) -> Option<Vec<RoomPaneKind>> {
+        let inner = self.borrow()?;
+        if inner.tl_state.is_some() {
+            Some(inner.view.room_pane_dock(cx, ids!(room_pane_dock)).shown_panes())
+        } else {
+            inner.not_joined.is_none().then(|| timeline_state_store::stored_panes(timeline_kind))
+        }
     }
 
     /// Jumps to the given event once this RoomScreen has drawn the given timeline,
@@ -5564,6 +5584,14 @@ mod timeline_state_store {
             }
             states.insert(kind, StateEntry::Stored(state));
         });
+    }
+
+    /// Returns the kinds of panes that will be docked in the given timeline once a `RoomScreen` shows it again.
+    pub(super) fn stored_panes(kind: &TimelineKind) -> Vec<RoomPaneKind> {
+        TIMELINE_STATES.with_borrow(|states| match states.get(kind) {
+            Some(StateEntry::Stored(state)) => state.saved_state.room_panes.iter().map(|pane| pane.kind().clone()).collect(),
+            _ => Vec::new(),
+        })
     }
 
     /// Drops the loaded data of the given timeline's docked panes.
