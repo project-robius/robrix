@@ -25,6 +25,7 @@ mod missed;
 mod pipeline;
 mod push_work;
 mod pushed;
+mod read_elsewhere;
 mod read_state;
 mod rejected_edits;
 mod render;

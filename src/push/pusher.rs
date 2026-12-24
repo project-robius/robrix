@@ -208,8 +208,14 @@ async fn get_pusher_for_endpoint(client: &Client, user_id: &UserId, endpoint: &E
                 Ok(key) => default_payload["robrix_account"] = key.into(),
                 Err(e) => error!("Failed to save the key that tells which account a push is for: {e}"),
             }
+            // The homeserver also says when the number of rooms with unread messages changes, like when the user reads some
+            // on another device. With this, the gateway passes that on, so the extension takes down their notifications.
+            let mut badge_payload = default_payload.clone();
+            badge_payload["aps"]["alert"]["body"] = "You read messages on another device.".into();
+            badge_payload["aps"]["interruption-level"] = "passive".into();
             let mut data = JsonObject::new();
             data.insert("default_payload".into(), default_payload);
+            data.insert("badge_payload".into(), badge_payload);
             Ok(SavedPusher { pushkey, app_id, gateway: gateway.to_owned(), data })
         }
         Endpoint::Wns { .. } => Err(PusherError::Unavailable("Windows isn't supported yet".into())),
