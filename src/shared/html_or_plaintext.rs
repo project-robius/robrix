@@ -626,6 +626,7 @@ struct MatrixHtmlSpan {
     #[walk] walk: Walk,
     #[layout] layout: Layout,
 
+    /// Where we've drawn a spoiler, except for what handles clicks itself, like a link in it.
     #[rust] drawn_areas: SmallVec<[Area; 2]>,
 
     /// Whether to grab key focus when pressed.
@@ -641,6 +642,10 @@ struct MatrixHtmlSpan {
     #[rust] fg_color: Option<Vec4>,
     /// Background color: the `data-mx-bg-color` attribute.
     #[rust] bg_color: Option<Vec4>,
+    /// Whether our text is being drawn by the `Html` widget, since there's more in it than plain text.
+    #[rust] is_drawing_label: bool,
+    /// The color of inline code boxes from before we set it to our background color.
+    #[rust] old_code_color: Vec4,
 }
 
 impl ScriptHook for MatrixHtmlSpan {
@@ -734,29 +739,25 @@ impl Widget for MatrixHtmlSpan {
             return DrawStep::done();
         };
 
-        // Here: the text flow has already began drawing,
-        // so we just need to tweak the formatting and draw the text.
-        tf.areas_tracker.push_tracker();
-        let mut pushed_color = false;
-        let mut pushed_inline_code = false;
-        let mut old_code_color = None;
+        let is_hidden_spoiler = matches!(self.spoiler, SpoilerDisplay::Hidden {..});
+        if !self.is_drawing_label {
+            // Here: the text flow has already began drawing,
+            // so we just need to tweak the formatting and draw the text.
+            if self.spoiler.is_some() {
+                tf.areas_tracker.push_tracker();
+            }
+            if let Some(fg_color) = self.fg_color {
+                tf.font_colors.push(fg_color);
+            }
+            if let Some(bg_color) = self.bg_color {
+                // Reuse the inline code drawblock to set the background color.
+                tf.inline_code.push();
+                self.old_code_color = std::mem::replace(&mut tf.draw_block.code_color, bg_color);
+            }
 
-        if let Some(fg_color) = self.fg_color {
-            tf.font_colors.push(fg_color);
-            pushed_color = true;
-        }
-
-        if let Some(bg_color) = self.bg_color {
-            // Reuse the inline code drawblock to set the background color.
-            tf.inline_code.push();
-            pushed_inline_code = true;
-            old_code_color = Some(tf.draw_block.code_color);
-            tf.draw_block.code_color = bg_color;
-        }
-
-        match &self.spoiler {
-            SpoilerDisplay::Hidden { reason }
-            | SpoilerDisplay::Revealed { reason } => {
+            if let SpoilerDisplay::Hidden { reason }
+                | SpoilerDisplay::Revealed { reason } = &self.spoiler
+            {
                 // Draw the spoiler reason text in an italic gray font.
                 tf.font_colors.push(self.spoiler_reason_color);
                 tf.italic.push();
@@ -769,49 +770,51 @@ impl Widget for MatrixHtmlSpan {
                 // tf.font_sizes.pop();
                 tf.italic.pop();
                 tf.font_colors.pop();
-
-                // Now, draw the spoiler context text itself, either hidden or revealed.
-                if matches!(self.spoiler, SpoilerDisplay::Hidden {..}) {
-                    // Use a background color that is the same as the foreground color,
-                    // which is a hacky way to make the spoiled text non-readable.
-                    // In the future, we should use a proper blur effect.
-                    let spoiler_bg_color = self.fg_color
-                        .or_else(|| tf.font_colors.last().copied())
-                        .unwrap_or(tf.font_color);
-
-                    tf.inline_code.push();
-                    let old_bg_color = tf.draw_block.code_color;
-                    tf.draw_block.code_color = spoiler_bg_color;
-
-                    tf.draw_text(cx, self.text.as_ref());
-
-                    tf.draw_block.code_color = old_bg_color;
-                    tf.inline_code.pop();
-
-                } else {
-                    // This marks the keywords in our text (see `keyword_highlights`).
-                    tf.draw_label(cx, self.text.as_ref());
-                }
             }
-            SpoilerDisplay::None => {
-                tf.draw_label(cx, self.text.as_ref());
+
+            // Now, draw the text itself.
+            if is_hidden_spoiler {
+                // Use a background color that is the same as the foreground color,
+                // which is a hacky way to make the spoiled text non-readable.
+                // In the future, we should use a proper blur effect.
+                let spoiler_bg_color = self.fg_color
+                    .or_else(|| tf.font_colors.last().copied())
+                    .unwrap_or(tf.font_color);
+
+                tf.inline_code.push();
+                let old_bg_color = tf.draw_block.code_color;
+                tf.draw_block.code_color = spoiler_bg_color;
+
+                tf.draw_text(cx, self.text.as_ref());
+
+                tf.draw_block.code_color = old_bg_color;
+                tf.inline_code.pop();
+            } else {
+                // The `Html` widget draws our text if there's more in it than plain text, like formatting, a link,
+                // or a keyword to mark (see `keyword_highlights`), and draws us again once it has.
+                self.is_drawing_label = true;
+                tf.draw_label(cx, self.text.as_ref())?;
             }
         }
+        self.is_drawing_label = false;
 
-        if pushed_color {
+        if self.fg_color.is_some() {
             tf.font_colors.pop();
         }
-        if pushed_inline_code {
+        if self.bg_color.is_some() {
             tf.inline_code.pop();
+            tf.draw_block.code_color = self.old_code_color;
         }
-        if let Some(old_code_color) = old_code_color {
-            tf.draw_block.code_color = old_code_color;
+        if self.spoiler.is_some() {
+            let tracked_range = tf.areas_tracker.pop_tracker();
+            let areas = if is_hidden_spoiler {
+                // Clicking on a hidden spoiler only reveals it, even if it's in a link.
+                tf.areas_tracker.claim(tracked_range)
+            } else {
+                tf.areas_tracker.get_unclaimed(tracked_range)
+            };
+            update_drawn_areas(cx, &mut self.drawn_areas, areas);
         }
-
-        let (start, end) = tf.areas_tracker.pop_tracker();
-        self.drawn_areas = SmallVec::from(
-            &tf.areas_tracker.areas[start..end]
-        );
 
         DrawStep::done()
     }

@@ -70,6 +70,8 @@ pub struct InlineImage {
     #[rust] html_height: Option<f64>,
     /// Whether [`hide_inline_images()`] marked this image as hidden.
     #[rust] is_hidden: bool,
+    /// Whether this image is in a link or a spoiler, which handles the mouse over it.
+    #[rust] is_in_link_or_spoiler: bool,
     /// Stands in for a hidden image, and opens it in the image viewer.
     #[live] hidden_image_link: HtmlLink,
 }
@@ -119,7 +121,10 @@ impl Widget for InlineImage {
         }
 
         // We only hit-test mouse moves, so that pressing on this image still presses what it's in, e.g., a message.
-        if !self.tooltip.is_empty() && matches!(event, Event::MouseMove(_) | Event::MouseLeave(_)) {
+        if !self.tooltip.is_empty()
+            && !self.is_in_link_or_spoiler
+            && matches!(event, Event::MouseMove(_) | Event::MouseLeave(_))
+        {
             let area = self.view.area();
             match event.hits(cx, area) {
                 Hit::FingerHoverIn(_) => cx.widget_action(
@@ -171,6 +176,7 @@ impl Widget for InlineImage {
         // In HTML, we size ourselves to fit the text around us.
         let walk = match scope.data.get_mut::<TextFlow>() {
             Some(tf) => {
+                self.is_in_link_or_spoiler = tf.areas_tracker.is_tracking();
                 let font_scale = tf.draw_text.font_scale as f64;
                 let line_probe = tf.line_probe(cx);
                 let Some(row) = line_probe.rows.first() else { return DrawStep::done() };
