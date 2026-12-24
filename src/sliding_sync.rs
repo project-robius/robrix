@@ -2069,6 +2069,15 @@ async fn matrix_worker_task(
                             let member = if local_only {
                                 room.get_member_no_sync(&user_id).await
                             } else {
+                                // Loading the room's members can take a while, and it fails without a connection,
+                                // so first show the profile that the user has according to the room's history.
+                                if !room.are_members_synced() && let Some(profile) = room.find_profile_in_history(&user_id).await {
+                                    enqueue_user_profile_update(UserProfileUpdate::UserProfileOnly(UserProfile {
+                                        username: profile.content.displayname,
+                                        user_id: user_id.clone(),
+                                        avatar_state: AvatarState::Known(profile.content.avatar_url),
+                                    }));
+                                }
                                 room.get_member(&user_id).await
                             };
                             if let Ok(Some(room_member)) = member {
@@ -2114,9 +2123,12 @@ async fn matrix_worker_task(
                         }
 
                         match update.as_mut() {
-                            Some(UserProfileUpdate::Full { new_profile: UserProfile { username, .. }, .. }) if username.is_none() => {
+                            Some(UserProfileUpdate::Full { new_profile, room_member, .. }) if new_profile.username.is_none() => {
                                 if let Ok(response) = client.account().fetch_user_profile_of(&user_id).await {
-                                    *username = response.get_static::<DisplayName>().ok().flatten();
+                                    new_profile.username = response.get_static::<DisplayName>().ok().flatten();
+                                    if room_member.left_without_profile() {
+                                        new_profile.avatar_state = AvatarState::Known(response.get_static::<AvatarUrl>().ok().flatten());
+                                    }
                                 }
                             }
                             _ => { }
@@ -7483,7 +7495,7 @@ async fn text_preview_of_latest_thread_reply(
     let raw = latest_reply_event.raw();
     let sender_id = raw.get_field::<OwnedUserId>("sender").ok().flatten()?;
     let sender_room_member = match room.get_member_no_sync(&sender_id).await {
-        Ok(Some(rm)) => Some(rm),
+        Ok(Some(rm)) if !rm.left_without_profile() => Some(rm),
         _ => room.get_member(&sender_id).await.ok().flatten(),
     };
     let sender_name = sender_room_member.as_ref()
