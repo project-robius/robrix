@@ -9,7 +9,7 @@ use imbl::Vector;
 use makepad_widgets::{error, image_cache::image_size_by_data, log, warning, Cx, SignalToUI, WidgetUid};
 use matrix_sdk_base::{crypto::{DecryptionSettings, TrustRequirement}, latest_event::LatestEventValue as BaseLatestEventValue};
 use matrix_sdk::{
-    authentication::oauth::{error::{OAuthDiscoveryError, OAuthError}, registration::{ApplicationType, ClientMetadata, Localized, OAuthGrantType}, OAuthAuthorizationData}, config::RequestConfig, encryption::{identities::Device, recovery::{IdentityResetHandle, RecoveryError, RecoveryState}, secret_storage::SecretStorageError, CrossSigningResetAuthType, EncryptionSettings}, event_cache::{EventCacheDropHandles, RoomEventCache, ThreadEventCache}, event_handler::EventHandlerDropGuard, media::MediaRequestParameters, room::{edit::EditedContent, reply::Reply, Receipts, RoomMemberRole}, serde_helpers::{extract_relation, extract_thread_root}, ruma::{
+    authentication::oauth::{error::{OAuthDiscoveryError, OAuthError}, registration::{ApplicationType, ClientMetadata, Localized, OAuthGrantType}, OAuthAuthorizationData}, config::RequestConfig, encryption::{identities::Device, recovery::{IdentityResetHandle, RecoveryError, RecoveryState}, secret_storage::{ImportError, SecretStorageError}, CrossSigningResetAuthType, EncryptionSettings}, event_cache::{EventCacheDropHandles, RoomEventCache, ThreadEventCache}, event_handler::EventHandlerDropGuard, media::MediaRequestParameters, room::{edit::EditedContent, reply::Reply, Receipts, RoomMemberRole}, serde_helpers::{extract_relation, extract_thread_root}, ruma::{
         api::{client::{alias::get_alias, authenticated_media::get_media_preview, discovery::get_authorization_server_metadata::v1::{AccountManagementAction, AccountManagementActionData, Prompt}, membership::joined_rooms, profile::{AvatarUrl, DisplayName}, receipt::create_receipt::v3::ReceiptType, session::get_login_types::v3::LoginType, state::get_state_event_for_key, uiaa::{self, AuthData, AuthType, MatrixUserIdentifier, UserIdentifier}}, error::{ErrorKind, RetryAfter}}, events::{
             media_preview_config::MediaPreviewConfigEventContent,
             receipt::{ReceiptThread, ReceiptType as ReceiptEventType},
@@ -49,8 +49,8 @@ use crate::{
         user_profile_cache::{UserProfileUpdate, enqueue_user_profile_update},
         user_verification_cache::{UserVerificationState, UserVerificationUpdate, enqueue_user_verification_update},
     }, push::{self, PushRequest}, room::{BasicRoomDetails, FetchedRoomPreview, RoomAvatar, RoomPreviewAction, leave_warning::LeaveImpact, membership::{JoinMethod, RemovedBy, RoomMembership, RoomMembershipUpdate, enqueue_room_membership_update}, pinned_messages_list::PinnedMessagesAction, room_members_list::{LISTED_MEMBERSHIPS, RoomMembersChanged, RoomMembersFetchAction}}, room_info_sync::{num_joined_members, room_info_subscriber_handler, set_room_notification_mode}, room_preview_cache::{RoomPreviewUpdate, enqueue_room_preview_update}, settings::{account_settings::AccountManagementUrl, media_preview_config::{RoomMediaRules, get_room_media_rules, handle_media_preview_config_subscriber, observe_room_media_rules, spawn_media_preview_config_writer}, notification_settings::{AccountNotificationRulesChange, spawn_account_notification_rules_handler}}, shared::{
-        attachment_download::{MediaDownloadResult, media_source_mxc}, avatar::AvatarState, file_upload_modal::{AttachmentUpload, FileUploadAttemptId, FileUploadMetadata}, jump_to_bottom_button::UnreadMessageCount, mention_popup::{MentionItem, RoomMentionCandidate}, mentionable_text_input::MentionMatches, popup_list::{PopupItem, PopupKind, enqueue_popup_item, enqueue_popup_notification}, recent_emojis::{handle_recent_emojis_subscriber, spawn_recent_emoji_writer}, slash_commands::NewMessage
-    }, space_service_sync::space_service_loop, threads_list_sync::{get_bundled_thread_summary, threads_list_subscriber_handler}, unreads_sync::unreads_subscriber_handler, utils::{self, AVATAR_THUMBNAIL_FORMAT, MatchQuality, RoomNameId, VecDiff, alias_localpart, get_name_or_alias}, verification::{add_verification_event_handlers_and_sync_client, handle_user_devices_subscriber, handle_user_identities_subscriber}
+        attachment_download::{MediaDownloadResult, media_source_mxc, stringify_download_error}, avatar::AvatarState, file_upload_modal::{AttachmentUpload, FileUploadAttemptId, FileUploadMetadata}, jump_to_bottom_button::UnreadMessageCount, mention_popup::{MentionItem, RoomMentionCandidate}, mentionable_text_input::MentionMatches, popup_list::{PopupItem, PopupKind, enqueue_popup_item, enqueue_popup_notification}, recent_emojis::{handle_recent_emojis_subscriber, spawn_recent_emoji_writer}, slash_commands::NewMessage
+    }, space_service_sync::space_service_loop, threads_list_sync::{get_bundled_thread_summary, threads_list_subscriber_handler}, unreads_sync::unreads_subscriber_handler, utils::{self, AVATAR_THUMBNAIL_FORMAT, MatchQuality, RoomNameId, STORAGE_PROBLEM_TEXT, UNKNOWN_ERROR_TEXT, VecDiff, alias_localpart, explain_matrix_error, get_name_or_alias, stringify_event_cache_error, stringify_http_error, stringify_io_error, stringify_timeline_load_error}, verification::{add_verification_event_handlers_and_sync_client, handle_user_devices_subscriber, handle_user_identities_subscriber}
 };
 
 #[derive(Parser, Default)]
@@ -251,7 +251,7 @@ async fn login(
                 status: format!("Logging in as {}...", cli.user_id),
             });
             // Attempt to login using the CLI-provided username & password.
-            let login_result = client
+            client
                 .matrix_auth()
                 .login_username(&cli.user_id, &cli.password)
                 .initial_device_display_name("robrix-un-pw")
@@ -263,16 +263,16 @@ async fn login(
                 // enqueue_popup_notification(status.clone());
                 enqueue_rooms_list_update(RoomsListUpdate::Status { status });
                 if let Err(e) = persistence::save_session(&client, client_session).await {
-                    let err_msg = format!("Failed to save session state to storage: {e}");
-                    error!("{err_msg}");
-                    enqueue_popup_notification(err_msg, PopupKind::Error, None);
+                    error!("Failed to save session state to storage: {e:?}");
+                    enqueue_popup_notification(
+                        "Failed to save your login, so you may need to log in again the next time you start Robrix.",
+                        PopupKind::Error,
+                        None,
+                    );
                 }
                 Ok((client, None))
             } else {
-                let err_msg = format!("Failed to login as {}: {:?}", cli.user_id, login_result);
-                enqueue_popup_notification(err_msg.clone(), PopupKind::Error, None);
-                enqueue_rooms_list_update(RoomsListUpdate::Status { status: err_msg.clone() });
-                bail!(err_msg);
+                bail!("BUG: the client isn't logged in as {} even though its login succeeded", cli.user_id);
             }
         }
 
@@ -1659,7 +1659,7 @@ async fn matrix_worker_task(
                                     .remove(&thread_root_event_id);
                             }
                             enqueue_popup_notification(
-                                format!("Failed to create thread-focused timeline. Please retry opening the thread again later.\n\nError: {error}"),
+                                format!("Failed to load this thread: {}\n\nPlease try opening it again later.", stringify_timeline_load_error(&error)),
                                 PopupKind::Error,
                                 None,
                             );
@@ -1705,8 +1705,9 @@ async fn matrix_worker_task(
                             });
                         }
                         Err(error) => {
+                            error!("Failed to knock on room {room_or_alias_id}: {error:?}");
                             enqueue_popup_notification(
-                                format!("Failed to knock on room.\n\nError: {error}."),
+                                format!("Failed to knock on room: {}", explain_matrix_error(&error)),
                                 PopupKind::Error,
                                 None,
                             );
@@ -1731,11 +1732,14 @@ async fn matrix_worker_task(
                                 room_id,
                                 user_id,
                             }),
-                            Err(error) => Cx::post_action(InviteResultAction::Failed {
-                                room_id,
-                                user_id,
-                                error,
-                            }),
+                            Err(error) => {
+                                error!("Failed to invite user {user_id} to room {room_id}: {error:?}");
+                                Cx::post_action(InviteResultAction::Failed {
+                                    room_id,
+                                    user_id,
+                                    error,
+                                });
+                            }
                         }
                     }
                     else {
@@ -2338,8 +2342,11 @@ async fn matrix_worker_task(
                             Cx::post_action(AccountDataAction::AvatarChanged(avatar_url));
                         }
                         Err(e) => {
-                            let err_msg = format!("Failed to {} avatar: {e}", if is_removing { "remove" } else { "set" });
-                            Cx::post_action(AccountDataAction::AvatarChangeFailed(err_msg));
+                            let verb = if is_removing { "remove" } else { "set" };
+                            error!("Failed to {verb} avatar: {e:?}");
+                            Cx::post_action(AccountDataAction::AvatarChangeFailed(
+                                format!("Failed to {verb} avatar: {}", explain_matrix_error(&e))
+                            ));
                         }
                     }
                 });
@@ -2386,7 +2393,9 @@ async fn matrix_worker_task(
                             Cx::post_action(AccountDataAction::DisplayNameChanged(new_display_name));
                         }
                         Err(e) => {
-                            let err_msg = format!("Failed to {} display name: {e}", if is_removing { "remove" } else { "set" });
+                            let verb = if is_removing { "remove" } else { "set" };
+                            error!("Failed to {verb} display name: {e:?}");
+                            let err_msg = format!("Failed to {verb} display name: {}", explain_matrix_error(&e));
                             enqueue_popup_notification(err_msg.clone(), PopupKind::Error, Some(5.0));
                             Cx::post_action(AccountDataAction::DisplayNameChangeFailed(err_msg));
                         }
@@ -2427,7 +2436,7 @@ async fn matrix_worker_task(
                     Cx::post_action(match client.encryption().recovery().enable().await {
                         Ok(key) => RecoveryAction::RecoveryKeyCreated(key),
                         Err(RecoveryError::BackupExistsOnServer) => RecoveryAction::BackupHeldByOtherDevice,
-                        Err(e) => RecoveryAction::RecoveryFailed(format!("Could not set up key backup: {e}")),
+                        Err(e) => RecoveryAction::RecoveryFailed(describe_recovery_error("Could not set up key backup", &e)),
                     });
                 });
             }
@@ -2445,7 +2454,7 @@ async fn matrix_worker_task(
                     } else {
                         match recovery.reset_key().await {
                             Ok(key) => RecoveryAction::RecoveryKeyCreated(key),
-                            Err(e) => RecoveryAction::RecoveryFailed(format!("Could not change the recovery key: {e}")),
+                            Err(e) => RecoveryAction::RecoveryFailed(describe_recovery_error("Could not change the recovery key", &e)),
                         }
                     });
                 });
@@ -2461,7 +2470,7 @@ async fn matrix_worker_task(
                         Err(RecoveryError::SecretStorage(SecretStorageError::SecretStorageKey(_))) => RecoveryAction::RecoveryFailed(
                             String::from("That recovery key isn't correct. Check it and try again.")
                         ),
-                        Err(e) => RecoveryAction::RecoveryFailed(format!("Could not restore from that recovery key: {e}")),
+                        Err(e) => RecoveryAction::RecoveryFailed(describe_recovery_error("Could not restore from that recovery key", &e)),
                     });
                 });
             }
@@ -2485,7 +2494,7 @@ async fn matrix_worker_task(
                         Ok(None) => return Cx::post_action(RecoveryAction::IdentityResetDone),
                         Err(e) => {
                             Cx::post_action(RecoveryAction::IdentityResetFailed {
-                                error: format!("Could not reset your encryption identity: {e}"),
+                                error: describe_recovery_error("Could not reset your encryption identity", &e),
                                 is_incomplete: false,
                             });
                             return Cx::post_action(RecoveryAction::StateChanged(recovery.state()));
@@ -2569,7 +2578,7 @@ async fn matrix_worker_task(
                             {
                                 format!("Your homeserver rejected that: {}", auth_error.message)
                             } else {
-                                format!("Could not reset your encryption identity: {e}")
+                                describe_recovery_error("Could not reset your encryption identity", &e)
                             };
                             Cx::post_action(RecoveryAction::IdentityResetFailed { error, is_incomplete: true });
                         }
@@ -2651,7 +2660,7 @@ async fn matrix_worker_task(
                     if let Err(e) = result {
                         error!("Failed to acknowledge the identity reset of {user_id}: {e:?}");
                         enqueue_popup_notification(
-                            format!("Couldn't accept {user_id}'s new identity. Error: {e}"),
+                            format!("Couldn't accept {user_id}'s new identity: {STORAGE_PROBLEM_TEXT}"),
                             PopupKind::Error,
                             None,
                         );
@@ -2772,11 +2781,14 @@ async fn matrix_worker_task(
                             PopupKind::Success,
                             Some(6.0),
                         ),
-                        Err(e) => enqueue_popup_notification(
-                            format!("Failed to clear the event cache: {e}"),
-                            PopupKind::Error,
-                            None,
-                        ),
+                        Err(e) => {
+                            error!("Failed to clear the event cache: {e:?}");
+                            enqueue_popup_notification(
+                                format!("Failed to clear the event cache: {}", stringify_event_cache_error(&e)),
+                                PopupKind::Error,
+                                None,
+                            );
+                        }
                     }
                 });
             }
@@ -2802,9 +2814,13 @@ async fn matrix_worker_task(
                                     .map(|uri| uri.to_string())
                             }
                         };
-                        link.map_err(|e| e.to_string())
+                        link.map_err(|e| {
+                            error!("Failed to generate a link to room {room_id}: {e:?}");
+                            explain_matrix_error(&e).into_owned()
+                        })
                     } else {
-                        Err(format!("Room {room_id} not found"))
+                        error!("Failed to generate a link to unknown room {room_id}");
+                        Err(String::from("Robrix couldn't find this room."))
                     };
                     Cx::post_action(MatrixLinkAction { room_id, copy_to_clipboard, result });
                 });
@@ -2823,7 +2839,7 @@ async fn matrix_worker_task(
                     if let Err(e) = block_result {
                         error!("Failed to {}block user {user_id}: {e:?}", if block { "" } else { "un" });
                         enqueue_popup_notification(
-                            format!("Couldn't {}block {user_id}. Error: {e}", if block { "" } else { "un" }),
+                            format!("Couldn't {}block {user_id}: {}", if block { "" } else { "un" }, explain_matrix_error(&e)),
                             PopupKind::Error,
                             None,
                         );
@@ -3306,7 +3322,7 @@ async fn matrix_worker_task(
                                 error!("Failed to read attachment {:?} for {timeline_kind}: {e:?}", upload.file_data.path());
                                 let _ = sender_clone.send(TimelineUpdate::FileUploadError {
                                     upload_id,
-                                    error: format!("couldn't read the file: {e}"),
+                                    error: format!("couldn't read the file: {}", stringify_io_error(&e)),
                                     retryable_upload: Some(upload.clone()),
                                 });
                                 SignalToUI::set_ui_signal();
@@ -3391,7 +3407,7 @@ async fn matrix_worker_task(
                             error!("Failed to send attachment to {timeline_kind}: {e:?}");
                             let _ = sender_clone.send(TimelineUpdate::FileUploadError {
                                 upload_id,
-                                error: format!("{e}"),
+                                error: stringify_timeline_send_error(&e).to_owned(),
                                 retryable_upload: Some(upload.clone()),
                             });
                             SignalToUI::set_ui_signal();
@@ -3832,7 +3848,11 @@ async fn matrix_worker_task(
                     };
                     if let Err(e) = send_handle.unwedge().await {
                         error!("Failed to retry sending{timeline_event_id:?} in {timeline_kind}: {e:?}");
-                        enqueue_popup_notification(format!("Couldn't retry sending: {e}"), PopupKind::Error, Some(8.0));
+                        enqueue_popup_notification(
+                            format!("Couldn't retry sending: {}", stringify_timeline_send_error(&e.into())),
+                            PopupKind::Error,
+                            Some(8.0),
+                        );
                         return;
                     }
                     // We still need to re-enable the send queue, since `unwedge()` doesn't do that itself
@@ -3896,7 +3916,7 @@ async fn matrix_worker_task(
                 // Note: in this code block, we always want to call `on_download_result` with any error.
 
                 let Some(client) = get_client() else {
-                    on_download_result(MediaDownloadResult::Failed("Matrix client is not available".to_string()));
+                    on_download_result(MediaDownloadResult::Failed("you've been logged out.".into()));
                     continue;
                 };
                 let mxc_uri = media_source_mxc(&media_source).clone();
@@ -3920,8 +3940,8 @@ async fn matrix_worker_task(
                                 Ok(bytes)
                             }
                             Err(e) => {
-                                error!("Failed to fetch media content for attachment {filename:?}: {e}");
-                                Err(e.to_string())
+                                error!("Failed to fetch media content for attachment {filename:?}: {e:?}");
+                                Err(stringify_download_error(&e))
                             }
                         };
                     if let Some(active) = download_tasks2.lock().unwrap().remove(&mxc_uri2) {
@@ -5129,10 +5149,9 @@ async fn start_matrix_client_login_and_sync(rt: Handle, requests: UnboundedRecei
                         Ok(new_login) => Some(new_login),
                         Err(e) => {
                             error!("CLI-based login failed: {e:?}");
-                            login_failure = Some(format!("Could not login with CLI-provided arguments.\n\nPlease login manually.\n\nError: {e}"));
-                            enqueue_rooms_list_update(RoomsListUpdate::Status {
-                                status: format!("Login failed: {e:?}"),
-                            });
+                            let error_message = stringify_login_error(&e);
+                            login_failure = Some(format!("Could not login with CLI-provided arguments.\n\nPlease login manually.\n\n{error_message}"));
+                            enqueue_rooms_list_update(RoomsListUpdate::Status { status: format!("Login failed: {error_message}") });
                             None
                         }
                     }
@@ -5196,10 +5215,9 @@ async fn start_matrix_client_login_and_sync(rt: Handle, requests: UnboundedRecei
                                 Ok((client, sync_token)) => break (client, sync_token),
                                 Err(e) => {
                                     error!("Login failed: {e:?}");
-                                    Cx::post_action(LoginAction::LoginFailure(format!("{e}")));
-                                    enqueue_rooms_list_update(RoomsListUpdate::Status {
-                                        status: format!("Login failed: {e}"),
-                                    });
+                                    let error_message = stringify_login_error(&e);
+                                    enqueue_rooms_list_update(RoomsListUpdate::Status { status: format!("Login failed: {error_message}") });
+                                    Cx::post_action(LoginAction::LoginFailure(error_message));
                                 }
                             }
                         },
@@ -5345,7 +5363,7 @@ async fn start_matrix_client_login_and_sync(rt: Handle, requests: UnboundedRecei
                             let err_msg = if is_invalid_token_error(&e) {
                                 INVALID_TOKEN_TEXT.to_string()
                             } else {
-                                format!("Please restart Robrix.\n\nFailed to create Matrix sync service: {e}.")
+                                String::from("Please restart Robrix.\n\nFailed to set up syncing with your homeserver.")
                             };
                             login_failure = Some(err_msg.clone());
                             enqueue_popup_notification(err_msg.clone(), PopupKind::Error, None);
@@ -5495,14 +5513,11 @@ async fn start_matrix_client_login_and_sync(rt: Handle, requests: UnboundedRecei
                         }
                         Ok(Err(e)) => {
                             error!("Error: room list service loop task ended:\n\t{e:?}");
+                            const ROOM_LIST_FAILED_TEXT: &str = "Please restart Robrix.\n\nThe service that loads your rooms has failed.";
                             rooms_list::enqueue_rooms_list_update(RoomsListUpdate::Status {
-                                status: e.to_string(),
+                                status: ROOM_LIST_FAILED_TEXT.to_owned(),
                             });
-                            enqueue_popup_notification(
-                                format!("Room list service  error: {e}"),
-                                PopupKind::Error,
-                                None,
-                            );
+                            enqueue_popup_notification(ROOM_LIST_FAILED_TEXT, PopupKind::Error, None);
                         },
                         Err(e) => {
                             error!("BUG: failed to join room list service loop task: {e:?}");
@@ -5520,7 +5535,7 @@ async fn start_matrix_client_login_and_sync(rt: Handle, requests: UnboundedRecei
                         Ok(Err(e)) => {
                             error!("Error: space service loop task ended:\n\t{e:?}");
                             enqueue_popup_notification(
-                                format!("Spaces sync service has died. Rooms will still be synced, but spaces won't until you restart Robrix.\n\nError: {e}"),
+                                "Spaces sync service has died. Rooms will still be synced, but spaces won't until you restart Robrix.",
                                 PopupKind::Error,
                                 None,
                             );
@@ -5952,10 +5967,14 @@ async fn fetch_room_members(
     // Takes the members, and whether none are missing.
     send: impl Fn(Result<(Vec<matrix_sdk::room::RoomMember>, bool), String>),
 ) {
+    let describe_error = |e: Error| {
+        error!("Failed to get the members of room {}: {e:?}", room.room_id());
+        explain_matrix_error(&e).into_owned()
+    };
     let get_local_members = async || {
         // Check this first, as the missing members might arrive while we're getting the others.
         let were_synced = room.are_members_synced();
-        let members = room.members_no_sync(memberships).await.map_err(|e| e.to_string())?;
+        let members = room.members_no_sync(memberships).await.map_err(describe_error)?;
         // After a gap in the sync, the SDK assumes that some are missing even if we've just fetched all of them.
         let num_joined = members.iter().filter(|member| *member.membership() == MembershipState::Join).count() as u64;
         let is_complete = were_synced || (num_joined > 0 && num_joined == num_joined_members(room));
@@ -5965,7 +5984,7 @@ async fn fetch_room_members(
     if !local_only && !room.are_members_synced() {
         match room.sync_members().await {
             Ok(()) => send(get_local_members().await),
-            Err(e) => send(Err(e.to_string())),
+            Err(e) => send(Err(describe_error(e))),
         }
     }
 }
@@ -6695,6 +6714,21 @@ fn is_invalid_token_error(e: &sync_service::Error) -> bool {
         sdk_error.client_api_error_kind(),
         Some(ErrorKind::UnknownToken { .. } | ErrorKind::MissingToken)
     )
+}
+
+/// Logs an error with the user's key backup or encryption identity, and returns a message explaining it to the user.
+fn describe_recovery_error(what_failed: &str, error: &RecoveryError) -> String {
+    error!("{what_failed}: {error:?}");
+    let reason = match error {
+        RecoveryError::Sdk(e)
+        | RecoveryError::SecretStorage(
+            SecretStorageError::Sdk(e) | SecretStorageError::ImportError { error: ImportError::Sdk(e), .. }
+        ) => explain_matrix_error(e),
+        RecoveryError::SecretStorage(SecretStorageError::MissingKeyInfo { .. }) => "your account doesn't have a recovery key.".into(),
+        RecoveryError::SecretStorage(SecretStorageError::Storage(_)) => STORAGE_PROBLEM_TEXT.into(),
+        _ => UNKNOWN_ERROR_TEXT.into(),
+    };
+    format!("{what_failed}: {reason}")
 }
 
 /// Subscribes to changes in the device's recovery state, and sends updates to the UI.
@@ -7780,16 +7814,19 @@ pub async fn upload_avatar_image(client: &Client, file_data: &FileUploadMetadata
             utils::format_decimal_file_size(max_size),
         ));
     }
-    let data = tokio::fs::read(file_data.path()).await
-        .map_err(|e| format!("Couldn't read \"{name}\": {e}"))?;
+    let data = tokio::fs::read(file_data.path()).await.map_err(|e| {
+        error!("Failed to read avatar image {name}: {e:?}");
+        format!("Couldn't read \"{name}\": {}", stringify_io_error(&e))
+    })?;
     let content_type: Mime = file_data.mime_type.parse().unwrap_or(mime::APPLICATION_OCTET_STREAM);
     client.media().upload(&content_type, data, None).await
         .map(|response| response.content_uri)
         .map_err(|e| avatar_rejection_message(&e, &size, &file_data.mime_type))
 }
 
-/// Returns human-readable errors explaining why the homeserver refused an avatar upload.
+/// Logs an error from uploading or setting an avatar, and returns a message explaining it to the user.
 fn avatar_rejection_message(error: &matrix_sdk::Error, size: &str, mime_type: &str) -> String {
+    error!("Failed to upload an avatar ({size}, {mime_type}): {error:?}");
     let status_code = error.as_client_api_error().map(|e| e.status_code.as_u16());
     match status_code {
         Some(403) => format!(
@@ -7800,7 +7837,7 @@ fn avatar_rejection_message(error: &matrix_sdk::Error, size: &str, mime_type: &s
         Some(413) => format!(
             "This image ({size}) is too large for your homeserver. Please choose a smaller one."
         ),
-        _ => format!("Failed to upload avatar: {error}"),
+        _ => format!("Failed to upload avatar: {}", explain_matrix_error(error)),
     }
 }
 
@@ -7935,7 +7972,7 @@ async fn pinned_messages_subscriber_handler(
         Ok(timeline) => timeline,
         Err(error) => {
             error!("Failed to create the pinned events timeline for room {room_id}: {error}");
-            Cx::post_action(PinnedMessagesAction::Failed { room_id, error: error.to_string() });
+            Cx::post_action(PinnedMessagesAction::Failed { room_id, error: stringify_timeline_load_error(&error).to_owned() });
             return;
         }
     };
@@ -8712,8 +8749,10 @@ async fn get_account_management_url(
 /// This function builds a client but we keep it around so the upcoming login can reuse it.
 async fn discover_login_methods(homeserver: String) {
     let result = async {
-        let (client, client_session) = get_or_build_login_client(&homeserver).await
-            .map_err(|e| format!("Could not connect to the homeserver.\n\n{e}"))?;
+        let (client, client_session) = get_or_build_login_client(&homeserver).await.map_err(|e| {
+            error!("Failed to connect to homeserver {homeserver:?}: {e:?}");
+            stringify_client_build_error(&e)
+        })?;
         let oauth_supports_create_account = match client.oauth().server_metadata().await {
             Ok(metadata) => Some(metadata.prompt_values_supported.contains(&Prompt::Create)),
             Err(e) => {
@@ -8727,7 +8766,10 @@ async fn discover_login_methods(homeserver: String) {
         let flows = match client.matrix_auth().get_login_types().await {
             Ok(response) => response.flows,
             Err(_) if oauth_supports_create_account.is_some() => Vec::new(),
-            Err(e) => return Err(format!("Could not query the homeserver's login methods.\n\n{e}")),
+            Err(e) => {
+                error!("Failed to query the login methods of homeserver {homeserver:?}: {e:?}");
+                return Err(format!("Could not query the homeserver's login methods: {}", explain_matrix_error(&e.into())));
+            }
         };
         let methods = LoginMethods {
             has_oauth: oauth_supports_create_account.is_some(),
@@ -8778,10 +8820,8 @@ async fn browser_login_task(
         status: "Connecting to the homeserver...".into(),
     });
     let login = async {
-        let (client, client_session) = get_or_build_login_client(&homeserver).await
-            .map_err(|e| format!("Could not create client object. Please try to login again.\n\nError: {e}"))?;
-        warmup_homeserver_connection(&client).await
-            .map_err(|e| format!("Could not reach homeserver: {e}"))?;
+        let (client, client_session) = get_or_build_login_client(&homeserver).await?;
+        warmup_homeserver_connection(&client).await.map_err(Error::from)?;
         let finished = match kind {
             // We don't really know for sure if this homeserver has OAuth, so fall back to SSO if it doesn't.
             BrowserLoginKind::OAuth { create_account } => match oauth_login(&client, create_account, &mut redirects).await {
@@ -8791,8 +8831,8 @@ async fn browser_login_task(
                 result => result,
             },
             BrowserLoginKind::LegacySso => legacy_sso_login(&client, &mut redirects).await,
-        }.map_err(|e| format!("Login failed: {e}"))?;
-        Ok::<_, String>(finished.then_some((client, client_session)))
+        }?;
+        Ok::<_, anyhow::Error>(finished.then_some((client, client_session)))
     };
     let result = tokio::select! {
         biased;
@@ -8814,10 +8854,40 @@ async fn browser_login_task(
             Cx::post_action(LoginAction::LoginCancelled);
         }
         Err(e) => {
-            error!("Browser login failed: {e}");
-            Cx::post_action(LoginAction::LoginFailure(e));
+            error!("Browser login failed: {e:?}");
+            Cx::post_action(LoginAction::LoginFailure(stringify_login_error(&e)));
         }
     }
+}
+
+/// Returns an error message explaining why we couldn't connect to a homeserver to log in to it.
+fn stringify_client_build_error(error: &ClientBuildError) -> String {
+    let reason = match error {
+        ClientBuildError::Http(HttpError::Reqwest(e)) if !e.is_timeout() => "please check its address and your internet connection.",
+        ClientBuildError::Http(e) => stringify_http_error(e),
+        // Something at that address answered us, but not like a homeserver does.
+        ClientBuildError::AutoDiscovery(_) => "there's no Matrix homeserver at that address.",
+        ClientBuildError::InvalidServerName | ClientBuildError::Url(_) => "that's not a valid homeserver address.",
+        ClientBuildError::SlidingSyncVersion(_) => "it doesn't support sliding sync, which Robrix needs.",
+        ClientBuildError::SqliteStore(_) => STORAGE_PROBLEM_TEXT,
+        _ => UNKNOWN_ERROR_TEXT,
+    };
+    format!("Could not connect to the homeserver: {reason}")
+}
+
+/// Returns the text explaining why a login failed, which goes beneath a title that says it did.
+fn stringify_login_error(error: &anyhow::Error) -> String {
+    if let Some(error) = error.downcast_ref::<ClientBuildError>() {
+        return stringify_client_build_error(error);
+    }
+    let reason = match error.downcast_ref::<Error>() {
+        // These come from `browser_login_error()`, so their texts are meant for the user.
+        Some(Error::Io(error)) if error.get_ref().is_some() => error.to_string().into(),
+        Some(error) => explain_matrix_error(error),
+        None => UNKNOWN_ERROR_TEXT.into(),
+    };
+    let mut chars = reason.chars();
+    chars.next().map_or_else(String::new, |first| first.to_uppercase().chain(chars).collect())
 }
 
 /// Pings the homeserver before SSO opens a browser or sheet, retrying once.
@@ -8834,6 +8904,18 @@ async fn warmup_homeserver_connection(client: &Client) -> matrix_sdk::HttpResult
         }
     }
 }
+
+/// Logs what went wrong with a browser login, and returns an error with a text that tells the user about it.
+///
+/// See [`stringify_login_error()`], which shows that text.
+fn browser_login_error(text: &'static str, details: impl std::fmt::Display) -> Error {
+    error!("Browser login error: {details}");
+    Error::Io(io::Error::other(text))
+}
+
+const BAD_LOGIN_REDIRECT_TEXT: &str = "the login page didn't send Robrix what it needs.";
+#[cfg(target_os = "ios")]
+const LOGIN_PAGE_FAILED_TEXT: &str = "the login page couldn't be opened.";
 
 async fn oauth_login(
     client: &Client,
@@ -8888,7 +8970,7 @@ async fn oauth_login(
         open_login_url(url.as_str())?;
         match local_server {
             Some(redirect_handle) => redirect_handle.await
-                .ok_or_else(|| io::Error::other("The login redirect had no query string"))?
+                .ok_or_else(|| browser_login_error(BAD_LOGIN_REDIRECT_TEXT, "the redirect had no query string"))?
                 .into(),
             None => wait_for_login_redirect(redirects, Some(state.secret())).await?.into(),
         }
@@ -8917,7 +8999,7 @@ async fn legacy_sso_login(
             open_login_url(&format!("{sso_url}&action=login"))?;
             let callback_url = wait_for_login_redirect(redirects, None).await?;
             auth.login_with_sso_callback(callback_url.into())
-                .map_err(|e| Error::Io(io::Error::other(format!("Failed to parse SSO callback for loginToken: {e}"))))?
+                .map_err(|e| browser_login_error(BAD_LOGIN_REDIRECT_TEXT, e))?
                 .initial_device_display_name("robrix-sso")
                 .await?;
         } else {
@@ -8934,7 +9016,7 @@ async fn legacy_sso_login(
             return Ok(false);
         };
         auth.login_with_sso_callback(callback_url.into())
-            .map_err(|e| Error::Io(io::Error::other(format!("Failed to parse SSO callback for loginToken: {e}"))))?
+            .map_err(|e| browser_login_error(BAD_LOGIN_REDIRECT_TEXT, e))?
             .initial_device_display_name("robrix-sso")
             .await?;
     }
@@ -8998,9 +9080,9 @@ fn open_login_url(url: &str) -> Result<(), Error> {
         title: "Opening your browser...".into(),
         status: "Please finish logging in using your browser, and then come back to Robrix.".into(),
     });
-    Uri::new(url).open().map_err(|e| {
-        Error::Io(io::Error::other(format!("Unable to open the login page in your browser. Error: {e:?}")))
-    })
+    Uri::new(url).open().map_err(|e|
+        browser_login_error("the login page couldn't be opened in your browser.", format!("{e:?}"))
+    )
 }
 
 /// Opens `url` in an `ASWebAuthenticationSession` sheet, which keeps Robrix in the foreground,
@@ -9031,18 +9113,18 @@ async fn run_ios_web_auth_session(url: &str) -> Result<Option<Url>, Error> {
                 let _ = tx.send(result);
             }
         })
-        .map_err(|e| Error::Io(io::Error::other(format!("Failed to start ASWebAuthenticationSession: {e}"))))?;
+        .map_err(|e| browser_login_error(LOGIN_PAGE_FAILED_TEXT, format!("failed to start ASWebAuthenticationSession: {e}")))?;
     let _dismiss_on_drop = DismissOnDrop(handle);
 
-    let result = rx.await.map_err(|_| Error::Io(io::Error::other(
-        "ASWebAuthenticationSession completion handler dropped without firing"
-    )))?;
+    let result = rx.await.map_err(|_|
+        browser_login_error(LOGIN_PAGE_FAILED_TEXT, "ASWebAuthenticationSession completion handler dropped without firing")
+    )?;
     match result {
-        Ok(callback_url) => Url::parse(&callback_url).map(Some).map_err(|e| {
-            Error::Io(io::Error::other(format!("Invalid login callback URL ({callback_url:?}): {e}")))
-        }),
+        Ok(callback_url) => Url::parse(&callback_url).map(Some).map_err(|e|
+            browser_login_error(BAD_LOGIN_REDIRECT_TEXT, format!("invalid login callback URL: {e}"))
+        ),
         Err(robius_web_auth_session::Error::UserCancelled) => Ok(None),
-        Err(e) => Err(Error::Io(io::Error::other(format!("ASWebAuthenticationSession failed: {e}")))),
+        Err(e) => Err(browser_login_error(LOGIN_PAGE_FAILED_TEXT, format!("ASWebAuthenticationSession failed: {e}"))),
     }
 }
 

@@ -5,7 +5,7 @@ use url::Url;
 use unicode_segmentation::UnicodeSegmentation;
 use chrono::{DateTime, Duration, Local, TimeZone};
 use makepad_widgets::{error, log, Align, Cx, DrawText, Event, ImageRef, image_cache::{looks_like_svg, ImageError}};
-use matrix_sdk::{media::{MediaFormat, MediaThumbnailSettings}, ruma::{api::client::media::get_content_thumbnail::v3::Method, events::room::message::{MessageFormat, MessageType}, html::{ElementData, Html, NodeRef, SanitizerConfig}, matrix_uri::MatrixId, MatrixToUri, MatrixUri, MilliSecondsSinceUnixEpoch, OwnedRoomAliasId, OwnedRoomId, OwnedServerName, RoomAliasId, RoomId}, RoomDisplayName};
+use matrix_sdk::{HttpError, RefreshTokenError, authentication::oauth::error::{OAuthAuthorizationCodeError, OAuthClientRegistrationError, OAuthDiscoveryError, OAuthError, OAuthTokenRevocationError, RequestTokenError}, media::{MediaFormat, MediaThumbnailSettings}, reqwest::StatusCode, ruma::{api::{client::media::get_content_thumbnail::v3::Method, error::{ErrorBody, ErrorKind}}, events::room::message::{MessageFormat, MessageType}, html::{ElementData, Html, NodeRef, SanitizerConfig}, matrix_uri::MatrixId, MatrixToUri, MatrixUri, MilliSecondsSinceUnixEpoch, OwnedRoomAliasId, OwnedRoomId, OwnedServerName, RoomAliasId, RoomId}, RoomDisplayName};
 use matrix_sdk_ui::{spaces::SpaceRoom, timeline::{EventTimelineItem, PaginationError, TimelineDetails}};
 
 use crate::{
@@ -965,11 +965,7 @@ pub fn stringify_join_leave_error(
             (false, false) => "leave",
         },
         room_name_id,
-        match error {
-            // If the server didn't answer, the error shows the URL of our request, including the room's ID.
-            matrix_sdk::Error::Http(http) if http.as_client_api_error().is_none() => stringify_matrix_error(error).into(),
-            _ => error.to_string(),
-        },
+        explain_matrix_error(error),
     ))
 }
 
@@ -986,88 +982,159 @@ pub fn stringify_leave_space_error(error: &matrix_sdk_ui::spaces::Error) -> &'st
 ///
 /// This only covers account- and server-wide errors that mean the same thing everywhere.
 pub fn stringify_matrix_error(error: &matrix_sdk::Error) -> &'static str {
-    use matrix_sdk::{HttpError, ruma::api::error::ErrorKind};
-
-    // Only set when the server answered with a real Matrix error code.
-    if let Some(kind) = error.client_api_error_kind() {
-        return match kind {
-            ErrorKind::LimitExceeded { .. } => RATE_LIMITED_TEXT,
-            ErrorKind::UnknownToken { .. } | ErrorKind::MissingToken => "your session has expired.",
-            ErrorKind::UserDeactivated => "your account is deactivated.",
-            ErrorKind::UserLocked => "your account is locked.",
-            ErrorKind::UserSuspended => "your account is suspended.",
-            ErrorKind::ResourceLimitExceeded { .. } => "your homeserver has reached a limit.",
-            ErrorKind::Unknown => SERVER_PROBLEM_TEXT,
-            _ => SERVER_REJECTED_TEXT,
-        };
-    }
     match error {
+        matrix_sdk::Error::Http(error) => stringify_http_error(error),
+        matrix_sdk::Error::OAuth(error) => stringify_oauth_error(error),
         matrix_sdk::Error::AuthenticationRequired => "you've been logged out.",
         matrix_sdk::Error::Timeout => SERVER_SLOW_TEXT,
-        matrix_sdk::Error::Http(http) => {
-            // An error that we encounter while offline will be wrapped, sometimes more than once.
-            let mut http = &**http;
-            while let HttpError::Cached(cached) = http {
-                http = cached;
-            }
-            match http {
-                HttpError::RefreshToken(_) => "your session has expired.",
-                HttpError::Reqwest(e) if e.is_timeout() => SERVER_SLOW_TEXT,
-                HttpError::Reqwest(_) => "no connection to the server.",
-                other => match other.as_client_api_error().map(|e| e.status_code.as_u16()) {
-                    Some(429) => RATE_LIMITED_TEXT,
-                    Some(code) if code >= 500 => SERVER_PROBLEM_TEXT,
-                    Some(_) => SERVER_REJECTED_TEXT,
-                    None => "the server sent a bad response.",
-                },
-            }
-        }
+        matrix_sdk::Error::StateStore(_)
+        | matrix_sdk::Error::CryptoStoreError(_)
+        | matrix_sdk::Error::EventCacheStore(_)
+        | matrix_sdk::Error::MediaStore(_) => STORAGE_PROBLEM_TEXT,
+        _ => UNKNOWN_ERROR_TEXT,
+    }
+}
+
+/// Like [`stringify_matrix_error()`], but for an error that came straight from a request to the server.
+pub fn stringify_http_error(mut error: &HttpError) -> &'static str {
+    // An error that we encounter while offline will be wrapped, sometimes more than once.
+    while let HttpError::Cached(cached) = error {
+        error = cached;
+    }
+    let Some(api_error) = error.as_client_api_error() else {
+        return match error {
+            // We couldn't ask the server for a new token, which doesn't mean that it won't give us one.
+            HttpError::RefreshToken(RefreshTokenError::OAuth(e)) if stringify_oauth_error(e) == NO_CONNECTION_TEXT => NO_CONNECTION_TEXT,
+            HttpError::RefreshToken(_) => "your session has expired.",
+            HttpError::Reqwest(e) if e.is_timeout() => SERVER_SLOW_TEXT,
+            HttpError::Reqwest(_) => NO_CONNECTION_TEXT,
+            _ => BAD_RESPONSE_TEXT,
+        };
+    };
+    match api_error.error_kind() {
+        Some(ErrorKind::LimitExceeded { .. }) => RATE_LIMITED_TEXT,
+        Some(ErrorKind::UnknownToken { .. } | ErrorKind::MissingToken) => "your session has expired.",
+        Some(ErrorKind::UserDeactivated) => "your account is deactivated.",
+        Some(ErrorKind::UserLocked) => "your account is locked.",
+        Some(ErrorKind::UserSuspended) => "your account is suspended.",
+        Some(ErrorKind::ResourceLimitExceeded { .. }) => "your homeserver has reached a limit.",
+        Some(ErrorKind::Unrecognized) => "your homeserver doesn't support this.",
+        Some(ErrorKind::Forbidden) => NO_PERMISSION_TEXT,
+        _ if api_error.status_code == StatusCode::TOO_MANY_REQUESTS => RATE_LIMITED_TEXT,
+        _ if api_error.status_code.is_server_error() => SERVER_PROBLEM_TEXT,
+        _ => SERVER_REJECTED_TEXT,
+    }
+}
+
+/// Like [`stringify_matrix_error()`], but for an error that came from an OAuth homeserver's login service.
+fn stringify_oauth_error(error: &OAuthError) -> &'static str {
+    match error {
+        OAuthError::Discovery(OAuthDiscoveryError::Http(error)) => stringify_http_error(error),
+        OAuthError::Discovery(OAuthDiscoveryError::Oidc(RequestTokenError::Request(_)))
+        | OAuthError::ClientRegistration(OAuthClientRegistrationError::OAuth(RequestTokenError::Request(_)))
+        | OAuthError::AuthorizationCode(OAuthAuthorizationCodeError::RequestToken(RequestTokenError::Request(_)))
+        | OAuthError::RefreshToken(RequestTokenError::Request(_))
+        | OAuthError::Logout(OAuthTokenRevocationError::Revoke(RequestTokenError::Request(_))) => NO_CONNECTION_TEXT,
+        OAuthError::AuthorizationCode(OAuthAuthorizationCodeError::Cancelled) => "it was cancelled.",
+        OAuthError::Discovery(_) => BAD_RESPONSE_TEXT,
+        OAuthError::ClientRegistration(_)
+        | OAuthError::AuthorizationCode(_)
+        | OAuthError::RefreshToken(_)
+        | OAuthError::Logout(_) => SERVER_REJECTED_TEXT,
         _ => UNKNOWN_ERROR_TEXT,
     }
 }
 
 pub const RATE_LIMITED_TEXT: &str = "you have been rate-limited by the server.";
 pub const SERVER_REJECTED_TEXT: &str = "the server rejected it.";
+pub const NO_PERMISSION_TEXT: &str = "you don't have permission to do that.";
 pub const SERVER_PROBLEM_TEXT: &str = "the server encountered a problem.";
 pub const SERVER_SLOW_TEXT: &str = "the server took too long.";
+pub const NO_CONNECTION_TEXT: &str = "no connection to the server.";
+pub const BAD_RESPONSE_TEXT: &str = "the server sent a bad response.";
+pub const STORAGE_PROBLEM_TEXT: &str = "this device's storage had a problem.";
 /// Shown when we can't tell what went wrong, or when there's no error to describe.
 pub const UNKNOWN_ERROR_TEXT: &str = "something went wrong.";
 
 
-/// Returns a string error message for pagination errors,
-/// handling special cases related to common pagination errors, e.g., timeouts.
-pub fn stringify_pagination_error(
-    error: &matrix_sdk_ui::timeline::Error,
-    room_name: &str,
-) -> String {
-    use matrix_sdk::{paginators::PaginatorError, event_cache::EventCacheError};
-    use matrix_sdk_ui::timeline::Error as TimelineError;
-
-    // Transport and server failures have special full-sentence descriptions.
-    let match_sdk_error = |sdk_error: &matrix_sdk::Error| {
-        matches!(sdk_error, matrix_sdk::Error::Http(_) | matrix_sdk::Error::Timeout).then(
-            || format!(
-                "Failed to load earlier messages in \"{room_name}\": {}",
-                stringify_matrix_error(sdk_error),
-            )
-        )
-    };
-
-    match error {
-        TimelineError::PaginationError(PaginationError::NotSupported) => {
-            return format!("Failed to load earlier messages in \"{room_name}\": \
-                pagination is not supported in this timeline focus mode.");
-        }
-        TimelineError::PaginationError(PaginationError::Pagination(PaginatorError::SdkError(sdk_error)))
-        | TimelineError::EventCacheError(EventCacheError::PaginationError(sdk_error)) =>
-        {
-            if let Some(message) = match_sdk_error(sdk_error) {
-                return message; 
-            }
-        }
-        _ => {}
+/// Like [`stringify_matrix_error()`], but if the server rejected the request and said why,
+/// this returns the server's own words, e.g., "You don't have permission to invite users."
+pub fn explain_matrix_error(error: &matrix_sdk::Error) -> Cow<'static, str> {
+    match stringify_matrix_error(error) {
+        text @ (SERVER_REJECTED_TEXT | NO_PERMISSION_TEXT) => get_rejection_reason(error).map_or(text.into(), Cow::Owned),
+        text => text.into(),
     }
-    format!("Failed to load earlier messages in \"{room_name}\": {error}")
+}
+
+/// Returns why the server rejected a request, in its own words.
+///
+/// Returns `None` if it didn't say why, or if users can't make sense of it, e.g., because it has a room ID or URL in it.
+fn get_rejection_reason(error: &matrix_sdk::Error) -> Option<String> {
+    let ErrorBody::Standard(body) = &error.as_client_api_error()?.body else { return None };
+    // Some servers put the error code in front of it, e.g., "M_FORBIDDEN: You can't do this".
+    let reason = match body.message.split_once(": ") {
+        Some((code, reason)) if code.starts_with("M_") => reason.trim(),
+        _ => body.message.trim(),
+    };
+    let is_technical = |word: &str| {
+        let word = word.trim_start_matches(['"', '\'', '`', '(', '[']);
+        word.contains("://")
+            || word.strip_prefix(['!', '$', '/']).is_some_and(|rest| !rest.is_empty())
+            // A name from the server's code, like "user_level", but not "@some_user:matrix.org".
+            || (word.contains('_') && !word.contains(['@', '#']))
+    };
+    if reason.is_empty() || reason.split_whitespace().any(is_technical) {
+        return None;
+    }
+    let period = if reason.ends_with(['.', '!', '?']) { "" } else { "." };
+    Some(format!("{reason}{period}"))
+}
+
+/// Returns the latter half of an error message explaining why the event cache failed.
+pub fn stringify_event_cache_error(error: &matrix_sdk::event_cache::EventCacheError) -> &'static str {
+    use matrix_sdk::{event_cache::EventCacheError, paginators::PaginatorError};
+    match error {
+        EventCacheError::PaginationError(error) => stringify_matrix_error(error),
+        EventCacheError::InitialPaginationError(PaginatorError::SdkError(error)) => stringify_matrix_error(error),
+        EventCacheError::Storage(_) | EventCacheError::LockingStorage(_) => STORAGE_PROBLEM_TEXT,
+        _ => UNKNOWN_ERROR_TEXT,
+    }
+}
+
+/// Returns the latter half of an error message explaining why we couldn't load a timeline's messages.
+pub fn stringify_timeline_load_error(error: &matrix_sdk_ui::timeline::Error) -> &'static str {
+    use matrix_sdk::paginators::PaginatorError;
+    use matrix_sdk_ui::timeline::Error as TimelineError;
+    match error {
+        TimelineError::Sdk(error) => stringify_matrix_error(error),
+        TimelineError::PaginationError(PaginationError::Pagination(PaginatorError::SdkError(error))) => stringify_matrix_error(error),
+        TimelineError::EventCacheError(error) => stringify_event_cache_error(error),
+        _ => UNKNOWN_ERROR_TEXT,
+    }
+}
+
+/// Returns the latter half of an error message explaining why we couldn't read or write a file.
+pub fn stringify_io_error(error: &std::io::Error) -> &'static str {
+    use std::io::ErrorKind;
+    match error.kind() {
+        ErrorKind::NotFound => "it couldn't be found.",
+        ErrorKind::PermissionDenied => "Robrix isn't allowed to access it.",
+        ErrorKind::StorageFull | ErrorKind::QuotaExceeded => "there isn't enough free space.",
+        ErrorKind::ReadOnlyFilesystem => "that location is read-only.",
+        _ => UNKNOWN_ERROR_TEXT,
+    }
+}
+
+/// Returns the latter half of an error message explaining why the user couldn't pick or save a file.
+pub fn stringify_file_picker_error(error: &robius_file_picker::Error) -> &'static str {
+    use robius_file_picker::Error;
+    match error {
+        Error::Io(error) => stringify_io_error(error),
+        Error::InvalidFileName => "that file name isn't allowed.",
+        Error::AlreadyOpen => "another file picker is already open.",
+        Error::Unsupported => "this device doesn't support it.",
+        _ => UNKNOWN_ERROR_TEXT,
+    }
 }
 
 

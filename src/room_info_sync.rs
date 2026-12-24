@@ -11,6 +11,7 @@ use tokio::{runtime::Handle, sync::{broadcast::error::RecvError, mpsc::Unbounded
 
 use crate::{
     room::{PredecessorRoomDetails, room_info::{NOTIFICATION_MODES, RoomInfoAction, RoomInfoDetails, RoomNotificationModes}},
+    settings::notification_settings::stringify_notification_rules_error,
     shared::popup_list::{enqueue_popup_notification, PopupKind},
     utils::{RoomNameId, get_name_or_alias},
 };
@@ -118,7 +119,7 @@ async fn set_notification_mode(room: &Room, notification_settings: &Notification
         Err(error) => {
             error!("Failed to set the notification mode of room {room_name_id:?} to {mode:?}: {error}");
             enqueue_popup_notification(
-                format!("Failed to set the notifications of \"{room_name_id}\" to \"{label}\": {error}"),
+                format!("Failed to set the notifications of \"{room_name_id}\" to \"{label}\": {}", stringify_notification_rules_error()),
                 PopupKind::Error,
                 None,
             );

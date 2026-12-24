@@ -41,7 +41,7 @@ use crate::{
         styles::set_view_bg_color,
     },
     sliding_sync::{MatrixRequest, current_user_id, submit_async_request, upload_avatar_image, wait_for_create_event},
-    utils::{self, RoomNameId, has_only_soft_keyboard},
+    utils::{self, RoomNameId, explain_matrix_error, has_only_soft_keyboard},
 };
 
 /// The join rules that the user can choose from, each with its label and description.
@@ -1053,7 +1053,7 @@ pub async fn create_room(client: Client, details: NewRoomDetails) {
                     "The address #{localpart}:{} is already taken. Please go back and choose another one.",
                     user_id.server_name(),
                 ),
-                _ => format!("Couldn't create the room.\n\nError: {e}"),
+                _ => format!("Couldn't create the room: {}", explain_matrix_error(&e)),
             };
             enqueue_popup_notification(message, PopupKind::Error, None);
             Cx::post_action(CreateRoomAction::Failed);

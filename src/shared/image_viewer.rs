@@ -65,6 +65,21 @@ pub enum ImageViewerError {
     #[error("Please reconnect your internet to load the image")]
     Offline,
 }
+impl From<ImageError> for ImageViewerError {
+    fn from(error: ImageError) -> Self {
+        match error {
+            ImageError::JpgDecode(_)
+            | ImageError::PngDecode(_)
+            | ImageError::GifDecode(_)
+            | ImageError::WebpDecode(_)
+            | ImageError::BmpDecode(_)
+            | ImageError::QoiDecode(_)
+            | ImageError::UnsupportedFormat => Self::UnsupportedFormat,
+            ImageError::PathNotFound(_) => Self::NotFound,
+            _ => Self::BadData,
+        }
+    }
+}
 
 script_mod! {
     use mod.prelude.widgets.*
@@ -737,19 +752,7 @@ impl Widget for ImageViewer {
                     ));
                 }
                 Ok(Err(error)) => {
-                    let error = match error {
-                        ImageError::JpgDecode(_)
-                        | ImageError::PngDecode(_)
-                        | ImageError::GifDecode(_)
-                        | ImageError::WebpDecode(_)
-                        | ImageError::BmpDecode(_)
-                        | ImageError::QoiDecode(_) => ImageViewerError::UnsupportedFormat,
-                        ImageError::EmptyData => ImageViewerError::BadData,
-                        ImageError::PathNotFound(_) => ImageViewerError::NotFound,
-                        ImageError::UnsupportedFormat => ImageViewerError::UnsupportedFormat,
-                        _ => ImageViewerError::BadData,
-                    };
-                    cx.action(ImageViewerAction::Show(LoadState::Error(error)));
+                    cx.action(ImageViewerAction::Show(LoadState::Error(error.into())));
                 }
                 Err(_) => {}
             }
