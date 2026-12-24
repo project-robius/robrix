@@ -5132,17 +5132,31 @@ impl RoomScreenRef {
         inner.handle_room_action_bar_action(cx, action);
     }
 
+    /// Returns whether panes can be opened in this RoomScreen, which is showing a timeline of the given room,
+    /// or will show it once it's initialized (if it's in a background dock tab after dock restore).
+    ///
+    /// Panes are docked in a loaded timeline, and the timeline of a room we aren't in (anymore) never gets loaded.
+    /// But if we got removed from the room while its timeline was already loaded, its panes still work.
+    pub fn can_open_panes(&self, cx: &mut Cx, room_id: &OwnedRoomId) -> bool {
+        self.borrow().is_some_and(|inner| inner.tl_state.is_some())
+            || get_or_fetch_room_membership(cx, room_id)
+                .is_none_or(|membership| membership.state == RoomState::Joined)
+    }
+
     /// Returns the kinds of panes that are docked in the given timeline, which this RoomScreen is showing,
     /// or will show once it's initialized (if it's in a background dock tab after dock restore).
     ///
-    /// Returns `None` if no pane can be docked there, as we aren't in that room and its timeline never got loaded.
+    /// Returns `None` if no pane can be opened there; see [`Self::can_open_panes()`].
     pub fn shown_panes(&self, cx: &mut Cx, timeline_kind: &TimelineKind) -> Option<Vec<RoomPaneKind>> {
-        let inner = self.borrow()?;
-        if inner.tl_state.is_some() {
-            Some(inner.view.room_pane_dock(cx, ids!(room_pane_dock)).shown_panes())
-        } else {
-            inner.not_joined.is_none().then(|| timeline_state_store::stored_panes(timeline_kind))
+        if !self.can_open_panes(cx, timeline_kind.room_id()) {
+            return None;
         }
+        let inner = self.borrow()?;
+        Some(if inner.tl_state.is_some() {
+            inner.view.room_pane_dock(cx, ids!(room_pane_dock)).shown_panes()
+        } else {
+            timeline_state_store::stored_panes(timeline_kind)
+        })
     }
 
     /// Jumps to the given event once this RoomScreen has drawn the given timeline,
