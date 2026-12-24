@@ -844,11 +844,18 @@ impl PusherManager {
                 || (self.checks.get_failure(&provider.id, self.is_app_active).is_none() && !self.checks.has_passed(pusher)))
     }
 
+    /// Returns whether we register with the same push service again if a test push doesn't come through it, which we do
+    /// once if there's no other push service.
+    fn should_register_again(&self) -> bool {
+        !self.setup.has_registered_again && !self.has_other_provider()
+    }
+
     /// Sends a test push to `provider`'s `pusher`.
     fn start_test(&mut self, provider: PushProvider, pusher: SavedPusher) {
         let Some(session) = &self.current else { return };
         log!("Sending a test push through {}.", provider.name);
-        self.test = Some(RunningTest::start(&session.client, provider, pusher, self.is_test_requested));
+        let resends_if_refused = !self.should_register_again();
+        self.test = Some(RunningTest::start(&session.client, provider, pusher, self.is_test_requested, resends_if_refused));
         self.set_status(PushStatus { state: PushState::On, test: PushTest::Running, ..self.status.clone() });
     }
 
@@ -888,10 +895,7 @@ impl PusherManager {
         };
         // It may have dropped the endpoint it gave us, like macOS does with its first one after it first connects to APNs.
         // Registering again gets a working one, which is worth a try before push fails for lack of another push service.
-        if matches!(outcome, TestOutcome::NotArrived | TestOutcome::Rejected)
-            && !self.setup.has_registered_again
-            && !self.has_other_provider()
-        {
+        if matches!(outcome, TestOutcome::NotArrived | TestOutcome::Rejected) && self.should_register_again() {
             warning!("A test push didn't come through {}, so we register with it again.", provider.name);
             self.setup.has_registered_again = true;
             self.setup.tried.retain(|tried| *tried != provider.id);
@@ -911,6 +915,9 @@ impl PusherManager {
                     self.checks.save(&session.user_id).await;
                 }
                 self.set_test(PushTest::Passed);
+                // The homeserver deletes the pusher if the push service refuses one of its pushes, as Google's may
+                // for a new endpoint, so we set it again soon, once that's over.
+                self.schedule_job_retry(Job::Set);
                 return;
             }
             TestOutcome::Inconclusive(reason) => {

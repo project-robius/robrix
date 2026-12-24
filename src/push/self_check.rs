@@ -36,6 +36,11 @@ const TEST_ROOM_ID: &str = "!robrix-push-test:robrix.invalid";
 const TEST_TIMEOUT: Duration = Duration::from_secs(30);
 /// How long the gateway gets to take a test push.
 const GATEWAY_TIMEOUT: Duration = Duration::from_secs(15);
+/// How long a push service may refuse a test push before we take its word for it. Google's, for example, may only accept
+/// pushes to a new endpoint a few seconds after it handed it out.
+const MAX_REFUSED_TIME: Duration = Duration::from_secs(60);
+/// How long we wait before sending a refused test push again.
+const RESEND_DELAY: Duration = Duration::from_secs(3);
 /// How often we look for the notification service extension's record of a test push.
 const ARRIVAL_CHECK_INTERVAL: Duration = Duration::from_millis(100);
 /// How late a test can end before we take it that Robrix was paused meanwhile, like in the background,
@@ -82,7 +87,8 @@ pub(super) struct RunningTest {
 
 impl RunningTest {
     /// Sends a test push to `pusher`'s gateway, and waits for it to come back through `provider`.
-    pub fn start(client: &Client, provider: PushProvider, pusher: SavedPusher, is_requested: bool) -> Self {
+    /// With `resends_if_refused`, `provider` gets some time to accept it.
+    pub fn start(client: &Client, provider: PushProvider, pusher: SavedPusher, is_requested: bool, resends_if_refused: bool) -> Self {
         let nonce = Uuid::new_v4().simple().to_string();
         let event_id = format!("{TEST_EVENT_ID_PREFIX}{nonce}");
         let mut data = pusher.data.clone();
@@ -98,7 +104,7 @@ impl RunningTest {
             payload.insert("robrix_is_requested_test".into(), is_requested.into());
         }
         let (arrived, arrival) = oneshot::channel();
-        let task = tokio::spawn(run_test(client.clone(), pusher.clone(), event_id.clone(), data, nonce, arrival));
+        let task = tokio::spawn(run_test(client.clone(), pusher.clone(), event_id.clone(), data, nonce, arrival, resends_if_refused));
         Self { event_id, provider, pusher, is_requested, arrived: Some(arrived), task }
     }
 
@@ -150,13 +156,23 @@ async fn run_test(
     data: JsonObject,
     nonce: String,
     arrival: oneshot::Receiver<()>,
+    resends_if_refused: bool,
 ) -> TestOutcome {
     // Records of earlier tests' pushes that came too late.
     if let Err(e) = tokio::fs::remove_dir_all(get_arrivals_dir()).await && e.kind() != ErrorKind::NotFound {
         warning!("Failed to delete the records of earlier test pushes: {e}");
     }
-    if let Err(outcome) = send_test_push(&client, &pusher, &event_id, data).await {
-        return outcome;
+    let last_send_time = Instant::now() + if resends_if_refused { MAX_REFUSED_TIME } else { Duration::ZERO };
+    loop {
+        let is_last_send = Instant::now() >= last_send_time;
+        match send_test_push(&client, &pusher, &event_id, data.clone()).await {
+            Ok(()) => break,
+            Err(TestOutcome::Rejected) if !is_last_send => {
+                log!("The push service refused a test push, so we send it again soon.");
+                sleep(RESEND_DELAY).await;
+            }
+            Err(outcome) => return outcome,
+        }
     }
     let deadline = Instant::now() + TEST_TIMEOUT;
     let arrival_file = get_arrivals_dir().join(nonce);
