@@ -196,7 +196,7 @@ impl Invites {
         }
     }
 
-    fn remove_invite(&mut self, room_id: &RoomId) {
+    pub(crate) fn remove_invite(&mut self, room_id: &RoomId) {
         let Some(index) = self.pending.iter().position(|invite| invite.room_id == room_id) else { return };
         if !self.pending.remove(index).is_seen {
             self.needs_render = true;
@@ -238,12 +238,13 @@ impl NotificationsTaskState {
     pub(crate) async fn on_room_info_updated(&mut self, room_id: &RoomId, reasons: RoomInfoNotableUpdateReasons) {
         let room = self.client.get_room(room_id);
         let is_membership_changed = reasons.contains(RoomInfoNotableUpdateReasons::MEMBERSHIP);
+        let state = room.as_ref().map(|room| room.state());
+        // Accepting, declining or losing an invite is the only thing that removes it. If a push showed one that the user accepted
+        // on another device before we got its room, that's no change to us.
+        if state == Some(RoomState::Joined) || is_membership_changed && state != Some(RoomState::Invited) {
+            self.invites.remove_invite(room_id);
+        }
         if is_membership_changed {
-            let state = room.as_ref().map(|room| room.state());
-            // Accepting, declining or losing an invite is the only thing that removes it.
-            if state != Some(RoomState::Invited) {
-                self.invites.remove_invite(room_id);
-            }
             // The user left the room, or was kicked or banned from it.
             if !matches!(state, Some(RoomState::Joined | RoomState::Invited | RoomState::Knocked)) {
                 // Its threads that we know of are conversations of their own.

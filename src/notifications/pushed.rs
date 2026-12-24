@@ -52,7 +52,7 @@ const SHOW_CHECK_INTERVAL: Duration = Duration::from_millis(100);
 const ACTIVE_IDS_TIMEOUT: Duration = Duration::from_secs(2);
 
 /// What the notification service extension showed for one pushed event, or for one that the device got no push for.
-#[derive(Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub(crate) struct PushedEvent {
     pub room_id: OwnedRoomId,
     /// The event, unless it's an invite that the homeserver no longer lists.
@@ -60,13 +60,16 @@ pub(crate) struct PushedEvent {
     pub shown: PushedShown,
 }
 
-#[derive(Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub(crate) enum PushedShown {
     /// The notification of the event's timeline, with all the messages it shows, oldest first,
     /// the event's being the newest.
     Room { messages: Vec<SavedMessage> },
     /// The invites notification, for the invite that the event is.
     Invite,
+    /// Nothing: the user read the room's messages or answered its invite on another device,
+    /// so the app badge no longer counts what came before this.
+    ReadElsewhere,
 }
 
 impl PushedEvent {
@@ -77,7 +80,7 @@ impl PushedEvent {
     }
 
     /// Returns the timeline whose notification it showed, along with the messages that notification shows,
-    /// or `None` if it showed the invites notification.
+    /// or `None` if it showed something else.
     pub(crate) fn get_timeline_messages(&self) -> Option<(TimelineKind, &[SavedMessage])> {
         let PushedShown::Room { messages } = &self.shown else { return None };
         let thread_root_event_id = messages.last().and_then(|newest| newest.thread_root_event_id.clone());
@@ -228,8 +231,14 @@ pub(crate) async fn load_pushed_events(user_id: &UserId) -> Vec<(PathBuf, Option
             }
         };
         // A timeline's newer file also has the older messages if its notification still showed them then.
-        let is_replaced = pushed.as_ref().and_then(|pushed| pushed.event_id.as_deref()).is_some_and(|event_id| {
-            pushed_events.iter().filter_map(|(_, newer)| newer.as_ref()).any(|newer| newer.has_shown(event_id))
+        let is_replaced = pushed.as_ref().is_some_and(|pushed| {
+            pushed_events.iter().filter_map(|(_, newer)| newer.as_ref()).any(|newer| match (&pushed.event_id, &pushed.shown) {
+                (Some(event_id), _) => newer.has_shown(event_id),
+                (None, PushedShown::ReadElsewhere) => {
+                    matches!(newer.shown, PushedShown::ReadElsewhere) && newer.room_id == pushed.room_id
+                }
+                _ => false,
+            })
         });
         if is_replaced {
             replaced_files.push(path);
@@ -309,6 +318,7 @@ impl PushedBadge {
         match pushed.shown {
             PushedShown::Room { .. } => self.rooms.insert(pushed.room_id.clone()),
             PushedShown::Invite => self.invites.insert(pushed.room_id.clone()),
+            PushedShown::ReadElsewhere => self.rooms.remove(&pushed.room_id) | self.invites.remove(&pushed.room_id),
         };
     }
 
@@ -364,6 +374,11 @@ impl NotificationsTaskState {
         for (_, pushed) in &pushed_events {
             let Some(pushed) = pushed else { continue };
             let Some((timeline, messages)) = pushed.get_timeline_messages() else {
+                if matches!(pushed.shown, PushedShown::ReadElsewhere) {
+                    // Our own sync brings what the user read, but not always which invites they answered.
+                    self.invites.remove_invite(&pushed.room_id);
+                    continue;
+                }
                 let invite = pushed.event_id.iter().map(|event_id| HandledEvent { event_id: event_id.clone(), sent_at: None, was_shown: true });
                 self.handled.mark_events_as_handled(&pushed.room_id, invite);
                 self.invites.add_pushed_invite(&pushed.room_id);
@@ -518,7 +533,7 @@ pub(crate) struct PushMarker {
 
 impl PushMarker {
     pub(crate) fn new(pushed: &PushedNotification, room_id: &RoomId, event_id: &EventId) -> Self {
-        let marker = Self { placeholder_id: format!("crash {event_id}"), has_crashed_before: Self::get_path().exists() };
+        let marker = Self { placeholder_id: format!("crash {event_id}"), has_crashed_before: Self::has_crashed() };
         if marker.has_crashed_before {
             warning!("The extension crashed on an earlier push, so this one only shows its own event.");
         } else if let Err(e) = std::fs::write(Self::get_path(), &marker.placeholder_id) {
@@ -532,6 +547,11 @@ impl PushMarker {
             if let Err(e) = result { warning!("Couldn't schedule the placeholder for a push: {e}") }
         }
         marker
+    }
+
+    /// Returns whether the extension crashed on an earlier push, and Robrix hasn't run since.
+    pub(crate) fn has_crashed() -> bool {
+        Self::get_path().exists()
     }
 
     /// Deletes the file that a crash left, along with that push's placeholder.
