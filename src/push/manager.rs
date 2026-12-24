@@ -16,7 +16,7 @@ use ruma::OwnedUserId;
 use tokio::{
     sync::{mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel}, oneshot, watch},
     task::{JoinError, JoinHandle, JoinSet, spawn_blocking},
-    time::{Instant, sleep_until, timeout},
+    time::{Instant, sleep_until, timeout, timeout_at},
 };
 use crate::{
     notifications::{SessionEnd, SessionState},
@@ -25,6 +25,7 @@ use crate::{
     sliding_sync::{BackgroundSyncRequest, MatrixRequest, submit_async_request},
 };
 use super::{
+    encrypted_messages::{EncryptedMessagesRule, update_rule_before_logout},
     init_push, parse_push_payload,
     processing::{ReceivedPush, process_push},
     pusher::{
@@ -69,6 +70,8 @@ pub enum PushRequest {
     /// since pushes only bring notifications, and on Apple platforms the notification service extension,
     /// which sees test pushes there, only runs for pushes that the OS may show.
     SetNotificationsAllowed(bool),
+    /// The user wants mentions in encrypted rooms to be pushed rather than emails about the messages they missed.
+    TurnOffEmails,
     /// The user is logging out, so the pusher goes while the session can still delete it.
     /// `ack` gets an answer once it's gone or we gave up.
     Logout { ack: oneshot::Sender<()> },
@@ -130,6 +133,7 @@ pub(crate) fn spawn_pusher_manager(
         is_session_open: true,
         background_syncs,
         current: None,
+        encrypted_messages_rule: None,
         status: PushStatus::default(),
         endpoint: None,
         pusher: None,
@@ -229,6 +233,8 @@ struct PusherManager {
     is_session_open: bool,
     background_syncs: UnboundedSender<BackgroundSyncRequest>,
     current: Option<Session>,
+    /// Has the homeserver push every encrypted message while the current account needs that.
+    encrypted_messages_rule: Option<EncryptedMessagesRule>,
     /// What we last posted to the UI.
     status: PushStatus,
     /// The endpoint the push service gave the current account, until it drops it.
@@ -370,6 +376,9 @@ impl PusherManager {
                     self.status.providers = get_usable_providers(&providers);
                 }
                 Cx::post_action(PushAction::StatusChanged(self.status.clone()));
+                if let Some(rule) = &self.encrypted_messages_rule {
+                    rule.on_settings_shown();
+                }
             }
             PushRequest::Test => {
                 if !self.can_register() { return }
@@ -398,18 +407,31 @@ impl PusherManager {
                     self.on_app_active().await;
                 }
             }
+            PushRequest::TurnOffEmails => {
+                if let Some(rule) = &self.encrypted_messages_rule {
+                    rule.turn_off_emails();
+                }
+            }
             PushRequest::Logout { ack } => {
                 self.is_logging_out = true;
                 self.stop_pusher_work();
-                if let Some(Session { client, user_id, .. }) = &self.current
-                    && let Err(failure) = delete_saved_pusher(client, user_id, LOGOUT_PUSHER_TIMEOUT).await
-                {
-                    warning!("Couldn't delete the pusher before logging out: {:?}", failure.1);
+                self.encrypted_messages_rule = None;
+                if let Some(Session { client, user_id, .. }) = &self.current {
+                    let deadline = Instant::now() + LOGOUT_PUSHER_TIMEOUT;
+                    match delete_saved_pusher(client, user_id, LOGOUT_PUSHER_TIMEOUT).await {
+                        Ok(()) => match timeout_at(deadline, update_rule_before_logout(client)).await {
+                            Ok(Ok(())) => {}
+                            Ok(Err(e)) => warning!("Couldn't update the push rule for encrypted messages before logging out: {e}"),
+                            Err(_) => warning!("Timed out updating the push rule for encrypted messages before logging out."),
+                        }
+                        Err(failure) => warning!("Couldn't delete the pusher before logging out: {:?}", failure.1),
+                    }
                 }
                 let _ = ack.send(());
             }
             PushRequest::LogoutFailed => {
                 self.is_logging_out = false;
+                self.keep_encrypted_messages_rule_updated();
                 if self.can_register() {
                     self.register().await;
                 }
@@ -431,6 +453,7 @@ impl PusherManager {
                 let is_enabled = prefs.is_enabled;
                 self.checks = PushChecks::load(&user_id).await;
                 self.current = Some(Session { client, user_id, prefs });
+                self.keep_encrypted_messages_rule_updated();
                 self.status = PushStatus::default();
                 // Push services can change endpoints while we're not running, so we register on every start.
                 if is_enabled {
@@ -441,6 +464,7 @@ impl PusherManager {
             }
             SessionState::SignedOut { ended } => {
                 self.stop_pusher_work();
+                self.encrypted_messages_rule = None;
                 self.is_logging_out = false;
                 self.checks = PushChecks::default();
                 if let Some(session) = self.current.take()
@@ -457,6 +481,11 @@ impl PusherManager {
             }
             SessionState::Restoring => {}
         }
+    }
+
+    /// From now on, has the homeserver push every encrypted message whenever the current account needs that.
+    fn keep_encrypted_messages_rule_updated(&mut self) {
+        self.encrypted_messages_rule = self.current.as_ref().map(|session| EncryptedMessagesRule::keep_updated(session.client.clone()));
     }
 
     /// Sets push up from the top: registers the current account with the push service the user picked,
@@ -745,6 +774,9 @@ impl PusherManager {
                 log!("Set the pusher for pushes through {} via {}.", get_name(provider.as_ref()), pusher.gateway);
                 self.retry_delay = FIRST_RETRY_DELAY;
                 self.pusher = Some(pusher.clone());
+                if let Some(rule) = &self.encrypted_messages_rule {
+                    rule.on_pusher_set();
+                }
                 let failure = provider.as_ref()
                     .and_then(|provider| self.checks.get_failure(&provider.id, self.is_app_active))
                     .cloned();
@@ -787,7 +819,12 @@ impl PusherManager {
                 }
                 self.set_state(PushState::Failed(message));
             }
-            JobOutcome::Deleted(Ok(())) => self.retry_delay = FIRST_RETRY_DELAY,
+            JobOutcome::Deleted(Ok(())) => {
+                self.retry_delay = FIRST_RETRY_DELAY;
+                if let Some(rule) = &self.encrypted_messages_rule {
+                    rule.on_pusher_deleted();
+                }
+            }
             JobOutcome::Deleted(Err(failure)) => {
                 let (pusher, error) = *failure;
                 error!("Deleting the pusher failed: {error:?}");

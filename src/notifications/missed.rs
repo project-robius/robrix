@@ -13,6 +13,7 @@ use matrix_sdk::{
     cross_process_lock::CrossProcessLockConfig,
     deserialized_responses::{DisplayName, TimelineEvent},
     event_cache::is_implicit_read_receipt,
+    notification_settings::is_push_rule_for_encrypted_events,
     serde_helpers::{extract_relation, extract_thread_root},
     sync::{JoinedRoomUpdate, RoomUpdates},
 };
@@ -117,6 +118,10 @@ impl PushContext {
         pushed_event_id: &EventId,
         since: MilliSecondsSinceUnixEpoch,
     ) -> anyhow::Result<MissedEvents> {
+        // If a push rule makes the homeserver list every encrypted message, we only know which ones notify once we decrypt them.
+        let lists_every_encrypted_message = client.account().push_rules().await
+            .is_ok_and(|push_rules| push_rules.override_.iter().any(|rule| rule.enabled && is_push_rule_for_encrypted_events(rule)));
+        let max_listed = if lists_every_encrypted_message { usize::MAX } else { MAX_MISSED_EVENTS };
         let mut listed = Vec::new();
         let mut is_list_complete = false;
         let mut pushed_event_time = None;
@@ -153,7 +158,7 @@ impl PushContext {
                     actions: notification.actions,
                     received_at: notification.ts,
                 });
-                if listed.len() == MAX_MISSED_EVENTS && pushed_event_time.is_some() { break 'pages }
+                if listed.len() == max_listed && pushed_event_time.is_some() { break 'pages }
             }
             from = response.next_token;
             if from.is_none() {
@@ -161,8 +166,8 @@ impl PushContext {
                 break;
             }
         }
-        listed.truncate(MAX_MISSED_EVENTS);
-        let num_room_pages = if listed.len() == MAX_MISSED_EVENTS {
+        listed.truncate(max_listed);
+        let num_room_pages = if listed.len() == max_listed {
             0
         } else if !is_list_complete || get_age(since) > LISTED_TIME {
             // By then, even the newest push may have expired, so this one can be the first after days offline
@@ -196,10 +201,12 @@ impl PushContext {
             if !room_ids.contains(&&*missed.room_id) { room_ids.push(&missed.room_id) }
         }
         for room_ids in room_ids.chunks(MAX_ROOMS_AT_ONCE) {
+            let max_messages = MAX_MISSED_EVENTS.saturating_sub(news.get_num_messages());
+            if max_messages == 0 { break }
             let events: Vec<&MissedEvent> = missed_events.listed.iter().rev().filter(|missed| room_ids.contains(&&*missed.room_id)).collect();
             let result = timeout_at(deadline, async {
                 let (fetched_client, updates) = fetch_rooms(client, &events).await?;
-                anyhow::Ok(self.build_missed_news(client, notification_client, &fetched_client, &updates, pushed_event_id, &events).await)
+                anyhow::Ok(self.build_missed_news(client, notification_client, &fetched_client, &updates, pushed_event_id, &events, max_messages).await)
             }).await.unwrap_or_else(|_| Err(anyhow!("It took too long")));
             match result {
                 Ok(older) => news.prepend(older),
@@ -270,7 +277,8 @@ impl PushContext {
                         continue;
                     }
                     let actions = push_context.for_event(event.raw()).await;
-                    if actions.iter().any(Action::should_notify) {
+                    // One that's still encrypted may mention the user, for example, which shows once we get its room key.
+                    if actions.iter().any(Action::should_notify) || is_encrypted(event) {
                         unlisted.push(MissedEvent {
                             room_id: room_id.clone(),
                             event_id: event_id.to_owned(),
@@ -282,9 +290,9 @@ impl PushContext {
                 }
             }
             unlisted.sort_by_key(|missed| missed.received_at);
-            let num_left_out = (news.get_num_messages() + unlisted.len()).saturating_sub(MAX_MISSED_EVENTS);
-            let unlisted: Vec<&MissedEvent> = unlisted.iter().skip(num_left_out).collect();
-            news.prepend(self.build_missed_news(client, notification_client, &fetched_client, &updates, pushed_event_id, &unlisted).await);
+            let unlisted: Vec<&MissedEvent> = unlisted.iter().collect();
+            let max_messages = MAX_MISSED_EVENTS.saturating_sub(news.get_num_messages());
+            news.prepend(self.build_missed_news(client, notification_client, &fetched_client, &updates, pushed_event_id, &unlisted, max_messages).await);
             // The homeserver notified about every invite the same way.
             let invites_level = NotifyAbout::Invites.get_level(&fetched_client.account().push_rules().await?);
             if invites_level != Some(NotificationLevel::Off) {
@@ -295,12 +303,14 @@ impl PushContext {
                 news.prepend(News { invites, ..News::default() });
             }
             // Both lists are sorted by the newest messages, so there's only more if all these rooms of one of them have new ones.
-            if num_active_rooms < MAX_LIST_ROOMS_AT_ONCE || num_left_out > 0 { break }
+            if num_active_rooms < MAX_LIST_ROOMS_AT_ONCE || news.get_num_messages() >= MAX_MISSED_EVENTS { break }
         }
         Ok(())
     }
 
     /// Returns what's still news of these missed events, which are oldest first, going by their rooms as we just fetched them.
+    /// Of the messages, only the newest `max_messages` count.
+    #[allow(clippy::too_many_arguments)]
     async fn build_missed_news(
         &self,
         client: &Client,
@@ -309,6 +319,7 @@ impl PushContext {
         updates: &RoomUpdates,
         pushed_event_id: &EventId,
         missed_events: &[&MissedEvent],
+        max_messages: usize,
     ) -> News {
         let mut news = News::default();
         let mut events = Vec::with_capacity(missed_events.len());
@@ -346,7 +357,9 @@ impl PushContext {
             }
         }
 
-        for (room, update, missed, event) in events {
+        let mut notifying = Vec::new();
+        for (room, update, missed, event) in events.into_iter().rev() {
+            if notifying.len() == max_messages { break }
             let Some(notifying_event) = get_notifying_event(event.raw()) else { continue };
             // Without the room's push rules, all we know is how the homeserver notified about it.
             let actions = room.event_push_actions(event.raw()).await.ok().flatten().unwrap_or_else(|| missed.actions.clone());
@@ -356,6 +369,10 @@ impl PushContext {
             {
                 continue;
             }
+            notifying.push((room, update, missed, event, notifying_event, actions));
+        }
+
+        for (room, update, missed, event, notifying_event, actions) in notifying.into_iter().rev() {
             let has_sound = makes_sound(&room, &notifying_event, event.raw(), &actions).await;
             let mut edits = Vec::new();
             for edit in &update.timeline.events {

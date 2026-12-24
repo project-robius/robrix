@@ -214,13 +214,14 @@ ruma = { git = "https://github.com/project-robius/ruma.git", branch = "tsp" }
 ## deleting a message that was cancelled too late, applying read receipts and tags before they're sent,
 ## taking back reactions without a connection, keeping unsent changes when a timeline is reset,
 ## editing, deleting, and reacting to messages that were dropped from a timeline, saying who deleted a message,
+## ignoring push rules that are only there to have encrypted messages pushed,
 ## and fixes for room names, the names of people who left, member counts, unread counts, read receipts, the read marker,
 ## and joining a space's rooms again (including <https://github.com/matrix-org/matrix-rust-sdk/pull/7651>).
 ## Remove this once they're all merged upstream.
 [patch."https://github.com/matrix-org/matrix-rust-sdk"]
-matrix-sdk = { git = "https://github.com/project-robius/matrix-rust-sdk", branch = "robrix_dropped_items" }
-matrix-sdk-base = { git = "https://github.com/project-robius/matrix-rust-sdk", branch = "robrix_dropped_items" }
-matrix-sdk-ui = { git = "https://github.com/project-robius/matrix-rust-sdk", branch = "robrix_dropped_items" }
+matrix-sdk = { git = "https://github.com/project-robius/matrix-rust-sdk", branch = "robrix_encrypted_push_rule" }
+matrix-sdk-base = { git = "https://github.com/project-robius/matrix-rust-sdk", branch = "robrix_encrypted_push_rule" }
+matrix-sdk-ui = { git = "https://github.com/project-robius/matrix-rust-sdk", branch = "robrix_encrypted_push_rule" }
 
 [build-dependencies]
 toml = "1"
