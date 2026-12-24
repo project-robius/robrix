@@ -7,7 +7,7 @@ use matrix_sdk_ui::timeline::{self, EventTimelineItem, MemberProfileChange, Prof
 use ruma::{OwnedRoomId, OwnedUserId, UserId, events::StateEventContentChange};
 
 use crate::{
-    event_preview::{is_email_invite_revocation, membership_transition_of, redactor_and_reason},
+    event_preview::{is_email_invite_revocation, membership_transition_of},
     home::{
         room_read_receipt::{AvatarRowWidgetRefExt, populate_read_receipts},
         new_message_context_menu::MessageDetails,
@@ -199,9 +199,7 @@ fn summary_entry_of(
         None,
     );
     let Some(content) = content else {
-        let by_sender = event_tl_item.latest_json()
-            .and_then(redactor_and_reason)
-            .is_some_and(|(redactor, _)| redactor == sender);
+        let by_sender = event_tl_item.redacted_by() == Some(sender);
         return Some(about_user(sender, sender_name(), StateChange::DeletedMessage { by_sender }));
     };
     Some(match content {

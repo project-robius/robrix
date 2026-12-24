@@ -3777,7 +3777,7 @@ dependencies = [
 [[package]]
 name = "matrix-sdk"
 version = "0.20.0"
-source = "git+https://github.com/project-robius/matrix-rust-sdk?branch=robrix_left_member_names#1abbdd36bdc423dc364890b59d89d1cd0d6b790d"
+source = "git+https://github.com/project-robius/matrix-rust-sdk?branch=robrix_dropped_items#180b1a06cb298ae241f6daa78c8764a903d60bb6"
 dependencies = [
  "anymap3",
  "as_variant",
@@ -3832,7 +3832,7 @@ dependencies = [
 [[package]]
 name = "matrix-sdk-base"
 version = "0.20.0"
-source = "git+https://github.com/project-robius/matrix-rust-sdk?branch=robrix_left_member_names#1abbdd36bdc423dc364890b59d89d1cd0d6b790d"
+source = "git+https://github.com/project-robius/matrix-rust-sdk?branch=robrix_dropped_items#180b1a06cb298ae241f6daa78c8764a903d60bb6"
 dependencies = [
  "as_variant",
  "async-trait",
@@ -3860,7 +3860,7 @@ dependencies = [
 [[package]]
 name = "matrix-sdk-common"
 version = "0.20.0"
-source = "git+https://github.com/project-robius/matrix-rust-sdk?branch=robrix_left_member_names#1abbdd36bdc423dc364890b59d89d1cd0d6b790d"
+source = "git+https://github.com/project-robius/matrix-rust-sdk?branch=robrix_dropped_items#180b1a06cb298ae241f6daa78c8764a903d60bb6"
 dependencies = [
  "eyeball-im",
  "futures-core",
@@ -3883,7 +3883,7 @@ dependencies = [
 [[package]]
 name = "matrix-sdk-crypto"
 version = "0.20.0"
-source = "git+https://github.com/project-robius/matrix-rust-sdk?branch=robrix_left_member_names#1abbdd36bdc423dc364890b59d89d1cd0d6b790d"
+source = "git+https://github.com/project-robius/matrix-rust-sdk?branch=robrix_dropped_items#180b1a06cb298ae241f6daa78c8764a903d60bb6"
 dependencies = [
  "aes 0.9.4",
  "as_variant",
@@ -3921,7 +3921,7 @@ dependencies = [
 [[package]]
 name = "matrix-sdk-indexeddb"
 version = "0.20.0"
-source = "git+https://github.com/project-robius/matrix-rust-sdk?branch=robrix_left_member_names#1abbdd36bdc423dc364890b59d89d1cd0d6b790d"
+source = "git+https://github.com/project-robius/matrix-rust-sdk?branch=robrix_dropped_items#180b1a06cb298ae241f6daa78c8764a903d60bb6"
 dependencies = [
  "async-trait",
  "base64 0.23.1",
@@ -3954,7 +3954,7 @@ dependencies = [
 [[package]]
 name = "matrix-sdk-sqlite"
 version = "0.20.0"
-source = "git+https://github.com/project-robius/matrix-rust-sdk?branch=robrix_left_member_names#1abbdd36bdc423dc364890b59d89d1cd0d6b790d"
+source = "git+https://github.com/project-robius/matrix-rust-sdk?branch=robrix_dropped_items#180b1a06cb298ae241f6daa78c8764a903d60bb6"
 dependencies = [
  "as_variant",
  "async-trait",
@@ -3983,7 +3983,7 @@ dependencies = [
 [[package]]
 name = "matrix-sdk-store-encryption"
 version = "0.20.0"
-source = "git+https://github.com/project-robius/matrix-rust-sdk?branch=robrix_left_member_names#1abbdd36bdc423dc364890b59d89d1cd0d6b790d"
+source = "git+https://github.com/project-robius/matrix-rust-sdk?branch=robrix_dropped_items#180b1a06cb298ae241f6daa78c8764a903d60bb6"
 dependencies = [
  "base64 0.23.1",
  "blake3",
@@ -4005,7 +4005,7 @@ dependencies = [
 [[package]]
 name = "matrix-sdk-ui"
 version = "0.20.0"
-source = "git+https://github.com/project-robius/matrix-rust-sdk?branch=robrix_left_member_names#1abbdd36bdc423dc364890b59d89d1cd0d6b790d"
+source = "git+https://github.com/project-robius/matrix-rust-sdk?branch=robrix_dropped_items#180b1a06cb298ae241f6daa78c8764a903d60bb6"
 dependencies = [
  "as_variant",
  "async-rx",

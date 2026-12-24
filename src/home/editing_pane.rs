@@ -10,6 +10,7 @@ use matrix_sdk_ui::timeline::{EventTimelineItem, MsgLikeKind, TimelineEventItemI
 
 use crate::shared::mentionable_text_input::{contains_room_mention, MentionableTextInputWidgetExt, MentionableTextInputWidgetRefExt, MentionableTextInputState};
 use crate::{
+    home::send_status_indicator::stringify_timeline_send_error,
     notifications::RejectedEdit,
     settings::app_preferences::{AppPreferencesGlobal, AppPreferencesAction},
     shared::popup_list::{enqueue_popup_notification, PopupKind},
@@ -466,7 +467,7 @@ impl EditingPane {
             },
             Err(e) => {
                 enqueue_popup_notification(
-                    format!("Failed to edit message: {}", e),
+                    format!("Couldn't send your edit: {}", stringify_timeline_send_error(&e)),
                     PopupKind::Error,
                     None,
                 );
