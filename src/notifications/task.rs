@@ -53,7 +53,7 @@ use super::{
     VisibleScreens,
     avatars::{AvatarCache, delete_avatar_files, get_avatars_dir},
     gaps::Gaps,
-    handled::HandledEvents,
+    handled::{HandledEvents, get_login_history},
     images::{ImageCache, delete_image_files},
     pipeline::{Candidate, Invites, UndecryptedEvent},
     push_work::PushWork,
@@ -268,8 +268,6 @@ async fn run_notifications_task(
         error!("BUG: started the notifications task for a client that isn't logged in.");
         return;
     };
-    // Sync hasn't started yet, so only a fresh login has no rooms.
-    let is_fresh_login = client.rooms().is_empty();
 
     // Both handlers send into this task's own channel, so an older client's handlers can't reach a newer session.
     let (candidate_sender, mut candidates) = unbounded_channel();
@@ -343,18 +341,25 @@ async fn run_notifications_task(
     };
 
     let mut saved = load_notifications_state(&own_user_id).await;
+    let login_history = saved.as_ref().and_then(|saved| get_login_history(&client, saved));
+    if login_history.is_none() && let Some(saved) = &mut saved {
+        // These are from an earlier login, and what came before the new one isn't news.
+        saved.last_sync_time = None;
+        saved.gaps.clear();
+    }
     let last_sync_time = saved.as_ref().and_then(|saved| saved.last_sync_time);
+    let known_until = last_sync_time.or(login_history.as_ref().and_then(|login_history| login_history.until));
     let unconfirmed_posts = saved.iter()
         .flat_map(|saved| &saved.unconfirmed_ids)
         .filter_map(|id| Some((NotificationKey::from_notification_id(id)?, 1)))
         .collect();
-    let gaps = Gaps::new(&client, saved.as_mut().map(|saved| mem::take(&mut saved.gaps)).unwrap_or_default(), last_sync_time);
-    let (saved_events, badge, invites, posted_events, posted_messages) = match saved {
+    let gaps = Gaps::new(&client, saved.as_mut().map(|saved| mem::take(&mut saved.gaps)).unwrap_or_default(), known_until);
+    let (handled_events, badge, invites, posted_events, posted_messages) = match saved {
         Some(saved) => {
             let (posted_events, posted_messages) = (saved.get_posted_events(), saved.get_posted_messages());
-            (Some(saved.handled_events), BadgeCount::new(saved.badge_rooms), Invites::new(saved.invites), posted_events, posted_messages)
+            (saved.handled_events, BadgeCount::new(saved.badge_rooms), Invites::new(saved.invites), posted_events, posted_messages)
         }
-        None => (None, BadgeCount::default(), Invites::default(), FxHashMap::default(), FxHashMap::default()),
+        None => Default::default(),
     };
     let (crate_answer_sender, mut crate_answers) = unbounded_channel();
     let mut state = NotificationsTaskState {
@@ -375,7 +380,7 @@ async fn run_notifications_task(
         waiting: FxHashMap::default(),
         undecrypted: FxHashMap::default(),
         invites,
-        handled: HandledEvents::new(&client, saved_events, last_sync_time, is_fresh_login),
+        handled: HandledEvents::new(handled_events, last_sync_time, login_history),
         gaps,
         badge,
         avatars: AvatarCache::default(),
@@ -408,7 +413,7 @@ async fn run_notifications_task(
         has_session_ended: false,
     };
     // Invites we already knew about never alert. After a fresh login, that's the ones pending at the first sync.
-    if !is_fresh_login {
+    if !state.handled.is_waiting_for_first_sync() {
         state.invites.add_known_invites(&client).await;
     }
     // What the notification service extension showed while we weren't running joins what we saved.
@@ -851,9 +856,11 @@ impl NotificationsTaskState {
                 Candidate::Notified { event: RawAnySyncOrStrippedTimelineEvent::Sync(event), .. } => extract_timestamp(event, now),
                 _ => None,
             });
-            self.handled.set_first_sync_boundary(&self.client, first_sync_timestamps);
+            self.handled.set_login_history(&self.client, first_sync_timestamps);
             self.invites.add_known_invites(&self.client).await;
             self.should_judge_waiting_candidates = true;
+            // Robrix may end before the rest of the rooms come in, and then the next run has to know that their events are old.
+            self.save_state_if_changed();
         }
         self.recount_badge();
         self.request_permission_if_needed();

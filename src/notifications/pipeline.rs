@@ -843,13 +843,15 @@ impl NotificationsTaskState {
                     }
                     return;
                 }
-                // We keep it in case it notifies once its room key arrives, which never happens in a muted room.
                 let room_id = room.room_id();
+                let sent_at = extract_timestamp(cached_event.raw(), MilliSecondsSinceUnixEpoch::now());
+                if sent_at.is_none_or(|sent_at| self.handled.is_history(sent_at)) {
+                    self.mark_event_as_handled(room_id, HandledEvent { event_id, sent_at, was_shown: false }).await;
+                    return;
+                }
+                // We keep it in case it notifies once its room key arrives, which never happens in a muted room.
                 let is_new = !self.undecrypted.get(room_id).is_some_and(|events| events.contains_key(&event_id))
-                    && cached_event.sender().is_some_and(|sender| sender != room.own_user_id())
-                    && cached_event.timestamp().is_some_and(|timestamp|
-                        !self.handled.is_history(room_id, timestamp.min(MilliSecondsSinceUnixEpoch::now()))
-                    );
+                    && cached_event.sender().is_some_and(|sender| sender != room.own_user_id());
                 if is_new && room.user_defined_notification_mode().await != Some(RoomNotificationMode::Mute) {
                     let undecrypted = UndecryptedEvent { session_id, thread_root_event_id, is_shown: false };
                     self.undecrypted.entry(room_id.to_owned()).or_default().insert(event_id, undecrypted);
@@ -928,7 +930,7 @@ impl NotificationsTaskState {
         let event = get_notifying_event(raw_event)?;
         if !is_listed_joined_room(room) { return None }
         let timestamp = event.origin_server_ts().min(MilliSecondsSinceUnixEpoch::now());
-        if self.handled.is_history(room.room_id(), timestamp)
+        if self.handled.is_history(timestamp)
             || self.prefs.as_ref().is_some_and(|prefs| !prefs.is_enabled)
             || !self.is_available
             || !actions.iter().any(Action::should_notify)

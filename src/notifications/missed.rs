@@ -14,7 +14,7 @@ use matrix_sdk::{
     deserialized_responses::{DisplayName, TimelineEvent},
     event_cache::is_implicit_read_receipt,
     notification_settings::is_push_rule_for_encrypted_events,
-    serde_helpers::{extract_relation, extract_thread_root},
+    serde_helpers::{extract_relation, extract_thread_root, extract_timestamp},
     sync::{JoinedRoomUpdate, RoomUpdates},
 };
 use matrix_sdk_ui::{notification_client::NotificationClient, room_list_service::DEFAULT_ROOM_SUBSCRIPTION_TIMELINE_LIMIT};
@@ -100,14 +100,20 @@ impl PushContext {
     /// took care of, and returns that, or `None` if we can't tell.
     pub(super) async fn find_missed_events(&self, client: &Client, pushed_event_id: &EventId) -> Option<MissedEvents> {
         if !self.can_show_missed { return None }
-        // Without this, anything from before a login could look new.
-        let last_sync_time = self.saved.last_sync_time?;
+        // Without either, anything from before the login could look new.
+        let login_history_end = self.saved.login_history.as_ref().and_then(|login_history| login_history.until);
+        let last_sync_time = self.saved.last_sync_time.or(login_history_end)?;
         let caught_up_until = self.caught_up.as_ref().map_or(last_sync_time, |caught_up| caught_up.received_at.max(last_sync_time));
         let since = caught_up_until.to_system_time()?.checked_sub(MAX_CLOCK_DIFFERENCE)?;
         let since = MilliSecondsSinceUnixEpoch::from_system_time(since)?;
         self.fetch_missed_events(client, pushed_event_id, since).await
             .inspect_err(|e| warning!("Couldn't check what the device got no push for: {e:#}"))
             .ok()
+    }
+
+    /// Returns whether an event sent at this time came before the user logged in.
+    fn is_history(&self, sent_at: MilliSecondsSinceUnixEpoch) -> bool {
+        self.saved.login_history.as_ref().is_some_and(|login_history| login_history.contains(sent_at))
     }
 
     /// Goes back from the homeserver's newest notification to the last one that Robrix synced, or that an earlier push
@@ -150,7 +156,9 @@ impl PushContext {
                     is_list_complete = true;
                     break 'pages;
                 }
-                if self.is_handled(&notification.room_id, &event_id) || !can_show(&notification.event) { continue }
+                let is_history = extract_timestamp(&notification.event, MilliSecondsSinceUnixEpoch::now())
+                    .is_some_and(|sent_at| self.is_history(sent_at));
+                if is_history || self.is_handled(&notification.room_id, &event_id) || !can_show(&notification.event) { continue }
                 listed.push(MissedEvent {
                     room_id: notification.room_id,
                     event_id,
@@ -257,7 +265,7 @@ impl PushContext {
         let mut all_updates = fetched_client.subscribe_to_all_room_updates();
         let sliding_sync = sync_builder.add_list(build_list("dms", true)).add_list(build_list("others", false)).build().await?;
         let mut syncs = pin!(sliding_sync.sync());
-        let is_new = |sent_at: MilliSecondsSinceUnixEpoch| sent_at > missed_events.since;
+        let is_new = |sent_at: MilliSecondsSinceUnixEpoch| sent_at > missed_events.since && !self.is_history(sent_at);
         for _ in 0..missed_events.num_room_pages {
             syncs.next().await.context("The sync ended")??;
             let updates = all_updates.try_recv().context("The sync brought no rooms")?;
