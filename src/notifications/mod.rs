@@ -53,6 +53,7 @@ pub(crate) use self::{
     images::MessageImage,
     interaction::APP_ID,
     levels::{are_bot_messages_on, needs_every_encrypted_message, set_bot_messages_on},
+    missed::{fetch_invited_rooms, fetch_rooms},
     render::{MessageBody, TEST_NOTIFICATION_TITLE, get_message_type_text, get_test_notification_body},
     task::spawn_notifications_task,
     unsent_messages::is_rejected_message,

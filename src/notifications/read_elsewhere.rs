@@ -14,7 +14,7 @@ use crate::sliding_sync::{TimelineKind, is_listed_joined_room};
 use super::{
     NotificationKey,
     extension::{NewNotification, News, PushContext, build_notification_client},
-    missed::{MAX_ROOMS_AT_ONCE, can_show, fetch_invited_rooms, fetch_rooms, is_read},
+    missed::{MAX_INVITES, MAX_ROOMS_AT_ONCE, can_show, fetch_invited_rooms, fetch_rooms, is_read},
     pushed::{PushedEvent, PushedShown, save_pushed_event},
     render::{InviteDetails, build_invites_notification, get_invite_details},
     task::RenderKind,
@@ -206,7 +206,7 @@ async fn fetch_rooms_and_membership(client: &Client, room_ids: &[OwnedRoomId]) -
     }
     // For example, some homeservers leave out invites to rooms on other homeservers unless we ask for the list of invites.
     if !left.is_empty() {
-        match fetch_invited_rooms(client).await? {
+        match fetch_invited_rooms(client, MAX_INVITES).await? {
             Some(rooms) => invited.extend(rooms.into_iter().filter(|room| left.iter().any(|room_id| room_id == room.room_id()))),
             None => left.clear(),
         }
