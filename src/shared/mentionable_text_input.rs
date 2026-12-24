@@ -139,6 +139,14 @@ impl Widget for MentionableTextInput {
             self.redraw(cx);
         }
 
+        // Holding down Enter shouldn't send anything, as its press may have just picked a mention, or saved an edit
+        // and brought the user back to a message that they aren't done writing.
+        if let Event::KeyDown(KeyEvent { key_code: KeyCode::ReturnKey | KeyCode::NumpadEnter, is_repeat: true, modifiers, .. }) = event
+            && (modifiers.is_primary() || (cx.global::<AppPreferencesGlobal>().0.send_on_enter && !modifiers.any()))
+        {
+            return;
+        }
+
         // Handle events/actions that are relevant to a currently-open mention popup.
         if popup_ref.is_open_for(uid) {
             // On a window resize, the textinput moved, so re-anchor the popup to the cursor.
