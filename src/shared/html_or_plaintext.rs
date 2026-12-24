@@ -747,12 +747,14 @@ impl Widget for MatrixHtmlSpan {
                 tf.areas_tracker.push_tracker();
             }
             if let Some(fg_color) = self.fg_color {
-                tf.font_colors.push(fg_color);
+                tf.push_fixed_font_color(fg_color);
             }
             if let Some(bg_color) = self.bg_color {
                 // Reuse the inline code drawblock to set the background color.
                 tf.inline_code.push();
                 self.old_code_color = std::mem::replace(&mut tf.draw_block.code_color, bg_color);
+                // Text gets a readable color on it, unless the sender picked that one, too.
+                tf.text_backgrounds.push(bg_color);
             }
 
             if let SpoilerDisplay::Hidden { reason }
@@ -781,6 +783,8 @@ impl Widget for MatrixHtmlSpan {
                     .or_else(|| tf.font_colors.last().copied())
                     .unwrap_or(tf.font_color);
 
+                // On a background that the sender picked, the text would get a readable color without this.
+                tf.push_fixed_font_color(spoiler_bg_color);
                 tf.inline_code.push();
                 let old_bg_color = tf.draw_block.code_color;
                 tf.draw_block.code_color = spoiler_bg_color;
@@ -789,6 +793,7 @@ impl Widget for MatrixHtmlSpan {
 
                 tf.draw_block.code_color = old_bg_color;
                 tf.inline_code.pop();
+                tf.pop_fixed_font_color();
             } else {
                 // The `Html` widget draws our text if there's more in it than plain text, like formatting, a link,
                 // or a keyword to mark (see `keyword_highlights`), and draws us again once it has.
@@ -799,11 +804,12 @@ impl Widget for MatrixHtmlSpan {
         self.is_drawing_label = false;
 
         if self.fg_color.is_some() {
-            tf.font_colors.pop();
+            tf.pop_fixed_font_color();
         }
         if self.bg_color.is_some() {
             tf.inline_code.pop();
             tf.draw_block.code_color = self.old_code_color;
+            tf.text_backgrounds.pop();
         }
         if self.spoiler.is_some() {
             let tracked_range = tf.areas_tracker.pop_tracker();
