@@ -217,12 +217,13 @@ ruma = { git = "https://github.com/project-robius/ruma.git", branch = "tsp" }
 ## ignoring push rules that are only there to have encrypted messages pushed,
 ## correct unread counts and room previews after ignoring a user, not losing messages when a timeline is cleared,
 ## and fixes for room names, the names of people who left, member counts, unread counts, read receipts, the read marker,
-## and joining a space's rooms again (including <https://github.com/matrix-org/matrix-rust-sdk/pull/7651>).
+## date dividers on Android and Windows, and joining a space's rooms again
+## (including <https://github.com/matrix-org/matrix-rust-sdk/pull/7651>).
 ## Remove this once they're all merged upstream.
 [patch."https://github.com/matrix-org/matrix-rust-sdk"]
-matrix-sdk = { git = "https://github.com/project-robius/matrix-rust-sdk", branch = "robrix_blocked_receipts" }
-matrix-sdk-base = { git = "https://github.com/project-robius/matrix-rust-sdk", branch = "robrix_blocked_receipts" }
-matrix-sdk-ui = { git = "https://github.com/project-robius/matrix-rust-sdk", branch = "robrix_blocked_receipts" }
+matrix-sdk = { git = "https://github.com/project-robius/matrix-rust-sdk", branch = "robrix_local_dates" }
+matrix-sdk-base = { git = "https://github.com/project-robius/matrix-rust-sdk", branch = "robrix_local_dates" }
+matrix-sdk-ui = { git = "https://github.com/project-robius/matrix-rust-sdk", branch = "robrix_local_dates" }
 
 [build-dependencies]
 toml = "1"
