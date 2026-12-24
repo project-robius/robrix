@@ -5,8 +5,8 @@ use tokio::sync::Notify;
 use std::{collections::{HashMap, HashSet}, sync::Arc};
 
 use crate::{app::{AppState, AppStateAction, SavedDockState, SelectedRoom}, home::{home_screen::ScreenRestoredAction, nav_history::{GoBackAction, GoForwardAction, NavHistory, can_show}, navigation_tab_bar::{NavigationBarAction, SelectedTab}, rooms_list::RoomsListRef, space_lobby::SpaceLobbyScreenWidgetRefExt}, shared::speech_text_input::cancel_all_dictation, sliding_sync::TimelineKind, space_service_sync::SpaceRoomListAction, utils::RoomNameId};
-use super::{invite_screen::InviteScreenWidgetRefExt, room_pane_screen::{RoomPaneScreenAction, RoomPaneScreenWidgetRefExt}, room_screen::{NavigateToLinkAction, RoomScreenRef, RoomScreenWidgetRefExt}, rooms_list::{AcceptedInviteKind, RoomsListAction}, rooms_sidebar_toggle::{CollapsibleRoomsSideBar, ToggleRoomsSideBarAction}, spaces_bar::SpacesBarAction};
-use crate::{logout::logout_confirm_modal::LogoutAction, room::{pinned_messages_list::PinnedMessagesListAction, room_action_bar::RoomActionBarWidgetRefExt, room_pane, room_tabs::RoomTabs}};
+use super::{invite_modal::InviteModalAction, invite_screen::InviteScreenWidgetRefExt, room_pane_screen::{RoomPaneScreenAction, RoomPaneScreenWidgetRefExt}, room_screen::{NavigateToLinkAction, RoomScreenRef, RoomScreenWidgetRefExt}, rooms_list::{AcceptedInviteKind, RoomsListAction}, rooms_sidebar_toggle::{CollapsibleRoomsSideBar, ToggleRoomsSideBarAction}, spaces_bar::SpacesBarAction};
+use crate::{logout::logout_confirm_modal::LogoutAction, room::{pinned_messages_list::PinnedMessagesListAction, room_action_bar::{RoomActionBarAction, RoomActionBarWidgetRefExt}, room_pane, room_tab_hover_card::RoomTabHoverCardWidgetExt, room_tabs::RoomTabs}};
 
 script_mod! {
     use mod.prelude.widgets.*
@@ -772,6 +772,27 @@ impl WidgetMatchEvent for MainDesktopUI {
             action_bar.set_expanded(cx, !action_bar.is_expanded(), true);
             self.redraw(cx);
             should_save_dock_action = true;
+        }
+        let hover_card = self.view.room_tab_hover_card(cx, ids!(room_tab_hover));
+        if let Some((tab_id, bar_action)) = hover_card.button_clicked(cx, actions)
+            && let Some(room) = self.open_rooms.get(&tab_id).cloned()
+        {
+            if let RoomActionBarAction::Invite = bar_action {
+                hover_card.hide(cx);
+                cx.action(InviteModalAction::Open(room.room_name().clone()));
+            } else {
+                let was_selected = self.most_recently_selected_room.as_ref() == Some(&room);
+                let app_state = scope.data.get_mut::<AppState>().unwrap();
+                self.navigate_to_screen(cx, &mut app_state.nav_history, room);
+                let room_screen = self.view.dock(cx, ids!(dock)).item(tab_id).as_room_screen();
+                room_screen.handle_room_action_bar_action(cx, bar_action);
+                // Like when clicking on the tab itself, the key focus moves to the newly-selected room's input bar.
+                // That room might still be loading, so until then, nothing typed can go to the previous room.
+                if !was_selected {
+                    cx.set_key_focus(Area::Empty);
+                    room_screen.focus_input_bar_when_shown(cx);
+                }
+            }
         }
         for action in actions {
             let widget_action = action.as_widget_action();
