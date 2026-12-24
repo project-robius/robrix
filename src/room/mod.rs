@@ -9,6 +9,7 @@ use crate::utils::{RoomNameId, get_name_or_alias};
 
 pub mod attachment_buttons;
 pub mod input_bar_glow;
+pub mod leave_warning;
 pub mod membership;
 pub mod message_list;
 pub mod pane_dock;
@@ -36,6 +37,7 @@ pub fn script_mod(vm: &mut ScriptVm) {
     room_membership_footer::script_mod(vm);
     room_input_bar::script_mod(vm);
     input_bar_glow::script_mod(vm);
+    leave_warning::script_mod(vm);
     room_info_strip::script_mod(vm);
     typing_notice::script_mod(vm);
     room_members_list::script_mod(vm);

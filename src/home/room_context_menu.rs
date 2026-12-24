@@ -200,11 +200,8 @@ impl WidgetMatchEvent for RoomContextMenu {
             close_menu = true;
         }
         else if self.button(cx, ids!(leave_button)).clicked(actions) {
-            use crate::join_leave_room_modal::{JoinLeaveRoomModalAction, JoinLeaveModalKind};
-            let room_details = BasicRoomDetails::Name(details.room_name_id.clone());
-            cx.action(JoinLeaveRoomModalAction::Open {
-                kind: JoinLeaveModalKind::LeaveRoom(room_details),
-                show_tip: false,
+            submit_async_request(MatrixRequest::ConfirmLeavingRoom {
+                details: BasicRoomDetails::Name(details.room_name_id.clone()),
             });
             close_menu = true;
         }

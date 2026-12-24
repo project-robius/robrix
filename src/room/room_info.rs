@@ -7,7 +7,6 @@ use matrix_sdk::{notification_settings::RoomNotificationMode, ruma::{OwnedRoomAl
 use crate::{
     app::AppStateAction,
     home::{invite_modal::InviteModalAction, rooms_list::{RoomAvatarUpdated, RoomsListRef}},
-    join_leave_room_modal::{JoinLeaveModalKind, JoinLeaveRoomModalAction},
     moderation::ReportTarget,
     moderation_modal::{ModerationModalAction, ModerationRequest},
     profile::user_verification_cache::{UserVerificationStatesUpdated, get_or_fetch_dm_user_verification_state},
@@ -402,9 +401,8 @@ impl Widget for RoomInfoView {
             cx.action(ModerationModalAction::Open(ModerationRequest::Report(ReportTarget::Room(room_name_id.clone()))));
         }
         if room_actions.child(id!(leave_button)).as_button().clicked(actions) {
-            cx.action(JoinLeaveRoomModalAction::Open {
-                kind: JoinLeaveModalKind::LeaveRoom(BasicRoomDetails::Name(room_name_id.clone())),
-                show_tip: false,
+            submit_async_request(MatrixRequest::ConfirmLeavingRoom {
+                details: BasicRoomDetails::Name(room_name_id.clone()),
             });
         }
     }
