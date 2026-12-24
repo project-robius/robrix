@@ -187,12 +187,11 @@ impl AppPreferences {
         cx.action(AppPreferencesAction::ViewModeChanged(self.view_mode));
     }
 
-    /// Broadcasts the current `send_on_enter` value to listening widgets.
-    ///
-    /// Call this whenever `send_on_enter` has just changed.
+    /// Applies the current `send_on_enter` value.
     pub fn on_send_on_enter_changed(&self, cx: &mut Cx) {
         cx.global::<AppPreferencesGlobal>().0.send_on_enter = self.send_on_enter;
-        cx.action(AppPreferencesAction::SendOnEnterChanged(self.send_on_enter));
+        // Message inputs check this pref at draw time, so redraw everything.
+        cx.redraw_all();
     }
 
     /// Applies the current `double_tap_action` value.
@@ -785,7 +784,6 @@ impl Default for UiZoom {
 #[derive(Debug, Clone)]
 pub enum AppPreferencesAction {
     ViewModeChanged(ViewModeOverride),
-    SendOnEnterChanged(bool),
     AutoShowMediaChanged(AutoShowMedia),
     /// See [`AppPreferencesGlobal`] for which avatars are hidden now.
     HideAvatarsChanged,

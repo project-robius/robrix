@@ -22,6 +22,7 @@ use matrix_sdk::{
 use crate::{
     home::rooms_list::RoomsListRef,
     profile::user_profile::member_display_name,
+    settings::app_preferences::AppPreferencesGlobal,
     shared::{
         emoji_catalog::{can_draw, get_emoji_catalog, get_shortcode, with_skin_tone, without_skin_tone},
         emoji_picker::{EmojiPickerAction, get_picked_emoji},
@@ -168,7 +169,7 @@ impl Widget for MentionableTextInput {
                             popup_ref.move_focus(cx, -1);
                             return;
                         }
-                        KeyCode::ReturnKey => {
+                        KeyCode::ReturnKey | KeyCode::NumpadEnter => {
                             if let Some(item) = popup_ref.focused_item() {
                                 self.selection_made(cx, item);
                                 return;
@@ -295,7 +296,15 @@ impl Widget for MentionableTextInput {
     }
 
     fn draw_walk(&mut self, cx: &mut Cx2d, scope: &mut Scope, walk: Walk) -> DrawStep {
-        self.view.draw_walk(cx, scope, walk)
+        let text_input = self.text_input_ref();
+        let send_on_enter = cx.global::<AppPreferencesGlobal>().0.send_on_enter;
+        // Drawing the text input also tells the platform whether a physical Enter key adds a line. If so, mobile platforms
+        // add it without sending us the key press, which the popup needs, so we never tell them that while it's open.
+        let does_popup_need_enter = !has_only_soft_keyboard(cx) && self.popup_ref(cx).is_open_for(self.widget_uid());
+        text_input.set_submit_on_enter(send_on_enter || does_popup_need_enter);
+        let step = self.view.draw_walk(cx, scope, walk);
+        text_input.set_submit_on_enter(send_on_enter);
+        step
     }
 
     fn text(&self) -> String {
