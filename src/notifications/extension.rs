@@ -40,7 +40,7 @@ use super::{
     levels::{are_room_upgrades_off, makes_sound},
     pipeline::{build_shown_message, get_notifying_event},
     pushed::{
-        AppActivity, CatchUpMarker, CaughtUp, PushedBadge, PushedEvent, PushedShown, delete_pushed_event_files,
+        AppActivity, CatchUpMarker, CaughtUp, PushedBadge, PushedEvent, PushedShown, ShowMarker, delete_pushed_event_files,
         get_active_notification_ids, get_marked_app_activity, load_caught_up, load_pushed_events, save_caught_up, save_pushed_event,
     },
     render::{
@@ -188,6 +188,9 @@ pub(crate) async fn handle_pushed_notification(mut pushed: PushedNotification, r
         () = tokio::time::sleep_until(received_at + PUSH_TIME_LIMIT) => Err(anyhow!("It took too long")),
         Ok(()) = expiring => Err(anyhow!("The OS is giving up on it")),
     };
+    // It goes right before the push is answered, once everything else shows.
+    let show_marker = ShowMarker::new();
+    pushed.on_expiring(move || drop(show_marker));
     let mut saved_files = Vec::new();
     let answer = answer.and_then(|mut answer| {
         // If the user opened Robrix in the meantime, it shows what the device got no push for itself.
@@ -394,7 +397,7 @@ impl PushContext {
 
     /// Returns whether Robrix or an earlier push already showed the event or chose not to.
     pub(super) fn is_handled(&self, room_id: &RoomId, event_id: &EventId) -> bool {
-        self.saved.handled_events.get(room_id).is_some_and(|events| events.iter().any(|handled| handled == event_id))
+        self.saved.handled_events.get(room_id).is_some_and(|events| events.iter().any(|handled| handled.event_id == event_id))
             || self.pushed_events.iter().any(|pushed| pushed.has_shown(event_id))
     }
 

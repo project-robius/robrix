@@ -3,8 +3,9 @@
 use std::time::Duration;
 use makepad_widgets::log;
 use robius_notifications::ProcessHold;
-use robius_push::PushMessage;
-use ruma::{OwnedEventId, OwnedRoomId};
+use robius_push::Hold;
+use ruma::{EventId, OwnedEventId, OwnedRoomId, RoomId};
+use serde_json::Value;
 use tokio::{
     sync::{mpsc::UnboundedSender, oneshot, watch},
     time::{Instant, sleep_until, timeout},
@@ -19,12 +20,42 @@ const PUSH_WORK_TIMEOUT: Duration = Duration::from_secs(20);
 /// How long the notifications task gets to show what's pending for a push once its time is up.
 const FINISH_TIMEOUT: Duration = Duration::from_secs(3);
 
-/// A push that arrived, with the room and event it's about, as far as it says.
+/// What a push is about.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum PushSubject {
+    Event { room_id: OwnedRoomId, event_id: OwnedEventId },
+    /// Only the new unread counts, since it names no event.
+    UnreadCounts,
+    /// Every push that the push service threw away while the device was offline, which is all that it says about them.
+    DroppedPushes,
+}
+
+impl PushSubject {
+    /// Returns what a push with this payload is about.
+    ///
+    /// Web Push gateways forward the homeserver's notification as `{"notification": {"room_id": …, "event_id": …}}`,
+    /// while APNs pushes have them at the top level.
+    pub(super) fn from_payload(data: &[u8]) -> Self {
+        let Ok(Value::Object(mut payload)) = serde_json::from_slice::<Value>(data) else { return Self::UnreadCounts };
+        if let Some(Value::Object(notification)) = payload.remove("notification") {
+            payload = notification;
+        }
+        let room_id = payload.get("room_id").and_then(Value::as_str).and_then(|id| RoomId::parse(id).ok());
+        let event_id = payload.get("event_id").and_then(Value::as_str).and_then(|id| EventId::parse(id).ok());
+        match (room_id, event_id) {
+            (Some(room_id), Some(event_id)) => Self::Event { room_id, event_id },
+            _ => Self::UnreadCounts,
+        }
+    }
+}
+
+/// A push that arrived, or the news that some won't.
 pub struct ReceivedPush {
-    pub room_id: Option<OwnedRoomId>,
-    pub event_id: Option<OwnedEventId>,
+    pub subject: PushSubject,
+    /// The account it's for, unless the push service doesn't say.
+    pub instance: Option<String>,
     /// Dropping it gives the OS back the time it gave us for this push.
-    pub message: PushMessage,
+    pub hold: Hold,
     /// Keeps a process without a UI running until the pusher manager is done with this push.
     pub process_hold: Option<ProcessHold>,
 }
@@ -37,15 +68,14 @@ pub(super) async fn process_push(
     session: watch::Receiver<SessionState>,
     background_syncs: UnboundedSender<BackgroundSyncRequest>,
 ) {
-    let ReceivedPush { room_id, event_id, message, .. } = push;
+    let ReceivedPush { subject, instance, hold, .. } = push;
     let deadline = Instant::now() + PUSH_WORK_TIMEOUT;
     let (expiring_sender, expiring) = oneshot::channel();
-    message.on_expiring(move || { let _ = expiring_sender.send(()); });
-    let instance = message.instance().map(ToOwned::to_owned);
+    hold.on_expiring(move || { let _ = expiring_sender.send(()); });
     let mut sync_hold = None;
     let mut notifications = None;
     let is_expiring = tokio::select! {
-        _ = handle_push(id, room_id, event_id, instance, session, background_syncs, deadline, &mut sync_hold, &mut notifications) => false,
+        _ = handle_push(id, subject, instance, session, background_syncs, deadline, &mut sync_hold, &mut notifications) => false,
         // The task ends the push's work at its deadline, so this only stops waiting for a task that's stuck.
         _ = sleep_until(deadline + FINISH_TIMEOUT) => {
             log!("The notifications task didn't finish its work for a push in time.");
@@ -62,14 +92,13 @@ pub(super) async fn process_push(
     }
     // Sync stops now unless a UI in the foreground or another push wants it, and then the OS gets its time back.
     drop(sync_hold);
-    drop(message);
+    drop(hold);
 }
 
 #[allow(clippy::too_many_arguments)]
 async fn handle_push(
     id: u64,
-    room_id: Option<OwnedRoomId>,
-    event_id: Option<OwnedEventId>,
+    subject: PushSubject,
     instance: Option<String>,
     mut session: watch::Receiver<SessionState>,
     background_syncs: UnboundedSender<BackgroundSyncRequest>,
@@ -91,10 +120,14 @@ async fn handle_push(
     }
     *sync_hold = Some(BackgroundSyncHold::new("push received"));
     let (reply, replied) = oneshot::channel();
-    if background_syncs.send(BackgroundSyncRequest { user_id, room_id: room_id.clone(), reply }).is_err() { return }
+    let room_id = match &subject {
+        PushSubject::Event { room_id, .. } => Some(room_id.clone()),
+        PushSubject::UnreadCounts | PushSubject::DroppedPushes => None,
+    };
+    if background_syncs.send(BackgroundSyncRequest { user_id, room_id, reply }).is_err() { return }
     let Ok(Some(requests)) = replied.await else { return };
     let (done, finished) = oneshot::channel();
-    requests.push_received(id, room_id, event_id, deadline, done);
+    requests.push_received(id, subject, deadline, done);
     *notifications = Some(requests);
     // It's dropped without an answer if the session ends first.
     let _ = finished.await;

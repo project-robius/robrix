@@ -54,7 +54,7 @@ script_mod! {
                     text: "Load older messages in the background"
                 }
                 mod.widgets.SettingsSectionDescription {
-                    body: "Automatically back paginates room history for a more accurate latest message and unread count. Uses more data. Only takes effect after restarting Robrix."
+                    body: "Automatically back paginates room history for a more accurate latest message and unread count, and to notify you about messages you missed. Uses more data. Only takes effect after restarting Robrix."
                 }
             }
         }

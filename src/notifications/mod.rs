@@ -7,13 +7,14 @@ use ruma::{OwnedEventId, OwnedRoomId, OwnedTransactionId, OwnedUserId, UserId, a
 use serde::{Deserialize, Serialize};
 use tokio::{sync::{mpsc::UnboundedSender, oneshot}, task::JoinHandle, time::Instant};
 use uuid::Uuid;
-use crate::{settings::app_preferences::AutoShowMedia, shared::popup_list::PopupItem, sliding_sync::TimelineKind};
+use crate::{push::PushSubject, settings::app_preferences::AutoShowMedia, shared::popup_list::PopupItem, sliding_sync::TimelineKind};
 use self::journal::JournalEntry;
 
 mod actions;
 mod avatars;
 mod executor;
 mod extension;
+mod gaps;
 mod handled;
 mod ids;
 mod images;
@@ -34,6 +35,7 @@ mod unsent_messages;
 mod unsent_room_actions;
 
 pub use self::{
+    gaps::Gap,
     ids::*,
     interaction::init_process,
     levels::{NotificationLevel, NotifyAbout},
@@ -294,15 +296,8 @@ impl NotificationsRequestSender {
 
     /// Has the task handle what the push `id` is about, even without a UI; `done` gets an answer
     /// (or drops) once it's handled or `deadline` passed.
-    pub(crate) fn push_received(
-        &self,
-        id: u64,
-        room_id: Option<OwnedRoomId>,
-        event_id: Option<OwnedEventId>,
-        deadline: Instant,
-        done: oneshot::Sender<()>,
-    ) {
-        let _ = self.0.send(NotificationsRequest::PushReceived { id, room_id, event_id, deadline, done });
+    pub(crate) fn push_received(&self, id: u64, subject: PushSubject, deadline: Instant, done: oneshot::Sender<()>) {
+        let _ = self.0.send(NotificationsRequest::PushReceived { id, subject, deadline, done });
     }
 
     /// Shows whatever's pending now, saves the task's state and ends the work for the push `id`,
@@ -359,9 +354,9 @@ pub(crate) enum NotificationsRequest {
     /// The user has read something, so what that covers goes without waiting for sync to bring back their receipt.
     OwnReceiptAdded { user_id: OwnedUserId, receipt: OwnReceipt },
     EndSession { end: SessionEnd, ack: oneshot::Sender<()> },
-    /// A push came for this event, or without one for new unread counts, so we judge candidates even without a UI
-    /// until it's handled or `deadline` passes, and then answer on `done`.
-    PushReceived { id: u64, room_id: Option<OwnedRoomId>, event_id: Option<OwnedEventId>, deadline: Instant, done: oneshot::Sender<()> },
+    /// A push came, so we judge candidates even without a UI until what it's about is handled or `deadline` passes,
+    /// and then answer on `done`.
+    PushReceived { id: u64, subject: PushSubject, deadline: Instant, done: oneshot::Sender<()> },
     /// The OS is taking back the time it gave us for the push `id`, so what's pending shows now.
     FinishPushWork { id: u64, ack: oneshot::Sender<()> },
     /// A test push that the user asked for came through this push service.

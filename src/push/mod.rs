@@ -14,8 +14,6 @@ mod ui;
 
 use makepad_widgets::{error, log, warning};
 use robius_push::PushEvent;
-use ruma::{EventId, OwnedEventId, OwnedRoomId, RoomId};
-use serde_json::Value;
 use crate::{notifications::APP_ID, sliding_sync::{MatrixRequest, start_matrix_core, submit_async_request}};
 
 pub(crate) use self::{
@@ -24,7 +22,7 @@ pub(crate) use self::{
 };
 pub use self::{
     manager::{PushPrefs, PushRequest},
-    processing::ReceivedPush,
+    processing::{PushSubject, ReceivedPush},
     ui::{
         PushAction, PushProvider, PushState, PushStatus, PushTest, get_push_status, handle_action, on_app_active_changed,
         are_encrypted_mentions_blocked, on_notifications_allowed_changed, request_push_status, request_push_test, turn_off_emails,
@@ -56,28 +54,20 @@ fn handle_push_event(event: PushEvent) {
     }
     // A push can come before the Matrix core runs, since the OS may have started Robrix just for it.
     start_matrix_core();
-    match event {
-        PushEvent::Message(message) => {
-            let (room_id, event_id) = parse_push_payload(message.data());
-            submit_async_request(MatrixRequest::PushReceived { room_id, event_id, hold: message, process_hold });
-        }
-        event => submit_async_request(MatrixRequest::Push(PushRequest::Event(event, process_hold))),
-    }
-}
-
-/// Returns the room and event that a push is about, as far as it says.
-///
-/// Web Push gateways forward the homeserver's notification as `{"notification": {"room_id": …, "event_id": …}}`,
-/// while APNs pushes have them at the top level. A push without them only brings new unread counts.
-fn parse_push_payload(data: &[u8]) -> (Option<OwnedRoomId>, Option<OwnedEventId>) {
-    let Ok(Value::Object(mut payload)) = serde_json::from_slice::<Value>(data) else { return (None, None) };
-    if let Some(Value::Object(notification)) = payload.remove("notification") {
-        payload = notification;
-    }
-    let room_id = payload.get("room_id").and_then(Value::as_str).and_then(|id| RoomId::parse(id).ok());
-    // An event is only worth waiting for in a room we know.
-    let event_id = room_id.as_ref()
-        .and(payload.get("event_id").and_then(Value::as_str))
-        .and_then(|id| EventId::parse(id).ok());
-    (room_id, event_id)
+    let request = match event {
+        PushEvent::Message(message) => PushRequest::Received(ReceivedPush {
+            subject: PushSubject::from_payload(message.data()),
+            instance: message.instance().map(ToOwned::to_owned),
+            hold: message.into_hold(),
+            process_hold,
+        }),
+        PushEvent::MessagesDropped { instance, hold, .. } => PushRequest::Received(ReceivedPush {
+            subject: PushSubject::DroppedPushes,
+            instance: Some(instance),
+            hold,
+            process_hold,
+        }),
+        event => PushRequest::Event(event, process_hold),
+    };
+    submit_async_request(MatrixRequest::Push(request));
 }

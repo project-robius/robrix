@@ -118,9 +118,16 @@ impl NotificationsTaskState {
         }
 
         if mem::take(&mut self.invites.needs_render) {
+            let needs_repost = mem::take(&mut self.invites.needs_repost);
             let has_new_invites = self.invites.get_unseen_invites().any(|invite| invite.is_new);
             let has_sound = self.invites.get_unseen_invites().any(|invite| invite.is_new && invite.has_sound);
-            let render = if has_new_invites { RenderKind::Alert } else { RenderKind::Quiet };
+            let render = if has_new_invites {
+                RenderKind::Alert
+            } else if needs_repost {
+                RenderKind::Repost
+            } else {
+                RenderKind::Quiet
+            };
             let key = NotificationKey::Invites { user_id: self.own_user_id.clone() };
             match self.render_invites(has_sound, render).await {
                 Some(notification) => self.show_notification(key, notification, render),
@@ -277,6 +284,11 @@ impl NotificationsTaskState {
     pub(crate) fn show_notification(&mut self, key: NotificationKey, notification: Notification, render: RenderKind) {
         // Each show gets exactly one answer, which says the crate is done with the images it named.
         self.num_pending_shows += 1;
+        // A quiet one only updates what the OS already has.
+        if render != RenderKind::Quiet {
+            *self.unconfirmed_posts.entry(key.clone()).or_default() += 1;
+            self.has_unsaved_posted_events = true;
+        }
         let crate_answers = self.crate_answers.clone();
         let shown_key = key.clone();
         let result = notification.show_then(move |result| {

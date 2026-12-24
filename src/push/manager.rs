@@ -26,8 +26,8 @@ use crate::{
 };
 use super::{
     encrypted_messages::{EncryptedMessagesRule, update_rule_before_logout},
-    init_push, parse_push_payload,
-    processing::{ReceivedPush, process_push},
+    init_push,
+    processing::{PushSubject, ReceivedPush, process_push},
     pusher::{
         HOMESERVER_TIMEOUT, PusherError, SavedPusher, delete_pusher, delete_saved_pusher, forget_saved_pusher,
         get_register_options, get_unusable_reason, set_pusher,
@@ -344,11 +344,6 @@ impl PusherManager {
             PushRequest::Event(PushEvent::Unregistered { instance, hold, .. }, _) => {
                 self.holds.push(hold);
                 self.on_unregistered(&instance).await;
-            }
-            // The push handler sends pushes as `Received`, so this just keeps them in one place.
-            PushRequest::Event(PushEvent::Message(message), _) => {
-                let (room_id, event_id) = parse_push_payload(message.data());
-                self.on_push_received(ReceivedPush { room_id, event_id, message, process_hold: None }).await;
             }
             PushRequest::Event(event, _) => log!("Ignoring an unknown push event: {event:?}"),
             PushRequest::Received(push) => self.on_push_received(push).await,
@@ -718,7 +713,7 @@ impl PusherManager {
 
     async fn on_push_received(&mut self, push: ReceivedPush) {
         // A test push only says that it came.
-        if let (Some(room_id), Some(event_id)) = (&push.room_id, &push.event_id)
+        if let PushSubject::Event { room_id, event_id } = &push.subject
             && is_test_push(room_id.as_str(), event_id.as_str())
         {
             match &mut self.test {
@@ -729,7 +724,7 @@ impl PusherManager {
         }
         // A push for another account comes from a registration that a logout couldn't remove.
         if let Some(session) = &self.current
-            && let Some(instance) = push.message.instance()
+            && let Some(instance) = &push.instance
             && instance != session.user_id.as_str()
         {
             log!("Unregistering the pushes of an account that isn't logged in anymore.");

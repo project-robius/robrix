@@ -26,8 +26,7 @@ use matrix_sdk::utils::local_server::{LocalServerBuilder, LocalServerResponse};
 use matrix_sdk_ui::{
     RoomListService, Timeline, encryption_sync_service, room_list_service::{self, RoomListItem, RoomListLoadingState, filters}, sync_service::{self, SyncService}, timeline::{AttachmentSource, EditError, EventSendState, LatestEventValue, Profile, RedactError, RoomExt, TimelineEventItemId, TimelineFocus, TimelineItem, TimelineItemContent, TimelineReadReceiptTracking, TimelineDetails}
 };
-use robius_notifications::{Completion, ProcessHold};
-use robius_push::PushMessage;
+use robius_notifications::Completion;
 #[cfg(not(target_os = "ios"))]
 use robius_open::Uri;
 use ruma::{EventId, OwnedRoomAliasId, OwnedRoomOrAliasId, RoomId, events::{fully_read::FullyReadEventContent, tag::{TagName, Tags}}, room::JoinRuleSummary};
@@ -599,19 +598,8 @@ pub enum MatrixRequest {
     ForgetRejectedEdit {
         transaction_id: OwnedTransactionId,
     },
-    /// A request for the pusher manager, e.g. a new endpoint from the push service.
+    /// A request for the pusher manager, e.g. a push that arrived, or a new endpoint from the push service.
     Push(PushRequest),
-    /// A push arrived, so the session syncs until the notifications task has handled what it's about.
-    PushReceived {
-        /// The room of the event the push is about, if it says.
-        room_id: Option<OwnedRoomId>,
-        /// The event the push is about, if it says; a push without one only brings new unread counts.
-        event_id: Option<OwnedEventId>,
-        /// Dropping this gives the OS back the time it gave us for this push.
-        hold: PushMessage,
-        /// Keeps a process without a UI running until the pusher manager is done with this push.
-        process_hold: Option<ProcessHold>,
-    },
     /// Request to paginate the older (or newer) events of a room or thread timeline.
     PaginateTimeline {
         timeline_kind: TimelineKind,
@@ -1455,15 +1443,6 @@ async fn matrix_worker_task(
 
             MatrixRequest::Push(request) => {
                 let _ = push_requests.send(request);
-            }
-
-            MatrixRequest::PushReceived { room_id, event_id, hold, process_hold } => {
-                let _ = push_requests.send(PushRequest::Received(push::ReceivedPush {
-                    room_id,
-                    event_id,
-                    message: hold,
-                    process_hold,
-                }));
             }
 
             MatrixRequest::PaginateTimeline {timeline_kind, num_events, direction} => {
