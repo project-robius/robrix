@@ -12,7 +12,6 @@ use crate::shared::mentionable_text_input::{contains_room_mention, MentionableTe
 use crate::{
     home::send_status_indicator::stringify_timeline_send_error,
     notifications::RejectedEdit,
-    settings::app_preferences::{AppPreferencesGlobal, AppPreferencesAction},
     shared::popup_list::{enqueue_popup_notification, PopupKind},
     sliding_sync::{submit_async_request, MatrixRequest, TimelineKind},
     utils::{self, has_only_soft_keyboard},
@@ -153,7 +152,7 @@ struct EditingPaneInfo {
 }
 
 /// A view that slides in from the bottom of the screen to allow editing a message.
-#[derive(Script, Widget, Animator)]
+#[derive(Script, ScriptHook, Widget, Animator)]
 pub struct EditingPane {
     #[source] source: ScriptObjectRef,
     #[deref] view: View,
@@ -172,17 +171,6 @@ pub struct EditingPane {
     #[rust] next_frame: NextFrame,
 }
 
-impl ScriptHook for EditingPane {
-    fn on_after_new(&mut self, vm: &mut ScriptVm) {
-        vm.with_cx_mut(|cx| {
-            let send_on_enter = cx.global::<AppPreferencesGlobal>().0.send_on_enter;
-            self.mentionable_text_input(cx, ids!(editing_content.edit_text_input))
-                .text_input_ref()
-                .set_submit_on_enter(send_on_enter);
-        });
-    }
-}
-
 impl Widget for EditingPane {
     fn handle_event(&mut self, cx: &mut Cx, event: &Event, scope: &mut Scope) {
         // Handle the next-frame event scheduled after hide animation completes.
@@ -192,16 +180,6 @@ impl Widget for EditingPane {
         }
 
         self.view.handle_event(cx, event, scope);
-
-        if let Event::Actions(actions) = event {
-            for action in actions {
-                if let Some(AppPreferencesAction::SendOnEnterChanged(v)) = action.downcast_ref() {
-                    self.mentionable_text_input(cx, ids!(editing_content.edit_text_input))
-                        .text_input_ref()
-                        .set_submit_on_enter(*v);
-                }
-            }
-        }
 
         if !self.visible { return; }
 

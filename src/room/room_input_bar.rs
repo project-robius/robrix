@@ -265,9 +265,7 @@ struct ChildRefs {
 impl ScriptHook for RoomInputBar {
     fn on_after_new(&mut self, vm: &mut ScriptVm) {
         vm.with_cx_mut(|cx| {
-            let send_on_enter = cx.global::<AppPreferencesGlobal>().0.send_on_enter;
             let mentionable_text_input = self.mentionable_text_input(cx, ids!(mentionable_text_input));
-            mentionable_text_input.text_input_ref().set_submit_on_enter(send_on_enter);
             self.attachment_buttons(cx, ids!(attachment_buttons)).set_input(mentionable_text_input.speech_text_input_ref());
         });
     }
@@ -480,11 +478,6 @@ impl RoomInputBar {
         let attachment_action = attachment_buttons.handle_actions(cx, actions);
 
         for action in actions {
-            // Handle changes to the `send_on_enter` preference.
-            if let Some(AppPreferencesAction::SendOnEnterChanged(v)) = action.downcast_ref() {
-                text_input.set_submit_on_enter(*v);
-                continue;
-            }
             // If the user opts out of sending typing notices, immediately stop sending them.
             if let Some(AppPreferencesAction::SendTypingNoticesChanged(false)) = action.downcast_ref()
                 && let Some(timeline_kind) = self.timeline_kind.as_ref()
