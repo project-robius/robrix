@@ -13,7 +13,7 @@ use crate::{
         },
         popup_list::{PopupKind, enqueue_popup_notification},
     },
-    utils::open_uri,
+    utils::{UNKNOWN_ERROR_TEXT, open_uri},
 };
 
 /// Where each downloaded attachment was saved, keyed by the mxc URI of its media.
@@ -105,9 +105,11 @@ fn open_file(file: &DownloadedFile, filename: &str) -> robius_open::Result<()> {
 
 /// Shows an error for a file that couldn't be opened.
 fn enqueue_open_error(filename: &str, error: &robius_open::Error) {
+    error!("Failed to open {filename:?}: {error:?}");
     let message = match error {
         robius_open::Error::NoHandler => format!("None of your apps can open \"{filename}\"."),
-        e => format!("Couldn't open \"{filename}\". Error: {e:?}"),
+        robius_open::Error::NotFound => format!("Couldn't open \"{filename}\": it couldn't be found."),
+        _ => format!("Couldn't open \"{filename}\": {UNKNOWN_ERROR_TEXT}"),
     };
     enqueue_popup_notification(message, PopupKind::Error, None);
 }

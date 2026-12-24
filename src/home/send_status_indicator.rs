@@ -572,7 +572,6 @@ pub fn stringify_send_error(error: &matrix_sdk::Error) -> &'static str {
             ErrorKind::Forbidden => "you don't have permission to post.",
             ErrorKind::TooLarge => "it's too large to send.",
             ErrorKind::DuplicateAnnotation => "you already sent that reaction.",
-            ErrorKind::Unrecognized => "your homeserver doesn't support this.",
             ErrorKind::NotFound => "the server couldn't find it.",
             _ => stringify_matrix_error(error),
         }

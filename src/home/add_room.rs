@@ -1,14 +1,14 @@
 //! A top-level view for adding (joining) or exploring new rooms and spaces, finding users, and creating new rooms.
 
 
-use std::cmp::Reverse;
+use std::{borrow::Cow, cmp::Reverse};
 
 use makepad_widgets::*;
 use matrix_sdk::RoomState;
 use ruma::{OwnedRoomOrAliasId, OwnedServerName, RoomId, ServerName, room::{JoinRuleSummary, RoomType}};
 use rustc_hash::FxHashSet;
 
-use crate::{app::AppStateAction, directory_search::{DirectorySearchAction, RoomKind, RoomSearchResult, SEARCH_PAGE_SIZE, Search, SearchQuery, UserSearchResult, get_room_directory_servers}, home::{create_room_modal::CreateRoomModalAction, invite_screen::{JoinRoomResultAction, LeaveRoomResultAction}, navigation_tab_bar::NavigationBarAction}, logout::logout_confirm_modal::LogoutAction, profile::{user_profile::{UserProfilePaneInfo, UserProfileSlidingPaneWidgetExt, UserProfileSlidingPaneWidgetRefExt}, user_profile_cache}, room::{FetchedRoomPreview, RoomPreviewAction}, settings::{app_preferences::AppPreferencesAction, settings_catalog::{SettingId, SettingsTarget}, settings_screen::SettingsScreenAction}, shared::{avatar::{AvatarWidgetRefExt, TextAvatarBgColor}, collapsible_header::{CollapsibleHeaderAction, CollapsibleHeaderWidgetExt}, collapsible_html::handle_link_clicked, list_rows::{LIST_ROW_HEIGHT, draw_flat_list_status_row, handle_row_actions}, page_header::PAGE_SIDE_PADDING, popup_list::{PopupKind, enqueue_popup_notification}, styles::set_view_bg_color}, sliding_sync::{MatrixRequest, RoomPreviewResponseMode, submit_async_request}, utils::{self, MatchQuality}};
+use crate::{app::AppStateAction, directory_search::{DirectorySearchAction, RoomKind, RoomSearchResult, SEARCH_PAGE_SIZE, Search, SearchQuery, UserSearchResult, get_room_directory_servers}, home::{create_room_modal::CreateRoomModalAction, invite_screen::{JoinRoomResultAction, LeaveRoomResultAction}, navigation_tab_bar::NavigationBarAction}, logout::logout_confirm_modal::LogoutAction, profile::{user_profile::{UserProfilePaneInfo, UserProfileSlidingPaneWidgetExt, UserProfileSlidingPaneWidgetRefExt}, user_profile_cache}, room::{FetchedRoomPreview, RoomPreviewAction}, settings::{app_preferences::AppPreferencesAction, settings_catalog::{SettingId, SettingsTarget}, settings_screen::SettingsScreenAction}, shared::{avatar::{AvatarWidgetRefExt, TextAvatarBgColor}, collapsible_header::{CollapsibleHeaderAction, CollapsibleHeaderWidgetExt}, collapsible_html::handle_link_clicked, list_rows::{LIST_ROW_HEIGHT, draw_flat_list_status_row, handle_row_actions}, page_header::PAGE_SIDE_PADDING, popup_list::{PopupKind, enqueue_popup_notification}, styles::set_view_bg_color}, sliding_sync::{MatrixRequest, RoomPreviewResponseMode, is_offline, submit_async_request}, utils::{self, MatchQuality}};
 
 /// The width of the Go buttons and the Edit button below the room search box, so they line up.
 const SEARCH_BUTTON_WIDTH: f64 = 72.0;
@@ -866,7 +866,8 @@ impl Widget for AddRoomScreen {
                         Some(RoomPreviewAction::Fetched { room_or_alias_id: fetched_id, result: Err(e) })
                             if fetched_id == room_or_alias_id =>
                         {
-                            let err_str = format!("Failed to fetch room info.\n\nError: {e}.");
+                            error!("Failed to fetch the preview of room {room_or_alias_id}: {e:?}");
+                            let err_str = format!("Failed to fetch room info: {}", stringify_room_preview_error(e));
                             enqueue_popup_notification(
                                 err_str.clone(),
                                 PopupKind::Error,
@@ -2174,6 +2175,16 @@ fn get_submitted_query(input: &TextInputRef, button: &ButtonRef, actions: &Actio
         .or_else(|| input.returned(actions).map(|(text, _)| text))
         .map(|text| text.trim().to_owned())
         .filter(|text| !text.is_empty())
+}
+
+/// Returns the latter half of an error message explaining why we couldn't fetch a room's preview.
+fn stringify_room_preview_error(error: &matrix_sdk::Error) -> Cow<'static, str> {
+    match error {
+        // The SDK returns this whenever it couldn't find out anything about the room, for whatever reason.
+        matrix_sdk::Error::InsufficientData if !is_offline() => "your homeserver couldn't find it, or won't let you preview it.".into(),
+        matrix_sdk::Error::InsufficientData => utils::NO_CONNECTION_TEXT.into(),
+        _ => utils::explain_matrix_error(error),
+    }
 }
 
 /// Returns the only item of the given iterator, if it has exactly one.

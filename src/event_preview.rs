@@ -203,12 +203,8 @@ pub fn plaintext_body_of_timeline_item(
             text_preview_of_other_state(other_state, event_tl_item.sender(), |_| None, false)
                 .format_with(&utils::get_or_fetch_event_sender(event_tl_item, None), false)
         }
-        TimelineItemContent::FailedToParseMessageLike { event_type, error } => {
-            format!("Failed to parse {} message. Error: {}", event_type, error)
-        }
-        TimelineItemContent::FailedToParseState { event_type, error, state_key } => {
-            format!("Failed to parse {} state; key: {}. Error: {}", event_type, state_key, error)
-        }
+        TimelineItemContent::FailedToParseMessageLike { event_type, .. } => format!("[Failed to parse {event_type} message]"),
+        TimelineItemContent::FailedToParseState { event_type, .. } => format!("[Failed to parse {event_type} state]"),
         TimelineItemContent::CallInvite => String::from("[Call Invitation]"),
         TimelineItemContent::RtcNotification { .. } => String::from("[RTC Call Notification]"),
     }

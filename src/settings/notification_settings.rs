@@ -14,7 +14,8 @@ use crate::{
     push::{self, PushAction, PushState, PushStatus, PushTest},
     settings::{is_settings_screen_shown, set_input_enabled, set_toggle_enabled, update_toggle_description, app_preferences::{AppPreferences, AppPreferencesGlobal}, segmented_control::{SegmentedControlWidgetExt, SegmentedControlWidgetRefExt}, settings_widgets::SettingsItemWidgetExt},
     shared::{confirmation_modal::ConfirmationModalContent, icon_button::set_icon_button_enabled, popup_list::{PopupItem, PopupKind, enqueue_popup_item, enqueue_popup_notification}},
-    sliding_sync::{MatrixRequest, submit_async_request},
+    sliding_sync::{MatrixRequest, is_offline, submit_async_request},
+    utils::{NO_CONNECTION_TEXT, UNKNOWN_ERROR_TEXT, stringify_matrix_error},
 };
 
 // The descriptions beneath each on/off toggle, as `(on, off)` pairs.
@@ -875,7 +876,7 @@ pub(crate) fn spawn_account_notification_rules_handler(mut session_state: watch:
                         Err(error) => {
                             error!("Failed to load the account's notification rules: {error}");
                             enqueue_popup_notification(
-                                format!("Failed to load your notification rules: {error}"),
+                                format!("Failed to load your notification rules: {}", stringify_matrix_error(&error)),
                                 PopupKind::Error,
                                 Some(5.0),
                             );
@@ -927,7 +928,7 @@ pub(crate) fn spawn_account_notification_rules_handler(mut session_state: watch:
                 Err(error) => {
                     error!("Failed to {verb} {what}: {error}");
                     enqueue_popup_notification(
-                        format!("Failed to {verb} {what}: {error}"),
+                        format!("Failed to {verb} {what}: {}", stringify_notification_rules_error()),
                         PopupKind::Error,
                         Some(5.0),
                     );
@@ -937,6 +938,13 @@ pub(crate) fn spawn_account_notification_rules_handler(mut session_state: watch:
         }
     });
     sender
+}
+
+/// Returns the latter half of an error message explaining why the account's notification rules couldn't be changed.
+///
+/// The SDK's own error only says that it couldn't change a rule, not why.
+pub fn stringify_notification_rules_error() -> &'static str {
+    if is_offline() { NO_CONNECTION_TEXT } else { UNKNOWN_ERROR_TEXT }
 }
 
 /// Returns the account's notification rules, as the given settings see them.

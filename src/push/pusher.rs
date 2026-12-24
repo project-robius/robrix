@@ -17,6 +17,7 @@ use url::Url;
 use crate::{
     notifications::APP_ID,
     persistence::{get_or_create_push_account_key, persistent_state_dir, write_file_atomically},
+    utils::explain_matrix_error,
 };
 
 /// The app name of every pusher that Robrix sets, on all of the account's devices and in all builds.
@@ -258,10 +259,13 @@ fn get_apns_pushkey(token: &str) -> Option<String> {
 
 pub(super) fn to_pusher_error(error: &matrix_sdk::Error) -> PusherError {
     match error.as_client_api_error() {
-        Some(api_error) => PusherError::Failed {
-            message: format!("your homeserver refused it ({api_error})"),
-            is_retryable: api_error.status_code.is_server_error() || api_error.status_code.as_u16() == 429,
-        },
+        Some(api_error) => {
+            error!("The homeserver refused a request about our pusher: {error:?}");
+            PusherError::Failed {
+                message: format!("your homeserver refused it: {}", explain_matrix_error(error).trim_end_matches('.')),
+                is_retryable: api_error.status_code.is_server_error() || api_error.status_code.as_u16() == 429,
+            }
+        }
         None => homeserver_unreachable(),
     }
 }

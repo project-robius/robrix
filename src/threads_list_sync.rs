@@ -14,7 +14,7 @@ use matrix_sdk::{
 };
 use matrix_sdk_ui::timeline::{Profile, TimelineDetails, TimelineItemContent};
 use tokio::sync::{broadcast, Notify};
-use crate::room::threads_list::ThreadsListAction;
+use crate::{room::threads_list::ThreadsListAction, utils::{explain_matrix_error, stringify_event_cache_error}};
 
 /// A page (chunk) of a room's threads, and the token to load the next page.
 struct ThreadsPage {
@@ -48,7 +48,7 @@ pub async fn threads_list_subscriber_handler(
         Ok(pair) => pair,
         Err(error) => {
             error!("Failed to watch the event cache of room {room_id} for its threads: {error}");
-            Cx::post_action(ThreadsListAction::Failed { room_id, error: error.to_string() });
+            Cx::post_action(ThreadsListAction::Failed { room_id, error: stringify_event_cache_error(&error).to_owned() });
             return;
         }
     };
@@ -105,8 +105,8 @@ pub async fn threads_list_subscriber_handler(
                         true
                     }
                     Err(error) => {
-                        error!("Failed to load the threads of room {room_id}: {error}");
-                        Cx::post_action(ThreadsListAction::Failed { room_id: room_id.clone(), error: error.to_string() });
+                        error!("Failed to load the threads of room {room_id}: {error:?}");
+                        Cx::post_action(ThreadsListAction::Failed { room_id: room_id.clone(), error: explain_matrix_error(&error).into_owned() });
                         false
                     }
                 };

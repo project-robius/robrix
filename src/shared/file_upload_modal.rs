@@ -11,7 +11,7 @@ use crate::{
     settings::account_settings::AccountSettingsAction,
     shared::popup_list::{PopupKind, enqueue_popup_notification},
     sliding_sync::{MatrixRequest, TimelineKind, submit_async_request},
-    utils::format_decimal_file_size,
+    utils::{format_decimal_file_size, stringify_file_picker_error, stringify_io_error},
 };
 
 const TEXT_PREVIEW_MAX_BYTES: u64 = 128 * 1024;
@@ -720,13 +720,21 @@ pub fn load_picked_file<T>(
         // The user dismissed the picker, so there's nothing to do.
         Ok(None) => return None,
         Err(err) => {
-            enqueue_popup_notification(format!("Error selecting a file: {err}"), PopupKind::Error, None);
+            error!("Failed to pick a file: {err:?}");
+            enqueue_popup_notification(
+                format!("Error selecting a file: {}", stringify_file_picker_error(&err)),
+                PopupKind::Error,
+                None,
+            );
             return None;
         }
     };
     let upload_and_preview = picked
         .into_local_file()
-        .map_err(|e| format!("Failed to read selected file: {e}"))
+        .map_err(|e| {
+            error!("Failed to read the selected file: {e:?}");
+            format!("Failed to read selected file: {}", stringify_file_picker_error(&e))
+        })
         .and_then(load_file_metadata)
         .and_then(|(file_data, preview_source)| {
             into_upload(file_data).map(|upload| (upload, preview_source))
@@ -766,9 +774,9 @@ pub fn handle_picker_launch_errors(result: robius_file_picker::Result<()>) {
             );
         }
         Err(err) => {
-            makepad_widgets::error!("Failed to launch file picker: {err}");
+            error!("Failed to launch file picker: {err:?}");
             enqueue_popup_notification(
-                format!("Failed to open file picker: {err}"),
+                format!("Failed to open file picker: {}", stringify_file_picker_error(&err)),
                 PopupKind::Error,
                 None,
             );
@@ -781,9 +789,10 @@ fn load_file_metadata(
     source: robius_file_picker::LocalFile,
 ) -> Result<(FileUploadMetadata, PreviewSource), String> {
     let path = source.path();
-    let metadata = std::fs::metadata(path).map_err(
-        |e| format!("Unable to access file: {e}")
-    )?;
+    let metadata = std::fs::metadata(path).map_err(|e| {
+        error!("Failed to get the metadata of {path:?}: {e:?}");
+        format!("Unable to access file: {}", stringify_io_error(&e))
+    })?;
     if !metadata.is_file() {
         return Err("Cannot upload directories or special files".to_string());
     }
