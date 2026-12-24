@@ -374,7 +374,7 @@ impl NotificationsTaskState {
             }
             let room = self.client.get_room(room_id).filter(is_listed_joined_room);
             let is_restored = match &room {
-                Some(room) => self.restore_timeline_notification(room, timeline).await,
+                Some(room) => self.restore_timeline_notification(room, timeline, None).await,
                 None => false,
             };
             // We can't show its messages again, so it stays as it is until it's read.

@@ -1,15 +1,27 @@
 //! Whether the user already read an event, going by their own receipts.
 
+use std::time::Duration;
+use futures_util::future::join_all;
+use makepad_widgets::warning;
 use matrix_sdk::{Client, Room, event_cache::is_implicit_read_receipt, serde_helpers::extract_thread_root};
-use ruma::{EventId, MilliSecondsSinceUnixEpoch, OwnedEventId, OwnedRoomId, RoomId, events::receipt::{ReceiptThread, ReceiptType}};
+use ruma::{
+    EventId, MilliSecondsSinceUnixEpoch, OwnedEventId, OwnedRoomId, RoomId,
+    api::error::ErrorKind,
+    events::receipt::{Receipt, ReceiptThread, ReceiptType},
+};
 use rustc_hash::{FxHashMap, FxHashSet};
-use tokio::{sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel}, task::JoinHandle};
+use tokio::{sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel}, task::JoinHandle, time::{Instant, sleep}};
 use crate::sliding_sync::{get_room_event_cache, get_thread_event_cache};
+
+/// How long messages can take to show after the read receipts that came in with them.
+const NEW_RECEIPT_TIME: Duration = Duration::from_secs(60);
+/// How long a room's shown messages have to stay the same before we check its receipts.
+const RECEIPT_CHECK_DELAY: Duration = Duration::from_millis(500);
 
 /// What to conclude when neither the event nor one of the user's receipts turns up.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum ReadCheck {
-    /// A new candidate, which is in memory by then, so it's unread.
+    /// A new candidate, which is in memory by then unless someone was just blocked, so it's unread.
     Candidate,
     /// A shown message checked again, so the room's unread counts decide.
     ShownMessage,
@@ -99,7 +111,16 @@ pub(crate) async fn get_read_events<'a>(
             (ReadCheck::Candidate, _) => false,
             (ReadCheck::ShownMessage, None) => room.num_unread_messages() == 0,
             (ReadCheck::ShownMessage, Some(root)) => match get_thread_event_cache(&room.client(), room.room_id(), &root).await {
-                Some((thread, _drop_handles)) => thread.read_receipts().await.is_ok_and(|receipts| receipts.num_unread == 0),
+                Some((thread, _drop_handles)) => match thread.read_receipts().await {
+                    // The count also starts at 0 again once the event cache was emptied,
+                    // so it only says something if the user read the thread after that event came.
+                    Ok(receipts) if receipts.num_unread == 0 => {
+                        let last_read_time = receipts.latest_active.and_then(|receipt| receipt.time)
+                            .max(load_newest_receipt(room, &root).await.and_then(|(_, receipt)| receipt.ts));
+                        last_read_time >= timestamps.get(&event_id).copied()
+                    }
+                    _ => false,
+                },
                 None => false,
             },
         };
@@ -112,13 +133,49 @@ pub(crate) async fn get_read_events<'a>(
 
 /// Returns the events the user's public and private read receipts in a thread point to.
 pub(super) async fn load_own_receipts(room: &Room, thread: ReceiptThread) -> Vec<OwnedEventId> {
+    load_own_receipts_with_events(room, thread).await.into_iter().map(|(event_id, _)| event_id).collect()
+}
+
+/// Returns the user's public and private read receipts in a thread, along with the events they point to.
+async fn load_own_receipts_with_events(room: &Room, thread: ReceiptThread) -> Vec<(OwnedEventId, Receipt)> {
     let mut receipts = Vec::new();
     for receipt_type in [ReceiptType::Read, ReceiptType::ReadPrivate] {
-        if let Ok(Some((event_id, _))) = room.load_user_receipt(receipt_type, &thread, room.own_user_id()).await {
-            receipts.push(event_id);
+        if let Ok(Some(receipt)) = room.load_user_receipt(receipt_type, &thread, room.own_user_id()).await {
+            receipts.push(receipt);
         }
     }
     receipts
+}
+
+/// Returns the user's newest read receipt that covers a thread, along with the event it points to.
+async fn load_newest_receipt(room: &Room, thread_root_event_id: &EventId) -> Option<(OwnedEventId, Receipt)> {
+    let mut receipts = load_own_receipts_with_events(room, ReceiptThread::Unthreaded).await;
+    receipts.extend(load_own_receipts_with_events(room, ReceiptThread::Thread(thread_root_event_id.to_owned())).await);
+    receipts.into_iter().max_by_key(|(_, receipt)| receipt.ts)
+}
+
+/// Returns whether the homeserver doesn't return an event, like a message from a user that the user blocked.
+pub(super) fn is_unavailable(error: &matrix_sdk::Error) -> bool {
+    matches!(error.client_api_error_kind(), Some(ErrorKind::NotFound | ErrorKind::Forbidden))
+}
+
+/// Returns when the user last read a thread, if the homeserver doesn't return the message they read last.
+///
+/// The SDK only takes care of that in main timelines.
+async fn get_last_read_time(room: &Room, thread_root_event_id: &EventId) -> Option<MilliSecondsSinceUnixEpoch> {
+    let (event_id, receipt) = load_newest_receipt(room, thread_root_event_id).await?;
+    let (event_cache, _drop_handles) = get_room_event_cache(&room.client(), room.room_id()).await?;
+    if event_cache.find_event(&event_id).await.is_ok_and(|event| event.is_some()) { return None }
+    // This tries for about three minutes, since the device may have just woken up.
+    let request_config = room.client().request_config().retry_limit(10);
+    match room.event(&event_id, Some(request_config)).await {
+        Ok(_) => None,
+        Err(e) if is_unavailable(&e) => receipt.ts,
+        Err(e) => {
+            warning!("Couldn't check which messages the user read in a thread: {e}");
+            None
+        }
+    }
 }
 
 /// Watches the read receipts of every thread with shown messages, so a read elsewhere clears them.
@@ -126,23 +183,55 @@ pub(crate) struct ThreadWatchers {
     // The key is a room ID, and the value is the watchers of that room's threads,
     // keyed by thread root event ID.
     watchers: FxHashMap<OwnedRoomId, FxHashMap<OwnedEventId, ThreadWatcher>>,
-    changes_sender: UnboundedSender<OwnedRoomId>,
-    changes_receiver: UnboundedReceiver<OwnedRoomId>,
+    // The key is a room ID, and the value is when the user's receipts there may have last changed.
+    receipt_times: FxHashMap<OwnedRoomId, Instant>,
+    // The key is a room ID, and the value is the newest check of the user's receipts in its watched threads.
+    receipt_checks: FxHashMap<OwnedRoomId, ThreadWatcher>,
+    changes_sender: UnboundedSender<ThreadChange>,
+    changes_receiver: UnboundedReceiver<ThreadChange>,
+}
+
+/// A change to what the user read in the watched threads.
+pub(crate) enum ThreadChange {
+    /// The user's receipts in one of the room's threads changed.
+    Receipts { room_id: OwnedRoomId },
+    /// The user read a thread up to a message that the homeserver doesn't return, so we only know when that was.
+    ReadUntil { room_id: OwnedRoomId, thread_root_event_id: OwnedEventId, time: MilliSecondsSinceUnixEpoch },
 }
 
 impl Default for ThreadWatchers {
     fn default() -> Self {
         let (changes_sender, changes_receiver) = unbounded_channel();
-        Self { watchers: FxHashMap::default(), changes_sender, changes_receiver }
+        Self {
+            watchers: FxHashMap::default(),
+            receipt_times: FxHashMap::default(),
+            receipt_checks: FxHashMap::default(),
+            changes_sender,
+            changes_receiver,
+        }
     }
 }
 
 impl ThreadWatchers {
+    /// Has the user's newest receipts in a room's watched threads checked, from the next time those threads are set.
+    ///
+    /// That goes on for a while, since what came in with a receipt may not show yet. Messages that come in
+    /// after that are newer than the receipt, even if they were sent before it.
+    pub(crate) fn start_receipt_checks(&mut self, room_id: &RoomId) {
+        self.receipt_times.insert(room_id.to_owned(), Instant::now());
+    }
+
     /// Watches exactly the given threads of a room, starting and stopping watchers as needed.
     pub(crate) fn set_watched_threads(&mut self, client: &Client, room_id: &RoomId, thread_roots: &FxHashSet<&EventId>) {
         if thread_roots.is_empty() {
             self.watchers.remove(room_id);
+            self.receipt_checks.remove(room_id);
             return;
+        }
+        if self.receipt_times.get(room_id).is_some_and(|time| time.elapsed() < NEW_RECEIPT_TIME) {
+            let thread_roots = thread_roots.iter().map(|root| (*root).to_owned()).collect();
+            let task = tokio::spawn(check_receipts(client.clone(), room_id.to_owned(), thread_roots, self.changes_sender.clone()));
+            self.receipt_checks.insert(room_id.to_owned(), ThreadWatcher(task));
         }
         let watchers = self.watchers.entry(room_id.to_owned()).or_default();
         watchers.retain(|root, _| thread_roots.contains(&**root));
@@ -156,11 +245,11 @@ impl ThreadWatchers {
                     let Ok(mut thread_info) = thread.subscribe_to_thread_info().await else { return };
                     // A receipt may have come in before we subscribed, so we report once right away.
                     let mut read_receipts = thread_info.next_now().await.read_receipts;
-                    if changes_sender.send(room_id.clone()).is_err() { return }
+                    if changes_sender.send(ThreadChange::Receipts { room_id: room_id.clone() }).is_err() { return }
                     while let Some(info) = thread_info.next().await {
                         if info.read_receipts != read_receipts {
                             read_receipts = info.read_receipts;
-                            if changes_sender.send(room_id.clone()).is_err() { return }
+                            if changes_sender.send(ThreadChange::Receipts { room_id: room_id.clone() }).is_err() { return }
                         }
                     }
                 }
@@ -169,13 +258,24 @@ impl ThreadWatchers {
         }
     }
 
-    /// Waits until the user's read receipts change in a watched thread, returning that thread's room.
-    pub(crate) async fn next_change(&mut self) -> Option<OwnedRoomId> {
+    /// Waits until what the user read changes in a watched thread.
+    pub(crate) async fn next_change(&mut self) -> Option<ThreadChange> {
         self.changes_receiver.recv().await
     }
 }
 
-/// The task watching one thread, which stops once this is dropped.
+/// Finds the threads that the user read up to a message that the homeserver doesn't return (see [`get_last_read_time`]).
+async fn check_receipts(client: Client, room_id: OwnedRoomId, thread_roots: Vec<OwnedEventId>, changes_sender: UnboundedSender<ThreadChange>) {
+    sleep(RECEIPT_CHECK_DELAY).await;
+    let Some(room) = client.get_room(&room_id) else { return };
+    join_all(thread_roots.into_iter().map(async |thread_root_event_id| {
+        if let Some(time) = get_last_read_time(&room, &thread_root_event_id).await {
+            let _ = changes_sender.send(ThreadChange::ReadUntil { room_id: room_id.clone(), thread_root_event_id, time });
+        }
+    })).await;
+}
+
+/// The task watching one thread or checking a room's receipts, which stops once this is dropped.
 struct ThreadWatcher(JoinHandle<()>);
 
 impl Drop for ThreadWatcher {

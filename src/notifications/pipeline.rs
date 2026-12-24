@@ -1,10 +1,11 @@
 //! How a candidate event becomes a shown message, and how reads, dismissals and replies change notifications.
 
 use std::{collections::BTreeSet, mem};
+use futures_util::future::join_all;
 use matrix_sdk::{
     Client, Room, RoomRecencyStamp, RoomState, check_validity_of_replacement_events,
     deserialized_responses::{RawAnySyncOrStrippedTimelineEvent, TimelineEvent},
-    event_cache::{DecryptionRetryRequest, RedecryptorReport},
+    event_cache::{DecryptionRetryRequest, RedecryptorReport, RoomEventCache},
     notification_settings::RoomNotificationMode,
     serde_helpers::{extract_relation, extract_thread_root},
 };
@@ -22,7 +23,9 @@ use ruma::{
     serde::Raw,
 };
 use rustc_hash::{FxHashMap, FxHashSet};
+use tokio::time::{Instant, timeout_at};
 use crate::{
+    persistence::SavedMessage,
     settings::{app_preferences::AutoShowMedia, media_preview_config::get_room_media_rules},
     sliding_sync::{TimelineKind, get_room_event_cache, is_listed_joined_room, is_outdated_room},
 };
@@ -30,13 +33,13 @@ use super::{
     NotificationKey, NotificationPrefs, OwnReceipt, PendingAction, VisibleScreens, get_conversation_id,
     images::{MessageImage, get_strictness},
     levels::{are_room_upgrades_off, makes_sound},
-    read_state::{ReadCheck, get_read_events},
+    read_state::{ReadCheck, ThreadChange, get_read_events, is_unavailable},
     render::{MessageBody, ShownMessage, get_invite_details, get_message_content, get_message_type_text, get_sender_profile, get_tap_event_id},
     task::{NotificationKind, NotificationsTaskState, TimelineNotification},
     unsent_messages::is_message_deleted,
 };
 
-/// An event that may notify, once its room's event cache holds it.
+/// An event that may notify.
 pub(crate) enum Candidate {
     /// An event whose push rules say to notify.
     Notified { room: Room, event: RawAnySyncOrStrippedTimelineEvent, actions: Vec<Action> },
@@ -177,14 +180,14 @@ impl Invites {
 }
 
 impl NotificationsTaskState {
-    /// Judges an event that may notify, once its room's event cache holds it.
+    /// Judges an event that may notify, or has it wait until candidates in its room can be judged.
     pub(crate) async fn judge_candidate(&mut self, candidate: Candidate) {
         let room_id = candidate.room().room_id().to_owned();
         self.waiting.entry(room_id.clone()).or_default().push(candidate);
         self.judge_waiting_candidates_in_room(&room_id).await;
     }
 
-    /// Judges every waiting candidate whose event reached its room's event cache.
+    /// Judges every waiting candidate.
     ///
     /// Call it once candidates can be judged again: after a UI attaches, after a fresh login's first sync,
     /// or after we take over what an earlier run left showing.
@@ -260,6 +263,24 @@ impl NotificationsTaskState {
     pub(crate) async fn on_own_receipt_received(&mut self, room_id: &RoomId) {
         let Some(room) = self.client.get_room(room_id) else { return };
         self.remove_read_messages(&room).await;
+        self.thread_watchers.start_receipt_checks(room_id);
+        self.update_thread_watchers(room_id);
+    }
+
+    /// Removes the shown messages of a thread that the user read, here or on another device.
+    pub(crate) async fn on_watched_thread_changed(&mut self, change: ThreadChange) {
+        match change {
+            ThreadChange::Receipts { room_id } => {
+                if let Some(room) = self.client.get_room(&room_id) {
+                    self.remove_read_messages(&room).await;
+                }
+            }
+            ThreadChange::ReadUntil { room_id, thread_root_event_id, time } => {
+                self.remove_shown_messages(&room_id, |message| {
+                    message.thread_root_event_id.as_ref() == Some(&thread_root_event_id) && message.timestamp <= time
+                });
+            }
+        }
     }
 
     /// Checks every room again, after an update stream lagged and may have dropped updates.
@@ -612,20 +633,31 @@ impl NotificationsTaskState {
     /// A room's notification from before threads had their own also showed its threads' messages,
     /// which go back into their threads' notifications, and those show again.
     ///
+    /// Until the `fetch_deadline`, it fetches the ones that aren't in the event cache anymore.
     /// Returns `false` without changing anything if none were saved or an unread one can't be loaded.
-    pub(crate) async fn restore_timeline_notification(&mut self, room: &Room, timeline: &TimelineKind) -> bool {
+    pub(crate) async fn restore_timeline_notification(&mut self, room: &Room, timeline: &TimelineKind, fetch_deadline: Option<Instant>) -> bool {
         let room_id = room.room_id();
         let Some(saved_messages) = self.posted_messages.get(timeline).cloned() else { return false };
+        let Some((event_cache, _drop_handles)) = get_room_event_cache(&self.client, room_id).await else { return false };
+        let mut fetched_events = match fetch_deadline {
+            Some(deadline) => fetch_uncached_events(room, &event_cache, &saved_messages, deadline).await,
+            None => FxHashMap::default(),
+        };
         let saved_events = saved_messages.iter().map(|saved| {
-            (&*saved.event_id, saved.thread_root_event_id.as_deref(), saved.content.as_ref().map(|content| content.timestamp))
+            let timestamp = saved.content.as_ref().map(|content| content.timestamp)
+                .or_else(|| fetched_events.get(&saved.event_id)?.as_ref()?.0.timestamp());
+            (&*saved.event_id, saved.thread_root_event_id.as_deref(), timestamp)
         });
         let read_events = get_read_events(room, saved_events, ReadCheck::ShownMessage).await;
-        let Some((event_cache, _drop_handles)) = get_room_event_cache(&self.client, room_id).await else { return false };
         let mut messages = Vec::new();
         let mut undecrypted_events = FxHashMap::default();
         for saved in saved_messages {
             if read_events.contains(&saved.event_id) { continue }
-            let found = event_cache.find_event_with_relations(&saved.event_id, Some(vec![RelationType::Replacement])).await;
+            let found = match fetched_events.remove(&saved.event_id) {
+                Some(None) => continue,
+                Some(fetched) => Ok(fetched),
+                None => event_cache.find_event_with_relations(&saved.event_id, Some(vec![RelationType::Replacement])).await,
+            };
             let Ok(Some((event, edits))) = found else {
                 // What the notification service extension showed may not be in our event cache yet, but it's saved.
                 let Some((message, session_id)) = ShownMessage::from_saved(saved) else { return false };
@@ -691,6 +723,8 @@ impl NotificationsTaskState {
             notification.needs_render = true;
             notification.needs_repost |= needs_repost;
         }
+        // The user may have read them since that run.
+        self.thread_watchers.start_receipt_checks(room_id);
         self.update_thread_watchers(room_id);
         true
     }
@@ -706,7 +740,7 @@ impl NotificationsTaskState {
         for timeline in timelines {
             // Restoring a room's notification from before threads had their own can bring back a thread's.
             if !self.timelines.contains_key(&timeline) {
-                self.restore_timeline_notification(&room, &timeline).await;
+                self.restore_timeline_notification(&room, &timeline, None).await;
             }
         }
     }
@@ -723,37 +757,32 @@ impl NotificationsTaskState {
         // A room an earlier run showed waits until we take its notifications over, so its new messages join the old ones.
         if self.has_unrestored_notifications(room_id) { return }
         let Some(candidates) = self.waiting.remove(room_id) else { return };
-        let mut still_waiting = Vec::new();
         for candidate in candidates {
-            still_waiting.extend(self.judge_candidate_if_cached(candidate).await);
-        }
-        if !still_waiting.is_empty() {
-            self.waiting.insert(room_id.to_owned(), still_waiting);
+            self.judge_candidate_now(candidate).await;
         }
     }
 
-    /// Judges a candidate if its room's event cache has its event, else hands it back to keep waiting.
-    async fn judge_candidate_if_cached(&mut self, candidate: Candidate) -> Option<Candidate> {
+    /// Judges a candidate as its room's event cache has it, or as it came if it's not there.
+    async fn judge_candidate_now(&mut self, candidate: Candidate) {
         let event_id = match &candidate {
-            // Invites don't have an event cache to wait for.
+            // Invites aren't in an event cache.
             Candidate::Notified { room, event: RawAnySyncOrStrippedTimelineEvent::Stripped(event), actions } => {
                 self.judge_invite(room, event, actions).await;
-                return None;
+                return;
             }
             Candidate::Notified { event: RawAnySyncOrStrippedTimelineEvent::Sync(event), .. } => {
-                let Ok(Some(event_id)) = event.get_field::<OwnedEventId>("event_id") else { return None };
+                let Ok(Some(event_id)) = event.get_field::<OwnedEventId>("event_id") else { return };
                 event_id
             }
             Candidate::Undecrypted { event_id, .. } => event_id.clone(),
         };
         let room = candidate.room().clone();
         // The event cache's copy is the freshest one, since it's decrypted or redacted in place.
+        // It gets a sync's events before we get their candidates, so there's no use in waiting for a missing one:
+        // someone was blocked meanwhile, which empties the event cache.
         let cached_event = match get_room_event_cache(&self.client, room.room_id()).await {
-            Some((event_cache, _drop_handles)) => match event_cache.find_event_with_relations(&event_id, Some(vec![RelationType::Replacement])).await {
-                Ok(Some(event_and_edits)) => Some(event_and_edits),
-                _ => return Some(candidate),
-            },
-            // Without an event cache there's nothing to wait for, so we judge the event as it came.
+            Some((event_cache, _drop_handles)) =>
+                event_cache.find_event_with_relations(&event_id, Some(vec![RelationType::Replacement])).await.ok().flatten(),
             None => None,
         };
         match candidate {
@@ -761,7 +790,7 @@ impl NotificationsTaskState {
                 let (event, actions, edit) = match cached_event {
                     // We judge a reference like a poll response by its real push rules, so only once it's decrypted.
                     Some((cached_event, _)) if cached_event.kind.is_utd()
-                        && matches!(extract_relation(cached_event.raw()), Some((RelationType::Reference, _))) => return None,
+                        && matches!(extract_relation(cached_event.raw()), Some((RelationType::Reference, _))) => return,
                     Some((cached_event, edits)) => {
                         let actions = cached_event.push_actions().map_or(actions, <[Action]>::to_vec);
                         let edit = get_newest_edit(&cached_event, &edits);
@@ -772,7 +801,7 @@ impl NotificationsTaskState {
                 self.judge_timeline_event(&room, &event_id, &event, &actions, edit).await;
             }
             Candidate::Undecrypted { session_id, thread_root_event_id, .. } => {
-                let (cached_event, edits) = cached_event?;
+                let Some((cached_event, edits)) = cached_event else { return };
                 if !cached_event.kind.is_utd() {
                     // It was decrypted before we got to it, so it's judged like any other event.
                     let actions = cached_event.push_actions().map(<[Action]>::to_vec).unwrap_or_default();
@@ -780,7 +809,7 @@ impl NotificationsTaskState {
                         let edit = get_newest_edit(&cached_event, &edits);
                         self.judge_timeline_event(&room, &event_id, cached_event.raw(), &actions, edit).await;
                     }
-                    return None;
+                    return;
                 }
                 // We keep it in case it notifies once its room key arrives, which never happens in a muted room.
                 let room_id = room.room_id();
@@ -797,7 +826,6 @@ impl NotificationsTaskState {
             }
             Candidate::Notified { .. } => {}
         }
-        None
     }
 
     /// Judges a timeline event whose push rules say to notify, adding it to its timeline's notification if it should show.
@@ -1202,6 +1230,28 @@ pub(crate) async fn build_shown_message(
         is_new: true,
     };
     Some((message, get_session_id(event)))
+}
+
+/// Fetches the events of saved messages that aren't in the event cache anymore, along with their edits.
+/// Blocking someone empties it, for example.
+///
+/// An event is `None` if the homeserver doesn't return it, and it's left out if we couldn't fetch it before the deadline.
+async fn fetch_uncached_events(
+    room: &Room,
+    event_cache: &RoomEventCache,
+    saved_messages: &[SavedMessage],
+    deadline: Instant,
+) -> FxHashMap<OwnedEventId, Option<(TimelineEvent, Vec<TimelineEvent>)>> {
+    join_all(saved_messages.iter().map(async |saved| {
+        // One can show again without its event if what it says was saved.
+        if saved.content.is_some() || event_cache.find_event(&saved.event_id).await.is_ok_and(|event| event.is_some()) { return None }
+        let fetch = room.load_or_fetch_event_with_relations(&saved.event_id, Some(vec![RelationType::Replacement]), None);
+        match timeout_at(deadline, fetch).await.ok()? {
+            Ok(event_and_edits) => Some((saved.event_id.clone(), Some(event_and_edits))),
+            Err(e) if is_unavailable(&e) => Some((saved.event_id.clone(), None)),
+            Err(_) => None,
+        }
+    })).await.into_iter().flatten().collect()
 }
 
 /// Returns the new content of the newest valid edit among `edits` of `event`, if it has one.

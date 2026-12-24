@@ -2,7 +2,7 @@
 //!
 //! One runs per session from its first UI on, and each later UI in the same process takes it over.
 
-use std::{fmt::Display, mem, path::PathBuf, pin::pin, sync::Arc, time::SystemTime};
+use std::{fmt::Display, mem, path::PathBuf, pin::pin, sync::Arc, time::{Duration, SystemTime}};
 use futures_util::{StreamExt, stream};
 use makepad_widgets::{Cx, error, log, warning};
 use matrix_sdk::{
@@ -59,6 +59,9 @@ use super::{
     status::show_reply_update,
     unsent_messages::{get_queued_edits, is_message_deleted},
 };
+
+/// How long we can wait for the messages that an earlier run's notifications showed if only the homeserver still has them.
+const RESTORE_TIME_LIMIT: Duration = Duration::from_secs(5);
 
 /// Spawns this session's notifications task, returning once it's ready for the first sync.
 pub(crate) async fn spawn_notifications_task(
@@ -447,11 +450,7 @@ async fn run_notifications_task(
                 }
             }
             Some(answer) = crate_answers.recv() => state.handle_crate_answer(answer).await,
-            Some(room_id) = state.thread_watchers.next_change() => {
-                if let Some(room) = state.client.get_room(&room_id) {
-                    state.remove_read_messages(&room).await;
-                }
-            }
+            Some(change) = state.thread_watchers.next_change() => state.on_watched_thread_changed(change).await,
             // Saves the avatar, then re-renders the notifications that can show it now.
             Some(fetched_avatar) = state.avatars.next_fetched_avatar() => {
                 for room_id in state.avatars.save_fetched_avatar(fetched_avatar).await {
@@ -767,6 +766,7 @@ impl NotificationsTaskState {
         let Some(ids) = self.surviving_ids.take() else { return };
         // Until the prefs arrive we keep them, since turning notifications off removes them anyway.
         let is_enabled = self.prefs.as_ref().is_none_or(|prefs| prefs.is_enabled);
+        let fetch_deadline = Some(Instant::now() + RESTORE_TIME_LIMIT);
         let mut has_other_account = false;
         for id in ids {
             let Some(key) = NotificationKey::from_notification_id(&id) else { continue };
@@ -785,7 +785,7 @@ impl NotificationsTaskState {
                         continue;
                     };
                     // Its saved messages show again if we can load them, or else it stays as it was until it's read.
-                    if !self.restore_timeline_notification(&room, &timeline).await {
+                    if !self.restore_timeline_notification(&room, &timeline, fetch_deadline).await {
                         if !self.is_legacy_notification_unread(&room, &timeline).await {
                             self.cancel_notification(&key);
                             continue;
