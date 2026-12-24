@@ -776,24 +776,10 @@ impl Widget for MatrixHtmlSpan {
 
             // Now, draw the text itself.
             if is_hidden_spoiler {
-                // Use a background color that is the same as the foreground color,
-                // which is a hacky way to make the spoiled text non-readable.
+                // Only draw a box in the text's color, so that nothing in the text can show through, not even emoji.
                 // In the future, we should use a proper blur effect.
-                let spoiler_bg_color = self.fg_color
-                    .or_else(|| tf.font_colors.last().copied())
-                    .unwrap_or(tf.font_color);
-
-                // On a background that the sender picked, the text would get a readable color without this.
-                tf.push_fixed_font_color(spoiler_bg_color);
-                tf.inline_code.push();
-                let old_bg_color = tf.draw_block.code_color;
-                tf.draw_block.code_color = spoiler_bg_color;
-
-                tf.draw_text(cx, self.text.as_ref());
-
-                tf.draw_block.code_color = old_bg_color;
-                tf.inline_code.pop();
-                tf.pop_fixed_font_color();
+                let box_color = tf.font_colors.last().copied().unwrap_or(tf.font_color);
+                tf.draw_hidden_text(cx, self.text.as_ref(), box_color);
             } else {
                 // The `Html` widget draws our text if there's more in it than plain text, like formatting, a link,
                 // or a keyword to mark (see `keyword_highlights`), and draws us again once it has.
