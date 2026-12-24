@@ -12,7 +12,7 @@ crate are in [THIRD-PARTY-NOTICES.html](THIRD-PARTY-NOTICES.html).
 
 | Crates | License | SPDX |
 |-------:|---------|------|
-| 592 | MIT License | `MIT` |
+| 594 | MIT License | `MIT` |
 | 23 | Apache License 2.0 | `Apache-2.0` |
 | 22 | Unicode License v3 | `Unicode-3.0` |
 | 11 | Mozilla Public License 2.0 | `MPL-2.0` |
@@ -259,6 +259,8 @@ crate are in [THIRD-PARTY-NOTICES.html](THIRD-PARTY-NOTICES.html).
 | `itoa` | 1.0.15 | MIT OR Apache-2.0 |
 | `jiff` | 1.1.1 | Unlicense OR MIT |
 | `jiff-core` | 1.1.1 | Unlicense OR MIT |
+| `jiff-tzdb` | 1.0.0 | Unlicense OR MIT |
+| `jiff-tzdb-platform` | 1.0.0 | Unlicense OR MIT |
 | `jni` | 0.21.1 | MIT OR Apache-2.0 |
 | `jni-sys` | 0.3.0 | MIT OR Apache-2.0 |
 | `jobserver` | 0.1.34 | MIT OR Apache-2.0 |
