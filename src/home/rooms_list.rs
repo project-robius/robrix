@@ -708,6 +708,7 @@ impl ScriptHook for RoomsList {
 macro_rules! should_display_room {
     ($self:expr, $room_id:expr, $room:expr) => {
         !$self.hidden_rooms.contains($room_id)
+            && !$room.is_invite_from_blocked_user()
             && ($self.display_filter)($room)
             && ($self.bubble_selection.is_empty() || $self.bubble_selection.matches($room, $self.show_invites_in_unread_filters))
             && ($self.selected_space.is_none()
@@ -893,6 +894,10 @@ impl RoomsList {
                 RoomsListUpdate::UpdateInviterInfo { room_id, inviter_info } => {
                     if let Some(room) = self.invited_rooms.borrow_mut().get_mut(&room_id) {
                         room.inviter_info = Some(inviter_info.clone());
+                        // The user may have blocked this inviter.
+                        did_invited_rooms_change = true;
+                        let should_display = should_display_room!(self, &room_id, room);
+                        add_or_remove_displayed_invited_room(&mut self.displayed_invited_rooms, &room_id, should_display);
                     } else {
                         warning!("Warning: couldn't find invited room {room_id} to update its inviter info");
                         continue;
@@ -1219,8 +1224,7 @@ impl RoomsList {
             self.update_status();
         }
         if did_invited_rooms_change {
-            enqueue_spaces_list_update(SpacesListUpdate::InvitedSpacesChanged);
-            cx.action(RoomFilterBubblesAction::HasInvites(!self.invited_rooms.borrow().is_empty()));
+            self.update_other_invite_widgets(cx);
         }
         // Rooms loaded in bulk (which ends with an Append or a Reset) don't have their power levels yet,
         // so we fetch those now if the initial sync is done or the Mod/Admin bubble needs them.
@@ -1233,6 +1237,13 @@ impl RoomsList {
         if num_updates > 0 {
             self.redraw(cx);
         }
+    }
+
+    /// Tells the spaces bar and the Invites bubble that the user's invites changed, or who they've blocked.
+    fn update_other_invite_widgets(&self, cx: &mut Cx) {
+        enqueue_spaces_list_update(SpacesListUpdate::InvitedSpacesChanged);
+        let has_invites = self.invited_rooms.borrow().values().any(|invite| !invite.is_invite_from_blocked_user());
+        cx.action(RoomFilterBubblesAction::HasInvites(has_invites));
     }
 
     /// Starts fetching the power levels of every loaded joined room that doesn't have them yet,
@@ -1757,14 +1768,15 @@ impl Widget for RoomsList {
                     continue;
                 }
 
-                // If we just blocked a user, we don't want to show any message previews from them.
+                // If we just blocked a user, we don't want to show any message previews or invites from them.
                 if let Some(BlockedUsersUpdated(blocked_users)) = action.downcast_ref() {
                     for room in self.all_joined_rooms.values_mut() {
                         if room.latest.as_ref().is_some_and(|l| l.was_sent_by_any(blocked_users)) {
                             room.latest = None;
                         }
                     }
-                    self.redraw(cx);
+                    self.update_other_invite_widgets(cx);
+                    self.update_displayed_rooms(cx, false);
                     continue;
                 }
 

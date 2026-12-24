@@ -374,7 +374,7 @@ async fn run_notifications_task(
     };
     // Invites we already knew about never alert. After a fresh login, that's the ones pending at the first sync.
     if !is_fresh_login {
-        state.invites.add_known_invites(&client);
+        state.invites.add_known_invites(&client).await;
     }
     // What the notification service extension showed while we weren't running joins what we saved.
     state.import_pushed_events().await;
@@ -422,7 +422,7 @@ async fn run_notifications_task(
                 // Missing reports is like the SDK missing room keys, so it's handled the same way.
                 state.on_decryption_report(report.unwrap_or(RedecryptorReport::Lagging)).await;
             }
-            Some(ignored_user_ids) = ignored_users.next() => state.on_ignored_users_changed(&ignored_user_ids),
+            Some(ignored_user_ids) = ignored_users.next() => state.on_ignored_users_changed(&ignored_user_ids).await,
             // Each sync response sets a new state, also when it's the same as before.
             Some(list_state) = room_list_state.next(), if is_watching_syncs => {
                 if matches!(list_state, RoomListState::SettingUp | RoomListState::Recovering | RoomListState::Running) {
@@ -437,7 +437,7 @@ async fn run_notifications_task(
                 }
                 if !state.is_initial_sync_done {
                     if matches!(list_state, RoomListState::SettingUp | RoomListState::Running) && !state.has_seen_first_sync {
-                        state.on_first_sync();
+                        state.on_first_sync().await;
                     }
                     // Taking over what an earlier run left showing waits for this, so startup stays light.
                     if matches!(list_state, RoomListState::Running) {
@@ -745,7 +745,7 @@ impl NotificationsTaskState {
     }
 
     /// Runs once the first room list sync is in, when room states, counts and history are known.
-    fn on_first_sync(&mut self) {
+    async fn on_first_sync(&mut self) {
         self.has_seen_first_sync = true;
         if self.handled.is_waiting_for_first_sync() {
             let now = MilliSecondsSinceUnixEpoch::now();
@@ -754,7 +754,7 @@ impl NotificationsTaskState {
                 _ => None,
             });
             self.handled.set_first_sync_boundary(&self.client, first_sync_timestamps);
-            self.invites.add_known_invites(&self.client);
+            self.invites.add_known_invites(&self.client).await;
             self.should_judge_waiting_candidates = true;
         }
         self.recount_badge();
