@@ -1500,7 +1500,8 @@ mod tests {
     impl GroupItems for Vec<Item> {
         type Item = Item;
         fn num_items(&self) -> usize { self.len() }
-        fn get(&self, index: usize) -> Option<&Item> { self.as_slice().get(index) }
+        // Not `self.get(index)`, which would call this function itself.
+        fn get(&self, index: usize) -> Option<&Item> { <[Item]>::get(self, index) }
         fn iter_from(&self, start: usize) -> impl Iterator<Item = &Item> { self[start.min(self.len())..].iter() }
         fn grouping_kind<'a>(&'a self, item: &'a Item) -> GroupingKind<'a> {
             match item {

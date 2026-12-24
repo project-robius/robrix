@@ -69,7 +69,7 @@ would. It reads Robrix's data through an app group, so both need App IDs and pro
 | App ID | Capabilities |
 |---|---|
 | `rs.robius.robrix` | Push Notifications, App Groups (`group.rs.robius.robrix`), Communication Notifications |
-| `rs.robius.robrix.nse` | App Groups (`group.rs.robius.robrix`) |
+| `rs.robius.robrix.nse` | App Groups (`group.rs.robius.robrix`), Notification (NSE) Filtering |
 
 Regenerate the profiles after adding capabilities. Builds signed with a development profile, and the
 simulator, get pushes through APNs's sandbox (app ID `<bundle id>.apns.dev`). TestFlight, App Store
@@ -89,10 +89,9 @@ The DMG only gets the extension, and push, with both macOS profiles (see `build-
 
 ### The filtering entitlement on iOS
 
-The extension hides some pushes: Robrix's test pushes, and messages that turn out not to notify
-once decrypted. That works as is on macOS. On iOS, only an extension with Apple's notification
-filtering entitlement (`com.apple.developer.usernotifications.filtering`) can hide a push right away,
-and Apple grants it on request. Without it, those pushes are in the list of notifications for a few
-milliseconds, without popping up or making a sound, until the extension takes them down.
-Once it's granted for `rs.robius.robrix.nse`, regenerate the extension's iOS profile and add the
-entitlement to `packaging/ios/RobrixNSE.entitlements`.
+The extension hides some pushes: those that Robrix shows itself, its test pushes, and messages that
+turn out not to notify once decrypted, for example. On iOS, only an extension with Apple's
+notification filtering entitlement (`com.apple.developer.usernotifications.filtering`) can do that,
+which Apple grants on request. It granted it for `rs.robius.robrix.nse` in December 2026. Another
+bundle ID needs its own request, or a `packaging/ios/RobrixNSE.entitlements` without it. Those pushes
+are then in the list of notifications for a few milliseconds, without popping up or making a sound.
