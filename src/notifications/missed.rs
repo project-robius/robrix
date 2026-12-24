@@ -63,7 +63,7 @@ const LISTED_TIME: Duration = Duration::from_secs(24 * 60 * 60);
 const MAX_ROOM_PAGES: usize = 10;
 /// How far the homeserver's clock can be off from ours before we take new events for ones that Robrix synced,
 /// or every push for a late one.
-const MAX_CLOCK_DIFFERENCE: Duration = Duration::from_secs(2 * 60);
+pub(super) const MAX_CLOCK_DIFFERENCE: Duration = Duration::from_secs(2 * 60);
 
 /// What the homeserver may have notified about without the device getting a push for it.
 pub(super) struct MissedEvents {

@@ -3,32 +3,33 @@
 //! The extension saves a file for each push it shows, and Robrix imports those files at startup, whenever it comes back,
 //! and before it handles anything the user did to a notification, then deletes them once it saved what they brought.
 //! While Robrix can show new messages itself, it holds a lock on a marker file, so the extension leaves pushes to it.
+//! If Robrix starts while the extension is showing something, it waits until that shows before it takes it over.
 
 use std::{
     fs::{File, TryLockError},
     io::{self, ErrorKind, Read, Seek, Write},
+    mem,
     path::PathBuf,
     thread,
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
 use makepad_widgets::{error, warning};
 use robius_notifications::MAX_CONVERSATION_MESSAGES;
-use ruma::{EventId, MilliSecondsSinceUnixEpoch, OwnedEventId, OwnedRoomId, RoomId, UserId};
+use ruma::{EventId, MilliSecondsSinceUnixEpoch, OwnedEventId, OwnedRoomId, UserId};
 use rustc_hash::{FxHashMap, FxHashSet};
 use serde::{Deserialize, Serialize};
-use tokio::sync::oneshot;
+use tokio::{sync::oneshot, time::sleep};
 use uuid::Uuid;
 use crate::{
     app_data_dir, is_app_data_shared,
     persistence::{
-        SavedMessage, SavedMessageContent, SavedNotificationsState, load_notifications_state, persistent_state_dir,
-        write_file_atomically_blocking,
+        HandledEvent, SavedMessage, SavedMessageContent, SavedNotificationsState, load_notifications_state,
+        persistent_state_dir, write_file_atomically_blocking,
     },
     sliding_sync::{TimelineKind, is_listed_joined_room},
 };
 use super::{
     NotificationKey, ReadTargets,
-    handled::MAX_HANDLED_EVENTS_PER_ROOM,
     pipeline::{UndecryptedEvent, remove_undecrypted_event},
     render::ShownMessage,
     task::{NotificationKind, NotificationsTaskState, TimelineNotification},
@@ -38,8 +39,12 @@ const PUSHED_EVENTS_DIR_NAME: &str = "pushed_events";
 const CAUGHT_UP_FILE_NAME: &str = "caught_up";
 const APP_MARKER_FILE_NAME: &str = "app_marker";
 const CATCH_UP_MARKER_FILE_NAME: &str = "catch_up_marker";
+const SHOW_MARKER_FILE_NAME: &str = "show_marker";
 const MAX_MARKER_LOCK_TRIES: usize = 10;
 const MARKER_LOCK_RETRY_DELAY: Duration = Duration::from_millis(5);
+/// How long the notification service extension can take to show a push along with what the device got no push for.
+const MAX_SHOW_TIME: Duration = Duration::from_secs(15);
+const SHOW_CHECK_INTERVAL: Duration = Duration::from_millis(100);
 /// How long we wait for the OS to say which notifications are showing.
 const ACTIVE_IDS_TIMEOUT: Duration = Duration::from_secs(2);
 
@@ -121,6 +126,46 @@ impl ShownMessage {
         };
         Some((message, content.session_id))
     }
+}
+
+/// An event in one of our lists, which are oldest first.
+pub(crate) trait SentEvent {
+    fn event_id(&self) -> &EventId;
+    /// When it was sent, if we know that.
+    fn sent_at(&self) -> Option<MilliSecondsSinceUnixEpoch>;
+}
+
+impl SentEvent for HandledEvent {
+    fn event_id(&self) -> &EventId { &self.event_id }
+    fn sent_at(&self) -> Option<MilliSecondsSinceUnixEpoch> { self.sent_at }
+}
+
+impl SentEvent for SavedMessage {
+    fn event_id(&self) -> &EventId { &self.event_id }
+    fn sent_at(&self) -> Option<MilliSecondsSinceUnixEpoch> { self.content.as_ref().map(|content| content.timestamp) }
+}
+
+impl SentEvent for ShownMessage {
+    fn event_id(&self) -> &EventId { &self.event_id }
+    fn sent_at(&self) -> Option<MilliSecondsSinceUnixEpoch> { Some(self.timestamp) }
+}
+
+/// Adds the events that we don't have yet to ours, going by when they were sent, and returns whether there were any.
+///
+/// They stay in the order they came in, even if a homeserver's clock is wrong.
+pub(crate) fn merge_by_time<T: SentEvent>(ours: &mut Vec<T>, events: impl IntoIterator<Item = T>) -> bool {
+    let num_ours = ours.len();
+    let mut min_index = 0;
+    for event in events {
+        let index = ours.iter().position(|our_event| our_event.event_id() == event.event_id()).unwrap_or_else(|| {
+            let num_newer = event.sent_at().map_or(0, |sent_at| ours.iter().filter(|our_event| our_event.sent_at() > Some(sent_at)).count());
+            let index = min_index.max(ours.len() - num_newer);
+            ours.insert(index, event);
+            index
+        });
+        min_index = min_index.max(index + 1);
+    }
+    ours.len() > num_ours
 }
 
 fn get_pushed_events_dir(user_id: &UserId) -> PathBuf {
@@ -302,24 +347,29 @@ impl NotificationsTaskState {
     /// Takes over what the notification service extension showed since we last looked,
     /// so nothing it showed alerts again and our later posts keep showing it.
     ///
-    /// Its files go once we saved what they brought, and until then a later call takes them over again.
+    /// Its files go once we saved what they brought.
     pub(crate) async fn import_pushed_events(&mut self) {
         if !is_app_data_shared() { return }
-        let pushed_events = load_pushed_events(&self.own_user_id).await;
+        let mut pushed_events = load_pushed_events(&self.own_user_id).await;
+        // We leave out those that we already took over, since the user may have dismissed what they showed.
+        let files = pushed_events.iter().map(|(path, _)| path.clone()).collect();
+        let imported_files = mem::replace(&mut self.pushed_event_files, files);
+        pushed_events.retain(|(path, _)| !imported_files.contains(path));
         if pushed_events.is_empty() { return }
         // A timeline's newest file has all the messages its notification shows.
         let mut pushed_messages: FxHashMap<TimelineKind, Vec<SavedMessage>> = FxHashMap::default();
-        let mut room_messages: FxHashMap<&RoomId, Vec<&SavedMessage>> = FxHashMap::default();
         for (_, pushed) in &pushed_events {
             let Some(pushed) = pushed else { continue };
             let Some((timeline, messages)) = pushed.get_timeline_messages() else {
-                if let Some(event_id) = &pushed.event_id {
-                    self.handled.mark_event_as_handled(&pushed.room_id, event_id);
-                }
+                let invite = pushed.event_id.iter().map(|event_id| HandledEvent { event_id: event_id.clone(), sent_at: None, was_shown: true });
+                self.handled.mark_events_as_handled(&pushed.room_id, invite);
                 self.invites.add_pushed_invite(&pushed.room_id);
                 continue;
             };
-            room_messages.entry(&pushed.room_id).or_default().extend(messages);
+            self.add_gap_before_pushed_messages(&pushed.room_id);
+            let shown_events = messages.iter()
+                .map(|message| HandledEvent { event_id: message.event_id.clone(), sent_at: message.sent_at(), was_shown: true });
+            self.handled.mark_events_as_handled(&pushed.room_id, shown_events);
             // What the extension showed before threads had notifications of their own can be from other threads too.
             let messages = messages.iter()
                 .filter(|message| message.thread_root_event_id.as_ref() == timeline.thread_root_event_id())
@@ -327,19 +377,9 @@ impl NotificationsTaskState {
                 .collect();
             pushed_messages.insert(timeline, messages);
         }
-        for (room_id, mut messages) in room_messages {
-            // They can be from several threads. We leave out what's more than a room remembers, since that would
-            // only make it forget newer events.
-            messages.sort_by_key(|message| message.content.as_ref().map(|content| content.timestamp));
-            let num_left_out = messages.len().saturating_sub(MAX_HANDLED_EVENTS_PER_ROOM);
-            for message in &messages[num_left_out..] {
-                self.handled.mark_event_as_handled(room_id, &message.event_id);
-            }
-        }
         for (timeline, messages) in pushed_messages {
             self.take_over_pushed_messages(&timeline, messages).await;
         }
-        self.pushed_event_files.extend(pushed_events.into_iter().map(|(path, _)| path));
         // Even files that brought nothing new go with the next save.
         self.has_unsaved_posted_events = true;
     }
@@ -349,11 +389,7 @@ impl NotificationsTaskState {
         let room_id = timeline.room_id();
         // They join what we last posted there, which is what we save and what a later run shows again.
         let posted_messages = self.posted_messages.entry(timeline.clone()).or_default();
-        for pushed in &pushed_messages {
-            if !posted_messages.iter().any(|posted| posted.event_id == pushed.event_id) {
-                posted_messages.push(pushed.clone());
-            }
-        }
+        merge_by_time(posted_messages, pushed_messages.iter().cloned());
         let num_dropped = posted_messages.len().saturating_sub(MAX_CONVERSATION_MESSAGES);
         posted_messages.drain(..num_dropped);
         if let Some(newest) = posted_messages.last() {
@@ -394,20 +430,19 @@ impl NotificationsTaskState {
         let lacks_ours = state.messages.iter().any(|shown| !pushed_messages.iter().any(|pushed| pushed.event_id == shown.event_id));
         // If we showed its newest message at the same time, that one shows twice, and a quiet post leaves just one.
         let has_both_shown = pushed_messages.last().is_some_and(|pushed| state.messages.iter().any(|shown| shown.event_id == pushed.event_id));
-        // The newest messages it showed come after ours.
-        let mut num_added = 0;
+        let mut messages = Vec::with_capacity(pushed_messages.len());
         for pushed in pushed_messages {
-            if state.messages.iter().any(|shown| shown.event_id == pushed.event_id) { continue }
+            let is_shown = state.messages.iter().any(|shown| shown.event_id == pushed.event_id);
             let Some((message, session_id)) = ShownMessage::from_saved(pushed) else { continue };
-            if let Some(session_id) = session_id {
+            if !is_shown && let Some(session_id) = session_id {
                 let undecrypted = UndecryptedEvent { session_id, thread_root_event_id: message.thread_root_event_id.clone(), is_shown: true };
                 self.undecrypted.entry(room_id.to_owned()).or_default().insert(message.event_id.clone(), undecrypted);
             }
-            state.messages.push(message);
-            num_added += 1;
+            messages.push(message);
         }
-        state.needs_render |= num_added > 0 || lacks_ours || has_both_shown;
-        if num_added == 0 { return }
+        let has_added_any = merge_by_time(&mut state.messages, messages);
+        state.needs_render |= has_added_any || lacks_ours || has_both_shown;
+        if !has_added_any { return }
         let num_dropped = state.messages.len().saturating_sub(MAX_CONVERSATION_MESSAGES);
         let dropped: Vec<OwnedEventId> = state.messages.drain(..num_dropped).map(|message| message.event_id).collect();
         // A replied or leftover notification gets the extension's messages, like it would get a new one.
@@ -531,5 +566,45 @@ impl CatchUpMarker {
 impl Drop for CatchUpMarker {
     fn drop(&mut self) {
         if !thread::panicking() { Self::delete() }
+    }
+}
+
+/// Says that the notification service extension is showing what it saved, by a file that's there until this is dropped.
+///
+/// That can take seconds, and until then, the OS doesn't list all of it.
+pub(crate) struct ShowMarker {
+    path: PathBuf,
+}
+
+impl ShowMarker {
+    pub(crate) fn new() -> Self {
+        let path = Self::get_path();
+        if let Err(e) = File::create(&path) {
+            warning!("Failed to mark that we're showing a push: {e}");
+        }
+        Self { path }
+    }
+
+    fn get_path() -> PathBuf {
+        app_data_dir().join(SHOW_MARKER_FILE_NAME)
+    }
+
+    /// Waits until the extension isn't showing anything. If the OS ended it meanwhile, an old file is still there.
+    pub(crate) async fn wait_until_gone() {
+        let path = Self::get_path();
+        while tokio::fs::metadata(&path).await
+            .and_then(|metadata| metadata.modified())
+            .is_ok_and(|created_at| created_at.elapsed().is_ok_and(|age| age < MAX_SHOW_TIME))
+        {
+            sleep(SHOW_CHECK_INTERVAL).await;
+        }
+    }
+}
+
+impl Drop for ShowMarker {
+    fn drop(&mut self) {
+        if let Err(e) = std::fs::remove_file(&self.path) {
+            warning!("Failed to mark that we've shown a push: {e}");
+        }
     }
 }

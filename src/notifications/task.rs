@@ -4,17 +4,20 @@
 
 use std::{fmt::Display, mem, path::PathBuf, pin::pin, sync::Arc, time::{Duration, SystemTime}};
 use futures_util::{StreamExt, stream};
-use makepad_widgets::{Cx, error, log, warning};
+use makepad_widgets::{Cx, error, log};
 use matrix_sdk::{
     Client, Room, RoomState,
     deserialized_responses::RawAnySyncOrStrippedTimelineEvent,
     event_cache::{RedecryptorReport, RoomEventCacheGenericUpdate},
     event_handler::{EventHandlerDropGuard, SyncEvent},
     serde_helpers::extract_timestamp,
-    sync::Notification as SyncNotification,
+    sync::{Notification as SyncNotification, RoomUpdates},
 };
 use matrix_sdk_base::{RoomInfoNotableUpdate, RoomInfoNotableUpdateReasons};
-use matrix_sdk_ui::{RoomListService, room_list_service::State as RoomListState};
+use matrix_sdk_ui::{
+    RoomListService,
+    room_list_service::{ALL_ROOMS_DEFAULT_GROWING_BATCH_SIZE, RoomList, RoomListLoadingState, State as RoomListState},
+};
 use robius_notifications::{Error as NotificationsError, NotificationSettings, PermissionOptions, SettingsScope};
 use ruma::{
     MilliSecondsSinceUnixEpoch, OwnedEventId, OwnedRoomId, OwnedUserId, RoomId,
@@ -49,11 +52,12 @@ use super::{
     NotificationsRequestSender, NotificationsTask, PermissionState, ReadTargets, RoomToOpen, SessionEnd, TappedTimeline,
     VisibleScreens,
     avatars::{AvatarCache, delete_avatar_files, get_avatars_dir},
+    gaps::Gaps,
     handled::HandledEvents,
     images::{ImageCache, delete_image_files},
     pipeline::{Candidate, Invites, UndecryptedEvent},
     push_work::PushWork,
-    pushed::delete_pushed_events,
+    pushed::{ShowMarker, delete_pushed_events},
     read_state::ThreadWatchers,
     render::ShownMessage,
     status::show_reply_update,
@@ -108,12 +112,16 @@ pub(crate) struct NotificationsTaskState {
     /// The messages each timeline's notification showed when it was last posted, so a later run can show them again.
     pub posted_messages: FxHashMap<TimelineKind, Vec<SavedMessage>>,
     pub has_unsaved_posted_events: bool,
+    /// How many times we posted each notification without an answer yet, since the OS can take a while when there are many.
+    /// What an earlier run posted never gets one, so we post that again when we take it over.
+    pub unconfirmed_posts: FxHashMap<NotificationKey, usize>,
     pub waiting: FxHashMap<OwnedRoomId, Vec<Candidate>>,
     /// The events we couldn't decrypt yet, in case they notify once their room keys arrive.
     /// The key is a room ID, and the value is that room's undecrypted events, by event ID.
     pub undecrypted: FxHashMap<OwnedRoomId, FxHashMap<OwnedEventId, UndecryptedEvent>>,
     pub invites: Invites,
     pub handled: HandledEvents,
+    pub gaps: Gaps,
     pub badge: BadgeCount,
     pub avatars: AvatarCache,
     pub images: ImageCache,
@@ -132,11 +140,18 @@ pub(crate) struct NotificationsTaskState {
     pub state_write: Option<JoinHandle<()>>,
     /// The pushes we're handling, which let us judge and show new messages without a UI.
     pub push_works: Vec<PushWork>,
-    /// How many sync responses we saw while we watched them (see `is_watching_syncs`).
+    /// Until when those wait for the room keys of new messages, if we're missing any.
+    pub room_key_deadline: Option<Instant>,
+    /// The rooms list's state after each sync response that we haven't handled yet.
+    new_sync_responses: UnboundedReceiver<RoomListState>,
+    /// How many sync responses we've handled.
     pub num_sync_responses: u64,
-    /// Whether only the sync responses that come after this pass count, e.g., since the one we last saw is older
-    /// than the newest one, as we stop watching them in between pushes.
-    pub is_sync_watch_stale: bool,
+    /// How many of those brought us up to date in every room.
+    pub num_full_syncs: u64,
+    /// The rooms list, which knows how many rooms the homeserver has for us.
+    all_rooms: Option<RoomList>,
+    /// How many rooms of that list the sync responses covered since syncing last started.
+    num_synced_rooms: u32,
     /// Whether a placeholder may be showing, from us, an earlier run or the notification service extension,
     /// which the next sync response takes down.
     pub may_have_placeholder: bool,
@@ -261,7 +276,12 @@ async fn run_notifications_task(
     client.register_notification_handler({
         let candidate_sender = candidate_sender.clone();
         move |notification: SyncNotification, room: Room, _client: Client| {
-            let _ = candidate_sender.send(Candidate::Notified { room, event: notification.event, actions: notification.actions });
+            let _ = candidate_sender.send(Candidate::Notified {
+                room,
+                event: notification.event,
+                actions: notification.actions,
+                is_newly_decrypted: false,
+            });
             std::future::ready(())
         }
     }).await;
@@ -294,6 +314,7 @@ async fn run_notifications_task(
         std::future::ready(())
     });
     let _own_receipt_handler_guard = client.event_handler_drop_guard(own_receipt_handler);
+    let mut room_updates = client.subscribe_to_all_room_updates();
     // A room's join rule and the user's media preview config for it decide whether its notification shows others' images.
     let (media_rules_sender, mut media_rules_rooms) = unbounded_channel();
     let _media_rules_handler_guards = [
@@ -310,7 +331,7 @@ async fn run_notifications_task(
     let mut generic_updates = event_cache.subscribe_to_room_generic_updates();
     let mut decryption_reports = pin!(event_cache.subscribe_to_decryption_reports());
     let mut ignored_users = client.subscribe_to_ignore_user_list_changes();
-    let mut room_list_state = room_list_service.state();
+    let new_sync_responses = watch_sync_responses(&room_list_service);
     // A UI puts the account's media preview config in the prefs only once it loads it, so until then
     // the saved prefs could show images that the user hid on another device.
     let (account_auto_show_media, mut media_preview_configs) = match client.account().observe_media_preview_config().await {
@@ -321,8 +342,13 @@ async fn run_notifications_task(
         }
     };
 
-    let saved = load_notifications_state(&own_user_id).await;
+    let mut saved = load_notifications_state(&own_user_id).await;
     let last_sync_time = saved.as_ref().and_then(|saved| saved.last_sync_time);
+    let unconfirmed_posts = saved.iter()
+        .flat_map(|saved| &saved.unconfirmed_ids)
+        .filter_map(|id| Some((NotificationKey::from_notification_id(id)?, 1)))
+        .collect();
+    let gaps = Gaps::new(&client, saved.as_mut().map(|saved| mem::take(&mut saved.gaps)).unwrap_or_default(), last_sync_time);
     let (saved_events, badge, invites, posted_events, posted_messages) = match saved {
         Some(saved) => {
             let (posted_events, posted_messages) = (saved.get_posted_events(), saved.get_posted_messages());
@@ -345,10 +371,12 @@ async fn run_notifications_task(
         posted_events,
         posted_messages,
         has_unsaved_posted_events: false,
+        unconfirmed_posts,
         waiting: FxHashMap::default(),
         undecrypted: FxHashMap::default(),
         invites,
         handled: HandledEvents::new(&client, saved_events, last_sync_time, is_fresh_login),
+        gaps,
         badge,
         avatars: AvatarCache::default(),
         images: ImageCache::default(),
@@ -362,8 +390,12 @@ async fn run_notifications_task(
         surviving_ids: None,
         state_write: None,
         push_works: Vec::new(),
+        room_key_deadline: None,
+        new_sync_responses,
         num_sync_responses: 0,
-        is_sync_watch_stale: false,
+        num_full_syncs: 0,
+        all_rooms: room_list_service.all_rooms().await.ok(),
+        num_synced_rooms: 0,
         may_have_placeholder: true,
         last_catch_up_time: None,
         pushed_event_files: Vec::new(),
@@ -391,14 +423,16 @@ async fn run_notifications_task(
     persistence::remove_leftover_temp_files(&get_avatars_dir()).await;
     state.keep_posted_image_files().await;
     let crate_answers_sender = state.crate_answers.clone();
-    let result = robius_notifications::get_active_notification_ids(move |result| {
-        let _ = crate_answers_sender.send(CrateAnswer::ActiveIds(result));
+    tokio::spawn(async move {
+        ShowMarker::wait_until_gone().await;
+        let answer_sender = crate_answers_sender.clone();
+        let result = robius_notifications::get_active_notification_ids(move |result| {
+            let _ = answer_sender.send(CrateAnswer::ActiveIds(result));
+        });
+        if let Err(error) = result {
+            let _ = crate_answers_sender.send(CrateAnswer::ActiveIds(Err(error)));
+        }
     });
-    // No answer comes then, so there's nothing an earlier run left for us to take over.
-    if result.is_err() {
-        state.surviving_ids = Some(Vec::new());
-    }
-    state.handle_crate_result(result);
     let _ = state.executor.send(ExecutorRequest::SetNotificationsTask(Some(state.requests.clone())));
     state.post_task_started();
     let _ = ready.send(());
@@ -406,11 +440,18 @@ async fn run_notifications_task(
     loop {
         let media_deadline = state.timelines.values().filter_map(|notification| notification.media_deadline).min();
         let push_deadline = state.get_push_deadline();
-        let is_watching_syncs = state.is_watching_syncs();
         let state_write = &mut state.state_write;
         tokio::select! {
             Some(request) = request_receiver.recv() => state.handle_request(request).await,
-            Some(candidate) = candidates.recv() => state.judge_candidate(candidate).await,
+            Some(candidate) = candidates.recv() => {
+                state.handle_room_updates(&mut room_updates);
+                state.judge_candidate(candidate).await;
+            }
+            updates = room_updates.recv() => {
+                if matches!(updates, Err(RecvError::Closed)) { break }
+                state.handle_room_update(updates);
+            }
+            Some(loaded_gap) = state.gaps.next_loaded() => state.on_gap_loaded(loaded_gap).await,
             Some(room_id) = own_receipt_rooms.recv() => state.on_own_receipt_received(&room_id).await,
             Some(room_id) = media_rules_rooms.recv() => state.on_room_media_rules_changed(&room_id).await,
             update = notable_updates.recv() => {
@@ -426,18 +467,11 @@ async fn run_notifications_task(
                 state.on_decryption_report(report.unwrap_or(RedecryptorReport::Lagging)).await;
             }
             Some(ignored_user_ids) = ignored_users.next() => state.on_ignored_users_changed(&ignored_user_ids).await,
-            // Each sync response sets a new state, also when it's the same as before.
-            Some(list_state) = room_list_state.next(), if is_watching_syncs => {
-                if matches!(list_state, RoomListState::SettingUp | RoomListState::Recovering | RoomListState::Running) {
-                    // Each sync sends its candidates before its new state, so they're all here already.
-                    while let Ok(candidate) = candidates.try_recv() {
-                        state.judge_candidate(candidate).await;
-                    }
-                    state.num_sync_responses += 1;
-                    state.remove_placeholders();
-                    // The others only cover the rooms at the top of the rooms list.
-                    state.handled.record_sync(matches!(list_state, RoomListState::Running));
-                }
+            Some(list_state) = state.new_sync_responses.recv() => {
+                // Each sync sends its candidates before its new state, so they're all here already.
+                state.judge_new_candidates(&mut candidates, &mut room_updates).await;
+                state.on_sync_response(&list_state);
+                state.remove_placeholders();
                 if !state.is_initial_sync_done {
                     if matches!(list_state, RoomListState::SettingUp | RoomListState::Running) && !state.has_seen_first_sync {
                         state.on_first_sync().await;
@@ -481,9 +515,7 @@ async fn run_notifications_task(
             state.handle_request(request).await;
             if state.has_session_ended { return }
         }
-        while let Ok(candidate) = candidates.try_recv() {
-            state.judge_candidate(candidate).await;
-        }
+        state.judge_new_candidates(&mut candidates, &mut room_updates).await;
         while let Some(update) = try_recv_ready(&mut generic_updates) {
             state.handle_generic_update(update).await;
         }
@@ -500,6 +532,8 @@ async fn run_notifications_task(
         if mem::take(&mut state.should_judge_waiting_candidates) {
             state.judge_waiting_candidates().await;
         }
+        state.check_pushed_events().await;
+        state.load_gaps().await;
         state.render_pending_notifications(true).await;
         state.delete_unused_images().await;
         state.apply_badge();
@@ -509,12 +543,23 @@ async fn run_notifications_task(
             state.save_state_if_changed();
         }
         state.update_push_works().await;
-        // The sync responses we didn't see yet don't count, e.g., since only those after a push can bring what it's about.
-        if mem::take(&mut state.is_sync_watch_stale) {
-            let _ = room_list_state.next_now();
-        }
     }
     error!("BUG: the notifications task of {} stopped getting its client's updates.", state.own_user_id);
+}
+
+/// Returns the state that each sync response puts the rooms list in, also when it's the same as before.
+///
+/// The SDK only keeps the newest state, so we'd miss some while we're busy if we didn't queue them.
+fn watch_sync_responses(room_list_service: &RoomListService) -> UnboundedReceiver<RoomListState> {
+    let mut list_states = room_list_service.state();
+    let (sender, receiver) = unbounded_channel();
+    tokio::spawn(async move {
+        while let Some(list_state) = list_states.next().await {
+            let is_response = matches!(list_state, RoomListState::SettingUp | RoomListState::Recovering | RoomListState::Running);
+            if is_response && sender.send(list_state).is_err() { return }
+        }
+    });
+    receiver
 }
 
 impl NotificationsTaskState {
@@ -665,9 +710,7 @@ impl NotificationsTaskState {
                 self.end_session(end).await;
                 let _ = ack.send(());
             }
-            NotificationsRequest::PushReceived { id, room_id, event_id, deadline, done } => {
-                self.on_push_received(id, room_id, event_id, deadline, done);
-            }
+            NotificationsRequest::PushReceived { id, subject, deadline, done } => self.on_push_received(id, subject, deadline, done),
             NotificationsRequest::FinishPushWork { id, ack } => {
                 self.finish_push_work(id).await;
                 let _ = ack.send(());
@@ -735,6 +778,62 @@ impl NotificationsTaskState {
         }
     }
 
+    /// Judges the candidates that already arrived, without waiting for more.
+    async fn judge_new_candidates(
+        &mut self,
+        candidates: &mut UnboundedReceiver<Candidate>,
+        room_updates: &mut broadcast::Receiver<RoomUpdates>,
+    ) {
+        loop {
+            let candidate = candidates.try_recv();
+            self.handle_room_updates(room_updates);
+            let Ok(candidate) = candidate else { return };
+            self.judge_candidate(candidate).await;
+        }
+    }
+
+    /// Handles the room updates that already arrived, without waiting for more.
+    ///
+    /// This must happen before we judge a candidate: each sync sends its room updates first,
+    /// and once we judged a candidate, it looks like an event that we already had.
+    fn handle_room_updates(&mut self, room_updates: &mut broadcast::Receiver<RoomUpdates>) {
+        while let Some(updates) = try_recv_ready(room_updates) {
+            self.handle_room_update(updates);
+        }
+    }
+
+    fn handle_room_update(&mut self, updates: Result<RoomUpdates, RecvError>) {
+        match updates {
+            Ok(updates) => self.find_gaps(&updates),
+            Err(e) => error!("BUG: missed the room updates of some syncs, so new messages may not notify the user: {e}"),
+        }
+    }
+
+    /// Returns how many sync responses came in so far, including those that we haven't handled yet.
+    pub(crate) fn count_sync_responses(&self) -> u64 {
+        self.num_sync_responses + self.new_sync_responses.len() as u64
+    }
+
+    /// Records that we've handled a sync response.
+    fn on_sync_response(&mut self, list_state: &RoomListState) {
+        self.num_sync_responses += 1;
+        // The first one only covers the rooms at the top of the rooms list, and then each one covers more.
+        self.num_synced_rooms = match list_state {
+            RoomListState::Running => self.num_synced_rooms.saturating_add(ALL_ROOMS_DEFAULT_GROWING_BATCH_SIZE),
+            _ => 0,
+        };
+        let num_rooms = match self.all_rooms.as_ref().map(|all_rooms| all_rooms.loading_state().get()) {
+            Some(RoomListLoadingState::Loaded { maximum_number_of_rooms: Some(num_rooms) }) => num_rooms,
+            _ => 0,
+        };
+        let has_every_room = self.num_synced_rooms > 0 && self.num_synced_rooms >= num_rooms;
+        if has_every_room {
+            self.num_full_syncs += 1;
+            self.gaps.on_full_sync();
+        }
+        self.handled.record_sync(has_every_room);
+    }
+
     async fn handle_generic_update(&mut self, update: Result<RoomEventCacheGenericUpdate, RecvError>) {
         match update {
             Ok(update) => self.on_room_event_cache_updated(&update.room_id).await,
@@ -768,7 +867,13 @@ impl NotificationsTaskState {
         let is_enabled = self.prefs.as_ref().is_none_or(|prefs| prefs.is_enabled);
         let fetch_deadline = Some(Instant::now() + RESTORE_TIME_LIMIT);
         let mut has_other_account = false;
-        for id in ids {
+        // The OS may not have gotten these before that run ended, and we can still show them again.
+        let unconfirmed_ids: Vec<String> = self.unconfirmed_posts.keys()
+            .filter(|key| matches!(key, NotificationKey::Invites { .. })
+                || key.timeline().is_some_and(|timeline| self.posted_messages.contains_key(&timeline)))
+            .map(NotificationKey::to_notification_id)
+            .collect();
+        for id in ids.into_iter().chain(unconfirmed_ids) {
             let Some(key) = NotificationKey::from_notification_id(&id) else { continue };
             if key.user_id() != self.own_user_id {
                 has_other_account = true;
@@ -796,7 +901,10 @@ impl NotificationsTaskState {
                     self.update_badge_for_room(room_id);
                 }
                 // A quiet render brings back the pending invites, or removes the notification if none are unseen.
-                NotificationKey::Invites { .. } if is_enabled => self.invites.needs_render = true,
+                NotificationKey::Invites { .. } if is_enabled => {
+                    self.invites.needs_render = true;
+                    self.invites.needs_repost = self.unconfirmed_posts.contains_key(&key);
+                }
                 NotificationKey::Invites { .. } => self.cancel_notification(&key),
                 // Opening its room clears it from now on.
                 NotificationKey::ReplyStatus { .. } => self.on_status_notice_shown(key),
@@ -821,6 +929,7 @@ impl NotificationsTaskState {
         let num_timelines_with_posted_messages = self.posted_messages.len();
         self.posted_events.retain(|timeline, _| self.timelines.contains_key(timeline));
         self.posted_messages.retain(|timeline, _| self.timelines.contains_key(timeline));
+        self.unconfirmed_posts.retain(|key, _| key.timeline().is_some_and(|timeline| self.timelines.contains_key(&timeline)));
         self.has_unsaved_posted_events |= self.posted_events.len() != num_posted_timelines
             || self.posted_messages.len() != num_timelines_with_posted_messages;
         // New messages in the rooms we just took over waited for this, so they join what those showed.
@@ -846,13 +955,6 @@ impl NotificationsTaskState {
             NotificationKey::UnsentDeletion { event_id, .. } => !is_message_deleted(&self.client, room.room_id(), event_id).await,
             _ => false,
         }
-    }
-
-    /// Returns whether we watch each sync response: until the initial sync is done, while we handle pushes,
-    /// and while a placeholder may be showing, or always if the notification service extension needs to know
-    /// when the last one came in.
-    fn is_watching_syncs(&self) -> bool {
-        !self.is_initial_sync_done || self.has_push_work() || self.may_have_placeholder || is_app_data_shared()
     }
 
     /// Returns whether the notification service extension shows pushes now, which it does while Robrix isn't active.
@@ -954,8 +1056,15 @@ impl NotificationsTaskState {
         if matches!(answer, CrateAnswer::Permission(_)) {
             self.has_permission_answer = true;
         }
-        if matches!(answer, CrateAnswer::Shown { .. }) {
+        if let CrateAnswer::Shown { key, render, .. } = &answer {
             self.num_pending_shows = self.num_pending_shows.saturating_sub(1);
+            if *render != RenderKind::Quiet && let Some(num_posts) = self.unconfirmed_posts.get_mut(key) {
+                *num_posts -= 1;
+                if *num_posts == 0 {
+                    self.unconfirmed_posts.remove(key);
+                    self.has_unsaved_posted_events = true;
+                }
+            }
         }
         match answer {
             CrateAnswer::Shown { render: RenderKind::Alert | RenderKind::CatchUp | RenderKind::Repost, result: Ok(()), .. } => {
@@ -967,10 +1076,13 @@ impl NotificationsTaskState {
                 self.on_crate_error(error, format_args!("Showing notification {}", key.to_notification_id()));
             }
             CrateAnswer::ActiveIds(result) => {
-                self.surviving_ids = Some(result.unwrap_or_else(|error| {
-                    warning!("Couldn't get the notifications an earlier run left showing: {error}");
-                    Vec::new()
-                }));
+                self.surviving_ids = Some(match result {
+                    Ok(ids) => ids,
+                    Err(error) => {
+                        self.on_crate_error(error, "Getting the notifications an earlier run left showing");
+                        Vec::new()
+                    }
+                });
                 self.reconcile_surviving_notifications().await;
             }
             CrateAnswer::Permission(Ok(is_allowed)) => {

@@ -1,12 +1,12 @@
 //! Saving and loading each account's notification state across runs.
 
-use std::{collections::VecDeque, io::ErrorKind};
+use std::io::ErrorKind;
 use makepad_widgets::error;
 use matrix_sdk::ruma::{MilliSecondsSinceUnixEpoch, OwnedEventId, OwnedMxcUri, OwnedRoomId, OwnedUserId, RoomId, UserId};
 use rustc_hash::{FxHashMap, FxHashSet};
 use serde::{Deserialize, Serialize};
 use crate::{
-    notifications::{MessageBody, MessageImage, ReadTargets},
+    notifications::{Gap, MessageBody, MessageImage, ReadTargets},
     persistence::{persistent_state_dir, write_file_atomically},
     sliding_sync::TimelineKind,
 };
@@ -19,7 +19,7 @@ const NOTIFICATIONS_STATE_FILE_NAME: &str = "notifications.json";
 pub struct SavedNotificationsState {
     /// The newest events handled in each room, oldest first.
     #[serde(default)]
-    pub handled_events: FxHashMap<OwnedRoomId, VecDeque<OwnedEventId>>,
+    pub handled_events: FxHashMap<OwnedRoomId, Vec<HandledEvent>>,
     /// The joined rooms the app badge counts.
     #[serde(default)]
     pub badge_rooms: FxHashSet<OwnedRoomId>,
@@ -40,6 +40,12 @@ pub struct SavedNotificationsState {
     /// or `None` if none came in yet since Robrix saves this.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub last_sync_time: Option<MilliSecondsSinceUnixEpoch>,
+    /// The rooms where syncs left a gap that Robrix didn't get to load, so the new messages in it haven't notified the user yet.
+    #[serde(default, skip_serializing_if = "FxHashMap::is_empty")]
+    pub gaps: FxHashMap<OwnedRoomId, Gap>,
+    /// The IDs of the notifications that the OS may not have gotten yet, so the next run posts them again.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub unconfirmed_ids: Vec<String>,
 }
 
 impl SavedNotificationsState {
@@ -100,6 +106,43 @@ impl SavedNotificationsState {
             self.posted_messages.entry(timeline.room_id().clone()).or_default().extend(messages.iter().cloned());
         }
         self.has_thread_notifications = true;
+    }
+}
+
+/// An event that a room already handled.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(from = "SavedHandledEvent")]
+pub struct HandledEvent {
+    pub event_id: OwnedEventId,
+    /// When it was sent, if we know that.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub sent_at: Option<MilliSecondsSinceUnixEpoch>,
+    /// Whether we showed it in a notification, or `false` if we decided not to.
+    pub was_shown: bool,
+}
+
+/// A handled event the way any version of Robrix saved it.
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum SavedHandledEvent {
+    /// How it was before Robrix saved more than their IDs.
+    OnlyId(OwnedEventId),
+    Full {
+        event_id: OwnedEventId,
+        #[serde(default)]
+        sent_at: Option<MilliSecondsSinceUnixEpoch>,
+        #[serde(default)]
+        was_shown: bool,
+    },
+}
+
+impl From<SavedHandledEvent> for HandledEvent {
+    fn from(saved: SavedHandledEvent) -> Self {
+        match saved {
+            // Most of them were shown.
+            SavedHandledEvent::OnlyId(event_id) => Self { event_id, sent_at: None, was_shown: true },
+            SavedHandledEvent::Full { event_id, sent_at, was_shown } => Self { event_id, sent_at, was_shown },
+        }
     }
 }
 

@@ -1,26 +1,25 @@
 //! The events each room already handled, so no event notifies twice, plus what counts as history.
 
-use std::collections::VecDeque;
 use makepad_widgets::error;
 use matrix_sdk::{Client, latest_events::LatestEventValue, serde_helpers::extract_timestamp};
-use matrix_sdk_ui::room_list_service::DEFAULT_ROOM_SUBSCRIPTION_TIMELINE_LIMIT;
+use robius_notifications::MAX_CONVERSATION_MESSAGES;
 use ruma::{EventId, MilliSecondsSinceUnixEpoch, OwnedEventId, OwnedRoomId, RoomId};
 use rustc_hash::FxHashMap;
-use crate::persistence::{SavedNotificationsState, save_notifications_state};
-use super::{pushed::delete_pushed_event_files, task::NotificationsTaskState};
+use crate::persistence::{HandledEvent, SavedNotificationsState, save_notifications_state};
+use super::{NotificationKey, pushed::{delete_pushed_event_files, merge_by_time}, task::NotificationsTaskState};
 
-/// How many handled events each room remembers, which is the most events
-/// a sliding sync reset or a room re-subscription can send us again.
-pub(crate) const MAX_HANDLED_EVENTS_PER_ROOM: usize = DEFAULT_ROOM_SUBSCRIPTION_TIMELINE_LIMIT as usize;
+/// How many handled events each room remembers, which is the most messages that a notification can show.
+/// A sliding sync reset or a room re-subscription sends us fewer again.
+const MAX_HANDLED_EVENTS_PER_ROOM: usize = MAX_CONVERSATION_MESSAGES;
 
 /// The events we already handled in each room, and which events are too old to notify.
 #[derive(Default)]
 pub(crate) struct HandledEvents {
     /// The newest events handled in each room, oldest first.
-    rings: FxHashMap<OwnedRoomId, VecDeque<OwnedEventId>>,
+    rooms: FxHashMap<OwnedRoomId, Vec<HandledEvent>>,
     history: History,
     /// When we asked for the last sync of every room that came in, which brought everything the homeserver had by then.
-    last_sync_time: Option<MilliSecondsSinceUnixEpoch>,
+    pub last_sync_time: Option<MilliSecondsSinceUnixEpoch>,
     has_unsaved_sync_time: bool,
     /// When we asked for the sync that's under way.
     next_sync_time: Option<MilliSecondsSinceUnixEpoch>,
@@ -45,7 +44,7 @@ impl HandledEvents {
     /// Starts from the events we saved last time, or treats what each room already has as history.
     pub(crate) fn new(
         client: &Client,
-        saved_events: Option<FxHashMap<OwnedRoomId, VecDeque<OwnedEventId>>>,
+        saved_events: Option<FxHashMap<OwnedRoomId, Vec<HandledEvent>>>,
         last_sync_time: Option<MilliSecondsSinceUnixEpoch>,
         is_fresh_login: bool,
     ) -> Self {
@@ -57,7 +56,7 @@ impl HandledEvents {
             History::Watermarks(get_newest_event_timestamps(client).collect())
         };
         Self {
-            rings: saved_events.unwrap_or_default(),
+            rooms: saved_events.unwrap_or_default(),
             history,
             last_sync_time,
             has_unsaved_sync_time: false,
@@ -67,16 +66,49 @@ impl HandledEvents {
     }
 
     pub(crate) fn is_handled(&self, room_id: &RoomId, event_id: &EventId) -> bool {
-        self.rings.get(room_id).is_some_and(|ring| ring.iter().any(|id| id == event_id))
+        self.rooms.get(room_id).is_some_and(|events| events.iter().any(|handled| handled.event_id == event_id))
     }
 
-    pub(crate) fn mark_event_as_handled(&mut self, room_id: &RoomId, event_id: &EventId) {
-        if self.is_handled(room_id, event_id) { return }
-        let ring = self.rings.entry(room_id.to_owned()).or_default();
-        if ring.len() >= MAX_HANDLED_EVENTS_PER_ROOM {
-            ring.pop_front();
+    /// Returns whether we remember showing the event in a notification.
+    pub(crate) fn was_shown(&self, room_id: &RoomId, event_id: &EventId) -> bool {
+        self.rooms.get(room_id).is_some_and(|events| events.iter().any(|handled| handled.was_shown && handled.event_id == event_id))
+    }
+
+    /// Returns the newest events that we handled in the room, oldest first.
+    pub(crate) fn get_handled_events(&self, room_id: &RoomId) -> Vec<OwnedEventId> {
+        self.rooms.get(room_id).into_iter().flatten().map(|handled| handled.event_id.clone()).collect()
+    }
+
+    /// Returns when the newest event that we handled in the room was sent.
+    pub(crate) fn get_last_handled_time(&self, room_id: &RoomId) -> Option<MilliSecondsSinceUnixEpoch> {
+        self.rooms.get(room_id)?.iter().filter_map(|handled| handled.sent_at).max()
+    }
+
+    /// Returns the oldest event that we remember handling in the room, or `None` if we haven't forgotten any older ones.
+    pub(crate) fn get_oldest_remembered_event(&self, room_id: &RoomId) -> Option<&EventId> {
+        let events = self.rooms.get(room_id).filter(|events| events.len() >= MAX_HANDLED_EVENTS_PER_ROOM)?;
+        events.first().map(|oldest| &*oldest.event_id)
+    }
+
+    /// Remembers that we handled an event, which came before the last `num_newer_events` handled ones in the room.
+    pub(crate) fn mark_event_as_handled(&mut self, room_id: &RoomId, event: HandledEvent, num_newer_events: usize) {
+        if self.is_handled(room_id, &event.event_id) { return }
+        let events = self.rooms.entry(room_id.to_owned()).or_default();
+        events.insert(events.len().saturating_sub(num_newer_events), event);
+        self.forget_oldest_events(room_id);
+    }
+
+    /// Remembers that we handled these events, which are oldest first, going by when they were sent.
+    pub(crate) fn mark_events_as_handled(&mut self, room_id: &RoomId, events: impl IntoIterator<Item = HandledEvent>) {
+        if merge_by_time(self.rooms.entry(room_id.to_owned()).or_default(), events) {
+            self.forget_oldest_events(room_id);
         }
-        ring.push_back(event_id.to_owned());
+    }
+
+    fn forget_oldest_events(&mut self, room_id: &RoomId) {
+        if let Some(events) = self.rooms.get_mut(room_id) {
+            events.drain(..events.len().saturating_sub(MAX_HANDLED_EVENTS_PER_ROOM));
+        }
         self.has_unsaved_changes = true;
     }
 
@@ -129,18 +161,19 @@ impl HandledEvents {
         if let History::Watermarks(watermarks) = &mut self.history {
             watermarks.remove(room_id);
         }
-        self.has_unsaved_changes |= self.rings.remove(room_id).is_some();
+        self.has_unsaved_changes |= self.rooms.remove(room_id).is_some();
     }
 }
 
 impl NotificationsTaskState {
-    /// Starts saving the handled events, the badge, the invites and what each notification showed,
+    /// Starts saving the handled events, the gaps, the badge, the invites, and what each notification showed,
     /// in the background if any changed.
     ///
     /// A write that's still running has older data, so we only start the next one after it.
     pub(crate) fn save_state_if_changed(&mut self) {
         if self.state_write.is_some()
             || !(self.handled.has_unsaved_changes
+                || self.gaps.has_unsaved_changes
                 || self.badge.has_unsaved_changes
                 || self.invites.has_unsaved_changes
                 || self.has_unsaved_posted_events)
@@ -149,19 +182,22 @@ impl NotificationsTaskState {
         }
         self.handled.has_unsaved_changes = false;
         self.handled.has_unsaved_sync_time = false;
+        self.gaps.has_unsaved_changes = false;
         self.badge.has_unsaved_changes = false;
         self.invites.has_unsaved_changes = false;
         self.has_unsaved_posted_events = false;
         let mut state = SavedNotificationsState {
-            handled_events: self.handled.rings.clone(),
+            handled_events: self.handled.rooms.clone(),
             last_sync_time: self.handled.last_sync_time,
+            gaps: self.gaps.to_saved(),
+            unconfirmed_ids: self.unconfirmed_posts.keys().map(NotificationKey::to_notification_id).collect(),
             badge_rooms: self.badge.rooms.clone(),
             invites: self.invites.pending.iter().map(|invite| (invite.room_id.clone(), invite.is_seen)).collect(),
             ..SavedNotificationsState::default()
         };
         state.set_posted(&self.posted_events, &self.posted_messages);
         let user_id = self.own_user_id.clone();
-        let pushed_event_files = std::mem::take(&mut self.pushed_event_files);
+        let pushed_event_files = self.pushed_event_files.clone();
         self.state_write = Some(tokio::spawn(async move {
             match save_notifications_state(&user_id, &state).await {
                 // What the notification service extension showed is in our state now.
