@@ -8,10 +8,10 @@
 use std::{sync::Arc, time::Duration};
 use hashbrown::{HashMap, HashSet};
 use imbl::Vector;
-use matrix_sdk_ui::timeline::TimelineItem;
+use matrix_sdk_ui::timeline::{TimelineItem, TimelineItemContent};
 use ruma::EventId;
 
-use crate::home::unread_jumps::counts_as_unread;
+use crate::{home::unread_jumps::counts_as_unread, sliding_sync::is_user_blocked};
 
 /// How many messages we ask for at once while we load back to the user's place.
 ///
@@ -27,8 +27,10 @@ const MAX_ITEMS_LOADED_AHEAD: usize = 1000;
 #[derive(Default)]
 pub(super) struct KeptPlace {
     pub latest_items: Vector<Arc<TimelineItem>>,
-    /// How many of those are messages from somebody else that the timeline doesn't show yet.
+    /// How many of those are messages from somebody else that come after everything that the timeline still shows.
     pub num_new_messages: usize,
+    /// Whether the whole timeline was cleared, e.g., because the user blocked someone.
+    pub was_cleared: bool,
     /// How many times in a row we failed to load more of them.
     pub num_failures: u32,
     /// Whether to show them now anyway, because the user is going there or because there's nothing left to load.
@@ -39,10 +41,12 @@ impl KeptPlace {
     /// Sets the timeline's latest items, given the ones that it still shows.
     pub fn set_latest_items(&mut self, latest_items: Vector<Arc<TimelineItem>>, shown_items: &Vector<Arc<TimelineItem>>) {
         let shown_event_ids = event_ids(shown_items);
-        self.num_new_messages = latest_items.iter()
+        self.num_new_messages = latest_items.iter().rev()
             .filter_map(|item| item.as_event())
-            .filter(|event| counts_as_unread(event) && event.event_id().is_some_and(|event_id| !shown_event_ids.contains(event_id)))
+            .take_while(|event| event.event_id().is_none_or(|event_id| !shown_event_ids.contains(event_id)))
+            .filter(|event| counts_as_unread(event))
             .count();
+        self.was_cleared |= latest_items.is_empty();
         self.latest_items = latest_items;
     }
 
@@ -73,7 +77,8 @@ impl KeptPlace {
 
     /// Returns whether to load more items, where `is_end_visible` is whether the user sees the end of the ones that we still show.
     pub fn should_load_more(&self, is_end_visible: bool) -> bool {
-        is_end_visible || self.latest_items.len() < MAX_ITEMS_LOADED_AHEAD
+        // If the timeline was cleared, we only have to load what the user had loaded before.
+        is_end_visible || self.was_cleared || self.latest_items.len() < MAX_ITEMS_LOADED_AHEAD
     }
 
     /// Returns whether read receipts wait until the timeline has the user's place again.
@@ -100,6 +105,37 @@ pub(super) fn goes_back_to_place(old_items: &Vector<Arc<TimelineItem>>, new_item
     old_items.iter().take(place + 1).rev()
         .filter_map(|item| item.as_event()?.event_id())
         .any(|event_id| new_event_ids.contains(event_id))
+}
+
+/// Returns the given items without the messages from blocked users, or `None` if there aren't any.
+///
+/// Like on the homeserver, those users' changes to the room's state stay.
+pub(super) fn without_blocked_users(items: &Vector<Arc<TimelineItem>>) -> Option<Vector<Arc<TimelineItem>>> {
+    let is_blocked = |item: &TimelineItem| item.as_event().is_some_and(|event| {
+        let is_message = matches!(
+            event.content(),
+            TimelineItemContent::MsgLike(_)
+                | TimelineItemContent::CallInvite
+                | TimelineItemContent::RtcNotification { .. }
+                | TimelineItemContent::FailedToParseMessageLike { .. }
+        );
+        is_message && is_user_blocked(event.sender())
+    });
+    if !items.iter().any(|item| is_blocked(item)) {
+        return None;
+    }
+    let mut remaining_items = Vector::new();
+    let mut is_day_empty = true;
+    for item in items.iter().rev().filter(|item| !is_blocked(item)) {
+        if item.is_date_divider() {
+            // A day without any other messages doesn't need its divider anymore.
+            if std::mem::replace(&mut is_day_empty, true) { continue }
+        } else if item.as_event().is_some() {
+            is_day_empty = false;
+        }
+        remaining_items.push_front(item.clone());
+    }
+    Some(remaining_items)
 }
 
 fn event_ids(items: &Vector<Arc<TimelineItem>>) -> HashSet<&EventId> {

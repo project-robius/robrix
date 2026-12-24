@@ -45,7 +45,7 @@ use crate::home::poll_editor_modal::{EditablePoll, PollEditorModalAction};
 use crate::home::keyword_highlights::{KeywordRules, get_keywords_to_highlight, highlight_keywords, highlight_keywords_in_plaintext};
 use crate::home::edit_history_modal::{EditHistoryModalAction, EditHistoryRequest};
 use crate::home::backwards_pagination::BackwardsPaginationState;
-use crate::home::kept_place::{KeptPlace, PAGE_SIZE, goes_back_to_place};
+use crate::home::kept_place::{KeptPlace, PAGE_SIZE, goes_back_to_place, without_blocked_users};
 use crate::home::scroll_anchors::ScrollAnchors;
 use crate::home::read_marker::{ReadMarkerState, is_read_marker};
 use crate::home::unread_jumps::{UnreadJumps, UnreadPillsRef, UnreadPillsWidgetExt};
@@ -2452,8 +2452,12 @@ impl RoomScreen {
         let mut has_searched_everything = false;
         let mut has_new_unreads = false;
         let mut num_updates = 0;
+        let mut postponed_update = None;
 
-        while let Some(update) = tl.latest_items_to_show().or_else(|| tl.update_receiver.try_recv().ok()) {
+        while let Some(update) = tl.latest_items_to_show()
+            .or_else(|| postponed_update.take())
+            .or_else(|| tl.update_receiver.try_recv().ok())
+        {
             num_updates += 1;
             let update = match update {
                 // When an existing timeline is reconnected (new channels/tasks in the backend),
@@ -2474,6 +2478,16 @@ impl RoomScreen {
                 }
                 update => update,
             };
+
+            // Blocking someone resets the timeline. If we keep showing the items that we have until it's back,
+            // their messages still go away right now.
+            if let TimelineUpdate::NewItems { new_items, was_timeline_reset: true, .. } = &update
+                && self.not_joined.is_none()
+                && tl.drop_blocked_users(portal_list, new_items)
+            {
+                postponed_update = Some(update);
+                continue;
+            }
 
             match update {
                 TimelineUpdate::FirstUpdate { initial_items } => {
@@ -5880,6 +5894,19 @@ impl TimelineUiState {
         let place = anchors.first_index();
         self.scroll_anchors = Some(anchors);
         place.is_some_and(|place| !goes_back_to_place(&self.items, new_items, place))
+    }
+
+    /// If we should keep showing the items that we have instead of the given new ones, this drops the messages from blocked users.
+    ///
+    /// Returns whether there were any, in which case `latest_items_to_show()` returns the update that shows the remaining items.
+    fn drop_blocked_users(&mut self, portal_list: &PortalListRef, new_items: &Vector<Arc<TimelineItem>>) -> bool {
+        // Like above, this waits until an ongoing smooth scroll is done.
+        if portal_list.is_smooth_scrolling().is_some() || !self.should_keep_place(portal_list, new_items) {
+            return false;
+        }
+        let Some(remaining_items) = without_blocked_users(&self.items) else { return false };
+        self.kept_place = Some(KeptPlace { latest_items: remaining_items, is_over: true, ..Default::default() });
+        true
     }
 
     /// Shows the timeline's latest items if the user has scrolled down to a message that those have too.
