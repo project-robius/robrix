@@ -364,7 +364,7 @@ pub async fn space_service_loop(client: Client, mut is_media_preview_config_load
                 SpaceRequest::GetDetailedChildren { space_name_id, parent_chain } => {
                     let sender = get_or_spawn_space_room_list(&mut space_room_list_tasks, &space_name_id, &parent_chain).await;
                     if sender.send(SpaceRoomListRequest::GetDetailedChildren).is_err() {
-                        error!("BUG: failed to send GetDetailedChildren request to space room list loop for space {space_name_id}");
+                        error!("BUG: failed to send GetDetailedChildren request to space room list loop for space {space_name_id:?}");
                     }
                 }
                 SpaceRequest::GetSpaceDetails { space_id } => {

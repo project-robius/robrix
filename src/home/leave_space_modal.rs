@@ -22,7 +22,7 @@ use crate::{
         styles::set_view_bg_color,
     },
     space_service_sync::{SpaceRequest, SpaceRoomExt, SpaceRoomListAction},
-    utils::RoomNameId,
+    utils::{RoomNameId, stringify_leave_space_error},
 };
 
 /// The horizontal indent width (in pixels) per tree level.
@@ -412,7 +412,7 @@ impl WidgetMatchEvent for LeaveSpaceModal {
                         Err(e) => self.show_final_state(
                             cx,
                             "Error leaving space!",
-                            &format!("Failed to leave space \"{space_name_id}\".\n\nError: {e}"),
+                            &format!("Failed to leave space \"{space_name_id}\": {}", stringify_leave_space_error(e)),
                         ),
                     }
                 }

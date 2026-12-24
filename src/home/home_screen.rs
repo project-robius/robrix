@@ -1731,7 +1731,7 @@ impl HomeScreen {
                 thread_root_event_id: None,
             });
         } else {
-            error!("Couldn't determine where joined space {space_name_id} should be shown; opening it here.");
+            error!("Couldn't determine where joined space {space_name_id:?} should be shown; opening it here.");
             self.show_joined_space(cx, app_state, &space_name_id, None, room_to_close.as_ref());
         }
     }
