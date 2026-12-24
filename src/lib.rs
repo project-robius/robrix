@@ -83,6 +83,7 @@ pub mod sliding_sync;
 pub mod space_service_sync;
 pub mod threads_list_sync;
 pub mod room_info_sync;
+pub mod leftover_rooms_sync;
 pub mod unreads_sync;
 pub mod directory_search;
 pub mod avatar_cache;

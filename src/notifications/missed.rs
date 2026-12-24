@@ -68,7 +68,7 @@ pub(super) const MAX_CLOCK_DIFFERENCE: Duration = Duration::from_secs(2 * 60);
 /// read on another device meanwhile. It's no shorter since the pushed message has to wait for that.
 const MIN_QUIET_TIME: Duration = Duration::from_secs(30 * 60);
 /// The most open invites that we fetch, which limits the memory they take. Nearly everyone has far fewer.
-const MAX_INVITES: u32 = 30;
+pub(super) const MAX_INVITES: u32 = 30;
 
 /// What the homeserver may have notified about without the device getting a push for it.
 pub(super) struct MissedEvents {
@@ -457,7 +457,7 @@ fn get_required_state() -> Vec<(StateEventType, String)> {
 }
 
 /// Fetches these rooms, with their newest events and the user's read receipts, along with these users' profiles there.
-pub(super) async fn fetch_rooms(
+pub(crate) async fn fetch_rooms(
     client: &Client,
     room_ids: &[impl AsRef<RoomId>],
     user_ids: FxHashSet<String>,
@@ -477,19 +477,19 @@ pub(super) async fn fetch_rooms(
     Ok((client, updates))
 }
 
-/// Fetches the rooms that the user is invited to, or returns `None` if there are too many.
-pub(super) async fn fetch_invited_rooms(client: &Client) -> anyhow::Result<Option<Vec<Room>>> {
+/// Fetches the rooms that the user is invited to, or returns `None` if there are more than `max_invites`.
+pub(crate) async fn fetch_invited_rooms(client: &Client, max_invites: u32) -> anyhow::Result<Option<Vec<Room>>> {
     let (client, sync_builder) = build_rooms_sync(client).await?;
     let mut filters = ListFilters::default();
     filters.is_invite = Some(true);
     let invites = SlidingSyncList::builder("invites")
-        .sync_mode(SlidingSyncMode::new_paging(MAX_INVITES))
+        .sync_mode(SlidingSyncMode::new_paging(max_invites))
         .filters(Some(filters));
     let sliding_sync = sync_builder.add_list(invites).build().await?;
     let mut syncs = pin!(sliding_sync.sync());
     syncs.next().await.context("The sync ended")??;
     let num_invites = sliding_sync.on_list("invites", |list| ready(list.maximum_number_of_rooms())).await.flatten();
-    Ok(num_invites.is_some_and(|num_invites| num_invites <= MAX_INVITES).then(|| client.invited_rooms()))
+    Ok(num_invites.is_some_and(|num_invites| num_invites <= max_invites).then(|| client.invited_rooms()))
 }
 
 impl MissedEvent {
