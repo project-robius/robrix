@@ -965,8 +965,20 @@ pub fn stringify_join_leave_error(
             (false, false) => "leave",
         },
         room_name_id,
-        error
+        match error {
+            // If the server didn't answer, the error shows the URL of our request, including the room's ID.
+            matrix_sdk::Error::Http(http) if http.as_client_api_error().is_none() => stringify_matrix_error(error).into(),
+            _ => error.to_string(),
+        },
     ))
+}
+
+/// Returns the latter half of an error message explaining why we couldn't leave a space.
+pub fn stringify_leave_space_error(error: &matrix_sdk_ui::spaces::Error) -> &'static str {
+    match error {
+        matrix_sdk_ui::spaces::Error::LeaveSpace(error) => stringify_matrix_error(error),
+        _ => UNKNOWN_ERROR_TEXT,
+    }
 }
 
 /// Describes a failed Matrix request as the latter half of an error message,
@@ -1616,7 +1628,7 @@ pub fn safe_replace_by_byte_indices(text: &str, start_byte: usize, end_byte: usi
 /// the name string is ignored for purposes of equality testing.
 ///
 /// This type combines `RoomDisplayName` with `OwnedRoomId` to provide:
-/// * Automatic fallback to an `Unnamed Room (ID: ...)` or `Unnamed Space (ID: ...)` label when displaying empty/unknown room names.
+/// * Automatic fallback to an `Unnamed Room` or `Unnamed Space` label when displaying empty/unknown room names.
 /// * Type-safe room name handling throughout the codebase.
 /// * Simplified `Display` implementation that doesn't require passing room_id separately.
 #[derive(Clone, Serialize, Deserialize)]
@@ -1681,11 +1693,7 @@ impl RoomNameId {
             RoomDisplayName::Named(n)
             | RoomDisplayName::Aliased(n)
             | RoomDisplayName::Calculated(n) => Cow::Borrowed(n),
-            RoomDisplayName::Empty => Cow::Owned(format!(
-                "Unnamed {} (ID: {})",
-                if self.is_space { "Space" } else { "Room" },
-                self.room_id,
-            )),
+            RoomDisplayName::Empty => Cow::Borrowed(if self.is_space { "Unnamed Space" } else { "Unnamed Room" }),
             RoomDisplayName::EmptyWas(name) => Cow::Owned(format!("Empty Room (was \"{name}\")")),
         }
     }
@@ -1721,7 +1729,7 @@ impl RoomNameId {
     /// Returns `None` for `RoomDisplayName::Empty` (no name to use for avatar).
     /// For `EmptyWas`, returns the previous name (preserving the old name for avatar).
     /// For other variants, returns the string representation.
-    /// Unlike `Display::to_string()`, this does NOT fall back to the `Unnamed Room/Space (ID: ...)` label for Empty names.
+    /// Unlike `Display::to_string()`, this does NOT fall back to the `Unnamed Room/Space` label for Empty names.
     pub fn name_for_avatar(&self) -> Option<&str> {
         match &self.display_name {
             RoomDisplayName::Empty => None,

@@ -948,7 +948,7 @@ impl RoomsList {
                             let should_display = should_display_room!(self, &room_id, invited_room);
                             add_or_remove_displayed_invited_room(&mut self.displayed_invited_rooms, &room_id, should_display);
                         } else {
-                            warning!("Warning: couldn't find room {new_room_name} to update its name.");
+                            warning!("Warning: couldn't find room {new_room_name:?} to update its name.");
                         }
                     }
                     self.update_status();
@@ -1545,7 +1545,7 @@ impl RoomsList {
                 Err(e) => {
                     error!("Failed to leave space {space_name_id:?}: {e:?}");
                     enqueue_popup_notification(
-                        format!("Failed to leave space \"{space_name_id}\".\n\nError: {e}"),
+                        format!("Failed to leave space \"{space_name_id}\": {}", utils::stringify_leave_space_error(e)),
                         PopupKind::Error,
                         None,
                     );
@@ -1606,19 +1606,19 @@ impl RoomsList {
             space_name_id: space_name_id.clone(),
             parent_chain: parent_chain.clone(),
         }).is_err() {
-            error!("BUG: RoomsList: failed to send SubscribeToSpaceRoomList request for space {space_name_id}.");
+            error!("BUG: RoomsList: failed to send SubscribeToSpaceRoomList request for space {space_name_id:?}.");
         }
         if sender.send(SpaceRequest::PaginateSpaceRoomList {
             space_id: space_name_id.room_id().clone(),
             parent_chain: parent_chain.clone(),
         }).is_err() {
-            error!("BUG: RoomsList: failed to send PaginateSpaceRoomList request for space {space_name_id}.");
+            error!("BUG: RoomsList: failed to send PaginateSpaceRoomList request for space {space_name_id:?}.");
         }
         if sender.send(SpaceRequest::GetChildren {
             space_id: space_name_id.room_id().clone(),
             parent_chain,
         }).is_err() {
-            error!("BUG: RoomsList: failed to send GetRooms request for space {space_name_id}.");
+            error!("BUG: RoomsList: failed to send GetRooms request for space {space_name_id:?}.");
         }
     }
 
