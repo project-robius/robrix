@@ -19,6 +19,8 @@ use crate::{
     persistence::{get_or_create_push_account_key, persistent_state_dir, write_file_atomically},
 };
 
+/// The app name of every pusher that Robrix sets, on all of the account's devices and in all builds.
+pub(super) const PUSHER_APP_NAME: &str = "Robrix";
 const PUSHER_FILE_NAME: &str = "pusher.json";
 /// The Matrix push gateway that UnifiedPush runs for any Web Push endpoint, for push servers without their own.
 const UNIFIEDPUSH_MATRIX_GATEWAY: &str = "https://matrix.gateway.unifiedpush.org/_matrix/push/v1/notify";
@@ -124,7 +126,7 @@ pub(super) async fn set_pusher(client: &Client, user_id: &UserId, endpoint: &End
     let init = PusherInit {
         ids: pusher.ids(),
         kind: PusherKind::Http(data),
-        app_display_name: "Robrix".into(),
+        app_display_name: PUSHER_APP_NAME.into(),
         device_display_name: device_display_name.unwrap_or_else(|| "Robrix".into()),
         profile_tag: None,
         lang: "en".into(),
@@ -254,7 +256,7 @@ fn get_apns_pushkey(token: &str) -> Option<String> {
     Some(pushkey)
 }
 
-fn to_pusher_error(error: &matrix_sdk::Error) -> PusherError {
+pub(super) fn to_pusher_error(error: &matrix_sdk::Error) -> PusherError {
     match error.as_client_api_error() {
         Some(api_error) => PusherError::Failed {
             message: format!("your homeserver refused it ({api_error})"),
@@ -264,7 +266,7 @@ fn to_pusher_error(error: &matrix_sdk::Error) -> PusherError {
     }
 }
 
-fn homeserver_unreachable() -> PusherError {
+pub(super) fn homeserver_unreachable() -> PusherError {
     PusherError::Failed { message: "couldn't reach your homeserver".into(), is_retryable: true }
 }
 

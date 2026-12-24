@@ -20,6 +20,21 @@ back, or registering with a push service fails, Robrix moves to the next push se
 With none left, it registers with the same one once more. It skips a failed one for a day, and after
 that until it can test it again.
 
+## Encrypted rooms
+
+A homeserver can't read encrypted messages, so it can't tell which ones mention the user, have one of
+their keywords in them, or are calls. It pushes none from rooms where only those notify the user, e.g.,
+while "Room messages" is off in the notification settings.
+
+For accounts with settings like that, Robrix adds a push rule, `rs.robius.robrix.encrypted_messages`,
+that has the homeserver push every encrypted message, except those from muted rooms. Robrix decrypts
+each one and only shows the ones that notify the user. It removes the rule once the settings don't call
+for it anymore, or no device with Robrix is left. See `src/push/encrypted_messages.rs`.
+
+Homeservers that email their users about the messages they missed would include all of these too.
+So an account with email notifications doesn't get the rule, unless the user turns those off in the
+notification settings.
+
 ## Robrix's push gateway
 
 Robrix's gateway is [robius-push-gateway](https://github.com/project-robius/robius-push-gateway). Its
@@ -76,7 +91,8 @@ The DMG only gets the extension, and push, with both macOS profiles (see `build-
 
 The extension hides some pushes: Robrix's test pushes, and messages that turn out not to notify
 once decrypted. That works as is on macOS. On iOS, only an extension with Apple's notification
-filtering entitlement (`com.apple.developer.usernotifications.filtering`) can hide a push, and Apple
-grants it on request. Without it, those pushes show "New message" unless Robrix is the active app.
+filtering entitlement (`com.apple.developer.usernotifications.filtering`) can hide a push right away,
+and Apple grants it on request. Without it, those pushes are in the list of notifications for a few
+milliseconds, without popping up or making a sound, until the extension takes them down.
 Once it's granted for `rs.robius.robrix.nse`, regenerate the extension's iOS profile and add the
 entitlement to `packaging/ios/RobrixNSE.entitlements`.

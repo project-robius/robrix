@@ -82,8 +82,8 @@ script_mod! {
 
         add_keyword_icon_color: (COLOR_FG_ACCEPT_GREEN)
         add_keyword_icon_color_disabled: (COLOR_FG_DISABLED)
-        push_test_icon_color: (COLOR_TEXT_ON_ACCENT)
-        push_test_icon_color_disabled: (COLOR_FG_DISABLED)
+        accent_button_icon_color: (COLOR_TEXT_ON_ACCENT)
+        accent_button_icon_color_disabled: (COLOR_FG_DISABLED)
 
         mod.widgets.SettingsGroupTitle { text: "This device" }
         mod.widgets.SettingsCard {
@@ -177,6 +177,39 @@ script_mod! {
                         spacing: 3
                         mod.widgets.SentLabel {}
                         mod.widgets.SentCheckmark {}
+                    }
+                }
+                // Shown while the account's email notifications keep mentions in encrypted rooms from being pushed.
+                encrypted_mentions_note := View {
+                    visible: false
+                    width: Fill, height: Fit
+                    flow: Down,
+
+                    mod.widgets.SettingsItemDescription {
+                        font_color: (COLOR_TEXT_WARNING_NOT_FOUND)
+                        body: "Mentions in encrypted rooms can't notify you while Robrix is closed, because your account has email notifications on."
+                    }
+                    View {
+                        width: Fill, height: Fit
+                        flow: Right,
+                        align: Align{y: 0.5}
+                        spacing: 5
+                        margin: Inset{bottom: 5.5}
+
+                        turn_off_emails_button := RobrixIconButton {
+                            height: mod.widgets.SETTINGS_BUTTON_HEIGHT,
+                            padding: Inset{left: 12, right: 15}
+                            margin: Inset{top: 5, bottom: 5}
+                            draw_icon.svg: (ICON_FORBIDDEN)
+                            icon_walk: Walk{width: 16, height: 16}
+                            text: "Turn Off Email Notifications"
+                        }
+                        // Shown while the emails are being turned off.
+                        turn_off_emails_spinner := LoadingSpinner {
+                            visible: false
+                            width: 16, height: 16
+                            draw_bg.color: (COLOR_ACTIVE_PRIMARY)
+                        }
                     }
                 }
             }
@@ -357,8 +390,8 @@ pub struct NotificationSettings {
     #[deref] view: View,
     #[live] add_keyword_icon_color: Vec4f,
     #[live] add_keyword_icon_color_disabled: Vec4f,
-    #[live] push_test_icon_color: Vec4f,
-    #[live] push_test_icon_color_disabled: Vec4f,
+    #[live] accent_button_icon_color: Vec4f,
+    #[live] accent_button_icon_color_disabled: Vec4f,
     /// The account's notification rules with our changes made, once we know them.
     #[rust] account_rules: Option<AccountNotificationRules>,
     /// Our changes to the account's notification rules, of which we're making the first.
@@ -367,6 +400,8 @@ pub struct NotificationSettings {
     #[rust] last_push_test: PushTest,
     /// Runs while we say that a test push was sent.
     #[rust] push_test_sent_timer: Timer,
+    /// Whether the account's email notifications are being turned off.
+    #[rust] is_turning_off_emails: bool,
 }
 
 impl ScriptHook for NotificationSettings {
@@ -474,6 +509,12 @@ impl NotificationSettings {
             push::request_push_test();
         }
 
+        if is_shown && self.view.button(cx, ids!(turn_off_emails_button)).clicked(actions) {
+            self.is_turning_off_emails = true;
+            self.update_encrypted_mentions_note(cx, app_state.app_prefs.show_system_notifications);
+            push::turn_off_emails();
+        }
+
         if is_shown
             && let Some(index) = self.view.drop_down2(cx, ids!(push_provider_dropdown)).changed(actions)
             && let push_status = push::get_push_status(cx)
@@ -564,6 +605,10 @@ impl NotificationSettings {
             if let Some(PushAction::StatusChanged(status)) = action.downcast_ref() {
                 self.show_push_status(cx, status, app_state.app_prefs.show_system_notifications);
             }
+            if let Some(PushAction::EncryptedMentionsBlocked(_)) = action.downcast_ref() {
+                self.is_turning_off_emails = false;
+                self.update_encrypted_mentions_note(cx, app_state.app_prefs.show_system_notifications);
+            }
             if let Some(NotificationSettingsAction::RemoveKeyword(keyword)) = action.downcast_ref() {
                 self.change_account_rules(cx, AccountNotificationRulesChange::RemoveKeyword(keyword.clone()));
             }
@@ -641,7 +686,7 @@ impl NotificationSettings {
         let is_set_up = matches!(status.state, PushState::SettingUp | PushState::On | PushState::Failed(_));
         let is_busy = status.state == PushState::SettingUp || status.test == PushTest::Running;
         let test_button = view.button(cx, ids!(push_test_button));
-        set_icon_button_enabled(cx, &test_button, !is_busy, self.push_test_icon_color, self.push_test_icon_color_disabled);
+        set_icon_button_enabled(cx, &test_button, !is_busy, self.accent_button_icon_color, self.accent_button_icon_color_disabled);
         view.view(cx, ids!(push_test_row)).set_visible(cx, is_set_up);
         view.widget(cx, ids!(push_test_spinner)).set_visible(cx, is_busy);
         // A test push that just came through says so for a moment.
@@ -671,6 +716,16 @@ impl NotificationSettings {
         }
         dropdown.set_visible(cx, can_pick_provider);
         view.html(cx, ids!(push_notifications_description)).set_text(cx, &get_push_description(status));
+        self.update_encrypted_mentions_note(cx, show_system_notifications);
+    }
+
+    /// Says that mentions in encrypted rooms can't be pushed, while the account's email notifications keep them from that.
+    fn update_encrypted_mentions_note(&self, cx: &mut Cx, show_system_notifications: bool) {
+        let are_blocked = show_system_notifications && push::are_encrypted_mentions_blocked(cx);
+        self.view.view(cx, ids!(encrypted_mentions_note)).set_visible(cx, are_blocked);
+        let button = self.view.button(cx, ids!(turn_off_emails_button));
+        set_icon_button_enabled(cx, &button, !self.is_turning_off_emails, self.accent_button_icon_color, self.accent_button_icon_color_disabled);
+        self.view.widget(cx, ids!(turn_off_emails_spinner)).set_visible(cx, self.is_turning_off_emails);
     }
 
     /// Shows why the system won't let Robrix show notifications, if it won't and they're turned on.

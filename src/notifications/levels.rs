@@ -4,7 +4,8 @@
 
 use matrix_sdk::{
     Client, NotificationSettingsError, Room,
-    notification_settings::{NotificationSettings, RoomNotificationMode},
+    notification_settings::{NotificationSettings, RoomNotificationMode, is_push_rule_for_encrypted_events},
+    room::PushContext,
 };
 use ruma::{
     events::AnySyncTimelineEvent,
@@ -188,6 +189,24 @@ pub(crate) async fn set_bot_messages_on(settings: &NotificationSettings, are_on:
     settings.set_push_rule_enabled(kind, &rule_id, !are_on).await
 }
 
+/// Returns whether these push rules only work for encrypted messages if the homeserver pushes every one of them,
+/// so that this device can check them.
+///
+/// The homeserver can't read them, so it can't tell which ones mention the user, have a keyword in them, or are calls.
+/// Wherever messages don't notify the user otherwise, it pushes none of them.
+pub(crate) fn needs_every_encrypted_message(ruleset: &Ruleset) -> bool {
+    let depends_on_content = [NotifyAbout::Mentions, NotifyAbout::RoomMentions, NotifyAbout::Calls, NotifyAbout::Keywords].into_iter()
+        .any(|about| about.get_level(ruleset) != Some(NotificationLevel::Off));
+    let are_messages_off = [PredefinedUnderrideRuleId::EncryptedRoomOneToOne, PredefinedUnderrideRuleId::Encrypted].into_iter()
+        .filter_map(|rule_id| ruleset.get(RuleKind::Underride, rule_id))
+        .any(|rule| NotificationLevel::from_rule(rule) == NotificationLevel::Off);
+    // A room that's set to only mentions and keywords has a rule of its own, which does nothing.
+    let has_room_with_only_mentions = ruleset.room.iter().any(|rule| rule.enabled && !rule.actions.iter().any(Action::should_notify));
+    // Some homeservers do this by themselves, as MSC4028 proposes.
+    let is_done_by_homeserver = ruleset.override_.iter().any(|rule| rule.default && rule.enabled && is_push_rule_for_encrypted_events(rule));
+    depends_on_content && (are_messages_off || has_room_with_only_mentions) && !is_done_by_homeserver
+}
+
 /// Returns whether room upgrades don't notify the user in any room, not even in one where every message does,
 /// since that room's own push rule applies to everything that happens in it.
 pub(crate) async fn are_room_upgrades_off(client: &Client) -> bool {
@@ -209,7 +228,7 @@ pub(crate) async fn makes_sound(room: &Room, event: &AnySyncTimelineEvent, raw_e
         && let Ok(ruleset) = room.client().account().push_rules().await
     {
         context.member_count = uint!(2);
-        return has_sound(ruleset.get_actions(raw_event, &context).await);
+        return has_sound(&PushContext::new(context, ruleset).for_event(raw_event).await);
     }
     has_sound(actions)
 }

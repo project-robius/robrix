@@ -78,12 +78,16 @@ pub enum PushAction {
     StatusChanged(PushStatus),
     /// A test push that the user asked for came through this push service, and the OS didn't show it.
     ShowTestNotification { provider_name: String },
+    /// Whether mentions in encrypted rooms can't be pushed, since the homeserver also emails the user about the messages
+    /// they missed.
+    EncryptedMentionsBlocked(bool),
 }
 
-/// The push status that the pusher manager last posted, kept in a `cx.global`.
+/// What the pusher manager last posted, kept in a `cx.global`.
 #[derive(Default)]
 struct PushUiState {
     status: PushStatus,
+    are_encrypted_mentions_blocked: bool,
 }
 
 /// Handles push-related actions on the UI thread; returns whether `action` was consumed.
@@ -95,6 +99,10 @@ pub fn handle_action(cx: &mut Cx, action: &Action) -> bool {
         }
         Some(PushAction::ShowTestNotification { provider_name }) => {
             crate::notifications::show_test_notification(cx, provider_name);
+            return true;
+        }
+        Some(PushAction::EncryptedMentionsBlocked(are_blocked)) => {
+            cx.global::<PushUiState>().are_encrypted_mentions_blocked = *are_blocked;
             return true;
         }
         None => {}
@@ -112,6 +120,18 @@ pub fn handle_action(cx: &mut Cx, action: &Action) -> bool {
 /// Returns the push status that the pusher manager last posted.
 pub fn get_push_status(cx: &mut Cx) -> PushStatus {
     cx.global::<PushUiState>().status.clone()
+}
+
+/// Returns whether mentions in encrypted rooms can't be pushed, since the homeserver also emails the user
+/// about the messages they missed.
+pub fn are_encrypted_mentions_blocked(cx: &mut Cx) -> bool {
+    cx.global::<PushUiState>().are_encrypted_mentions_blocked
+}
+
+/// Asks the pusher manager to have the homeserver stop emailing the user about the messages they missed,
+/// so that mentions in encrypted rooms can be pushed.
+pub fn turn_off_emails() {
+    submit_async_request(MatrixRequest::Push(PushRequest::TurnOffEmails));
 }
 
 /// Asks the pusher manager to post the push status again, after checking which push services the device has now.

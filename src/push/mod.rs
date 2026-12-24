@@ -2,8 +2,10 @@
 //! that `robius-push` registers with, which wakes Robrix's sync so the notifications task shows them.
 //!
 //! The pusher manager keeps the account's pusher in step with the push service's endpoint, tests that pushes
-//! come through, and has the session sync while it handles a push.
+//! come through, and has the session sync while it handles a push. It also has the homeserver push every encrypted
+//! message if only a device can tell which ones notify the user.
 
+mod encrypted_messages;
 mod manager;
 mod processing;
 mod pusher;
@@ -25,7 +27,7 @@ pub use self::{
     processing::ReceivedPush,
     ui::{
         PushAction, PushProvider, PushState, PushStatus, PushTest, get_push_status, handle_action, on_app_active_changed,
-        on_notifications_allowed_changed, request_push_status, request_push_test,
+        are_encrypted_mentions_blocked, on_notifications_allowed_changed, request_push_status, request_push_test, turn_off_emails,
     },
 };
 
