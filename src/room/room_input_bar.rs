@@ -659,6 +659,12 @@ impl RoomInputBar {
             }
         }
 
+        // Once the user is done with an edit, let them go on typing in the message box right away.
+        // Without a physical keyboard, we leave it unfocused, since focusing it would pop up the on-screen keyboard.
+        if editing_pane.was_finished(actions) && input_bar.visible() && !utils::has_only_soft_keyboard(cx) {
+            mentionable_text_input.set_key_focus(cx);
+        }
+
         // When the hide animation fully completes, restore the replying preview.
         if editing_pane.was_hidden(actions) {
             self.on_editing_pane_hidden(cx);
@@ -1293,8 +1299,13 @@ impl RoomInputBarRef {
         edit_result: Result<(), matrix_sdk_ui::timeline::Error>,
     ) {
         let Some(inner) = self.borrow_mut() else { return };
-        inner.editing_pane(cx, ids!(editing_pane))
-            .handle_edit_result(cx, timeline_event_item_id, edit_result);
+        let has_failed = edit_result.is_err();
+        let editing_pane = inner.editing_pane(cx, ids!(editing_pane));
+        editing_pane.handle_edit_result(cx, timeline_event_item_id, edit_result);
+        // A failed edit stays open, so bring the user back to it from the message box, which is hidden behind it.
+        if has_failed && editing_pane.is_editing() && inner.key_focus(cx) {
+            inner.mentionable_text_input(cx, ids!(editing_pane.editing_content.edit_text_input)).set_key_focus(cx);
+        }
     }
 
     /// Tells this RoomInputBar which room or thread it is being shown beneath.
