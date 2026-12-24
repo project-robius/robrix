@@ -28,7 +28,7 @@ use ruma::{MilliSecondsSinceUnixEpoch, OwnedUserId, api::client::receipt::create
 
 use matrix_sdk_ui::sync_service::State;
 use crate::{
-    app::{AppState, AppStateAction, PositiveConfirmationModalAction, SelectedRoom}, event_preview::{plaintext_body_of_timeline_item, redactor_and_reason, text_preview_of_thread_reply, text_preview_of_timeline_item}, home::{edited_indicator::EditedIndicatorWidgetRefExt, invite_modal::InviteModalAction, link_preview::{LinkPreviewCache, LinkPreviewRef, LinkPreviewWidgetRefExt}, loading_pane::LoadingPaneWidgetExt, message_shield::MessageShieldWidgetRefExt, navigation_tab_bar::NavigationBarAction, read_receipts_popup::ShowReadReceiptsAction, room_image_viewer::{fetch_full_image_for_viewer, get_image_file_details, open_mxc_media}, rooms_list::{RoomsListAction, RoomsListRef, RoomsListUpdate, enqueue_rooms_list_update}, rooms_list_header::{RoomsListHeaderAction, SyncStatus, get_sync_status}, tombstone_footer::SuccessorRoomDetails}, media_cache::{get_image_cache_key, MediaCache, MediaCacheEntry}, moderation::ReportTarget, moderation_modal::{ModerationModalAction, ModerationRequest}, notifications::{RejectedEdit, TappedTimeline, TappedTimelineShown}, profile::{
+    app::{AppState, AppStateAction, PositiveConfirmationModalAction, SelectedRoom}, event_preview::{plaintext_body_of_timeline_item, text_preview_of_thread_reply, text_preview_of_timeline_item}, home::{edited_indicator::EditedIndicatorWidgetRefExt, invite_modal::InviteModalAction, link_preview::{LinkPreviewCache, LinkPreviewRef, LinkPreviewWidgetRefExt}, loading_pane::LoadingPaneWidgetExt, message_shield::MessageShieldWidgetRefExt, navigation_tab_bar::NavigationBarAction, read_receipts_popup::ShowReadReceiptsAction, room_image_viewer::{fetch_full_image_for_viewer, get_image_file_details, open_mxc_media}, rooms_list::{RoomsListAction, RoomsListRef, RoomsListUpdate, enqueue_rooms_list_update}, rooms_list_header::{RoomsListHeaderAction, SyncStatus, get_sync_status}, tombstone_footer::SuccessorRoomDetails}, media_cache::{get_image_cache_key, MediaCache, MediaCacheEntry}, moderation::ReportTarget, moderation_modal::{ModerationModalAction, ModerationRequest}, notifications::{RejectedEdit, TappedTimeline, TappedTimelineShown}, profile::{
         user_profile::{RoomMembershipInfo, ShowUserProfileAction, UserProfile, UserProfileAndRoomId, UserProfilePaneAction, UserProfilePaneInfo, UserProfileSlidingPaneRef, UserProfileSlidingPaneWidgetExt},
         user_profile_cache::{self, CachedName},
         user_verification_cache::{UserVerificationStatesUpdated, get_or_fetch_user_verification_state},
@@ -2656,6 +2656,8 @@ impl RoomScreen {
                     items_changed = true;
                 }
 
+                TimelineUpdate::DroppedItems(items) => tl.dropped_items = items,
+
                 TimelineUpdate::NewUnreadMessagesCount(unread_messages_count) => {
                     // Only main room timelines get a count on their unread badge,
                     // because the matrix SDK doesn't currently support querying unread message counts for threads.
@@ -2986,6 +2988,9 @@ impl RoomScreen {
                     tl.update_poll_vote(poll_start_event_id, vote);
                 }
             }
+        }
+        if num_updates > 0 {
+            items_changed |= tl.update_dropped_items(portal_list);
         }
         tl.forget_synced_poll_votes();
 
@@ -4302,6 +4307,7 @@ impl RoomScreen {
                     backwards_pagination: BackwardsPaginationState::default(),
                     items: Vector::new(),
                     kept_place: None,
+                    dropped_items: Vector::new(),
                     is_at_bottom: true,
                     index_of_last_own_sent: None,
                     index_of_first_own_failed: None,
@@ -5261,6 +5267,10 @@ pub enum TimelineUpdate {
         /// How many items at the end of `new_items` this update didn't touch, though they may have moved.
         num_unchanged_at_end: usize,
     },
+    /// The items that were dropped from the timeline, e.g., because lots of messages came in at once.
+    ///
+    /// The user may still see those, so they're kept up to date until we send a [`MatrixRequest::ForgetDroppedItems`].
+    DroppedItems(Vector<Arc<TimelineItem>>),
     /// Only the upload progress of local echoes (pending message) changed.
     LocalEchoProgress {
         new_items: Vector<Arc<TimelineItem>>,
@@ -5672,6 +5682,9 @@ struct TimelineUiState {
     /// The timeline's latest items, if we're still showing older ones so that the user doesn't lose their place.
     kept_place: Option<KeptPlace>,
 
+    /// The latest versions of the items that were dropped from the timeline, as long as we still show them.
+    dropped_items: Vector<Arc<TimelineItem>>,
+
     /// Whether the last message was on screen when the timeline was last drawn, even if only partially.
     /// A new timeline starts out there.
     is_at_bottom: bool,
@@ -5876,6 +5889,35 @@ impl TimelineUiState {
         if anchors.first_index().is_some_and(|index| goes_back_to_place(&self.items, &place.latest_items, index)) {
             self.stop_keeping_place();
         }
+    }
+
+    /// Shows any changes to the items that were dropped from the timeline, e.g., a reaction, or forgets those once we don't show them anymore.
+    ///
+    /// Returns whether any of our `items` changed.
+    fn update_dropped_items(&mut self, portal_list: &PortalListRef) -> bool {
+        let Some(place) = self.kept_place.as_ref() else {
+            if !self.dropped_items.is_empty() {
+                self.dropped_items.clear();
+                submit_async_request(MatrixRequest::ForgetDroppedItems { timeline_kind: self.kind.clone() });
+            }
+            return false;
+        };
+        let Some(new_items) = place.latest_versions(&self.items, &self.dropped_items) else { return false };
+        let changes = ChangedItems::between(&self.items, &new_items, 0, 0);
+        let mut anchors = ScrollAnchors::take(&mut self.scroll_anchors, portal_list, &self.items, &self.state_event_groups);
+        anchors.refind(&self.items, &new_items, false);
+        self.items = new_items;
+        self.forget_drawn(changes.iter().map(|change| change.new.clone()));
+        // A message that just got deleted may belong to a group now, for example.
+        let (groups, timeline) = self.groups_and_timeline_info();
+        let regrouped = groups.rebuild_ranges(&timeline, changes.iter().map(|change| (change.new.clone(), change.len_change())));
+        self.forget_drawn(regrouped);
+        if let Some((first_id, first_scroll)) = anchors.pin(&self.items, &self.state_event_groups) {
+            portal_list.set_first_id_and_scroll_in_place(first_id, first_scroll);
+        }
+        anchors.remember_list_position(portal_list);
+        self.scroll_anchors = Some(anchors);
+        true
     }
 
     /// Makes the next signal show the timeline's latest items, e.g., because the user is leaving the place that we've been keeping.
@@ -7507,26 +7549,22 @@ fn populate_redacted_message_content(
     room_id: &OwnedRoomId,
 ) -> bool {
     let fully_drawn: bool;
-    // Once the server has taken the user's own deletion, we don't have to wait for it to send that back.
-    let redaction = event_tl_item.latest_json().and_then(redactor_and_reason).or_else(|| {
-        event_tl_item.redaction_send_state()?;
-        Some((current_user_id()?, event_tl_item.redaction_reason().map(ToOwned::to_owned)))
-    });
     let html = if unsent_deletion_state(event_tl_item).is_some() {
         fully_drawn = true;
         String::from("⛔ <i>Deleting this message...</i>")
-    } else if let Some((redactor, reason)) = redaction {
+    } else if let Some(redactor) = event_tl_item.redacted_by() {
+        let reason = event_tl_item.redaction_reason();
         if redactor == event_tl_item.sender() {
             fully_drawn = true;
             match reason {
-                Some(r) => format!("⛔ <i>Deleted their own message. Reason: \"{}\".</i>", utils::escape_text_and_line_breaks(&r)),
+                Some(r) => format!("⛔ <i>Deleted their own message. Reason: \"{}\".</i>", utils::escape_text_and_line_breaks(r)),
                 None => String::from("⛔ <i>Deleted their own message.</i>"),
             }
         } else {
             // Try to get the displayable name of the user who redacted this message.
             let redactor_name = user_profile_cache::get_user_display_name_for_room(
                 cx,
-                redactor.clone(),
+                redactor.to_owned(),
                 Some(room_id),
                 true,
             );
@@ -7535,7 +7573,7 @@ fn populate_redacted_message_content(
             match reason {
                 Some(r) => format!("⛔ <i>{} deleted this message. Reason: \"{}\".</i>",
                     redactor_name_esc,
-                    utils::escape_text_and_line_breaks(&r),
+                    utils::escape_text_and_line_breaks(r),
                 ),
                 None => format!("⛔ <i>{} deleted this message.</i>", redactor_name_esc),
             }

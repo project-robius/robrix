@@ -612,15 +612,20 @@ pub fn stringify_deletion_error(error: &matrix_sdk::Error) -> &'static str {
     }
 }
 
-/// Returns a nice short description of why `Timeline::send()` couldn't queue something to be sent.
+/// Returns a nice short description of why the timeline couldn't queue something to be sent, like a message or an edit.
 pub fn stringify_timeline_send_error(error: &matrix_sdk_ui::timeline::Error) -> &'static str {
-    use matrix_sdk::send_queue::RoomSendQueueError;
-    use matrix_sdk_ui::timeline::Error as TimelineError;
+    use matrix_sdk::{room::edit::EditError as RoomEditError, send_queue::RoomSendQueueError};
+    use matrix_sdk_ui::timeline::{EditError, Error as TimelineError, RedactError};
     match error {
         TimelineError::SendQueueError(RoomSendQueueError::RoomNotJoined) => NOT_IN_ROOM_TEXT,
         TimelineError::SendQueueError(RoomSendQueueError::RoomDisappeared) => "this room isn't available right now.",
         TimelineError::SendQueueError(RoomSendQueueError::StorageError(_)) => "this device's storage had a problem.",
         TimelineError::Sdk(error) => stringify_send_error(error),
+        TimelineError::EditError(EditError::InvalidLocalEchoState) => "the message was just sent, so please try again.",
+        TimelineError::EditError(EditError::RoomError(RoomEditError::Fetch(error))) => stringify_matrix_error(error),
+        // The type of a message only changes if it's deleted.
+        TimelineError::EditError(EditError::RoomError(RoomEditError::IncompatibleEditType { .. })) => "the message was deleted.",
+        TimelineError::EventNotInTimeline(_) | TimelineError::RedactError(RedactError::ItemNotFound(_)) => "that message couldn't be found.",
         _ => UNKNOWN_ERROR_TEXT,
     }
 }

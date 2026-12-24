@@ -6,7 +6,7 @@
 //! the items that it had, and its latest items wait in a [`KeptPlace`].
 
 use std::{sync::Arc, time::Duration};
-use hashbrown::HashSet;
+use hashbrown::{HashMap, HashSet};
 use imbl::Vector;
 use matrix_sdk_ui::timeline::TimelineItem;
 use ruma::EventId;
@@ -44,6 +44,31 @@ impl KeptPlace {
             .filter(|event| counts_as_unread(event) && event.event_id().is_some_and(|event_id| !shown_event_ids.contains(event_id)))
             .count();
         self.latest_items = latest_items;
+    }
+
+    /// Returns the latest version of each of the given `shown_items`, or `None` if none of them changed.
+    ///
+    /// The timeline has that version if it already loaded an item again. Otherwise, it's one of the `dropped_items`.
+    pub fn latest_versions(
+        &self,
+        shown_items: &Vector<Arc<TimelineItem>>,
+        dropped_items: &Vector<Arc<TimelineItem>>,
+    ) -> Option<Vector<Arc<TimelineItem>>> {
+        let latest_versions: HashMap<_, _> = dropped_items.iter().chain(&self.latest_items)
+            .filter_map(|item| Some((item.as_event()?.event_id()?, item)))
+            .collect();
+        let items: Vector<_> = shown_items.iter()
+            .filter_map(|shown| match shown.as_event().map(|event| event.event_id()) {
+                Some(Some(event_id)) => Some(latest_versions.get(event_id).copied().unwrap_or(shown)),
+                // An unsent message stays in the timeline, unless the user cancels it.
+                Some(None) => self.latest_items.iter().rfind(|latest| latest.unique_id() == shown.unique_id()),
+                None => Some(shown),
+            })
+            .cloned()
+            .collect();
+        let has_changed = items.len() != shown_items.len()
+            || items.iter().zip(shown_items).any(|(latest, shown)| !Arc::ptr_eq(latest, shown));
+        has_changed.then_some(items)
     }
 
     /// Returns whether to load more items, where `is_end_visible` is whether the user sees the end of the ones that we still show.
