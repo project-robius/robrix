@@ -44,6 +44,11 @@ pub(crate) async fn get_read_events<'a>(
         let thread = thread_root_event_id.clone().map_or(ReceiptThread::Main, ReceiptThread::Thread);
         timeline_receipts.insert(thread_root_event_id, load_own_receipts(room, thread).await);
     }
+    // The homeserver doesn't return messages from blocked users, so if the user read one of those last,
+    // the SDK goes by the message before it.
+    if let Some(receipts) = timeline_receipts.get_mut(&None) {
+        receipts.extend(room.read_receipts().latest_active.map(|receipt| receipt.event_id));
+    }
     unfound_events.retain(|event_id, thread_root_event_id| {
         let is_read = unthreaded_receipts.contains(event_id)
             || timeline_receipts.get(thread_root_event_id).is_some_and(|receipts| receipts.contains(event_id));
