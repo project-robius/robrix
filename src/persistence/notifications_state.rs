@@ -2,7 +2,7 @@
 
 use std::io::ErrorKind;
 use makepad_widgets::error;
-use matrix_sdk::ruma::{MilliSecondsSinceUnixEpoch, OwnedEventId, OwnedMxcUri, OwnedRoomId, OwnedUserId, RoomId, UserId};
+use matrix_sdk::ruma::{MilliSecondsSinceUnixEpoch, OwnedDeviceId, OwnedEventId, OwnedMxcUri, OwnedRoomId, OwnedUserId, RoomId, UserId};
 use rustc_hash::{FxHashMap, FxHashSet};
 use serde::{Deserialize, Serialize};
 use crate::{
@@ -40,6 +40,9 @@ pub struct SavedNotificationsState {
     /// or `None` if none came in yet since Robrix saves this.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub last_sync_time: Option<MilliSecondsSinceUnixEpoch>,
+    /// The events from before the user logged in, or `None` if they did that before Robrix saved this.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub login_history: Option<LoginHistory>,
     /// The rooms where syncs left a gap that Robrix didn't get to load, so the new messages in it haven't notified the user yet.
     #[serde(default, skip_serializing_if = "FxHashMap::is_empty")]
     pub gaps: FxHashMap<OwnedRoomId, Gap>,
@@ -106,6 +109,23 @@ impl SavedNotificationsState {
             self.posted_messages.entry(timeline.room_id().clone()).or_default().extend(messages.iter().cloned());
         }
         self.has_thread_notifications = true;
+    }
+}
+
+/// The events from before the user logged in, which never notify them.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LoginHistory {
+    /// The device that the login made. Logging in again makes a new one.
+    pub device_id: OwnedDeviceId,
+    /// When the newest of them was sent, or `None` if there are none that a sync can still bring.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub until: Option<MilliSecondsSinceUnixEpoch>,
+}
+
+impl LoginHistory {
+    /// Returns whether an event sent at this time is one of them.
+    pub fn contains(&self, sent_at: MilliSecondsSinceUnixEpoch) -> bool {
+        self.until.is_some_and(|until| sent_at <= until)
     }
 }
 

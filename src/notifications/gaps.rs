@@ -64,7 +64,7 @@ pub(crate) struct Gaps {
     rooms: FxHashMap<OwnedRoomId, PendingGap>,
     /// The newest event that a sync brought in each room since we started.
     newest_events: FxHashMap<OwnedRoomId, OwnedEventId>,
-    /// When an earlier run last got every room's events, so what came before that isn't new.
+    /// When an earlier run last got every room's events, or when the user logged in, so what came before that isn't new.
     known_until: Option<MilliSecondsSinceUnixEpoch>,
     /// Whether we load every gap. The user can turn off loading older messages in the background,
     /// and then we only load those that the outstanding pushes are about.
@@ -103,7 +103,7 @@ pub(crate) struct LoadedGap {
 }
 
 impl Gaps {
-    /// Starts with the gaps that an earlier run didn't get to, and when that run last got every room's events.
+    /// Starts with the gaps that an earlier run didn't get to, and with when we last knew of every event.
     pub(crate) fn new(client: &Client, saved: FxHashMap<OwnedRoomId, Gap>, known_until: Option<MilliSecondsSinceUnixEpoch>) -> Self {
         Self {
             // The SDK has this queue if the user hasn't turned that off.
