@@ -1,25 +1,37 @@
-//! Sends what the user did in their rooms to their homeserver, like reading a room or making it a favorite,
+//! Sends what the user did in their rooms to their homeserver, like reading a room or pinning a message in it,
 //! and keeps trying until the homeserver has it, even after Robrix was restarted.
 
 use std::{mem, slice, sync::Arc, time::Duration};
-use makepad_widgets::{error, log, warning};
+use makepad_widgets::{LiveId, error, live_id, log, warning};
 use matrix_sdk::{Client, Room, RoomState};
+use matrix_sdk_base::{RawStateEventWithKeys, RoomInfoNotableUpdate, RoomInfoNotableUpdateReasons};
 use ruma::{
-    EventId, OwnedEventId, OwnedRoomId, UserId,
-    api::client::receipt::create_receipt::v3::{ReceiptType, Request as CreateReceiptRequest},
+    EventId, MilliSecondsSinceUnixEpoch, OwnedEventId, OwnedRoomId, RoomId, UserId,
+    api::{
+        client::receipt::create_receipt::v3::{ReceiptType, Request as CreateReceiptRequest},
+        error::ErrorKind,
+    },
     events::{
-        AnyRoomAccountDataEventContent,
+        AnyRoomAccountDataEventContent, StateEventType,
         fully_read::FullyReadEventContent,
         marked_unread::MarkedUnreadEventContent,
         receipt::{ReceiptThread, ReceiptType as ReceiptEventType},
+        room::pinned_events::RoomPinnedEventsEventContent,
         tag::{TagEventContent, TagInfo, TagName},
     },
+    serde::Raw,
 };
 use rustc_hash::{FxHashMap, FxHashSet};
 use serde::{Deserialize, Serialize};
-use tokio::{sync::{oneshot, watch}, task::{JoinError, JoinSet}, time::{Instant, timeout}};
+use serde_json::json;
+use tokio::{
+    runtime::Handle,
+    sync::{broadcast::{self, error::RecvError}, oneshot, watch},
+    task::{JoinError, JoinSet},
+    time::{Instant, timeout},
+};
 use crate::{
-    shared::popup_list::{PopupItem, PopupKind, enqueue_popup_item},
+    shared::popup_list::{PopupItem, PopupKind, enqueue_popup_item, enqueue_popup_notification},
     sliding_sync::{SEND_QUEUE_RETRY_DELAY, get_room_event_cache, get_send_retry_delay, is_offline},
     utils::{RoomNameId, stringify_matrix_error},
 };
@@ -50,15 +62,21 @@ pub(crate) enum RoomAction {
     MoveReadMarker { event_id: OwnedEventId },
     SetUnreadFlag { is_marked_unread: bool },
     SetTag { tag: TagName, is_set: bool },
+    /// They changed which messages are pinned, which everyone in the room can see.
+    ChangePins(PinChanges),
 }
 
 impl RoomAction {
-    /// Returns whether an earlier action doesn't matter anymore after this one.
-    fn replaces(&self, earlier: &Self) -> bool {
+    /// Returns whether an earlier action doesn't matter anymore after this one, which then takes over what's still needed of it.
+    fn replace(&mut self, earlier: &Self) -> bool {
         match (self, earlier) {
             (Self::Read { thread, .. }, Self::Read { thread: earlier_thread, .. }) => thread == earlier_thread,
             (Self::SetTag { tag, .. }, Self::SetTag { tag: earlier_tag, .. }) => tag == earlier_tag,
-            _ => mem::discriminant(self) == mem::discriminant(earlier),
+            (Self::ChangePins(changes), Self::ChangePins(earlier_changes)) => {
+                changes.add_earlier(earlier_changes);
+                true
+            }
+            (this, earlier) => mem::discriminant(this) == mem::discriminant(earlier),
         }
     }
 
@@ -79,7 +97,7 @@ impl RoomAction {
                 let newest_read = read_marker.and_then(|marker| marker.deserialize().ok()).map(|marker| marker.content.event_id);
                 (event_id, newest_read.into_iter().collect())
             }
-            Self::SetUnreadFlag { .. } | Self::SetTag { .. } => return Some(false),
+            Self::SetUnreadFlag { .. } | Self::SetTag { .. } | Self::ChangePins(_) => return Some(false),
         };
         let (event_cache, _drop_handles) = get_room_event_cache(&room.client(), room.room_id()).await?;
         // Going back from the newest event, we come across the newer one of the two first.
@@ -116,6 +134,7 @@ impl RoomAction {
             }
             Self::SetTag { tag, is_set: true } => return room.set_tag(tag.clone(), TagInfo::new()).await.map(drop),
             Self::SetTag { tag, is_set: false } => return room.remove_tag(tag.clone()).await.map(drop),
+            Self::ChangePins(changes) => return changes.send(room).await,
         };
         // The SDK's own functions for this can also clear the room's unread flag, which is an action of its own here.
         let mut request = CreateReceiptRequest::new(room.room_id().to_owned(), receipt_type, event_id.clone());
@@ -131,11 +150,15 @@ impl RoomAction {
             Self::Read { .. } | Self::MoveReadMarker { .. } => None,
             Self::SetUnreadFlag { is_marked_unread } => Some(Self::SetUnreadFlag { is_marked_unread: !is_marked_unread }),
             Self::SetTag { tag, is_set } => Some(Self::SetTag { tag: tag.clone(), is_set: !is_set }),
+            Self::ChangePins(PinChanges { pinned, unpinned, .. }) => {
+                Some(Self::ChangePins(PinChanges { pinned: unpinned.clone(), unpinned: pinned.clone(), is_awaited: false }))
+            }
         }
     }
 
-    /// Returns what to tell the user if their homeserver rejects this.
-    fn get_rejection_text(&self, room_name: &RoomNameId, reason: &str) -> String {
+    /// Returns what to tell the user if their homeserver rejects this with the given error.
+    fn get_rejection_text(&self, room_name: &RoomNameId, error: &matrix_sdk::Error) -> String {
+        let reason = stringify_matrix_error(error);
         match self {
             Self::Read { .. } | Self::MoveReadMarker { .. } => format!(
                 "Couldn't tell your homeserver that you've read {room_name}: {reason}\n\nYour other devices may still show it as unread."
@@ -149,7 +172,152 @@ impl RoomAction {
             Self::SetTag { is_set, .. } => {
                 format!("Couldn't {} low priority for {room_name}: {reason}", if *is_set { "set" } else { "un-set" })
             }
+            Self::ChangePins(changes) => {
+                let (messages, changed) = changes.describe();
+                // They can only try this with permission, but they could have lost that since then.
+                let reason = match error.client_api_error_kind() {
+                    Some(ErrorKind::Forbidden) => "you don't have permission to do that anymore.",
+                    _ => reason,
+                };
+                format!("The {messages} couldn't be {changed} in {room_name}: {reason}")
+            }
         }
+    }
+}
+
+/// The messages that the user pinned and unpinned in a room.
+///
+/// Other people can change the room's pinned messages too, so this only has what the user changed.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct PinChanges {
+    /// In the order in which they were pinned.
+    pinned: Vec<OwnedEventId>,
+    /// This also has the ones that were pinned again afterwards, which moves them to the end of the room's list.
+    unpinned: Vec<OwnedEventId>,
+    /// Whether the user is still waiting to hear how this went.
+    #[serde(skip)]
+    is_awaited: bool,
+}
+
+impl PinChanges {
+    pub(crate) fn pin(event_id: OwnedEventId) -> Self {
+        Self { pinned: vec![event_id], unpinned: Vec::new(), is_awaited: true }
+    }
+
+    pub(crate) fn unpin(event_ids: Vec<OwnedEventId>) -> Self {
+        Self { pinned: Vec::new(), unpinned: event_ids, is_awaited: true }
+    }
+
+    /// Adds what the user changed before this.
+    fn add_earlier(&mut self, earlier: &Self) {
+        let mut pinned = earlier.pinned.clone();
+        pinned.retain(|event_id| !self.pinned.contains(event_id) && !self.unpinned.contains(event_id));
+        pinned.append(&mut self.pinned);
+        self.pinned = pinned;
+        for event_id in &earlier.unpinned {
+            if !self.unpinned.contains(event_id) {
+                self.unpinned.push(event_id.clone());
+            }
+        }
+    }
+
+    /// Makes these changes to a list of a room's pinned messages, unless it already has them.
+    fn apply_to(&self, event_ids: &mut Vec<OwnedEventId>) {
+        // What was pinned after a message that moves to the end has to stay behind it.
+        let moved = self.pinned.iter().skip_while(|event_id| !self.unpinned.contains(event_id));
+        event_ids.retain(|event_id| !self.unpinned.contains(event_id) && !moved.clone().any(|moved| moved == event_id));
+        for event_id in &self.pinned {
+            if !event_ids.contains(event_id) {
+                event_ids.push(event_id.clone());
+            }
+        }
+    }
+
+    /// Returns which messages this changes, and what happens to them.
+    fn describe(&self) -> (&'static str, &'static str) {
+        let num_unpinned = self.unpinned.iter().filter(|event_id| !self.pinned.contains(event_id)).count();
+        match (self.pinned.len(), num_unpinned) {
+            (1, 0) => ("message", "pinned"),
+            (_, 0) => ("messages", "pinned"),
+            (0, 1) => ("message", "unpinned"),
+            (0, _) => ("messages", "unpinned"),
+            _ => ("pinned messages", "changed"),
+        }
+    }
+
+    async fn send(&self, room: &Room) -> matrix_sdk::Result<()> {
+        // Other people could have changed these since our last sync.
+        let old_event_ids = load_pinned_events(room).await?;
+        let mut event_ids = old_event_ids.clone();
+        self.apply_to(&mut event_ids);
+        let is_changed = event_ids != old_event_ids;
+        let is_empty = event_ids.is_empty();
+        if is_changed {
+            room.send_state_event(RoomPinnedEventsEventContent::new(event_ids)).await?;
+        }
+        if self.is_awaited {
+            let is_one = self.pinned.len() + self.unpinned.len() == 1;
+            let (messages, changed) = self.describe();
+            let (message, kind) = if is_one && !is_changed {
+                (format!("Message was already {changed}."), PopupKind::Info)
+            } else if is_empty && !is_one {
+                (String::from("Unpinned all messages."), PopupKind::Success)
+            } else {
+                (format!("Successfully {changed} {messages}."), PopupKind::Success)
+            };
+            enqueue_popup_notification(message, kind, Some(4.0));
+        }
+        Ok(())
+    }
+
+    /// Tells the user that this takes longer, either due to the given error or because we're offline, unless they've already heard that.
+    fn report_delay(&mut self, error: Option<&matrix_sdk::Error>) {
+        if !mem::take(&mut self.is_awaited) { return }
+        let (messages, changed) = self.describe();
+        let message = match error {
+            Some(e) => format!("The {messages} couldn't be {changed} yet: {} Robrix will keep trying.", stringify_matrix_error(e)),
+            None => format!("You're offline. The {messages} will be {changed} automatically when you're back online."),
+        };
+        enqueue_popup_item(PopupItem {
+            message: message.into(),
+            kind: PopupKind::Warning,
+            auto_dismissal_duration: Some(7.0),
+            // The next one is about the earlier messages too.
+            id: Some(live_id!(delayed_pins)),
+        });
+    }
+}
+
+/// Asks the homeserver for a room's pinned messages, the most recently pinned one last.
+async fn load_pinned_events(room: &Room) -> matrix_sdk::Result<Vec<OwnedEventId>> {
+    match room.load_pinned_events().await {
+        // Someone deleted the event with the list, which empties it.
+        Err(matrix_sdk::Error::SerdeJson(_)) => Ok(Vec::new()),
+        result => result.map(Option::unwrap_or_default),
+    }
+}
+
+/// Changes which messages count as pinned in Robrix, as if a sync had brought that.
+async fn change_pinned_events(room: &Room, change: impl FnOnce(&mut Vec<OwnedEventId>)) {
+    let result = room.update_and_save_room_info(|mut info| {
+        let mut event_ids = info.pinned_event_ids().unwrap_or_default();
+        change(&mut event_ids);
+        // The SDK only keeps the content of this event.
+        let event = Raw::new(&json!({
+            "type": StateEventType::RoomPinnedEvents,
+            "state_key": "",
+            "sender": room.own_user_id(),
+            "event_id": "$unsent",
+            "origin_server_ts": MilliSecondsSinceUnixEpoch::now(),
+            "content": RoomPinnedEventsEventContent::new(event_ids),
+        }));
+        if let Some(mut event) = event.ok().and_then(|event| RawStateEventWithKeys::try_from_raw_state_event(event.cast_unchecked())) {
+            info.handle_state_event(&mut event);
+        }
+        (info, RoomInfoNotableUpdateReasons::empty())
+    }).await;
+    if let Err(e) = result {
+        error!("Failed to change the pinned messages of room {}: {e}", room.room_id());
     }
 }
 
@@ -161,6 +329,8 @@ pub(crate) struct UnsentRoomActions {
     rooms: FxHashMap<OwnedRoomId, UnsentRoom>,
     /// What's being sent right now, at most one action per room.
     tries: JoinSet<SendTry>,
+    /// Tells us when a room changes, since a sync can undo what we haven't sent yet.
+    room_updates: Option<broadcast::Receiver<RoomInfoNotableUpdate>>,
     /// The rooms where the user already heard that their homeserver rejects their read receipts.
     rooms_with_rejected_receipts: FxHashSet<OwnedRoomId>,
     /// Whether there's a UI in the foreground. Otherwise, the OS decides when to try again.
@@ -185,6 +355,13 @@ pub(crate) struct SendTry {
     result: matrix_sdk::Result<()>,
 }
 
+/// What [`UnsentRoomActions`] waits for.
+pub(crate) enum RoomActionsUpdate {
+    /// Something was sent or couldn't be sent.
+    Tried(Result<SendTry, JoinError>),
+    RoomChanged(Result<RoomInfoNotableUpdate, RecvError>),
+}
+
 impl UnsentRoomActions {
     pub(crate) fn new(session: watch::Receiver<SessionState>, link: watch::Receiver<TaskLink>) -> Self {
         Self {
@@ -192,6 +369,7 @@ impl UnsentRoomActions {
             link,
             rooms: FxHashMap::default(),
             tries: JoinSet::new(),
+            room_updates: None,
             rooms_with_rejected_receipts: FxHashSet::default(),
             is_in_foreground: false,
             quit: None,
@@ -209,8 +387,10 @@ impl UnsentRoomActions {
     pub(crate) async fn handle_session_change(&mut self) {
         self.rooms.clear();
         self.tries = JoinSet::new();
+        self.room_updates = None;
         self.rooms_with_rejected_receipts.clear();
         let Some(client) = self.get_client() else { return };
+        self.room_updates = Some(client.room_info_notable_update_receiver());
         match load_unsent_room_actions(&client).await {
             Ok(rooms) => self.rooms = rooms.into_iter().map(|(room_id, actions)| (room_id, UnsentRoom::new(actions))).collect(),
             Err(e) => error!("Couldn't load the unsent room actions: {e}"),
@@ -252,7 +432,7 @@ impl UnsentRoomActions {
         }
         if actions.is_empty() { return }
         let unsent_room = self.rooms.entry(room_id).or_insert_with(|| UnsentRoom::new(Vec::new()));
-        unsent_room.actions.retain(|earlier| !actions.iter().any(|action| action.replaces(earlier)));
+        unsent_room.actions.retain(|earlier| !actions.iter_mut().any(|action| action.replace(earlier)));
         // These go first, since the earlier ones could keep failing.
         unsent_room.actions.splice(0..0, actions.iter().cloned());
         unsent_room.send_at = Some(Instant::now());
@@ -285,9 +465,11 @@ impl UnsentRoomActions {
                         tags.remove(tag);
                     }
                 }
+                RoomAction::ChangePins(changes) => change_pinned_events(room, |event_ids| changes.apply_to(event_ids)).await,
             }
         }
         account_data.extend(tags.map(|tags| TagEventContent::new(tags).into()));
+        if receipts.is_empty() && account_data.is_empty() { return }
         if let Err(e) = room.apply_own_changes(receipts, account_data).await {
             error!("Failed to apply {actions:?} to room {}: {e}", room.room_id());
         }
@@ -316,15 +498,46 @@ impl UnsentRoomActions {
         self.rooms = rooms;
     }
 
-    /// Waits until something was sent or couldn't be sent, which never comes while there's nothing being sent.
-    pub(crate) async fn next_try(&mut self) -> Result<SendTry, JoinError> {
-        match self.tries.join_next().await {
-            Some(result) => result,
-            None => std::future::pending().await,
+    /// Waits for something that [`Self::handle_update`] has to know, which never comes without a session.
+    pub(crate) async fn next_update(&mut self) -> RoomActionsUpdate {
+        let Some(room_updates) = &mut self.room_updates else { return std::future::pending().await };
+        tokio::select! {
+            Some(send_try) = self.tries.join_next() => RoomActionsUpdate::Tried(send_try),
+            update = room_updates.recv() => RoomActionsUpdate::RoomChanged(update),
         }
     }
 
-    pub(crate) async fn handle_try(&mut self, send_try: Result<SendTry, JoinError>) {
+    pub(crate) async fn handle_update(&mut self, update: RoomActionsUpdate) {
+        match update {
+            RoomActionsUpdate::Tried(send_try) => self.handle_try(send_try).await,
+            RoomActionsUpdate::RoomChanged(Ok(RoomInfoNotableUpdate { room_id, .. })) => self.keep_pin_changes(&room_id).await,
+            // We missed some updates, so any room could have changed.
+            RoomActionsUpdate::RoomChanged(Err(RecvError::Lagged(_))) => {
+                for room_id in self.rooms.keys() {
+                    self.keep_pin_changes(room_id).await;
+                }
+            }
+            RoomActionsUpdate::RoomChanged(Err(RecvError::Closed)) => self.room_updates = None,
+        }
+    }
+
+    /// Makes the unsent changes to the given room's pinned messages count again, if a sync just undid them,
+    /// e.g., by bringing back an earlier change while a later one is still being sent.
+    async fn keep_pin_changes(&self, room_id: &RoomId) {
+        let Some(unsent_room) = self.rooms.get(room_id) else { return };
+        let Some(room) = self.get_client().and_then(|client| client.get_room(room_id)) else { return };
+        for action in &unsent_room.actions {
+            let RoomAction::ChangePins(changes) = action else { continue };
+            let old_event_ids = room.pinned_event_ids().unwrap_or_default();
+            let mut event_ids = old_event_ids.clone();
+            changes.apply_to(&mut event_ids);
+            if event_ids != old_event_ids {
+                change_pinned_events(&room, |event_ids| changes.apply_to(event_ids)).await;
+            }
+        }
+    }
+
+    async fn handle_try(&mut self, send_try: Result<SendTry, JoinError>) {
         let SendTry { room_id, action, result } = match send_try {
             Ok(send_try) => send_try,
             Err(e) => return error!("BUG: sending a room action ended unexpectedly: {e}"),
@@ -333,7 +546,7 @@ impl UnsentRoomActions {
         let Some(unsent_room) = self.rooms.get_mut(&room_id) else { return };
         unsent_room.is_sending = false;
         // What the user did since then could have replaced it.
-        let sent_action = unsent_room.actions.iter().position(|unsent| *unsent == action).map(|index| unsent_room.actions.remove(index));
+        let mut sent_action = unsent_room.actions.iter().position(|unsent| *unsent == action).map(|index| unsent_room.actions.remove(index));
         let error = match result {
             Ok(()) => {
                 log!("Done with {action:?} for room {room_id}.");
@@ -341,6 +554,9 @@ impl UnsentRoomActions {
             }
             Err(e) if is_transient_error(&e) => {
                 warning!("Couldn't send {action:?} for room {room_id}, so we'll try again: {e}");
+                if let Some(RoomAction::ChangePins(changes)) = &mut sent_action {
+                    changes.report_delay(Some(&e));
+                }
                 // The next try is about another action, if there is one, so this one can't hold it up.
                 unsent_room.actions.extend(sent_action);
                 unsent_room.send_at = self.is_in_foreground.then(|| Instant::now() + unsent_room.retry_delay.max(get_send_retry_delay(&e)));
@@ -374,12 +590,22 @@ impl UnsentRoomActions {
         if let Some(opposite) = action.get_opposite() {
             self.apply(room, &[opposite]).await;
         }
+        if let RoomAction::ChangePins(_) = &action {
+            // Only the homeserver knows their order, and whether someone else has changed them meanwhile.
+            let room = room.clone();
+            Handle::current().spawn(async move {
+                match load_pinned_events(&room).await {
+                    Ok(loaded_event_ids) => change_pinned_events(&room, |event_ids| *event_ids = loaded_event_ids).await,
+                    Err(e) => error!("Failed to load the pinned messages of room {}: {e}", room.room_id()),
+                }
+            });
+        }
         // Just reading a room sends these over and over, unlike what the user picks in its menu.
         let is_from_reading = matches!(&action, RoomAction::Read { thread, .. } if *thread != ReceiptThread::Unthreaded)
             || matches!(&action, RoomAction::MoveReadMarker { .. });
         if is_from_reading && !self.rooms_with_rejected_receipts.insert(room.room_id().to_owned()) { return }
         enqueue_popup_item(PopupItem {
-            message: action.get_rejection_text(&RoomNameId::from_room(room).await, stringify_matrix_error(error)).into(),
+            message: action.get_rejection_text(&RoomNameId::from_room(room).await, error).into(),
             kind: PopupKind::Error,
             auto_dismissal_duration: Some(8.0),
             id: None,
@@ -433,6 +659,11 @@ impl UnsentRoomActions {
             // Once there's a connection again, `send_all` tries again. In the background, the OS starts us once there is one.
             if self.is_in_foreground && is_offline() {
                 unsent_room.send_at = None;
+                for action in &mut unsent_room.actions {
+                    if let RoomAction::ChangePins(changes) = action {
+                        changes.report_delay(None);
+                    }
+                }
                 return true;
             }
             let Some(room) = client.get_room(room_id).filter(|room| room.state() == RoomState::Joined) else {
