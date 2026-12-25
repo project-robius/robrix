@@ -1,9 +1,13 @@
-//! Image processing utilities.
+//! Utilities for processing images, and for getting the info that we send along with media files.
 
-use makepad_widgets::{Cx, image_cache::{decode_image_from_data, ImageError}};
+use std::{path::Path, time::Duration};
+
+use makepad_widgets::{Cx, image_cache::{decode_image_from_data, image_size_by_data, ImageError}, warning};
 use matrix_sdk::{attachment::Thumbnail, ruma::UInt};
+use mime::Mime;
+use robius_media_metadata::MediaFile;
 
-/// The size that the thumbnail of an image we send fits in, the same as in Element Web.
+/// The size that the thumbnail of an image or video we send fits in, the same as in Element Web.
 const THUMBNAIL_MAX_SIZE: (usize, usize) = (800, 600);
 
 /// The quality of a JPEG thumbnail, which keeps it sharp at a fraction of the image's file size.
@@ -28,22 +32,46 @@ pub fn is_displayable_image(mime_type: &str) -> bool {
     crate::utils::is_supported_image_mimetype(mime_type)
 }
 
-/// What we send along with an image, so that other clients can show it
+/// What we send along with an image, video, or audio file, so that other clients can show it
 /// before (or instead of) downloading all of it.
 #[derive(Debug, Default)]
-pub struct ImageUploadInfo {
-    /// A [BlurHash](https://blurha.sh/) of the image, which is shown while the image loads.
+pub struct MediaUploadInfo {
+    /// The width and height of the image or video, in pixels.
+    pub dimensions: Option<(u32, u32)>,
+    /// How long the video or audio file plays.
+    pub duration: Option<Duration>,
+    /// A [BlurHash](https://blurha.sh/) of the image or video, which is shown while it loads.
     pub blurhash: Option<String>,
-    /// A smaller copy of the image, which is shown in its place.
+    /// A smaller copy of the image, or a preview picture of the video, which is shown in its place.
     pub thumbnail: Option<Thumbnail>,
     /// Whether the image is animated, or `None` if we can't tell.
     pub is_animated: Option<bool>,
 }
 
-/// Decodes the image in `data` to get what we send along with it.
+/// Gets what we send along with the file at `path`, whose content is `data`. It's nothing if that isn't a media file.
 ///
-/// This takes a while for a big image, so don't call it on the UI thread or in an async task.
-pub fn get_image_upload_info(data: &[u8]) -> Result<ImageUploadInfo, ImageError> {
+/// This takes a while for a big image or a video, so don't call it on the UI thread or in an async task.
+pub fn get_media_upload_info(content_type: &Mime, path: &Path, data: &[u8]) -> MediaUploadInfo {
+    match content_type.type_() {
+        mime::IMAGE => {
+            let info = get_image_upload_info(data).unwrap_or_else(|e| {
+                warning!("Couldn't get a blurhash or thumbnail of {}: {e:?}", path.display());
+                MediaUploadInfo::default()
+            });
+            // We know the size of some images that we can't decode.
+            let dimensions = image_size_by_data(data, path).ok().map(|(width, height)| (width as u32, height as u32));
+            MediaUploadInfo { dimensions, ..info }
+        }
+        mime::VIDEO | mime::AUDIO => get_video_or_audio_upload_info(path).unwrap_or_else(|e| {
+            warning!("Couldn't get the length, size, or preview of {}: {e}", path.display());
+            MediaUploadInfo::default()
+        }),
+        _ => MediaUploadInfo::default(),
+    }
+}
+
+/// Decodes the image in `data` to get what we send along with it, except for its dimensions.
+fn get_image_upload_info(data: &[u8]) -> Result<MediaUploadInfo, ImageError> {
     let image = decode_image_from_data(data)?;
     // An animation holds all of its frames in one texture, with its first frame at the top left.
     let (width, height) = image.animation.as_ref()
@@ -64,19 +92,47 @@ pub fn get_image_upload_info(data: &[u8]) -> Result<ImageUploadInfo, ImageError>
         });
 
     // A blurhash has no transparency, so it would fill in an image's transparent parts with a color.
-    let blurhash = is_opaque.then(|| {
+    let blurhash = is_opaque.then(|| match &thumbnail_pixels {
         // Shrinking the thumbnail is quicker than shrinking the whole image again.
-        let pixels = match &thumbnail_pixels {
-            Some(thumbnail_pixels) => thumbnail_pixels.shrink_to_fit(BLURHASH_SOURCE_MAX_SIZE),
-            None => first_frame.shrink_to_fit(BLURHASH_SOURCE_MAX_SIZE),
-        };
-        // Like Element Web, this uses more components along the longer side, and 4 on both for a square.
-        let components_x = if pixels.width >= pixels.height { 4 } else { 3 };
-        let components_y = if pixels.height >= pixels.width { 4 } else { 3 };
-        blurhash::encode(components_x, components_y, pixels.width as u32, pixels.height as u32, &pixels.to_rgba())
-    }).and_then(Result::ok);
+        Some(thumbnail_pixels) => encode_blurhash(thumbnail_pixels),
+        None => encode_blurhash(&first_frame),
+    }).flatten();
 
-    Ok(ImageUploadInfo { blurhash, thumbnail, is_animated: Some(is_animated) })
+    Ok(MediaUploadInfo { blurhash, thumbnail, is_animated: Some(is_animated), ..Default::default() })
+}
+
+/// Opens the video or audio file at `path` to get what we send along with it.
+fn get_video_or_audio_upload_info(path: &Path) -> robius_media_metadata::Result<MediaUploadInfo> {
+    let file = MediaFile::open(path)?;
+    let mut info = MediaUploadInfo {
+        dimensions: file.video_size(),
+        duration: file.duration(),
+        ..Default::default()
+    };
+    if info.dimensions.is_some() {
+        match file.preview((THUMBNAIL_MAX_SIZE.0 as u32, THUMBNAIL_MAX_SIZE.1 as u32)) {
+            Ok(preview) => {
+                let (width, height) = (preview.width as usize, preview.height as usize);
+                let data: Vec<u32> = preview.rgba.as_chunks().0.iter()
+                    .map(|&[red, green, blue, alpha]| u32::from_be_bytes([alpha, red, green, blue]))
+                    .collect();
+                let pixels = Pixels { data, stride: width, width, height };
+                info.blurhash = encode_blurhash(&pixels);
+                info.thumbnail = encode_thumbnail(&pixels, true);
+            }
+            Err(e) => warning!("Couldn't get a preview of {}: {e}", path.display()),
+        }
+    }
+    Ok(info)
+}
+
+/// Returns a blurhash of the given pixels, which must be opaque.
+fn encode_blurhash<D: AsRef<[u32]>>(pixels: &Pixels<D>) -> Option<String> {
+    let pixels = pixels.shrink_to_fit(BLURHASH_SOURCE_MAX_SIZE);
+    // Like Element Web, this uses more components along the longer side, and 4 on both for a square.
+    let components_x = if pixels.width >= pixels.height { 4 } else { 3 };
+    let components_y = if pixels.height >= pixels.width { 4 } else { 3 };
+    blurhash::encode(components_x, components_y, pixels.width as u32, pixels.height as u32, &pixels.to_rgba()).ok()
 }
 
 /// Encodes the given pixels as a JPEG thumbnail, or as a PNG one if they aren't opaque.
