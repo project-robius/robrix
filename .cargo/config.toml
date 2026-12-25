@@ -3,6 +3,11 @@
 [target.'cfg(all())']
 rustflags = ["--cfg", "ruma_identifiers_storage=\"Arc\""]
 
+## On Windows, build Microsoft's Visual C++ runtime into Robrix. Otherwise, Robrix needs `VCRUNTIME140.dll`,
+## which a clean Windows 11 doesn't have, and which would need admin rights to install.
+[target.'cfg(all(windows, target_env = "msvc"))']
+rustflags = ["-C", "target-feature=+crt-static"]
+
 ## This is a little hack that lets `cargo run` on macOS behave like an app bundle,
 ## which allows things like speech-to-text and permissions prompts to work.
 ## The script uses ad-hoc development codesigning, so no apple developer account
