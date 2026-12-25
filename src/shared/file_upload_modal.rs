@@ -5,16 +5,34 @@
 use makepad_code_editor::code_view::CodeViewWidgetExt;
 use makepad_widgets::*;
 use makepad_widgets::image_cache::{ImageBuffer, decode_image_from_data};
+use robius_media_metadata::MediaFile;
 use ruma::OwnedEventId;
-use std::{io::Read, sync::{Arc, Mutex, atomic::{AtomicU64, Ordering}}};
+use std::{io::Read, sync::{Arc, Mutex, atomic::{AtomicU64, Ordering}}, time::Duration};
 use crate::{
     settings::account_settings::AccountSettingsAction,
     shared::popup_list::{PopupKind, enqueue_popup_notification},
     sliding_sync::{MatrixRequest, TimelineKind, submit_async_request},
-    utils::{format_decimal_file_size, stringify_file_picker_error, stringify_io_error},
+    utils::{file_type_label, format_decimal_file_size, format_media_length, stringify_file_picker_error, stringify_io_error},
 };
 
 const TEXT_PREVIEW_MAX_BYTES: u64 = 128 * 1024;
+
+/// The size in pixels that a video's preview picture fits in.
+///
+/// The modal is up to 1000 points wide, so this looks sharp on a screen with two pixels per point.
+const VIDEO_PREVIEW_MAX_SIZE: (u32, u32) = (2000, 2000);
+
+/// How many seconds a preview may take before we offer to skip it.
+///
+/// Most previews are ready well before that, so the button doesn't flash by.
+const SKIP_PREVIEW_DELAY: f64 = 2.0;
+
+/// The preview's frame must be this tall for the skip button to fit below the spinner. If it's shorter,
+/// e.g., on a phone in landscape, they're side by side.
+const MIN_HEIGHT_FOR_STACKED_SKIP_BUTTON: f64 = 110.0;
+
+/// The preview's frame must be this tall for an icon to fit above "No preview available".
+const MIN_HEIGHT_FOR_NO_PREVIEW_ICON: f64 = 170.0;
 
 /// File size above which the upload confirmation modal shows a warning.
 pub const LARGE_ATTACHMENT_WARNING_THRESHOLD_BYTES: u64 = 10 * 1000 * 1000;
@@ -150,39 +168,89 @@ script_mod! {
                 padding: Inset{top: 10, left: 10, bottom: 10}
                 active_page: @loading_page
 
-                // Spinner shown while the preview loads.
+                // Spinner shown while the preview is being generated.
                 loading_page := View {
-                    width: Fill, height: Fill,
-                    padding: Inset{right: 10},
-                    flow: Right,
-                    align: Align{x: 0.5, y: 0.5},
-                    spacing: 12
-
-                    LoadingSpinner {
-                        width: 28, height: 28,
-                        draw_bg +: { color: (SMALL_STATE_TEXT_COLOR) }
-                    }
-                    Label {
-                        width: Fit{max: FitBound.Rel{base: Base.Line, factor: 1.0}}, height: Fit,
-                        text_overflow: Ellipsis,
-                        draw_text +: {
-                            text_style: REGULAR_TEXT { font_size: 13 },
-                            color: (SMALL_STATE_TEXT_COLOR)
-                        }
-                        text: "Loading file preview..."
-                    }
-                }
-
-                // Image preview, shown for displayable image files.
-                image_page := View {
                     width: Fill, height: Fill,
                     padding: Inset{right: 10},
                     flow: Down,
                     align: Align{x: 0.5, y: 0.5},
-                    image_preview := Image {
-                        width: Fill,
-                        height: Fit { max: FitBound.Rel{base: Base.Full, factor: 0.99} },
-                        fit: ImageFit.Smallest,
+                    spacing: 12
+
+                    View {
+                        width: Fill, height: Fit,
+                        flow: Right,
+                        align: Align{x: 0.5, y: 0.5},
+                        spacing: 12
+
+                        LoadingSpinner {
+                            width: 28, height: 28,
+                            draw_bg +: { color: (SMALL_STATE_TEXT_COLOR) }
+                        }
+                        Label {
+                            width: Fit{max: FitBound.Rel{base: Base.Line, factor: 1.0}}, height: Fit,
+                            text_overflow: Ellipsis,
+                            draw_text +: {
+                                text_style: REGULAR_TEXT { font_size: 13 },
+                                color: (SMALL_STATE_TEXT_COLOR)
+                            }
+                            text: "Generating preview..."
+                        }
+                    }
+
+                    // This keeps the button's space free until it shows up, so that the spinner doesn't move.
+                    View {
+                        width: 110, height: 40,
+                        align: Align{x: 0.5, y: 0.5}
+
+                        skip_preview_button := RobrixNeutralIconButton {
+                            visible: false,
+                            margin: 0
+                            padding: 11
+                            text: "Skip preview"
+                        }
+                    }
+                }
+
+                // Image preview, shown for displayable image files and for a picture of a video.
+                image_page := View {
+                    width: Fill, height: Fill,
+                    margin: Inset{right: 10},
+                    flow: Down,
+                    align: Align{x: 0.5, y: 0.5},
+
+                    // This is as big as the image, so that the badge ends up in the image's corner.
+                    View {
+                        width: Fit, height: Fit,
+                        flow: Overlay,
+                        align: Align{x: 1.0, y: 1.0},
+
+                        image_preview := Image {
+                            width: Fit { max: FitBound.Rel{base: Base.Full, factor: 1.0} },
+                            height: Fit { max: FitBound.Rel{base: Base.Full, factor: 0.99} },
+                            fit: ImageFit.Smallest,
+                        }
+
+                        // How long the video plays.
+                        video_length_badge := RoundedView {
+                            visible: false,
+                            width: Fit, height: Fit,
+                            margin: 6,
+                            padding: Inset{top: 3, bottom: 3, left: 5, right: 5},
+                            show_bg: true,
+                            draw_bg +: {
+                                color: (COLOR_IMAGE_PREVIEW_OVERLAY_BG)
+                                border_radius: 3.0
+                            }
+
+                            video_length_label := Label {
+                                width: Fit, height: Fit,
+                                padding: 0
+                                draw_text +: {
+                                    text_style: REGULAR_TEXT { font_size: 11 },
+                                    color: (COLOR_IMAGE_PREVIEW_FG)
+                                }
+                            }
+                        }
                     }
                 }
 
@@ -339,6 +407,11 @@ pub enum FilePreview {
     Loading,
     /// A fully decoded image, uploaded to a GPU texture by the UI thread when shown.
     Image(ImageBuffer),
+    /// A picture of a video, and how long the video plays, if that's known.
+    Video {
+        picture: ImageBuffer,
+        length: Option<Duration>,
+    },
     /// A bounded UTF-8 text excerpt for text-like files.
     Text(TextPreview),
 }
@@ -448,6 +521,14 @@ pub struct FileUploadModal {
     #[rust] preview_page: LiveId,
     /// Whether the preview was truncated, also so a reapply can restore it.
     #[rust] preview_truncated: bool,
+    /// How long the shown video plays, also so a reapply can restore it.
+    #[rust] video_length: Option<Duration>,
+    /// Fires once the preview has taken so long that we offer to skip it.
+    #[rust] skip_preview_timer: Timer,
+    /// Whether we offer to skip the preview, also so a reapply can restore it.
+    #[rust] can_skip_preview: bool,
+    /// The height that the preview's frame was last drawn at.
+    #[rust] preview_height: Option<f64>,
 }
 
 impl ScriptHook for FileUploadModal {
@@ -462,7 +543,18 @@ impl ScriptHook for FileUploadModal {
 
 impl Widget for FileUploadModal {
     fn handle_event(&mut self, cx: &mut Cx, event: &Event, scope: &mut Scope) {
+        if self.skip_preview_timer.is_event(event).is_some() {
+            self.set_can_skip_preview(cx, true);
+        }
+
         if let Event::Actions(actions) = event {
+            if self.button(cx, ids!(skip_preview_button)).clicked(actions) {
+                // The preview might still get ready later, so ignore it then.
+                self.preview_id = None;
+                self.show_preview(cx, FilePreview::None);
+                self.redraw(cx);
+            }
+
             if self.button(cx, ids!(cancel_button)).clicked(actions)
                 || self.button(cx, ids!(close_button)).clicked(actions)
             {
@@ -504,7 +596,23 @@ impl Widget for FileUploadModal {
     }
 
     fn draw_walk(&mut self, cx: &mut Cx2d, scope: &mut Scope, walk: Walk) -> DrawStep {
-        self.view.draw_walk(cx, scope, walk)
+        let is_at_least = |height: f64| self.preview_height.is_none_or(|preview_height| preview_height >= height);
+        let has_room_below_spinner = is_at_least(MIN_HEIGHT_FOR_STACKED_SKIP_BUTTON);
+        let has_room_for_icon = is_at_least(MIN_HEIGHT_FOR_NO_PREVIEW_ICON);
+        if let Some(mut loading_page) = self.view(cx, ids!(loading_page)).borrow_mut() {
+            loading_page.layout.flow = if has_room_below_spinner { Flow::Down } else { Flow::right() };
+        }
+        self.view(cx, ids!(no_preview_icon_badge)).set_visible(cx, has_room_for_icon);
+
+        let step = self.view.draw_walk(cx, scope, walk);
+
+        // If the height is a new one, e.g., after a rotation, draw again to go by it.
+        let preview_height = Some(self.view(cx, ids!(preview_block)).area().rect(cx).size.y);
+        if self.preview_height != preview_height {
+            self.preview_height = preview_height;
+            self.redraw(cx);
+        }
+        step
     }
 }
 
@@ -538,13 +646,22 @@ fn submit_avatar_upload(cx: &mut Cx, file_data: FileUploadMetadata) {
     );
 }
 
-/// Generates the file info string, like `"name • size • type"`.
-fn file_info_text(file_data: &FileUploadMetadata, is_text_preview: bool) -> String {
-    format!("{}  •  {}  •  {}",
-        file_data.file_name(),
-        format_decimal_file_size(file_data.size),
-        crate::utils::file_type_label(&file_data.mime_type, is_text_preview),
-    )
+/// Returns the modal's title for a file with the given [`file_type_label()`].
+fn upload_title(type_label: &str) -> &'static str {
+    let type_label = type_label.to_ascii_lowercase();
+    [
+        ("gif", "Upload GIF"),
+        ("image", "Upload Image"),
+        ("video", "Upload Video"),
+        ("audio", "Upload Audio"),
+        ("document", "Upload Document"),
+        ("spreadsheet", "Upload Spreadsheet"),
+        ("presentation", "Upload Presentation"),
+        ("archive", "Upload Archive"),
+    ]
+    .into_iter()
+    .find_map(|(kind, title)| type_label.contains(kind).then_some(title))
+    .unwrap_or("Upload File")
 }
 
 impl FileUploadModal {
@@ -574,20 +691,12 @@ impl FileUploadModal {
     fn populate(&mut self, cx: &mut Cx) {
         let Some(upload) = self.upload.as_ref() else { return };
         let is_avatar = matches!(upload, PendingUpload::Avatar(_));
-        let file_data = upload.file_data();
-        let info_text = file_info_text(file_data, self.is_text_preview);
-        let size = file_data.size;
+        let size = upload.file_data().size;
 
-        let (title, upload_button_text) = if is_avatar {
-            ("Upload Avatar", "Set Avatar")
-        } else {
-            ("Upload File", "Upload")
-        };
-        self.label(cx, ids!(title)).set_text(cx, title);
-        self.button(cx, ids!(upload_button)).set_text(cx, upload_button_text);
+        self.populate_file_info(cx);
+        self.button(cx, ids!(upload_button)).set_text(cx, if is_avatar { "Set Avatar" } else { "Upload" });
         // Avatars don't have captions, so hide it.
         self.view(cx, ids!(caption_view)).set_visible(cx, !is_avatar);
-        self.label(cx, ids!(file_info_label)).set_text(cx, &info_text);
         self.label(cx, ids!(large_attachment_warning_label))
             .set_visible(cx, size > LARGE_ATTACHMENT_WARNING_THRESHOLD_BYTES);
         self.label(cx, ids!(empty_attachment_warning_label))
@@ -598,6 +707,40 @@ impl FileUploadModal {
             .set_visible(cx, truncated && self.preview_page == id!(code_text_page));
         self.label(cx, ids!(plain_truncated_label))
             .set_visible(cx, truncated && self.preview_page == id!(plain_text_page));
+        self.populate_video_length(cx);
+        self.set_can_skip_preview(cx, self.can_skip_preview);
+    }
+
+    /// Shows the file's info, like `"name • size • type"`, and a title that matches its type.
+    fn populate_file_info(&mut self, cx: &mut Cx) {
+        let Some(upload) = self.upload.as_ref() else { return };
+        let file_data = upload.file_data();
+        let type_label = file_type_label(&file_data.mime_type, self.is_text_preview);
+        let title = match upload {
+            PendingUpload::Attachment(_) => upload_title(type_label),
+            PendingUpload::Avatar(_) => "Upload Avatar",
+        };
+        let info_text = format!("{}  •  {}  •  {type_label}",
+            file_data.file_name(),
+            format_decimal_file_size(file_data.size),
+        );
+        self.label(cx, ids!(title)).set_text(cx, title);
+        self.label(cx, ids!(file_info_label)).set_text(cx, &info_text);
+    }
+
+    fn populate_video_length(&mut self, cx: &mut Cx) {
+        self.view(cx, ids!(video_length_badge)).set_visible(cx, self.video_length.is_some());
+        if let Some(length) = self.video_length {
+            self.label(cx, ids!(video_length_label)).set_text(cx, &format_media_length(length));
+        }
+    }
+
+    /// Shows or hides the button for skipping the preview.
+    fn set_can_skip_preview(&mut self, cx: &mut Cx, can_skip_preview: bool) {
+        self.can_skip_preview = can_skip_preview;
+        let skip_preview_button = self.button(cx, ids!(skip_preview_button));
+        skip_preview_button.set_visible(cx, can_skip_preview);
+        skip_preview_button.reset_hover(cx);
     }
 
     /// Displays the generated filed preview.
@@ -606,18 +749,26 @@ impl FileUploadModal {
             return;
         }
         self.is_text_preview = matches!(preview, FilePreview::Text(_));
-        if let Some(info) = self.upload.as_ref().map(|u| file_info_text(u.file_data(), self.is_text_preview)) {
-            self.label(cx, ids!(file_info_label)).set_text(cx, &info);
-        }
+        self.populate_file_info(cx);
         self.show_preview(cx, preview);
         self.redraw(cx);
     }
 
     fn show_preview(&mut self, cx: &mut Cx, preview: FilePreview) {
         self.preview_truncated = false;
+        self.video_length = match preview {
+            FilePreview::Video { length, .. } => length,
+            _ => None,
+        };
+        self.populate_video_length(cx);
+        cx.stop_timer(self.skip_preview_timer);
+        self.set_can_skip_preview(cx, false);
         self.preview_page = match preview {
-            FilePreview::Loading => id!(loading_page),
-            FilePreview::Image(buffer) => {
+            FilePreview::Loading => {
+                self.skip_preview_timer = cx.start_timeout(SKIP_PREVIEW_DELAY);
+                id!(loading_page)
+            }
+            FilePreview::Image(buffer) | FilePreview::Video { picture: buffer, .. } => {
                 let texture = buffer.into_new_texture(cx);
                 self.image(cx, ids!(image_preview)).set_texture(cx, Some(texture));
                 id!(image_page)
@@ -645,6 +796,9 @@ impl FileUploadModal {
         self.preview_id = None;
         self.is_text_preview = false;
         self.preview_truncated = false;
+        self.video_length = None;
+        cx.stop_timer(self.skip_preview_timer);
+        self.set_can_skip_preview(cx, false);
         self.image(cx, ids!(image_preview)).set_texture(cx, None);
         self.code_view(cx, ids!(code_preview)).set_text(cx, "");
         self.code_view(cx, ids!(plain_preview)).set_text(cx, "");
@@ -834,10 +988,10 @@ pub struct PreviewSource {
 
 impl PreviewSource {
     /// Creates a preview of this file by reading it, figuring out what kind of file it is,
-    /// and generating a text, code, image, or other preview.
+    /// and generating a text, code, image, video, or other preview.
     ///
     /// Note: do not run this on the main UI thread, as it may do expensive operations
-    ///       like reading files, scanning file data for strings, and decoding images.
+    ///       like reading files, scanning file data for strings, and decoding images and videos.
     pub fn build(self) -> FilePreview {
         let path = self.source.path();
         if crate::image_utils::is_displayable_image(&self.mime_type) {
@@ -855,11 +1009,26 @@ impl PreviewSource {
                 }
             }
         }
-        match read_text_preview(path, &self.mime_type, self.file_size, self.is_mime_guaranteed) {
-            Some(text_preview) => FilePreview::Text(text_preview),
-            None => FilePreview::None,
+        // A TypeScript file has the same extension as some videos (`.ts`), so check for text first.
+        if let Some(text_preview) = read_text_preview(path, &self.mime_type, self.file_size, self.is_mime_guaranteed) {
+            return FilePreview::Text(text_preview);
         }
+        if self.mime_type.starts_with("video/") {
+            match get_video_preview(path) {
+                Ok(preview) => return preview,
+                Err(e) => makepad_widgets::warning!("Unable to get a preview picture of {path:?}: {e}"),
+            }
+        }
+        FilePreview::None
     }
+}
+
+/// Gets a picture of the video at the given path, and how long the video plays.
+fn get_video_preview(path: &std::path::Path) -> anyhow::Result<FilePreview> {
+    let video = MediaFile::open(path)?;
+    let frame = video.preview(VIDEO_PREVIEW_MAX_SIZE)?;
+    let picture = ImageBuffer::new(&frame.rgba, frame.width as usize, frame.height as usize)?;
+    Ok(FilePreview::Video { picture, length: video.duration() })
 }
 
 /// Reads a subset of the text file (max 128KB) and returns it as a string.
