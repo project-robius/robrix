@@ -84,13 +84,13 @@ use super::{event_reaction_list::{ReactionData, toggle_reaction}, loading_pane::
 /// from getting into a long-running loop if an event cannot be found quickly.
 const MAX_ITEMS_TO_SEARCH_THROUGH: usize = 100;
 
-/// The max size (width or height) of a blurhash image to decode.
+/// The size (width and height) that we decode a blurhash image at, whatever the shape of the actual image.
 /// Blurhash is a blurred placeholder — it is designed to be decoded at a small
 /// size and then stretched by the GPU. Decoding at large sizes is extremely
 /// expensive (CPU-bound, O(width*height)) and completely unnecessary since the
 /// result is inherently blurry. A 32×32 decode is ~240x faster than 500×500
 /// while being visually indistinguishable when scaled up.
-const BLURHASH_IMAGE_MAX_SIZE: u32 = 32;
+const BLURHASH_IMAGE_SIZE: u32 = 32;
 
 /// How long after scrolling/interaction stops before we send read receipts.
 const READ_RECEIPT_SEND_DELAY: f64 = 0.5;
@@ -549,15 +549,18 @@ script_mod! {
         }
     }
 
-    // A single shared object on the script heap of type `Size::Fit{max: ...}`,
-    // which is used for the max image thumbnail height for every `Image` widget
-    // within a message widget.
-    // Also see: `AppPreferences::on_thumbnail_max_height_changed`).
-    mod.widgets.IMG_MSG_FIT = Fit{max: FitBound.Abs(300.0)}
+    // The image of an image message or a sticker.
+    let MessageImage = TextOrImage {
+        // The same spacing as timestamps in other text-based messages
+        image_view +: { baseline: Baseline.At(13.57) }
+        hidden_view +: { template +: { baseline: Baseline.At(13.57) } }
+    }
 
     // The view used for each static image-based message event in a room's timeline.
     // This excludes stickers and other animated GIFs, video clips, audio clips, etc.
     mod.widgets.ImageMessage = mod.widgets.Message {
+        // The buttons of an image that can't be shown aren't blue like the ones beneath a message.
+        transfer_icon_color: (COLOR_TEXT_BODY)
         body +: {
             content +: {
                 message := View {
@@ -569,16 +572,7 @@ script_mod! {
                         margin: Inset{ bottom: 5.0 }
                         caption := HtmlOrPlaintext {}
                     }
-                    image := TextOrImage {
-                        image_view +: {
-                            // The same spacing as timestamps in other text-based messages
-                            baseline: Baseline.At(13.57)
-                            image +: {
-                                height: (mod.widgets.IMG_MSG_FIT)
-                            }
-                        }
-                        hidden_view +: { template +: { baseline: Baseline.At(13.57) } }
-                    }
+                    image := MessageImage {}
                 }
             }
 
@@ -589,6 +583,8 @@ script_mod! {
     // from the same sender, and thus doesn't need to display the sender's profile again.
     // This excludes stickers and other animated GIFs, video clips, audio clips, etc.
     mod.widgets.CondensedImageMessage = mod.widgets.CondensedMessage {
+        // The buttons of an image that can't be shown aren't blue like the ones beneath a message.
+        transfer_icon_color: (COLOR_TEXT_BODY)
         body +: {
             content +: {
                 message := View {
@@ -600,16 +596,7 @@ script_mod! {
                         margin: Inset{ bottom: 5.0 }
                         caption := HtmlOrPlaintext {}
                     }
-                    image := TextOrImage {
-                        image_view +: {
-                            // The same spacing as timestamps in other text-based messages
-                            baseline: Baseline.At(13.57)
-                            image +: {
-                                height: (mod.widgets.IMG_MSG_FIT)
-                            }
-                        }
-                        hidden_view +: { template +: { baseline: Baseline.At(13.57) } }
-                    }
+                    image := MessageImage {}
                 }
             }
         }
@@ -1585,6 +1572,14 @@ impl Widget for RoomScreen {
                         self.redraw(cx);
                     }
                     continue;
+                }
+
+                // Populate a message again once one of its images turns out to be broken, so that it says so.
+                if matches!(image_action, TextOrImageAction::BrokenImage) || link_preview.found_broken_image(cx, actions) {
+                    if let Some(tl) = self.tl_state.as_mut() {
+                        tl.content_drawn_since_last_update.remove(index .. index + 1);
+                        self.redraw(cx);
+                    }
                 }
 
                 // Handle a click on the header of a small state event group, and also
@@ -6608,9 +6603,9 @@ fn populate_message_view(
                         new_drawn_status.content_drawn = populate_or_hide_image_message_content(
                             cx,
                             &text_or_image_ref,
-                            image.info.as_deref(),
+                            image.info.as_deref().unwrap_or(&ImageInfo::default()),
                             image.source.clone(),
-                            msg.body(),
+                            image.filename(),
                             media_cache,
                             should_show_media,
                         );
@@ -6814,7 +6809,7 @@ fn populate_message_view(
                 new_drawn_status.content_drawn = populate_or_hide_image_message_content(
                     cx,
                     &text_or_image_ref,
-                    Some(info),
+                    info,
                     media_source.clone(),
                     body,
                     media_cache,
@@ -7213,33 +7208,36 @@ fn populate_media_caption(
 fn populate_or_hide_image_message_content(
     cx: &mut Cx,
     text_or_image_ref: &TextOrImageRef,
-    image_info_source: Option<&ImageInfo>,
+    image_info: &ImageInfo,
     original_source: MediaSource,
-    body: &str,
+    name: &str,
     media_cache: &mut MediaCache,
     should_show_media: bool,
 ) -> bool {
-    // An image that we can't show anyway isn't hidden, since all it shows is text that says so.
-    if !should_show_media
-        && let Some(info) = image_info_source
-        && info.mimetype.as_deref().is_none_or(utils::is_supported_image_mimetype)
-    {
-        text_or_image_ref.show_hidden_image(cx, image_aspect_ratio(info));
+    if !should_show_media {
+        let aspect_ratio = image_aspect_ratio(image_info);
+        if image_info.mimetype.as_deref().is_none_or(utils::is_supported_image_mimetype) {
+            text_or_image_ref.show_hidden_image(cx, aspect_ratio);
+        } else {
+            // We can't show this image anyway, so we already say so, but without its blurred preview.
+            let reason = ImageViewerError::UnsupportedFormat.to_string();
+            text_or_image_ref.show_failed_image(cx, aspect_ratio, &reason, name, None);
+        }
         return true;
     }
 
     populate_image_message_content(
         cx,
         text_or_image_ref,
-        image_info_source,
+        image_info,
         original_source,
-        body,
+        name,
         media_cache,
     )
 }
 
 /// Returns how to download the image `attachment` shown in the given `TextOrImage`, unless it's hidden,
-/// and whether its message should show buttons to download and share it beneath it.
+/// and whether its message should show buttons to download and share it.
 ///
 /// A message only shows those buttons if it couldn't show its image,
 /// but the user can still download and share a shown image from its action bar or the image viewer.
@@ -7250,7 +7248,7 @@ fn image_download_info(
     let status = text_or_image_ref.status();
     // A hidden image mustn't be fetched until the user chooses to show it.
     let can_download = !status.is_hidden();
-    (can_download.then_some(attachment), status.is_text())
+    (can_download.then_some(attachment), status.is_failed())
 }
 
 /// Returns the aspect ratio (width divided by height) that the image with the given `info` is shown at,
@@ -7262,41 +7260,62 @@ fn image_aspect_ratio(info: &ImageInfo) -> f64 {
         .unwrap_or(16.0 / 9.0)
 }
 
-/// Draws an image into the given `text_or_image_ref`.
+/// Returns whether an image with the given RGBA pixels has hardly any color.
+fn is_gray(pixels: &[u8]) -> bool {
+    // The blurred previews of most screenshots and documents are below this (on a scale of 0 to 255),
+    // and those of most photos are above it.
+    const MIN_COLORFULNESS: usize = 15;
+    let (pixels, _) = pixels.as_chunks::<4>();
+    let colorfulness: usize = pixels.iter()
+        .map(|&[r, g, b, _]| (r.max(g).max(b) - r.min(g).min(b)) as usize)
+        .sum();
+    colorfulness < MIN_COLORFULNESS * pixels.len()
+}
+
+/// Returns the blurred preview of the image with the given `info`, if it has one.
+///
+/// A gray preview only counts if `can_be_gray` is true.
+fn decode_blurhash(cx: &mut Cx, info: &ImageInfo, can_be_gray: bool) -> Option<Texture> {
+    let blurhash = info.blurhash.as_deref()?;
+    let (width, height): (usize, usize) = (info.width?.try_into().ok()?, info.height?.try_into().ok()?);
+    if width == 0 || height == 0 {
+        return None;
+    }
+    let data = blurhash::decode(blurhash, BLURHASH_IMAGE_SIZE, BLURHASH_IMAGE_SIZE, 1.0)
+        .inspect_err(|e| error!("Failed to decode blurhash {blurhash:?}: {e:?}"))
+        .ok()?;
+    if !can_be_gray && is_gray(&data) {
+        return None;
+    }
+    let texture = ImageBuffer::new(&data, BLURHASH_IMAGE_SIZE as usize, BLURHASH_IMAGE_SIZE as usize).ok()?.into_new_texture(cx);
+    // This makes it take up exactly as much space as the image itself.
+    texture.set_natural_size(cx, Some((width, height)));
+    Some(texture)
+}
+
+/// Draws an image into the given `text_or_image_ref`, or says why it can't be shown.
 ///
 /// Returns whether it was fully drawn (meaning its content was fully loaded/available).
 fn populate_image_message_content(
     cx: &mut Cx,
     text_or_image_ref: &TextOrImageRef,
-    image_info_source: Option<&ImageInfo>,
+    image_info: &ImageInfo,
     original_source: MediaSource,
-    body: &str,
+    name: &str,
     media_cache: &mut MediaCache,
 ) -> bool {
-    let (mimetype, _width, _height) = image_info_source
-        .map(|info| (info.mimetype.as_deref(), info.width, info.height))
-        .unwrap_or_default();
-
-    // If the mimetype is known but isn't an image format makepad can decode,
-    // show a message that it's unsupported.
-    if let Some(mime) = mimetype.as_ref() {
-        if !utils::is_supported_image_mimetype(mime) {
-            text_or_image_ref.show_text(
-                cx,
-                format!("{}{}Unsupported type {:?}",
-                    body,
-                    if body.trim().is_empty() { "" } else { "\n" },
-                    mime,
-                ),
-            );
-            return true; // consider this as fully drawn
-        }
-    }
-
-    let Some(image_info) = image_info_source else {
-        text_or_image_ref.show_text(cx, format!("{body}\n\nImage message had no source URL."));
-        return true;
+    let aspect_ratio = image_aspect_ratio(image_info);
+    let show_failed_image = |cx: &mut Cx, reason: ImageViewerError| {
+        // Once it's darkened, a gray preview would just look like a gray box.
+        let preview = decode_blurhash(cx, image_info, false);
+        text_or_image_ref.show_failed_image(cx, aspect_ratio, &reason.to_string(), name, preview);
     };
+
+    let mimetype = image_info.mimetype.as_deref();
+    if mimetype.is_some_and(|mime| !utils::is_supported_image_mimetype(mime)) {
+        show_failed_image(cx, ImageViewerError::UnsupportedFormat);
+        return true; // consider this as fully drawn
+    }
 
     // A still thumbnail only shows an animated image's first frame, which is often blank.
     // Encrypted media can't be thumbnailed, so asking for one downloads the whole original.
@@ -7332,9 +7351,10 @@ fn populate_image_message_content(
     // The image keeps the original source rather than the thumbnail's,
     // so that clicking on it opens (or downloads) the original image.
     // A placeholder texture stays visible until the new image is decoded.
-    let show_loaded_image = |cx: &mut Cx, media_format: MediaFormat, data: Arc<[u8]>, placeholder: Option<Texture>| {
+    // Returns false if the image is broken.
+    let show_loaded_image = |cx: &mut Cx, media_format: MediaFormat, data: Arc<[u8]>, placeholder: Option<Texture>| -> bool {
         let cache_key = get_image_cache_key(media_source_mxc(&media_source), &media_format);
-        let show_image_result = text_or_image_ref.show_image(cx, Some(original_source.clone()), |cx, img| {
+        let show_image_result = text_or_image_ref.show_image(cx, Some(original_source.clone()), aspect_ratio, |cx, img| {
             if placeholder.is_some() {
                 img.set_texture(cx, placeholder);
             }
@@ -7342,9 +7362,11 @@ fn populate_image_message_content(
                 .map(|()| img.size_in_pixels(cx).unwrap_or_default())
         });
         if let Err(e) = show_image_result {
-            error!("Failed to display image {body:?}: {e:?}");
-            text_or_image_ref.show_text(cx, format!("{body}\n\nFailed to display image: {}.", ImageViewerError::from(e)));
+            error!("Failed to display image {name:?}: {e:?}");
+            show_failed_image(cx, ImageViewerError::from(&e));
+            return false;
         }
+        true
     };
 
     match media_entry {
@@ -7359,7 +7381,9 @@ fn populate_image_message_content(
                     let still = text_or_image_ref.is_showing_image_from(&original_source)
                         .then(|| text_or_image_ref.get_texture(cx))
                         .flatten();
-                    show_loaded_image(cx, MediaFormat::File, full_data, still);
+                    if !show_loaded_image(cx, MediaFormat::File, full_data, still) {
+                        show_loaded_image(cx, MediaFormat::Thumbnail(settings), data, None);
+                    }
                     true
                 }
                 (MediaCacheEntry::Failed(_), _) => {
@@ -7380,59 +7404,25 @@ fn populate_image_message_content(
         (MediaCacheEntry::Requested, _media_format) => {
             // If the image is being fetched, we try to show its blurhash.
             // Only decode the image once, not on every draw while we're wait.
-            if !text_or_image_ref.is_showing_image_from(&original_source)
-                && let (Some(blurhash), Some(width), Some(height)) = (image_info.blurhash.as_deref(), image_info.width, image_info.height)
-            {
-                let show_image_result = text_or_image_ref.show_image(cx, Some(original_source.clone()), |cx, img| {
-                    let (Ok(width), Ok(height)) = (width.try_into(), height.try_into()) else {
-                        return Err(image_cache::ImageError::EmptyData)
-                    };
-                    let (width, height): (u32, u32) = (width, height);
-                    if width == 0 || height == 0 {
-                        warning!("Image had an invalid aspect ratio (width or height of 0).");
-                        return Err(image_cache::ImageError::EmptyData);
-                    }
-                    let aspect_ratio: f32 = width as f32 / height as f32;
-                    // Cap the blurhash to a max size of 500 pixels in each dimension
-                    // because the `blurhash::decode()` function can be rather expensive.
-                    let (mut capped_width, mut capped_height) = (width, height);
-                    if capped_height > BLURHASH_IMAGE_MAX_SIZE {
-                        capped_height = BLURHASH_IMAGE_MAX_SIZE;
-                        capped_width = (capped_height as f32 * aspect_ratio).floor() as u32;
-                    }
-                    if capped_width > BLURHASH_IMAGE_MAX_SIZE {
-                        capped_width = BLURHASH_IMAGE_MAX_SIZE;
-                        capped_height = (capped_width as f32 / aspect_ratio).floor() as u32;
-                    }
-
-                    match blurhash::decode(blurhash, capped_width, capped_height, 1.0) {
-                        Ok(data) => {
-                            ImageBuffer::new(&data, capped_width as usize, capped_height as usize).map(|img_buff| {
-                                let texture = Some(img_buff.into_new_texture(cx));
-                                img.set_texture(cx, texture);
-                                img.size_in_pixels(cx).unwrap_or_default()
-                            })
-                        }
-                        Err(e) => {
-                            error!("Failed to decode blurhash {e:?}");
-                            Err(image_cache::ImageError::EmptyData)
-                        }
-                    }
-                });
-                if let Err(e) = show_image_result {
-                    error!("Failed to display image {body:?}: {e:?}");
-                    text_or_image_ref.show_text(cx, format!("{body}\n\nFailed to display image: {}.", ImageViewerError::from(e)));
-                }
-            }
-            // Without a blurhash, a placeholder with a spinner takes up the image's space,
-            // so that nothing moves once the image arrives.
             if !text_or_image_ref.is_showing_image_from(&original_source) {
-                text_or_image_ref.show_loading_image(cx, image_aspect_ratio(image_info));
+                if let Some(blurred_image) = decode_blurhash(cx, image_info, true) {
+                    let _ = text_or_image_ref.show_image(cx, Some(original_source.clone()), aspect_ratio, |cx, img| {
+                        img.set_texture(cx, Some(blurred_image));
+                        Ok::<_, ()>(img.size_in_pixels(cx).unwrap_or_default())
+                    });
+                } else {
+                    // Without a blurhash, a placeholder with a spinner takes up the image's space,
+                    // so that nothing moves once the image arrives.
+                    text_or_image_ref.show_loading_image(cx, aspect_ratio);
+                }
             }
             false
         }
-        (MediaCacheEntry::Failed(_status_code), _media_format) => {
-            text_or_image_ref.show_text(cx, format!("{body}\n\nFailed to fetch image."));
+        (MediaCacheEntry::Failed(status_code), _media_format) => {
+            show_failed_image(cx, match status_code {
+                StatusCode::NOT_FOUND => ImageViewerError::NotFound,
+                _ => ImageViewerError::Unknown,
+            });
             // For now, we consider this as being "complete". In the future, we could support
             // retrying to fetch thumbnail of the image on a user click/tap.
             true
@@ -8127,7 +8117,7 @@ pub struct Message {
     /// what to save when the user clicks it. `None` for plain text messages,
     /// which hide the download button entirely.
     #[rust] download_info: Option<DownloadableAttachment>,
-    /// Whether the buttons to download and share the `download_info` are shown beneath this message.
+    /// Whether the buttons to download and share the `download_info` are shown.
     /// A shown image doesn't have them, but its action bar does.
     #[rust] is_download_section_shown: bool,
     /// Cached so `set_data` can reset_hover only on the buttons that just
@@ -8425,27 +8415,28 @@ impl Widget for Message {
             }
 
             // Handle clicks on the media-related buttons (download, open, share, cancel) beneath media messages.
-            if let Some(info) = self.download_info.as_ref() {
-                if self.view.button(cx, ids!(content.download_section.download_button)).clicked(actions) {
+            let section = self.is_download_section_shown.then(|| self.download_section(cx));
+            if let Some((section, info)) = section.zip(self.download_info.as_ref()) {
+                if section.button(cx, ids!(download_button)).clicked(actions) {
                     cx.widget_action(
                         room_screen_widget_uid,
                         MessageAction::DownloadAttachment(info.clone()),
                     );
                 }
-                if self.view.button(cx, ids!(content.download_section.open_button)).clicked(actions) {
+                if section.button(cx, ids!(open_button)).clicked(actions) {
                     cx.widget_action(
                         room_screen_widget_uid,
                         MessageAction::OpenAttachment(info.clone()),
                     );
                 }
-                if self.view.button(cx, ids!(content.download_section.share_button)).clicked(actions) {
+                if section.button(cx, ids!(share_button)).clicked(actions) {
                     cx.widget_action(
                         room_screen_widget_uid,
                         MessageAction::ShareAttachment(info.clone()),
                     );
                 }
-                if self.view.button(cx, ids!(content.download_section.cancel_download_button)).clicked(actions)
-                    || self.view.button(cx, ids!(content.download_section.cancel_share_button)).clicked(actions)
+                if section.button(cx, ids!(cancel_download_button)).clicked(actions)
+                    || section.button(cx, ids!(cancel_share_button)).clicked(actions)
                 {
                     cx.widget_action(
                         room_screen_widget_uid,
@@ -8534,6 +8525,7 @@ impl Message {
         self.view.widget(cx, ids!(reaction_list)).as_reaction_list().contains_button(cx, abs)
             || self.view.widget(cx, ids!(avatar_row)).area().clipped_rect(cx).contains(abs)
             || self.view.widget(cx, ids!(content.download_section)).area().clipped_rect(cx).contains(abs)
+            || self.view.widget(cx, ids!(content.message.image.failed_image.buttons)).area().clipped_rect(cx).contains(abs)
             || self.shown_action_bar_rect(cx).is_some_and(|rect| rect.contains(abs))
             || (is_long_press && (
                 self.view.send_status_indicator(cx, ids!(send_status_indicator)).has_tooltip_at(cx, abs)
@@ -8712,6 +8704,18 @@ impl Message {
         view.content().as_view()
     }
 
+    /// Returns the view with the buttons to download and share our attachment, and the status of its download.
+    ///
+    /// It's beneath the message, or in the space of an image that can't be shown.
+    fn download_section(&mut self, cx: &mut Cx) -> LazyViewRef {
+        if self.download_info.as_ref().is_some_and(|info| info.kind == DownloadKind::Image) {
+            return self.view.lazy_view(cx, ids!(content.message.image.failed_image));
+        }
+        self.download_section
+            .get_or_insert_with(|| self.view.lazy_view(cx, ids!(content.download_section)))
+            .clone()
+    }
+
     fn send_status_indicator(&mut self, cx: &mut Cx) -> SendStatusIndicatorRef {
         if let Some(indicator) = &self.send_status_indicator {
             return indicator.clone();
@@ -8778,9 +8782,8 @@ impl Message {
 
         let section_visible = self.download_info.is_some() && shows_download_section;
         self.is_download_section_shown = section_visible;
-        self.download_section
-            .get_or_insert_with(|| self.view.lazy_view(cx, ids!(content.download_section)))
-            .set_visible(cx, section_visible);
+        let section = self.download_section(cx);
+        section.set_visible(cx, section_visible);
         if section_visible {
             let shown = DownloadButtons::shown_in(&download_state);
             // Only reset hover for the buttons that are just now becoming visible.
@@ -8790,13 +8793,13 @@ impl Message {
                 shown
             };
             for (flag, path) in [
-                (DownloadButtons::Download, ids!(content.download_section.download_button)),
-                (DownloadButtons::CancelDownload, ids!(content.download_section.cancel_download_button)),
-                (DownloadButtons::Open, ids!(content.download_section.open_button)),
-                (DownloadButtons::Share, ids!(content.download_section.share_button)),
-                (DownloadButtons::CancelShare, ids!(content.download_section.cancel_share_button)),
+                (DownloadButtons::Download, ids!(download_button)),
+                (DownloadButtons::CancelDownload, ids!(cancel_download_button)),
+                (DownloadButtons::Open, ids!(open_button)),
+                (DownloadButtons::Share, ids!(share_button)),
+                (DownloadButtons::CancelShare, ids!(cancel_share_button)),
             ] {
-                let button = self.view.button(cx, path);
+                let button = section.button(cx, path);
                 button.set_visible(cx, shown.contains(flag));
                 if newly_shown.contains(flag) {
                     button.reset_hover(cx);
@@ -8804,21 +8807,23 @@ impl Message {
             }
             // Only one transfer can be in progress at a time, so grey out the button for the other one.
             let in_progress = download_state.in_progress();
-            let download_button = self.view.button(cx, ids!(content.download_section.download_button));
+            let download_button = section.button(cx, ids!(download_button));
             self.set_transfer_button_enabled(cx, &download_button, in_progress != Some(TransferKind::Share));
-            let share_button = self.view.button(cx, ids!(content.download_section.share_button));
+            let share_button = section.button(cx, ids!(share_button));
             self.set_transfer_button_enabled(cx, &share_button, in_progress != Some(TransferKind::Download));
 
             let status = download_state.status();
             for (shown_status, icon, label) in [
-                (DownloadStatus::InProgress, ids!(content.download_section.in_progress_icon), ids!(content.download_section.in_progress_label)),
-                (DownloadStatus::Downloaded, ids!(content.download_section.downloaded_icon), ids!(content.download_section.downloaded_label)),
-                (DownloadStatus::Failed, ids!(content.download_section.failed_icon), ids!(content.download_section.failed_label)),
+                (DownloadStatus::InProgress, ids!(in_progress_icon), ids!(in_progress_label)),
+                (DownloadStatus::Downloaded, ids!(downloaded_icon), ids!(downloaded_label)),
+                (DownloadStatus::Failed, ids!(failed_icon), ids!(failed_label)),
             ] {
                 let is_shown = status == Some(shown_status);
-                self.view.widget(cx, icon).set_visible(cx, is_shown);
-                self.view.widget(cx, label).set_visible(cx, is_shown);
+                section.widget(cx, icon).set_visible(cx, is_shown);
+                section.widget(cx, label).set_visible(cx, is_shown);
             }
+            // The status takes the place of the name of an image that can't be shown.
+            section.widget(cx, ids!(name_label)).set_visible(cx, status.is_none());
         }
         self.download_state = download_state;
         // What can be done to this message may have changed, e.g., once it was sent.

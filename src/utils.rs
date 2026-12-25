@@ -545,6 +545,9 @@ pub fn load_image_with_cache_key(
     cache_key: &std::path::Path,
     data: std::sync::Arc<[u8]>,
 ) -> Result<(), ImageError> {
+    if data.is_empty() {
+        return Err(ImageError::EmptyData);
+    }
     if looks_like_svg(&data) {
         return img.load_svg_from_shared_data(cx, data);
     }
