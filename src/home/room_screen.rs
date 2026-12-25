@@ -2393,7 +2393,9 @@ impl RoomScreen {
             left: button_rect.pos.x - room_screen_rect.pos.x,
             top: 0.0,
             right: 0.0,
+            // The menu adds the bottom safe area itself, as opening it can close the soft keyboard in front of that area.
             bottom: room_screen_rect.pos.y + room_screen_rect.size.y
+                - utils::bottom_safe_area_overlap(cx, room_screen_rect)
                 - button_rect.pos.y
                 + 9.0
         };

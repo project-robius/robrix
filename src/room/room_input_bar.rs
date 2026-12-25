@@ -327,12 +327,7 @@ impl Widget for RoomInputBar {
         } = self.child_refs(cx).clone();
         // Where we reach into the screen's bottom safe area (e.g., under iOS's home indicator),
         // our bottom-most view extends into it, so that its own color fills that area.
-        let safe_area_overlap = {
-            let parent = cx.turtle().rect();
-            let insets = cx.display_context.safe_area_insets;
-            let safe_area_top = cx.display_context.screen_size.y - insets.bottom;
-            (parent.pos.y + parent.size.y - safe_area_top).max(0.0).min(insets.bottom)
-        };
+        let safe_area_overlap = utils::bottom_safe_area_overlap(cx, cx.turtle().rect());
         let is_notice_shown = !input_bar.visible();
         let is_notice_at_bottom = is_notice_shown && !editing_pane.is_currently_shown(cx);
         if let Some(mut inner) = notices.borrow_mut() {
