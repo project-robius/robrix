@@ -638,6 +638,8 @@ struct MatrixHtmlSpan {
     #[rust] spoiler: SpoilerDisplay,
     /// The color of the text used to print the spoiler reason before the hidden text.
     #[live] spoiler_reason_color: Vec4,
+    /// The style and size of the spoiler reason, if it shouldn't look like the italic text around it.
+    #[live] spoiler_reason_text_style: Option<TextStyle>,
     /// Foreground (text) color: the `data-mx-color` or `color` attributes.
     #[rust] fg_color: Option<Vec4>,
     /// Background color: the `data-mx-bg-color` attribute.
@@ -763,13 +765,24 @@ impl Widget for MatrixHtmlSpan {
                 // Draw the spoiler reason text in an italic gray font.
                 tf.font_colors.push(self.spoiler_reason_color);
                 tf.italic.push();
-                // tf.push_size_rel_scale(0.8);
+                // If the reason has its own style, no other formatting around it may change that.
+                let old_style = self.spoiler_reason_text_style.clone().map(|text_style| {
+                    tf.font_sizes.push(text_style.font_size);
+                    (
+                        std::mem::replace(&mut tf.text_style_italic, text_style),
+                        std::mem::take(&mut tf.bold),
+                        std::mem::take(&mut tf.fixed),
+                    )
+                });
                 if reason.is_empty() {
                     tf.draw_text(cx, " [Spoiler]  ");
                 } else {
                     tf.draw_text(cx, &format!(" [Spoiler: {}]  ", reason));
                 }
-                // tf.font_sizes.pop();
+                if let Some(old_style) = old_style {
+                    (tf.text_style_italic, tf.bold, tf.fixed) = old_style;
+                    tf.font_sizes.pop();
+                }
                 tf.italic.pop();
                 tf.font_colors.pop();
             }
