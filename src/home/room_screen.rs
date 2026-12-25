@@ -730,6 +730,11 @@ script_mod! {
         last_event := mod.widgets.CondensedRedactedMessage {}
     }
 
+    // In a message with large emoji, a spoiler's reason still looks like it does in any other message.
+    let LargeEmojiSpoilerReason = theme.font_italic {
+        font_size: (MESSAGE_FONT_SIZE), line_spacing: (MESSAGE_TEXT_LINE_SPACING)
+    }
+
     // The text of a message that only contains a few emoji, in a larger font.
     // `EMOJI_TEXT` draws every emoji in color, even the few that the regular font has in black.
     mod.widgets.LargeEmojiText = HtmlOrPlaintext {
@@ -740,6 +745,8 @@ script_mod! {
             text_style_bold: EMOJI_TEXT { font_size: (LARGE_EMOJI_FONT_SIZE) }
             text_style_bold_italic: EMOJI_TEXT { font_size: (LARGE_EMOJI_FONT_SIZE) }
             text_style_fixed: EMOJI_TEXT { font_size: (LARGE_EMOJI_FONT_SIZE) }
+            font +: { spoiler_reason_text_style: LargeEmojiSpoilerReason {} }
+            span +: { spoiler_reason_text_style: LargeEmojiSpoilerReason {} }
         } }
         plaintext_view +: { pt_label +: { draw_text +: {
             text_style: EMOJI_TEXT { font_size: (LARGE_EMOJI_FONT_SIZE) }
