@@ -2,12 +2,22 @@
 //!
 //! It draws each `<img>` in a message's HTML, and the image of each custom emoji reaction.
 
-use std::{borrow::Cow, cell::RefCell};
+use std::cell::RefCell;
 
 use makepad_widgets::{makepad_draw::turtle::Baseline, *};
 use matrix_sdk::{media::MediaFormat, ruma::{MxcUri, OwnedMxcUri, events::room::MediaSource}};
 
-use crate::{media_cache::{MediaCache, MediaCacheEntry, get_image_cache_key}, utils};
+use crate::{
+    media_cache::{MediaCache, MediaCacheEntry, get_image_cache_key},
+    settings::app_preferences::AppPreferencesGlobal,
+    shared::lazy_view::LazyViewWidgetExt,
+    utils,
+};
+
+/// The size of the icon in the space of a broken image.
+const BROKEN_IMAGE_ICON_SIZE: f64 = 16.0;
+/// That space must be at least this big to fit both the icon and the image's name.
+const MIN_SIZE_WITH_NAME: Vec2d = dvec2(60.0, 44.0);
 
 script_mod! {
     use mod.prelude.widgets.*
@@ -24,6 +34,40 @@ script_mod! {
             width: Fill, height: Fill
             fit: ImageFit.Smallest
             downscale_to_drawn_size: true
+        }
+        // Takes up the space of an image that can't be shown.
+        broken_image := LazyView {
+            template: RoundedView {
+                width: Fill, height: Fill
+                flow: Down
+                spacing: 4
+                align: Align{x: 0.5, y: 0.5}
+                show_bg: true
+                draw_bg +: {
+                    color: (COLOR_BG_PREVIEW_TRANSLUCENT)
+                    border_radius: 4.0
+                }
+
+                Icon {
+                    width: Fit, height: Fit
+                    draw_icon +: {
+                        svg: (ICON_BROKEN_IMAGE)
+                        color: (COLOR_TEXT_MUTED)
+                    }
+                    icon_walk: Walk{width: #(BROKEN_IMAGE_ICON_SIZE), height: #(BROKEN_IMAGE_ICON_SIZE)}
+                }
+                name_label := Label {
+                    width: Fill, height: Fit
+                    padding: Inset{left: 6, right: 6}
+                    align: Align{x: 0.5}
+                    max_lines: 1
+                    text_overflow: Ellipsis
+                    draw_text +: {
+                        text_style: theme.font_regular { font_size: 9.5 }
+                        color: (COLOR_TEXT_MUTED)
+                    }
+                }
+            }
         }
 
         hidden_image_link: HtmlLink {
@@ -158,11 +202,7 @@ impl Widget for InlineImage {
         };
 
         if self.is_hidden && let Some(tf) = scope.data.get_mut::<TextFlow>() {
-            let name = match &self.shortcode {
-                Some(shortcode) => Cow::from(shortcode),
-                None if self.alt_text.is_empty() => Cow::from("[Image]"),
-                None => Cow::from(format!("[Image: {}]", self.alt_text)),
-            };
+            let name = self.name();
             // Clicking a short preview opens the message that it's of, so we don't put a link in it.
             if tf.max_lines > 0 {
                 tf.draw_text(cx, &name);
@@ -172,6 +212,8 @@ impl Widget for InlineImage {
             self.hidden_image_link.set_text(cx, &name);
             return self.hidden_image_link.draw_walk(cx, scope, walk);
         }
+
+        let can_show_image = self.load_image(cx);
 
         // In HTML, we size ourselves to fit the text around us.
         let walk = match scope.data.get_mut::<TextFlow>() {
@@ -188,58 +230,90 @@ impl Widget for InlineImage {
                 let is_line_sized = self.shortcode.is_some()
                     || tf.max_lines > 0
                     || (self.html_width.is_none() && self.html_height.is_none());
-                if is_line_sized {
+                let (width, height, baseline) = if is_line_sized {
                     let aspect_ratio = self.html_width.zip(self.html_height)
                         .map_or(1.0, |(width, height)| width / height);
-                    Walk {
-                        width: Size::Fixed(line_height * aspect_ratio),
-                        height: Size::Fixed(line_height),
-                        // This puts our top and bottom at the text's ascender and descender.
-                        baseline: Baseline::At(ascender as f32),
-                        ..walk
-                    }
+                    // This puts our top and bottom at the text's ascender and descender.
+                    (line_height * aspect_ratio, line_height, Baseline::At(ascender as f32))
                 } else {
                     let width = self.html_width.or(self.html_height).unwrap_or(line_height);
                     let height = self.html_height.or(self.html_width).unwrap_or(line_height);
-                    let scale = (cx.turtle().inner_width() / width).min(1.0);
-                    Walk {
-                        width: Size::Fixed(width * scale),
-                        height: Size::Fixed(height * scale),
-                        // Like in a browser, a bigger image sits on the text's baseline.
-                        baseline: Baseline::None,
-                        ..walk
-                    }
+                    let max_height = cx.global::<AppPreferencesGlobal>().0.thumbnail_max_height.to_pixels() as f64;
+                    let scale = (cx.turtle().inner_width() / width).min(max_height / height).min(1.0);
+                    // Like in a browser, a bigger image sits on the text's baseline.
+                    (width * scale, height * scale, Baseline::None)
+                };
+                if is_line_sized && !can_show_image {
+                    tf.draw_text(cx, &self.name());
+                    return DrawStep::done();
+                }
+                self.show_broken_image(cx, !can_show_image, dvec2(width, height));
+                Walk {
+                    width: Size::Fixed(width),
+                    height: Size::Fixed(height),
+                    baseline,
+                    ..walk
                 }
             }
-            None => walk,
+            None if can_show_image => walk,
+            None => return DrawStep::done(),
         };
-        if self.fetch_state != FetchState::Fetched {
-            self.load_image(cx);
-        }
         self.view.draw_walk(cx, scope, walk)
     }
 }
 
 impl InlineImage {
+    /// Returns the text that we show if this image is hidden, or if we can't show it.
+    fn name(&self) -> String {
+        match &self.shortcode {
+            Some(shortcode) => shortcode.clone(),
+            None if self.alt_text.is_empty() => "[Image]".into(),
+            None => format!("[Image: {}]", self.alt_text),
+        }
+    }
+
+    /// Sets whether we show that our image is broken, in the space of the given `size` that it would've taken up,
+    /// so that nothing around it moves.
+    fn show_broken_image(&mut self, cx: &mut Cx, is_broken: bool, size: Vec2d) {
+        let broken_image = self.view.lazy_view(cx, ids!(broken_image));
+        broken_image.set_visible(cx, is_broken && size.x.min(size.y) >= BROKEN_IMAGE_ICON_SIZE);
+        if is_broken {
+            self.view.image(cx, ids!(inline_img)).set_visible(cx, false);
+            let name_label = broken_image.content().label(cx, ids!(name_label));
+            name_label.set_text(cx, &self.alt_text);
+            let has_room_for_name = size.x >= MIN_SIZE_WITH_NAME.x && size.y >= MIN_SIZE_WITH_NAME.y;
+            name_label.set_visible(cx, has_room_for_name && !self.alt_text.is_empty());
+        }
+    }
+
     /// Shows our image if it has arrived, or else fetches it.
-    fn load_image(&mut self, cx: &mut Cx) {
-        let Some(mxc_uri) = self.mxc_uri.as_ref() else { return };
-        let entry = INLINE_IMAGE_CACHE.with_borrow_mut(|cache|
-            cache.try_get_media_or_fetch(&MediaSource::Plain(mxc_uri.clone()), MediaFormat::File).0
-        );
-        self.fetch_state = match entry {
-            MediaCacheEntry::Loaded(data) => {
-                let image = self.view.image(cx, ids!(inline_img));
-                let cache_key = get_image_cache_key(mxc_uri, &MediaFormat::File);
-                match utils::load_image_with_cache_key(&image, cx, &cache_key, data) {
-                    Ok(()) => image.set_visible(cx, true),
-                    Err(e) => error!("Failed to load inline image {mxc_uri}: {e:?}"),
+    ///
+    /// Returns false if we can't show it, either because it's broken or because we couldn't fetch it.
+    fn load_image(&mut self, cx: &mut Cx) -> bool {
+        let Some(mxc_uri) = self.mxc_uri.as_ref() else { return false };
+        let image = self.view.image(cx, ids!(inline_img));
+        if self.fetch_state != FetchState::Fetched {
+            let entry = INLINE_IMAGE_CACHE.with_borrow_mut(|cache|
+                cache.try_get_media_or_fetch(&MediaSource::Plain(mxc_uri.clone()), MediaFormat::File).0
+            );
+            self.fetch_state = match entry {
+                MediaCacheEntry::Loaded(data) => {
+                    let cache_key = get_image_cache_key(mxc_uri, &MediaFormat::File);
+                    match utils::load_image_with_cache_key(&image, cx, &cache_key, data) {
+                        Ok(()) => image.set_visible(cx, true),
+                        Err(e) => error!("Failed to load inline image {mxc_uri}: {e:?}"),
+                    }
+                    FetchState::Fetched
                 }
-                FetchState::Fetched
-            }
-            MediaCacheEntry::Requested => FetchState::Fetching,
-            MediaCacheEntry::Failed(_) => FetchState::NotFetched,
-        };
+                MediaCacheEntry::Requested => FetchState::Fetching,
+                MediaCacheEntry::Failed(_) => FetchState::NotFetched,
+            };
+        }
+        match self.fetch_state {
+            FetchState::NotFetched => false,
+            FetchState::Fetching => true,
+            FetchState::Fetched => image.is_loading() || image.has_content(),
+        }
     }
 }
 
@@ -249,6 +323,11 @@ impl InlineImageRef {
         let Some(mut inner) = self.borrow_mut() else { return };
         inner.mxc_uri = Some(mxc_uri);
         inner.fetch_state = FetchState::NotFetched;
+    }
+
+    /// See [`InlineImage::load_image()`].
+    pub fn load_image(&self, cx: &mut Cx) -> bool {
+        self.borrow_mut().is_some_and(|mut inner| inner.load_image(cx))
     }
 }
 

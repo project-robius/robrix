@@ -268,29 +268,10 @@ impl AppPreferences {
         cx.redraw_all();
     }
 
-    /// Broadcasts the current `thumbnail_max_height` to listening widgets.
-    ///
-    /// Approach: `mod.widgets.IMG_MSG_FIT` is a single shared
-    /// `Size::Fit{max: ...}` heap object referenced by every Image widget
-    /// inside an `ImageMessage` / `CondensedImageMessage` via
-    /// `height: (mod.widgets.IMG_MSG_FIT)`. Because DSL field assignment
-    /// stores the object *reference* (a 64-bit `ScriptValue` holding the
-    /// heap index), every widget's `walk.height` points to the same slot.
-    /// Mutating `IMG_MSG_FIT.max` in place is therefore observed by every
-    /// holder on the next re-apply — no chain-walking, no per-derivative
-    /// copies.
-    ///
-    /// `cx.request_script_reapply()` then fires `Event::ScriptReapply`,
-    /// which walks the widget tree with `Apply::ScriptReapply`. Each Image's
-    /// `Size::script_apply` re-reads `max` from the shared `IMG_MSG_FIT`
-    /// object and updates the widget's `walk.height`.
+    /// Applies the current `thumbnail_max_height` value.
     pub fn on_thumbnail_max_height_changed(&self, cx: &mut Cx) {
         cx.global::<AppPreferencesGlobal>().0.thumbnail_max_height = self.thumbnail_max_height;
-        cx.with_vm(|vm| set_img_msg_fit_max_height(vm, self.thumbnail_max_height));
-
-        // Now that we've updated the `IMG_MSG_FIT.max` object in place,
-        // we need to instruct every widget that uses this object to re-read
-        // the new value and update their whole widget tree accordingly.
+        // This makes every timeline re-populate its messages, which resizes their images.
         cx.request_script_reapply();
     }
 
@@ -629,18 +610,6 @@ impl LinkPreviewStyle {
     }
 }
 
-/// Sets the max height of the shared `mod.widgets.IMG_MSG_FIT` object,
-/// which sizes the thumbnail of every image message.
-pub fn set_img_msg_fit_max_height(vm: &mut ScriptVm, max_height: ThumbnailMaxHeight) {
-    let px = max_height.to_pixels() as f64;
-    // The `use mod.prelude.widgets.*` is required so `FitBound`
-    // resolves in runtime script scope.
-    script_eval!(vm, {
-        use mod.prelude.widgets.*
-        mod.widgets.IMG_MSG_FIT.max = FitBound.Abs(#(px))
-    });
-}
-
 /// Whether the read receipts we send are visible to other users.
 #[derive(Clone, Copy, Default, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum ReadReceiptsPrivacy {
@@ -777,10 +746,8 @@ impl Default for UiZoom {
 /// Actions emitted when an app-wide preference changes so other parts of the
 /// app can react.
 ///
-/// Note: the thumbnail max-height preference is *not* an action — it mutates
-/// the shared `mod.widgets.IMG_MSG_FIT` heap object in place and relies on
-/// `cx.request_script_reapply()` to propagate the change to every Image
-/// widget via `Apply::Reload`.
+/// Note: the thumbnail max-height preference is *not* an action — it relies on
+/// `cx.request_script_reapply()` to make every timeline re-populate its messages.
 #[derive(Debug, Clone)]
 pub enum AppPreferencesAction {
     ViewModeChanged(ViewModeOverride),
