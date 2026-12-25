@@ -4,6 +4,7 @@
 
 use makepad_widgets::*;
 use makepad_widgets::makepad_platform::event::finger::TouchState;
+use crate::utils;
 
 script_mod! {
     use mod.prelude.widgets.*
@@ -144,6 +145,8 @@ impl Widget for RoomInputPopupMenu {
     }
 
     fn draw_walk(&mut self, cx: &mut Cx2d, scope: &mut Scope, walk: Walk) -> DrawStep {
+        // We stay clear of the bottom safe area just like the RoomInputBar does, so we always move along with it.
+        self.view.layout.padding.bottom = utils::bottom_safe_area_overlap(cx, cx.turtle().rect());
         self.view.draw_walk(cx, scope, walk)
     }
 }

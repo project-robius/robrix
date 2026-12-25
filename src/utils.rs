@@ -4,7 +4,7 @@ use url::Url;
 
 use unicode_segmentation::UnicodeSegmentation;
 use chrono::{DateTime, Duration, Local, TimeZone};
-use makepad_widgets::{error, log, Align, Cx, DrawText, Event, ImageRef, image_cache::{looks_like_svg, ImageError}};
+use makepad_widgets::{error, log, Align, Cx, DrawText, Event, ImageRef, Rect, image_cache::{looks_like_svg, ImageError}};
 use matrix_sdk::{HttpError, RefreshTokenError, authentication::oauth::error::{OAuthAuthorizationCodeError, OAuthClientRegistrationError, OAuthDiscoveryError, OAuthError, OAuthTokenRevocationError, RequestTokenError}, media::{MediaFormat, MediaThumbnailSettings}, reqwest::StatusCode, ruma::{api::{client::media::get_content_thumbnail::v3::Method, error::{ErrorBody, ErrorKind}}, events::room::message::{MessageFormat, MessageType}, html::{ElementData, Html, NodeRef, SanitizerConfig}, matrix_uri::MatrixId, MatrixToUri, MatrixUri, MilliSecondsSinceUnixEpoch, OwnedRoomAliasId, OwnedRoomId, OwnedServerName, RoomAliasId, RoomId}, RoomDisplayName};
 use matrix_sdk_ui::{spaces::SpaceRoom, timeline::{EventTimelineItem, PaginationError, TimelineDetails}};
 
@@ -1916,6 +1916,14 @@ pub fn room_name_first_letter(room_name: &str) -> Option<&str> {
 /// Returns whether a soft keyboard is the only keyboard, so focusing a text input brings it up.
 pub fn has_only_soft_keyboard(cx: &Cx) -> bool {
     cfg!(any(target_os = "ios", target_os = "android")) && !cx.keyboard.has_physical_keyboard()
+}
+
+/// Returns how far the given rect reaches into the screen's bottom safe area, e.g., under iOS's home indicator.
+pub fn bottom_safe_area_overlap(cx: &Cx, rect: Rect) -> f64 {
+    let display_context = &cx.display_context;
+    let safe_area_height = display_context.safe_area_insets.bottom;
+    let safe_area_top = display_context.screen_size.y - safe_area_height;
+    (rect.pos.y + rect.size.y - safe_area_top).max(0.0).min(safe_area_height)
 }
 
 /// Plays the haptic feedback for a long press that just did something, like showing a tooltip or opening a menu.
