@@ -419,6 +419,18 @@ pub fn format_decimal_file_size(bytes: u64) -> String {
     size
 }
 
+/// Formats the length of a video or audio file, e.g., `0:05`, `3:20`, or `1:02:45`.
+pub fn format_media_length(length: std::time::Duration) -> String {
+    // Something that plays for less than half a second still isn't empty.
+    let seconds = (length.as_secs_f64().round() as u64).max(1);
+    let (hours, minutes, seconds) = (seconds / 3600, seconds / 60 % 60, seconds % 60);
+    if hours > 0 {
+        format!("{hours}:{minutes:02}:{seconds:02}")
+    } else {
+        format!("{minutes}:{seconds:02}")
+    }
+}
+
 pub fn deserialize_or_default<'de, D, T>(deserializer: D) -> Result<T, D::Error>
 where
     D: serde::Deserializer<'de>,
