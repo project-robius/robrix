@@ -3,7 +3,7 @@
 
 use std::{mem, slice, sync::Arc, time::Duration};
 use makepad_widgets::{LiveId, error, live_id, log, warning};
-use matrix_sdk::{Client, Room, RoomState};
+use matrix_sdk::{Client, Room, RoomState, room::{IncludeRelations, RelationsOptions}};
 use matrix_sdk_base::{RawStateEventWithKeys, RoomInfoNotableUpdate, RoomInfoNotableUpdateReasons};
 use ruma::{
     EventId, MilliSecondsSinceUnixEpoch, OwnedEventId, OwnedRoomId, RoomId, UserId,
@@ -12,17 +12,20 @@ use ruma::{
         error::ErrorKind,
     },
     events::{
-        AnyRoomAccountDataEventContent, StateEventType,
+        AnyRoomAccountDataEventContent, AnySyncMessageLikeEvent, AnySyncTimelineEvent, StateEventType, SyncMessageLikeEvent,
         fully_read::FullyReadEventContent,
         marked_unread::MarkedUnreadEventContent,
+        poll::unstable_response::UnstablePollResponseEventContent,
         receipt::{ReceiptThread, ReceiptType as ReceiptEventType},
+        relation::RelationType,
         room::pinned_events::RoomPinnedEventsEventContent,
         tag::{TagEventContent, TagInfo, TagName},
     },
     serde::Raw,
+    uint,
 };
 use rustc_hash::{FxHashMap, FxHashSet};
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use serde_json::json;
 use tokio::{
     runtime::Handle,
@@ -31,8 +34,9 @@ use tokio::{
     time::{Instant, timeout},
 };
 use crate::{
+    home::{poll::{ChosenPollVote, PollVoteStatus}, send_status_indicator::stringify_send_error},
     shared::popup_list::{PopupItem, PopupKind, enqueue_popup_item, enqueue_popup_notification},
-    sliding_sync::{SEND_QUEUE_RETRY_DELAY, get_room_event_cache, get_send_retry_delay, is_offline},
+    sliding_sync::{SEND_QUEUE_RETRY_DELAY, get_room_event_cache, get_send_retry_delay, is_offline, update_poll_vote_in_room, vote_action_text},
     utils::{RoomNameId, stringify_matrix_error},
 };
 use super::{
@@ -43,8 +47,20 @@ use super::{
 };
 
 const UNSENT_ROOM_ACTIONS_KEY: &[u8] = b"robrix_unsent_room_actions";
+/// Where the SDK's store keeps the popups about rejected actions that the user hasn't seen yet.
+const WAITING_POPUPS_KEY: &[u8] = b"robrix_waiting_room_action_popups";
+
 /// How long we wait for the homeserver's answer, which is a bit less than the 30 seconds that iOS gives us in the background.
 const SEND_TIMEOUT: Duration = Duration::from_secs(25);
+
+/// How long to wait after sending one of the user's votes in a poll before sending another one.
+///
+/// Clicking through a poll's answers would otherwise send votes as fast as the homeserver takes them,
+/// until it rate-limits the user, which holds up their messages too.
+const POLL_VOTE_INTERVAL: Duration = Duration::from_secs(1);
+/// How old a vote is if it had to wait for a connection, since it'd have been sent within about a second otherwise.
+/// By then, the poll may have ended, or the user may have voted on another device.
+const DELAYED_VOTE_AGE: Duration = Duration::from_secs(2);
 
 /// Something that the user did in a room. It counts right away in Robrix, but their homeserver has to hear about it too,
 /// which then tells their other devices.
@@ -64,6 +80,8 @@ pub(crate) enum RoomAction {
     SetTag { tag: TagName, is_set: bool },
     /// They changed which messages are pinned, which everyone in the room can see.
     ChangePins(PinChanges),
+    /// They voted in a poll or took back their vote. Only their latest vote counts.
+    Vote { poll_start_event_id: OwnedEventId, vote: ChosenPollVote },
 }
 
 impl RoomAction {
@@ -76,6 +94,7 @@ impl RoomAction {
                 changes.add_earlier(earlier_changes);
                 true
             }
+            (Self::Vote { poll_start_event_id, .. }, Self::Vote { poll_start_event_id: earlier_poll, .. }) => poll_start_event_id == earlier_poll,
             (this, earlier) => mem::discriminant(this) == mem::discriminant(earlier),
         }
     }
@@ -97,7 +116,7 @@ impl RoomAction {
                 let newest_read = read_marker.and_then(|marker| marker.deserialize().ok()).map(|marker| marker.content.event_id);
                 (event_id, newest_read.into_iter().collect())
             }
-            Self::SetUnreadFlag { .. } | Self::SetTag { .. } | Self::ChangePins(_) => return Some(false),
+            Self::SetUnreadFlag { .. } | Self::SetTag { .. } | Self::ChangePins(_) | Self::Vote { .. } => return Some(false),
         };
         let (event_cache, _drop_handles) = get_room_event_cache(&room.client(), room.room_id()).await?;
         // Going back from the newest event, we come across the newer one of the two first.
@@ -135,6 +154,7 @@ impl RoomAction {
             Self::SetTag { tag, is_set: true } => return room.set_tag(tag.clone(), TagInfo::new()).await.map(drop),
             Self::SetTag { tag, is_set: false } => return room.remove_tag(tag.clone()).await.map(drop),
             Self::ChangePins(changes) => return changes.send(room).await,
+            Self::Vote { poll_start_event_id, vote } => return send_vote(room, poll_start_event_id, vote).await,
         };
         // The SDK's own functions for this can also clear the room's unread flag, which is an action of its own here.
         let mut request = CreateReceiptRequest::new(room.room_id().to_owned(), receipt_type, event_id.clone());
@@ -148,6 +168,8 @@ impl RoomAction {
         match self {
             // They've still read it, no matter what the homeserver says.
             Self::Read { .. } | Self::MoveReadMarker { .. } => None,
+            // The poll still knows their earlier vote.
+            Self::Vote { .. } => None,
             Self::SetUnreadFlag { is_marked_unread } => Some(Self::SetUnreadFlag { is_marked_unread: !is_marked_unread }),
             Self::SetTag { tag, is_set } => Some(Self::SetTag { tag: tag.clone(), is_set: !is_set }),
             Self::ChangePins(PinChanges { pinned, unpinned, .. }) => {
@@ -156,9 +178,29 @@ impl RoomAction {
         }
     }
 
+    /// Tells the user that this takes longer, either due to the given error or because we're offline.
+    fn report_delay(&mut self, room_id: &RoomId, error: Option<&matrix_sdk::Error>) {
+        match self {
+            Self::ChangePins(changes) => changes.report_delay(error),
+            Self::Vote { poll_start_event_id, vote } => {
+                vote.status = if error.is_some() { PollVoteStatus::Retrying } else { PollVoteStatus::Waiting };
+                update_poll_vote_in_room(room_id, poll_start_event_id, vote);
+            }
+            Self::Read { .. } | Self::MoveReadMarker { .. } | Self::SetUnreadFlag { .. } | Self::SetTag { .. } => {}
+        }
+    }
+
     /// Returns what to tell the user if their homeserver rejects this with the given error.
     fn get_rejection_text(&self, room_name: &RoomNameId, error: &matrix_sdk::Error) -> String {
-        let reason = stringify_matrix_error(error);
+        let reason = match (self, error.client_api_error_kind()) {
+            // They can only try these with permission, but they could have lost that since then.
+            (Self::ChangePins(_) | Self::Vote { .. }, Some(ErrorKind::Forbidden)) => "you don't have permission to do that anymore.",
+            (Self::Vote { .. }, _) => match error {
+                matrix_sdk::Error::UnknownError(e) if e.is::<PollEnded>() => "the poll has already ended.",
+                _ => stringify_send_error(error),
+            },
+            _ => stringify_matrix_error(error),
+        };
         match self {
             Self::Read { .. } | Self::MoveReadMarker { .. } => format!(
                 "Couldn't tell your homeserver that you've read {room_name}: {reason}\n\nYour other devices may still show it as unread."
@@ -174,13 +216,9 @@ impl RoomAction {
             }
             Self::ChangePins(changes) => {
                 let (messages, changed) = changes.describe();
-                // They can only try this with permission, but they could have lost that since then.
-                let reason = match error.client_api_error_kind() {
-                    Some(ErrorKind::Forbidden) => "you don't have permission to do that anymore.",
-                    _ => reason,
-                };
                 format!("The {messages} couldn't be {changed} in {room_name}: {reason}")
             }
+            Self::Vote { vote, .. } => format!("Couldn't {} in {room_name}: {reason}", vote_action_text(vote.answers.is_empty())),
         }
     }
 }
@@ -321,6 +359,89 @@ async fn change_pinned_events(room: &Room, change: impl FnOnce(&mut Vec<OwnedEve
     }
 }
 
+/// We don't send a vote in a poll that has ended, which the user hears about as if their homeserver had rejected it.
+#[derive(Debug, thiserror::Error)]
+#[error("the poll has ended")]
+struct PollEnded;
+
+/// Why a vote that had to wait doesn't have to be sent anymore.
+enum LateVote {
+    /// The homeserver already has the same vote, e.g., because an earlier try did work, but we never heard back.
+    AlreadySent,
+    /// The user has voted again since then, on another device.
+    VotedElsewhere,
+    PollEnded,
+}
+
+/// Sends the user's vote in a poll, unless it comes too late to count, and tells the poll about that.
+async fn send_vote(room: &Room, poll_start_event_id: &OwnedEventId, vote: &ChosenPollVote) -> matrix_sdk::Result<()> {
+    let age = vote.chosen_at.to_system_time().and_then(|chosen_at| chosen_at.elapsed().ok()).unwrap_or_default();
+    let late_vote = if age > DELAYED_VOTE_AGE { check_late_vote(room, poll_start_event_id, vote).await? } else { None };
+    let status = match late_vote {
+        None => {
+            let content = UnstablePollResponseEventContent::new(vote.answers.clone(), poll_start_event_id.clone());
+            // Each try has the same ID, so the homeserver doesn't take the vote twice if we never hear back.
+            let transaction_id = format!("vote{}", vote.chosen_at.get()).into();
+            room.send(content).with_transaction_id(transaction_id).await?;
+            PollVoteStatus::Sent
+        }
+        Some(LateVote::AlreadySent) => PollVoteStatus::Sent,
+        Some(LateVote::VotedElsewhere) => PollVoteStatus::Dropped,
+        Some(LateVote::PollEnded) => return Err(matrix_sdk::Error::UnknownError(PollEnded.into())),
+    };
+    update_poll_vote_in_room(room.room_id(), poll_start_event_id, &ChosenPollVote { status, ..vote.clone() });
+    Ok(())
+}
+
+/// Asks the homeserver what happened in a poll since the user voted in it.
+async fn check_late_vote(room: &Room, poll_start_event_id: &OwnedEventId, vote: &ChosenPollVote) -> matrix_sdk::Result<Option<LateVote>> {
+    let mut newest_vote = None;
+    let mut has_ended = false;
+    let mut from = None;
+    loop {
+        // These come newest first.
+        let options = RelationsOptions {
+            from,
+            limit: Some(uint!(100)),
+            include_relations: IncludeRelations::RelationsOfType(RelationType::Reference),
+            ..Default::default()
+        };
+        let relations = match room.relations(poll_start_event_id.clone(), options).await {
+            Ok(relations) => relations,
+            Err(e) if is_transient_error(&e) => return Err(e),
+            Err(e) => {
+                warning!("Couldn't check poll {poll_start_event_id} before voting in it: {e}");
+                return Ok(None);
+            }
+        };
+        for event in &relations.chunk {
+            match event.raw().deserialize() {
+                Ok(AnySyncTimelineEvent::MessageLike(AnySyncMessageLikeEvent::UnstablePollResponse(SyncMessageLikeEvent::Original(response))))
+                    if response.sender == room.own_user_id() =>
+                {
+                    newest_vote.get_or_insert(response);
+                }
+                Ok(AnySyncTimelineEvent::MessageLike(AnySyncMessageLikeEvent::UnstablePollEnd(SyncMessageLikeEvent::Original(_)))) => has_ended = true,
+                _ => {}
+            }
+        }
+        from = relations.next_batch_token;
+        if from.is_none() { break }
+    }
+    // The votes from this device have a transaction ID, and we send those in order.
+    let voted_elsewhere = newest_vote.as_ref()
+        .is_some_and(|newest| newest.origin_server_ts > vote.chosen_at && newest.unsigned.transaction_id.is_none());
+    // No vote is the same as one that was taken back.
+    let newest_answers = newest_vote.map(|newest| newest.content.poll_response.answers).unwrap_or_default();
+    Ok(if newest_answers == vote.answers {
+        Some(LateVote::AlreadySent)
+    } else if voted_elsewhere {
+        Some(LateVote::VotedElsewhere)
+    } else {
+        has_ended.then_some(LateVote::PollEnded)
+    })
+}
+
 /// Keeps what the user did in their rooms until their homeserver has it, one per process.
 pub(crate) struct UnsentRoomActions {
     session: watch::Receiver<SessionState>,
@@ -333,8 +454,14 @@ pub(crate) struct UnsentRoomActions {
     room_updates: Option<broadcast::Receiver<RoomInfoNotableUpdate>>,
     /// The rooms where the user already heard that their homeserver rejects their read receipts.
     rooms_with_rejected_receipts: FxHashSet<OwnedRoomId>,
+    /// The popups about rejected actions that wait until the user is back, since nobody would see them before that.
+    waiting_popups: Vec<String>,
+    /// When the next vote may be sent, see [`POLL_VOTE_INTERVAL`].
+    next_vote_at: Instant,
     /// Whether there's a UI in the foreground. Otherwise, the OS decides when to try again.
     is_in_foreground: bool,
+    /// Whether the user is using Robrix right now, which is always false on platforms that don't tell us.
+    is_app_active: bool,
     /// While Robrix is quitting: how long that waits for what's being sent, and what lets it go on once this drops.
     quit: Option<(Instant, Arc<oneshot::Sender<()>>)>,
 }
@@ -371,7 +498,10 @@ impl UnsentRoomActions {
             tries: JoinSet::new(),
             room_updates: None,
             rooms_with_rejected_receipts: FxHashSet::default(),
+            waiting_popups: Vec::new(),
+            next_vote_at: Instant::now(),
             is_in_foreground: false,
+            is_app_active: false,
             quit: None,
         }
     }
@@ -389,11 +519,16 @@ impl UnsentRoomActions {
         self.tries = JoinSet::new();
         self.room_updates = None;
         self.rooms_with_rejected_receipts.clear();
+        self.waiting_popups.clear();
         let Some(client) = self.get_client() else { return };
         self.room_updates = Some(client.room_info_notable_update_receiver());
-        match load_unsent_room_actions(&client).await {
+        match load_value::<FxHashMap<OwnedRoomId, Vec<RoomAction>>>(&client, UNSENT_ROOM_ACTIONS_KEY).await {
             Ok(rooms) => self.rooms = rooms.into_iter().map(|(room_id, actions)| (room_id, UnsentRoom::new(actions))).collect(),
             Err(e) => error!("Couldn't load the unsent room actions: {e}"),
+        }
+        match load_value(&client, WAITING_POPUPS_KEY).await {
+            Ok(popups) => self.waiting_popups = popups,
+            Err(e) => error!("Couldn't load the popups about rejected room actions: {e}"),
         }
     }
 
@@ -402,10 +537,7 @@ impl UnsentRoomActions {
             .filter(|(_, unsent_room)| !unsent_room.actions.is_empty())
             .map(|(room_id, unsent_room)| (room_id, &unsent_room.actions))
             .collect();
-        let Ok(value) = serde_json::to_vec(&actions) else { return };
-        if let Err(e) = client.state_store().set_custom_value_no_read(UNSENT_ROOM_ACTIONS_KEY, value).await {
-            error!("Couldn't save the unsent room actions: {e}");
-        }
+        save_value(client, UNSENT_ROOM_ACTIONS_KEY, &actions).await;
     }
 
     /// Has what the user just did in a room count right away, and sends it to their homeserver.
@@ -466,6 +598,7 @@ impl UnsentRoomActions {
                     }
                 }
                 RoomAction::ChangePins(changes) => change_pinned_events(room, |event_ids| changes.apply_to(event_ids)).await,
+                RoomAction::Vote { poll_start_event_id, vote } => update_poll_vote_in_room(room.room_id(), poll_start_event_id, vote),
             }
         }
         account_data.extend(tags.map(|tags| TagEventContent::new(tags).into()));
@@ -488,7 +621,10 @@ impl UnsentRoomActions {
             let Some(room) = client.get_room(room_id) else { continue };
             // Syncing could have brought back what the homeserver had before these, or what the user has read elsewhere since.
             let mut actions = Vec::new();
-            for action in &unsent_room.actions {
+            for action in &mut unsent_room.actions {
+                if let RoomAction::Vote { vote, .. } = action {
+                    vote.status = PollVoteStatus::Sending;
+                }
                 if action.is_outdated(&room, false).await == Some(false) {
                     actions.push(action.clone());
                 }
@@ -496,6 +632,27 @@ impl UnsentRoomActions {
             self.apply(&room, &actions).await;
         }
         self.rooms = rooms;
+    }
+
+    /// Has the given room's polls show the votes that we haven't sent yet, now that one of its timelines was loaded.
+    pub(crate) fn show_votes(&self, room_id: &RoomId) {
+        let Some(unsent_room) = self.rooms.get(room_id) else { return };
+        for action in &unsent_room.actions {
+            if let RoomAction::Vote { poll_start_event_id, vote } = action {
+                update_poll_vote_in_room(room_id, poll_start_event_id, vote);
+            }
+        }
+    }
+
+    /// Returns the user's vote in the given poll if we haven't sent it yet, which is up to the caller from here on.
+    pub(crate) async fn take_vote(&mut self, room_id: &RoomId, poll_id: &EventId) -> Option<ChosenPollVote> {
+        let client = self.get_client()?;
+        let actions = &mut self.rooms.get_mut(room_id)?.actions;
+        let index = actions.iter()
+            .position(|action| matches!(action, RoomAction::Vote { poll_start_event_id, .. } if poll_start_event_id == poll_id))?;
+        let RoomAction::Vote { vote, .. } = actions.remove(index) else { return None };
+        self.save(&client).await;
+        Some(vote)
     }
 
     /// Waits for something that [`Self::handle_update`] has to know, which never comes without a session.
@@ -554,8 +711,8 @@ impl UnsentRoomActions {
             }
             Err(e) if is_transient_error(&e) => {
                 warning!("Couldn't send {action:?} for room {room_id}, so we'll try again: {e}");
-                if let Some(RoomAction::ChangePins(changes)) = &mut sent_action {
-                    changes.report_delay(Some(&e));
+                if let Some(action) = &mut sent_action {
+                    action.report_delay(&room_id, Some(&e));
                 }
                 // The next try is about another action, if there is one, so this one can't hold it up.
                 unsent_room.actions.extend(sent_action);
@@ -590,31 +747,61 @@ impl UnsentRoomActions {
         if let Some(opposite) = action.get_opposite() {
             self.apply(room, &[opposite]).await;
         }
-        if let RoomAction::ChangePins(_) = &action {
-            // Only the homeserver knows their order, and whether someone else has changed them meanwhile.
-            let room = room.clone();
-            Handle::current().spawn(async move {
-                match load_pinned_events(&room).await {
-                    Ok(loaded_event_ids) => change_pinned_events(&room, |event_ids| *event_ids = loaded_event_ids).await,
-                    Err(e) => error!("Failed to load the pinned messages of room {}: {e}", room.room_id()),
-                }
-            });
+        match &action {
+            RoomAction::ChangePins(_) => {
+                // Only the homeserver knows their order, and whether someone else has changed them meanwhile.
+                let room = room.clone();
+                Handle::current().spawn(async move {
+                    match load_pinned_events(&room).await {
+                        Ok(loaded_event_ids) => change_pinned_events(&room, |event_ids| *event_ids = loaded_event_ids).await,
+                        Err(e) => error!("Failed to load the pinned messages of room {}: {e}", room.room_id()),
+                    }
+                });
+            }
+            RoomAction::Vote { poll_start_event_id, vote } => {
+                let vote = ChosenPollVote { status: PollVoteStatus::Dropped, ..vote.clone() };
+                update_poll_vote_in_room(room.room_id(), poll_start_event_id, &vote);
+            }
+            _ => {}
         }
         // Just reading a room sends these over and over, unlike what the user picks in its menu.
         let is_from_reading = matches!(&action, RoomAction::Read { thread, .. } if *thread != ReceiptThread::Unthreaded)
             || matches!(&action, RoomAction::MoveReadMarker { .. });
         if is_from_reading && !self.rooms_with_rejected_receipts.insert(room.room_id().to_owned()) { return }
-        enqueue_popup_item(PopupItem {
-            message: action.get_rejection_text(&RoomNameId::from_room(room).await, error).into(),
-            kind: PopupKind::Error,
-            auto_dismissal_duration: Some(8.0),
-            id: None,
-        });
+        let message = action.get_rejection_text(&RoomNameId::from_room(room).await, error);
+        if self.is_in_foreground && self.quit.is_none() {
+            self.show_rejection_popup(message);
+        } else {
+            // We save it too, since the OS could end Robrix before the user is back.
+            self.waiting_popups.push(message);
+            save_value(&room.client(), WAITING_POPUPS_KEY, &self.waiting_popups).await;
+        }
     }
 
-    /// Records whether Robrix is in the foreground.
-    pub(crate) fn set_in_foreground(&mut self, is_in_foreground: bool) {
+    /// Shows a popup about a rejected action, which stays until the user closes it if they're not using Robrix right now.
+    fn show_rejection_popup(&self, message: String) {
+        enqueue_popup_notification(message, PopupKind::Error, self.is_app_active.then_some(8.0));
+    }
+
+    /// Records whether the user is using Robrix right now.
+    pub(crate) fn set_app_active(&mut self, is_app_active: bool) {
+        self.is_app_active = is_app_active;
+    }
+
+    /// Records whether Robrix is in the foreground, where the user gets the popups that waited for them.
+    pub(crate) async fn set_in_foreground(&mut self, is_in_foreground: bool) {
         self.is_in_foreground = is_in_foreground;
+        if !is_in_foreground { return }
+        if !self.waiting_popups.is_empty() && let Some(client) = self.get_client() {
+            for message in mem::take(&mut self.waiting_popups) {
+                self.show_rejection_popup(message);
+            }
+            save_value(&client, WAITING_POPUPS_KEY, &self.waiting_popups).await;
+        }
+        // The OS doesn't try again for us anymore, so we do that for what failed before, e.g., while the UI was still starting.
+        for unsent_room in self.rooms.values_mut().filter(|unsent_room| unsent_room.retry_delay > SEND_QUEUE_RETRY_DELAY) {
+            unsent_room.send_at.get_or_insert_with(Instant::now);
+        }
     }
 
     /// Gives what's being sent a moment to go out before Robrix quits, and drops `ack` once that's done.
@@ -660,11 +847,16 @@ impl UnsentRoomActions {
             if self.is_in_foreground && is_offline() {
                 unsent_room.send_at = None;
                 for action in &mut unsent_room.actions {
-                    if let RoomAction::ChangePins(changes) = action {
-                        changes.report_delay(None);
-                    }
+                    action.report_delay(room_id, None);
                 }
                 return true;
+            }
+            if let RoomAction::Vote { .. } = action {
+                if self.next_vote_at > now {
+                    unsent_room.send_at = Some(self.next_vote_at);
+                    return true;
+                }
+                self.next_vote_at = now + POLL_VOTE_INTERVAL;
             }
             let Some(room) = client.get_room(room_id).filter(|room| room.state() == RoomState::Joined) else {
                 has_left_room = true;
@@ -688,9 +880,17 @@ impl UnsentRoomActions {
     }
 }
 
-async fn load_unsent_room_actions(client: &Client) -> anyhow::Result<FxHashMap<OwnedRoomId, Vec<RoomAction>>> {
-    let actions = client.state_store().get_custom_value(UNSENT_ROOM_ACTIONS_KEY).await?;
-    Ok(actions.map(|actions| serde_json::from_slice(&actions)).transpose()?.unwrap_or_default())
+/// Loads what we saved in the SDK's store under the given key, if anything.
+async fn load_value<T: Default + DeserializeOwned>(client: &Client, key: &[u8]) -> anyhow::Result<T> {
+    let value = client.state_store().get_custom_value(key).await?;
+    Ok(value.map(|value| serde_json::from_slice(&value)).transpose()?.unwrap_or_default())
+}
+
+async fn save_value(client: &Client, key: &[u8], value: &impl Serialize) {
+    let Ok(value) = serde_json::to_vec(value) else { return };
+    if let Err(e) = client.state_store().set_custom_value_no_read(key, value).await {
+        error!("Couldn't save {}: {e}", String::from_utf8_lossy(key));
+    }
 }
 
 impl UnsentRoom {
