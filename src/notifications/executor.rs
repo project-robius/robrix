@@ -214,13 +214,22 @@ impl Executor {
             ExecutorRequest::SetPrefs(prefs) => self.link.send_modify(|link| link.prefs = Some(prefs)),
             ExecutorRequest::SetInForeground { is_in_foreground, hold } => {
                 self.held.extend(hold);
-                self.unsent_room_actions.set_in_foreground(is_in_foreground);
+                self.unsent_room_actions.set_in_foreground(is_in_foreground).await;
                 self.unsent_messages.set_in_foreground(is_in_foreground).await;
             }
-            ExecutorRequest::SetAppActive { is_app_active } => self.unsent_messages.set_app_active(is_app_active),
+            ExecutorRequest::SetAppActive { is_app_active } => {
+                self.unsent_room_actions.set_app_active(is_app_active);
+                self.unsent_messages.set_app_active(is_app_active);
+            }
             ExecutorRequest::ShowRejectionPopup { room_id, popup } => self.unsent_messages.show_rejection_popup(room_id, popup).await,
             ExecutorRequest::ShowWaitingPopups => self.unsent_messages.show_waiting_popups(),
-            ExecutorRequest::GetRejectedEdits { timeline_kind } => self.unsent_messages.return_rejected_edits_to(&timeline_kind).await,
+            ExecutorRequest::GetUnsentChanges { timeline_kind } => {
+                self.unsent_messages.return_rejected_edits_to(&timeline_kind).await;
+                self.unsent_room_actions.show_votes(timeline_kind.room_id());
+            }
+            ExecutorRequest::TakeUnsentVote { room_id, poll_start_event_id, reply } => {
+                let _ = reply.send(self.unsent_room_actions.take_vote(&room_id, &poll_start_event_id).await);
+            }
             ExecutorRequest::ForgetRejectedEdit { transaction_id } => self.unsent_messages.forget_rejected_edit(&transaction_id).await,
             ExecutorRequest::UiDetached { ack } => {
                 // The last of these to drop its half lets the UI go on.

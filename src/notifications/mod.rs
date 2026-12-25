@@ -7,7 +7,7 @@ use ruma::{OwnedEventId, OwnedRoomId, OwnedTransactionId, OwnedUserId, UserId, a
 use serde::{Deserialize, Serialize};
 use tokio::{sync::{mpsc::UnboundedSender, oneshot}, task::JoinHandle, time::Instant};
 use uuid::Uuid;
-use crate::{push::PushSubject, settings::app_preferences::AutoShowMedia, shared::popup_list::PopupItem, sliding_sync::TimelineKind};
+use crate::{home::poll::ChosenPollVote, push::PushSubject, settings::app_preferences::AutoShowMedia, shared::popup_list::PopupItem, sliding_sync::TimelineKind};
 use self::journal::JournalEntry;
 
 mod actions;
@@ -258,8 +258,10 @@ pub(crate) enum ExecutorRequest {
     ShowRejectionPopup { room_id: OwnedRoomId, popup: PopupItem },
     /// Shows the rejection popups that waited, since the OS doesn't show our notifications about unsent messages.
     ShowWaitingPopups,
-    /// From a timeline that was just loaded, which gets its rejected edits.
-    GetRejectedEdits { timeline_kind: TimelineKind },
+    /// From a timeline that was just loaded, which gets its rejected edits and the user's votes that we haven't sent yet.
+    GetUnsentChanges { timeline_kind: TimelineKind },
+    /// From the matrix worker, which takes over sending the user's vote in this poll if we haven't sent it yet.
+    TakeUnsentVote { room_id: OwnedRoomId, poll_start_event_id: OwnedEventId, reply: oneshot::Sender<Option<ChosenPollVote>> },
     /// From the UI: the user has sent this rejected edit again or given up on it.
     ForgetRejectedEdit { transaction_id: OwnedTransactionId },
     /// The UI went away, which waits until the ack drops while we finish sending what we can

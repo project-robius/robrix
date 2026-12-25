@@ -3514,13 +3514,13 @@ impl RoomScreen {
                     let Some(poll_start_event_id) = details.event_id() else { continue };
                     let vote = ChosenPollVote {
                         answers: answers.clone(),
-                        chosen_at: Instant::now(),
-                        status: PollVoteStatus::Sending,
+                        chosen_at: MilliSecondsSinceUnixEpoch::now(),
+                        status: PollVoteStatus::of_new_vote(),
                     };
                     // The poll keeps showing this vote while it's being sent, even if it's redrawn from scratch.
                     tl.update_poll_vote(poll_start_event_id.clone(), vote.clone());
                     submit_async_request(MatrixRequest::RespondToPoll {
-                        timeline_kind: tl.kind.clone(),
+                        room_id: tl.kind.room_id().clone(),
                         poll_start_event_id: poll_start_event_id.clone(),
                         vote,
                     });
@@ -6017,8 +6017,7 @@ impl TimelineUiState {
             return;
         }
         self.forget_drawn_event(&poll_start_event_id);
-        if vote.status == PollVoteStatus::Failed {
-            // The poll goes back to the vote that the timeline shows, which was sent.
+        if vote.status == PollVoteStatus::Dropped {
             self.poll_votes.remove(&poll_start_event_id);
         } else {
             self.poll_votes.insert(poll_start_event_id, vote);
