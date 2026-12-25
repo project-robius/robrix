@@ -498,6 +498,8 @@ script_mod! {
             // Aligns the timestamp with the baseline of the content's first line
             flow: Flow.Right{row_align: RowAlign.Baseline},
             padding: Inset{top: 0, bottom: 7.5, left: 8, right: 10},
+            // The box behind a spoiler or code sticks out of the content's first line a bit.
+            clip_y: false
 
             profile := View {
                 align: Align{x: 0.5, y: 0.0} // centered horizontally, top aligned
@@ -519,6 +521,7 @@ script_mod! {
                 height: Fit
                 flow: Down,
                 padding: 0.0
+                clip_y: false
                 // Link preview cards size themselves by this view's width (`cqw`).
                 container_id: @message_content
 
@@ -563,10 +566,12 @@ script_mod! {
                 message := View {
                     width: Fill, height: Fit,
                     flow: Down,
+                    clip_y: false
                     caption_view := View {
                         visible: false,
                         width: Fill, height: Fit,
                         margin: Inset{ bottom: 5.0 }
+                        clip_y: false
                         caption := HtmlOrPlaintext {}
                     }
                     image := TextOrImage {
@@ -594,10 +599,12 @@ script_mod! {
                 message := View {
                     width: Fill, height: Fit,
                     flow: Down,
+                    clip_y: false
                     caption_view := View {
                         visible: false,
                         width: Fill, height: Fit,
                         margin: Inset{ bottom: 5.0 }
+                        clip_y: false
                         caption := HtmlOrPlaintext {}
                     }
                     image := TextOrImage {

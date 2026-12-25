@@ -110,6 +110,8 @@ script_mod! {
     mod.widgets.MessageHtml = Html {
         padding: 0.0,
         width: Fill, height: Fit, // see comment in `HtmlOrPlaintext`
+        // Don't cut off the box behind a spoiler or code, which is a bit taller than its text.
+        clip_y: false,
         // Baseline rows put every walk's text baseline on one line per visual row, pills included.
         flow: Flow.Right{wrap: true, row_align: RowAlign.Baseline},
         align: Align{ y: 0.5 }
@@ -156,7 +158,7 @@ script_mod! {
 
         sep_walk: Walk{ width: Fill, height: 4.0, margin: Inset{ top: 10, bottom: 10 } }
 
-        list_item_layout: Layout{ flow: Flow.Right{wrap: true, row_align: RowAlign.Baseline}, padding: Inset{left: 5.0, top: 1.0, bottom: 1.0}, }
+        list_item_layout: Layout{ flow: Flow.Right{wrap: true, row_align: RowAlign.Baseline}, padding: Inset{left: 5.0, top: 1.0, bottom: 1.0}, clip_y: false }
         list_item_marker_pad: 8.0
         list_item_walk: Walk{ width: Fill, height: Fit, margin: Inset{ left: 0, right: 0, top: 7, bottom: 7 } }
         table_walk: Walk{ width: Fill, height: Fit }
@@ -201,6 +203,7 @@ script_mod! {
     mod.widgets.HtmlOrPlaintext = #(HtmlOrPlaintext::register_widget(vm)) {
         width: Fill, height: Fit, // see above comment
         flow: Overlay
+        clip_y: false // see `html_view` below
 
         plaintext_view := View {
             visible: true,
@@ -221,6 +224,10 @@ script_mod! {
         html_view := View {
             visible: false,
             width: Fill, height: Fit, // see above comment
+            // The box behind a spoiler or code sticks out of the text by its `inline_code_padding`.
+            // This makes room for that above the first line and below the last one, without moving the text.
+            margin: Inset{top: -2.5, bottom: -1.5}
+            padding: Inset{top: 2.5, bottom: 1.5}
             html := mod.widgets.MessageHtml {}
         }
     }
@@ -228,6 +235,7 @@ script_mod! {
     // A compact, two-line preview of a message, e.g., a room's latest message in the rooms list.
     mod.widgets.MessagePreview = View {
         width: Fill, height: Fit
+        clip_y: false // see `html_view` in `HtmlOrPlaintext`
         latest_message := mod.widgets.HtmlOrPlaintext {
             html_view +: {
                 html +: {
