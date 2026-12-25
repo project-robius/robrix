@@ -3299,7 +3299,13 @@ async fn matrix_worker_task(
                         });
                         SignalToUI::set_ui_signal();
 
-                        if let Some(max_size) = exceeds_upload_limit(upload.file_data.size, &timeline_kind).await {
+                        // Until the file is in the send queue, it'd be lost if Robrix closes, so we don't wait for long here.
+                        // The SDK checks the limit again before it uploads the file.
+                        let exceeded_limit = tokio::time::timeout(
+                            UPLOAD_LIMIT_TIMEOUT,
+                            exceeds_upload_limit(upload.file_data.size, &timeline_kind),
+                        ).await;
+                        if let Ok(Some(max_size)) = exceeded_limit {
                             let error = format!(
                                 "file size of ({}) exceeds the homeserver's {} limit.",
                                 utils::format_decimal_file_size(upload.file_data.size),
@@ -7662,6 +7668,9 @@ async fn latest_poll_subscriber_handler(
     }
 }
 
+
+/// How long an attachment waits for the homeserver to tell us its max upload size.
+const UPLOAD_LIMIT_TIMEOUT: Duration = Duration::from_secs(1);
 
 /// Returns the homeserver's max upload size if `size` exceeds it.
 ///
