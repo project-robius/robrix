@@ -50,7 +50,7 @@ impl GroupItems for TimelineInfo<'_> {
 
 /// What a timeline item gets drawn as, with its group (if any) taken into account.
 pub(super) enum ItemDraw<'a> {
-    /// Nothing: it's hidden on its own or in a collapsed group, or it's a day divider with nothing under it.
+    /// Nothing: it's hidden on its own or in a collapsed group, or it's a day divider or the read marker with nothing under it.
     Empty,
     /// A group's summary item (its first item), which draws the group's header when collapsed
     /// or its first event when expanded.
@@ -140,9 +140,22 @@ pub(super) fn item_draw<'a>(
         // A day divider doesn't need to be shown if everything under it is hidden.
         (_, ItemDisplayKind::DateDivider(_)) if !groups.day_shows_after(&timeline, index) => ItemDraw::Empty,
         (_, ItemDisplayKind::DateDivider(millis)) => ItemDraw::DateDivider(millis),
+        // The read marker doesn't need to be shown if there's nothing new under it.
+        (_, ItemDisplayKind::ReadMarker) if !shows_anything_new_after(timeline, index) => ItemDraw::Empty,
         (_, ItemDisplayKind::ReadMarker) => ItemDraw::ReadMarker,
         (_, ItemDisplayKind::Hidden | ItemDisplayKind::TimelineStart) => ItemDraw::Empty,
     })
+}
+
+/// Returns whether anything from somebody else shows up after the item at `index`.
+///
+/// The SDK puts the read marker before the first event from somebody else that the user hasn't read,
+/// even if that's one we hide, like a change to the room's server access control list.
+fn shows_anything_new_after(timeline: TimelineInfo, index: usize) -> bool {
+    timeline.iter_from(index + 1).any(|item|
+        item.as_event().is_some_and(|event| !event.is_own())
+            && !matches!(item_display_kind(item, timeline.kind), ItemDisplayKind::Hidden)
+    )
 }
 
 /// Returns whether a message gets the more compact view that hides its sender's profile info.
