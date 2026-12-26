@@ -145,6 +145,7 @@ impl NotificationsTaskState {
     pub(crate) async fn render_timeline_notification(&mut self, timeline: &TimelineKind) {
         let Some(state) = self.timelines.get_mut(timeline) else { return };
         state.needs_render = false;
+        state.needs_render_after_sync = false;
         state.media_deadline = None;
         state.has_removed_posted_messages = false;
         let needs_repost = mem::take(&mut state.needs_repost);
@@ -174,8 +175,11 @@ impl NotificationsTaskState {
         };
         if let Some((notification, read_targets, image_files)) = rendered {
             self.show_notification(key, notification, render);
-            if has_new_messages && let Some(state) = self.timelines.get_mut(timeline) {
+            if let Some(state) = self.timelines.get_mut(timeline) {
                 state.messages.iter_mut().for_each(|message| message.is_new = false);
+                state.posted_at = Instant::now();
+                // A quiet one doesn't bring it back.
+                state.is_gone &= render == RenderKind::Quiet;
             }
             // Only the ones that make a sound count, so the first one of those still does.
             if is_catching_up && has_sound {

@@ -37,10 +37,11 @@ notification settings.
 
 ## Messages read on another device
 
-Once the user reads messages on another device, their notifications go away on this one too. While
-Robrix runs, it does that itself, and on Android and Linux, a push starts it if needed. On Apple
-platforms, its notification service extension does it, which only runs when a push comes in. On macOS,
-the extension can't see what Robrix itself showed before it was closed, so that stays until it runs again.
+Once the user reads messages on another device, their notifications go away on this one too, and the app
+badge no longer counts their rooms. While Robrix runs, it does that itself, and on Android and Linux, a
+push starts it if needed. On Apple platforms, its notification service extension does it, which only runs
+when a push comes in. On macOS, the extension can't see what Robrix itself showed before it was closed, so
+that stays until it runs again.
 
 Homeservers tell push gateways whenever a read receipt changes the number of rooms with unread
 messages. Such a notification doesn't name an event. Robrix's gateway only sends it to APNs if the
@@ -48,9 +49,14 @@ pusher's data says what to send then, as `badge_payload`, which Robrix sets. The
 doesn't say what was read either, so the extension asks the homeserver about every room that has a
 notification up or that the app badge counts.
 
-APNs doesn't keep these pushes for a device that's offline. The push of the next message makes up for them
-if the device missed other pushes too, or got none for half an hour. A message that the user already read
-by the time its push comes in doesn't show at all. See `src/notifications/read_elsewhere.rs`.
+While a device is offline, APNs only keeps the newest push for it. That can be such a push instead of the
+newest message's, since Robrix's pushers ask for that with `keep_badge_updates`. Each push says when the
+gateway sent it, so if one comes late, the extension also gets the messages that the device missed. On
+macOS, it can only show the newest of them, but the app badge counts them all.
+
+A message's push makes up for a push that got lost: it checks the same rooms, unless that already happened
+in the last minute. A message that the user already read by the time its push comes in doesn't show at all.
+See `src/notifications/read_elsewhere.rs`.
 
 ## Robrix's push gateway
 

@@ -17,11 +17,14 @@ use tokio::{
 use uuid::Uuid;
 use crate::{persistence, sliding_sync::{SEND_QUEUE_RETRY_DELAY, get_send_retry_delay}};
 use super::{
-    ExecutorRequest, ExecutorSender, NotificationKey, NotificationPrefs, NotificationsRequest, NotificationsRequestSender,
+    ExecutorRequest, ExecutorSender, NotificationPrefs, NotificationsRequest, NotificationsRequestSender,
     PendingAction, SessionEnd, SessionState, ThreadReadTarget,
     actions::{build_quick_reply, send_notification_receipts},
     journal::{self, JournalEntry},
-    pushed::{PushedBadge, get_active_notification_ids, load_posted_read_targets, load_pushed_events},
+    pushed::{
+        PushedBadge, PushedEvent, PushedShown, get_active_notification_ids, get_counted_messages, get_shown_timelines,
+        load_posted_read_targets, load_pushed_events, save_pushed_event,
+    },
     render::get_room_name,
     status::{ReplyFailure, ReplyOutcome, ReplyStatus},
     unsent_messages::{UnsentMessages, is_rejected_message},
@@ -641,7 +644,7 @@ async fn run_mark_as_read(
             warning!("Couldn't remove notification {notification_id}: {e}");
         }
     }
-    loop {
+    let room = loop {
         let room = match get_joined_room(session, user_id, room_id).await {
             Ok(room) => room,
             // The same account sends them after signing in again.
@@ -650,7 +653,7 @@ async fn run_mark_as_read(
         };
         let receipt_type = get_prefs(link, user_id).await.receipt_type;
         let error = match send_notification_receipts(&room, read_targets, receipt_type).await {
-            Ok(()) => break,
+            Ok(()) => break room,
             Err(error) => error,
         };
         // A token that's really rejected ends the session, which then keeps this entry for after sign-in.
@@ -663,31 +666,41 @@ async fn run_mark_as_read(
             _ = sleep(get_send_retry_delay(&error)) => {}
             Ok(()) = session.changed() => {}
         }
-    }
+    };
     // Once its newest message is read, the room leaves the saved badge, unless a notifications task keeps the badge
     // or another of the room's notifications still shows, like one of its threads'.
     let has_task = link.borrow().get_task().is_some();
     if has_task || !is_from_newest_message { return false }
     let timeline = entry.action.timeline();
-    let is_other_notification_shown = get_active_notification_ids().await.iter()
-        .filter_map(|id| NotificationKey::from_notification_id(id))
-        .filter(|key| key.user_id() == user_id)
-        .filter_map(|key| key.timeline())
-        .any(|shown| shown.room_id() == room_id && shown != timeline);
-    if is_other_notification_shown { return false }
+    let shown_timelines = get_shown_timelines(&get_active_notification_ids().await, user_id);
+    if shown_timelines.iter().any(|shown| shown.room_id() == room_id && *shown != timeline) { return false }
     let _saved_badge_guard = saved_badge_lock.lock().await;
     // The rooms and invites the notification service extension showed since we saved the badge count too.
-    let pushed_events: Vec<_> = load_pushed_events(user_id).await.into_iter().filter_map(|(_, pushed)| pushed).collect();
+    let mut pushed_events: Vec<_> = load_pushed_events(user_id).await.into_iter().filter_map(|(_, pushed)| pushed).collect();
+    // The receipt covers the whole room, unless it's only for a thread.
+    if timeline.thread_root_event_id().is_some() {
+        let state = persistence::load_notifications_state(user_id).await.unwrap_or_default();
+        let has_other_unread = get_counted_messages(&state, &pushed_events, Some(&room.read_receipts()), room_id, false)
+            .is_none_or(|messages| messages.iter().any(|message| message.thread_root_event_id.as_ref() != timeline.thread_root_event_id()));
+        if has_other_unread { return false }
+    }
+    let was_pushed = pushed_events.iter().any(|pushed| pushed.room_id == *room_id);
     let state = match persistence::remove_room_from_saved_badge(user_id, room_id).await {
         Some(state) => state,
-        None if pushed_events.iter().any(|pushed| pushed.room_id == *room_id) => {
-            persistence::load_notifications_state(user_id).await.unwrap_or_default()
-        }
+        None if was_pushed => persistence::load_notifications_state(user_id).await.unwrap_or_default(),
         None => return false,
     };
+    if was_pushed {
+        // The extension goes by this once the next push comes.
+        let read = PushedEvent::new_uncounted(room_id, PushedShown::ReadElsewhere);
+        if let Err(e) = save_pushed_event(user_id, &read) {
+            warning!("Couldn't save that room {room_id} was marked as read: {e:#}");
+        }
+        pushed_events.push(read);
+    }
     let is_enabled = get_prefs(link, user_id).await.is_enabled;
     let mut badge = PushedBadge::new(&state, &pushed_events);
-    badge.rooms.remove(room_id);
+    badge.rooms.extend(shown_timelines.iter().map(|shown| shown.room_id().clone()).filter(|shown_room_id| shown_room_id != room_id));
     let count = if is_enabled { badge.get_count() } else { 0 };
     if let Err(e) = robius_notifications::set_app_badge(count) {
         warning!("Couldn't set the app badge: {e}");
