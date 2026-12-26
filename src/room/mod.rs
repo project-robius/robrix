@@ -5,6 +5,7 @@ use matrix_sdk::{Client, RoomDisplayName, RoomHeroWithProfile, RoomState, room_p
 use ruma::{OwnedMxcUri, OwnedRoomAliasId, OwnedRoomId, OwnedRoomOrAliasId, OwnedServerName, UserId, room::{JoinRuleSummary, RoomType}};
 
 use crate::shared::avatar::{AvatarImage, AvatarKind};
+use crate::sliding_sync::is_in_allowed_room;
 use crate::utils::{RoomNameId, get_name_or_alias};
 
 pub mod attachment_buttons;
@@ -250,13 +251,7 @@ impl FetchedRoomPreview {
                 alias.as_slice(),
             )
         };
-        let is_in_allowed_room = match &room_preview.join_rule {
-            Some(JoinRuleSummary::Restricted(restricted) | JoinRuleSummary::KnockRestricted(restricted)) => {
-                restricted.allowed_room_ids.iter()
-                    .any(|room_id| client.get_room(room_id).is_some_and(|room| room.state() == RoomState::Joined))
-            }
-            _ => false,
-        };
+        let is_in_allowed_room = is_in_allowed_room(client, room_preview.join_rule.as_ref());
         let room_name_id = RoomNameId::new(display_name, room_preview.room_id, room_preview.room_type == Some(RoomType::Space));
         Self {
             room_avatar: RoomAvatar::new(&room_name_id, room_preview.avatar_url, room_preview.heroes.as_deref().unwrap_or_default()),

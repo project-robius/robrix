@@ -12,7 +12,7 @@ use std::collections::BTreeMap;
 use imbl::Vector;
 use makepad_widgets::*;
 use makepad_widgets::animator::Animate;
-use matrix_sdk::{RoomDisplayName, RoomState, ruma::OwnedRoomId};
+use matrix_sdk::{OwnedServerName, RoomDisplayName, RoomState, ruma::{OwnedRoomId, RoomId}};
 use matrix_sdk_ui::spaces::SpaceRoom;
 use ruma::room::JoinRuleSummary;
 use rustc_hash::{FxHashMap, FxHashSet};
@@ -25,6 +25,7 @@ const TREE_INDENT_WIDTH: f64 = 44.0;
 use crate::{
     app::AppStateAction,
     home::{
+        add_room::KnockResultAction,
         invite_modal::InviteModalAction,
         leave_space_modal::LeaveSpaceModalAction,
         rooms_list::RoomsListRef,
@@ -44,7 +45,7 @@ use crate::{
         room_filter_input_bar::{RoomFilterInputBarWidgetExt, contains_keywords},
         styles::apply_lavender_button_style,
     },
-    sliding_sync::{MatrixRequest, UserPowerLevelsUpdated, submit_async_request},
+    sliding_sync::{MatrixRequest, UserPowerLevelsUpdated, get_client, is_in_allowed_room, submit_async_request},
     space_service_sync::{SpaceRequest, SpaceRoomListAction},
     utils::{self, RoomNameId},
 };
@@ -753,6 +754,27 @@ pub enum SpaceLobbyAction {
     SpaceLobbyEntryClicked,
 }
 
+/// What an entry's join button does when clicked.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum JoinButtonFunction { Join, Knock }
+
+/// Returns the text and function of the join button for a room or space with the given state and join rule,
+/// just like the AddRoom screen does. The button should be disabled if it has no function.
+fn join_button_content(state: Option<RoomState>, join_rule: Option<&JoinRuleSummary>, is_in_allowed_room: bool) -> (&'static str, Option<JoinButtonFunction>) {
+    match (state, join_rule) {
+        (Some(RoomState::Joined), _) => ("Joined", None),
+        (Some(RoomState::Banned), _) => ("Banned", None),
+        (Some(RoomState::Knocked), _) => ("Knock again", Some(JoinButtonFunction::Knock)),
+        // The SDK might not know the join rule of a room that we left, so we let the homeserver decide.
+        (Some(RoomState::Invited), _) | (_, Some(JoinRuleSummary::Public) | None) => ("Join", Some(JoinButtonFunction::Join)),
+        _ if is_in_allowed_room => ("Join", Some(JoinButtonFunction::Join)),
+        (_, Some(JoinRuleSummary::Knock | JoinRuleSummary::KnockRestricted(_))) => ("Knock", Some(JoinButtonFunction::Knock)),
+        (_, Some(JoinRuleSummary::Invite)) => ("Invite only", None),
+        (_, Some(JoinRuleSummary::Restricted(_))) => ("Restricted", None),
+        _ => ("Not allowed", None),
+    }
+}
+
 /// A clickable entry for a child subspace.
 #[derive(Script, ScriptHook, Widget, Animator)]
 pub struct SubspaceEntry {
@@ -767,6 +789,8 @@ pub struct SubspaceEntry {
     /// on desktop, hover handles it and taps fire the normal action.
     #[rust] buttons_shown_by_tap: bool,
     #[rust] is_expanded: bool,
+    /// What the join button does, or `None` if it's hidden or disabled.
+    #[rust] join_function: Option<JoinButtonFunction>,
 }
 
 /// Actions emitted when a `SubspaceEntry` or its buttons are clicked.
@@ -777,6 +801,7 @@ pub enum SubspaceEntryAction {
     SpaceClicked { space_id: OwnedRoomId },
     RoomClicked  { room_id: OwnedRoomId },
     JoinClicked  { room_id: OwnedRoomId, is_space: bool },
+    KnockClicked { room_id: OwnedRoomId },
     LeaveClicked { room_id: OwnedRoomId, is_space: bool },
     ViewClicked  { room_id: OwnedRoomId },
     #[default]
@@ -901,11 +926,14 @@ impl Widget for SubspaceEntry {
             let view_button = self.view.child_by_path(ids!(buttons_view.view_button)).as_button();
 
             if join_button.clicked(actions) {
-                if let Some(room_id) = self.room_id.clone() {
+                if let (Some(room_id), Some(join_function)) = (self.room_id.clone(), self.join_function) {
                     join_button.reset_hover(cx);
                     cx.widget_action(
                         self.widget_uid(),
-                        SubspaceEntryAction::JoinClicked { room_id, is_space: self.is_space },
+                        match join_function {
+                            JoinButtonFunction::Join => SubspaceEntryAction::JoinClicked { room_id, is_space: self.is_space },
+                            JoinButtonFunction::Knock => SubspaceEntryAction::KnockClicked { room_id },
+                        },
                     );
                 }
             }
@@ -1069,6 +1097,12 @@ impl Widget for SpaceLobbyScreen {
                     continue;
                 }
 
+                // The space service only finds out about our knock once the homeserver syncs it to us, if ever.
+                if let Some(KnockResultAction::Knocked { room, .. }) = action.downcast_ref() {
+                    self.mark_as_knocked(cx, room.room_id());
+                    continue;
+                }
+
                 match action.downcast_ref() {
                     Some(SpaceRoomListAction::DetailedChildren { space_id, children, .. }) => {
                         self.update_children_in_space(cx, space_id, children);
@@ -1112,13 +1146,17 @@ impl Widget for SpaceLobbyScreen {
                             kind: JoinLeaveModalKind::JoinRoom {
                                 details: self.basic_room_details_for(room_id),
                                 is_space: *is_space,
-                                // The space's own entry for this room says which servers to ask about it.
-                                via: self.children_cache.values()
-                                    .flat_map(|children| children.iter())
-                                    .find(|child| &child.room_id == room_id)
-                                    .map_or_else(Vec::new, |child| child.via.clone()),
+                                via: self.via_for(room_id),
                             },
                             show_tip: false,
+                        });
+                    }
+                    SubspaceEntryAction::KnockClicked { room_id } => {
+                        // The backend shows a popup with the result.
+                        submit_async_request(MatrixRequest::Knock {
+                            room_or_alias_id: room_id.clone().into(),
+                            reason: None,
+                            server_names: self.via_for(room_id),
                         });
                     }
                     SubspaceEntryAction::LeaveClicked { room_id, is_space } => {
@@ -1270,7 +1308,21 @@ impl Widget for SpaceLobbyScreen {
                                 item
                             };
 
-                            item.child_by_path(ids!(buttons_view.join_button)).set_visible(cx, show_join_button);
+                            // We check this upon each draw because the user can join or leave an allowed room at any time.
+                            let is_in_allowed_room = show_join_button
+                                && get_client().is_some_and(|client| is_in_allowed_room(&client, info.join_rule.as_ref()));
+                            let (join_text, join_function) = join_button_content(info.state, info.join_rule.as_ref(), is_in_allowed_room);
+                            if let Some(mut inner) = item.borrow_mut::<SubspaceEntry>() {
+                                inner.join_function = join_function;
+                            }
+                            let join_button = item.child_by_path(ids!(buttons_view.join_button)).as_button();
+                            join_button.set_visible(cx, show_join_button);
+                            join_button.set_text(cx, join_text);
+                            // Only change this when needed, or else each draw would restart the button's fade to its disabled look.
+                            if join_button.borrow().is_some_and(|inner| inner.enabled() != join_function.is_some()) {
+                                join_button.set_enabled(cx, join_function.is_some());
+                                join_button.set_disabled(cx, join_function.is_none());
+                            }
                             item.child_by_path(ids!(buttons_view.leave_button)).set_visible(cx, show_leave_button);
                             item.child_by_path(ids!(buttons_view.view_button)).set_visible(cx, show_view_button);
 
@@ -1373,6 +1425,25 @@ impl SpaceLobbyScreen {
             })
             .unwrap_or_else(|| RoomNameId::empty(room_id.clone()));
         BasicRoomDetails::Name(room_name_id)
+    }
+
+    /// Returns the servers to ask about the given room, according to its entry in the space it's in.
+    fn via_for(&self, room_id: &OwnedRoomId) -> Vec<OwnedServerName> {
+        self.children_cache.values()
+            .flat_map(|children| children.iter())
+            .find(|child| &child.room_id == room_id)
+            .map_or_else(Vec::new, |child| child.via.clone())
+    }
+
+    /// Shows that the user has knocked on the given room or space, if it's in the displayed space.
+    fn mark_as_knocked(&mut self, cx: &mut Cx, room_id: &RoomId) {
+        for children in self.children_cache.values_mut() {
+            if let Some(index) = children.iter().position(|child| child.room_id == room_id) {
+                children[index].state = Some(RoomState::Knocked);
+            }
+        }
+        self.rebuild_tree_entries();
+        self.redraw(cx);
     }
 
     /// Handle receiving detailed children for a space.
@@ -1678,5 +1749,42 @@ impl SpaceLobbyScreenRef {
     pub fn save_current_state(&self) {
         let Some(mut inner) = self.borrow_mut() else { return };
         inner.save_current_state();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ruma::room::RestrictedSummary;
+
+    const JOIN: (&str, Option<JoinButtonFunction>) = ("Join", Some(JoinButtonFunction::Join));
+    const KNOCK: (&str, Option<JoinButtonFunction>) = ("Knock", Some(JoinButtonFunction::Knock));
+
+    #[test]
+    fn join_rule_decides_the_button_of_a_room_we_are_not_in() {
+        let restricted = JoinRuleSummary::Restricted(RestrictedSummary::new(Vec::new()));
+        let knock_restricted = JoinRuleSummary::KnockRestricted(RestrictedSummary::new(Vec::new()));
+        for state in [None, Some(RoomState::Left)] {
+            assert_eq!(join_button_content(state, Some(&JoinRuleSummary::Public), false), JOIN);
+            assert_eq!(join_button_content(state, Some(&JoinRuleSummary::Knock), false), KNOCK);
+            assert_eq!(join_button_content(state, Some(&knock_restricted), false), KNOCK);
+            assert_eq!(join_button_content(state, Some(&knock_restricted), true), JOIN);
+            assert_eq!(join_button_content(state, Some(&restricted), false), ("Restricted", None));
+            assert_eq!(join_button_content(state, Some(&restricted), true), JOIN);
+            assert_eq!(join_button_content(state, Some(&JoinRuleSummary::Invite), false), ("Invite only", None));
+            assert_eq!(join_button_content(state, Some(&JoinRuleSummary::Private), false), ("Not allowed", None));
+            // An unknown join rule doesn't stop the user from trying to join.
+            assert_eq!(join_button_content(state, None, false), JOIN);
+        }
+    }
+
+    #[test]
+    fn membership_takes_priority_over_the_join_rule() {
+        for join_rule in [None, Some(JoinRuleSummary::Public), Some(JoinRuleSummary::Knock), Some(JoinRuleSummary::Invite)] {
+            let content = |state| join_button_content(Some(state), join_rule.as_ref(), false);
+            assert_eq!(content(RoomState::Banned), ("Banned", None));
+            assert_eq!(content(RoomState::Knocked), ("Knock again", Some(JoinButtonFunction::Knock)));
+            assert_eq!(content(RoomState::Invited), JOIN);
+        }
     }
 }
