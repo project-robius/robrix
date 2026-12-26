@@ -35,7 +35,7 @@ use rustc_hash::{FxHashMap, FxHashSet};
 use serde::de::DeserializeOwned;
 use tokio::{
     sync::{broadcast::{self, error::{RecvError, TryRecvError}}, mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel}, oneshot},
-    task::JoinHandle,
+    task::{JoinHandle, JoinSet},
     time::{Instant, sleep_until},
 };
 use crate::{
@@ -44,7 +44,7 @@ use crate::{
     persistence::{self, SavedMessage, delete_notifications_state, load_notifications_state},
     room::BasicRoomDetails,
     settings::app_preferences::AutoShowMedia,
-    sliding_sync::{TimelineKind, get_num_unread_mentions, is_listed_joined_room},
+    sliding_sync::{TimelineKind, has_unread_notifying_messages, is_listed_joined_room},
     utils::RoomNameId,
 };
 use super::{
@@ -55,6 +55,7 @@ use super::{
     gaps::Gaps,
     handled::{HandledEvents, get_login_history},
     images::{ImageCache, delete_image_files},
+    levels::recheck_unread_messages_on_changes,
     pipeline::{Candidate, Invites, UndecryptedEvent},
     push_work::PushWork,
     pushed::{ShowMarker, delete_pushed_events},
@@ -66,6 +67,8 @@ use super::{
 
 /// How long we can wait for the messages that an earlier run's notifications showed if only the homeserver still has them.
 const RESTORE_TIME_LIMIT: Duration = Duration::from_secs(5);
+/// How long after we posted a notification, or last asked which ones still show, we ask the OS whether it still does.
+const SHOWN_CHECK_INTERVAL: Duration = Duration::from_secs(5);
 
 /// Spawns this session's notifications task, returning once it's ready for the first sync.
 pub(crate) async fn spawn_notifications_task(
@@ -123,6 +126,8 @@ pub(crate) struct NotificationsTaskState {
     pub handled: HandledEvents,
     pub gaps: Gaps,
     pub badge: BadgeCount,
+    /// When we last asked the OS which notifications still show.
+    last_shown_check: Option<Instant>,
     pub avatars: AvatarCache,
     pub images: ImageCache,
     /// How many of our shows the crate hasn't answered yet, which may still read the image files they name.
@@ -176,7 +181,10 @@ pub(crate) struct NotificationsTaskState {
 /// An answer from a crate callback, sent back into the task's loop.
 pub(crate) enum CrateAnswer {
     Shown { key: NotificationKey, render: RenderKind, result: robius_notifications::Result<()> },
+    /// The notifications an earlier run left showing.
     ActiveIds(robius_notifications::Result<Vec<String>>),
+    /// The notifications that still showed when we asked at `asked_at`.
+    StillShown { asked_at: Instant, result: robius_notifications::Result<Vec<String>> },
     Permission(robius_notifications::Result<bool>),
     Settings(robius_notifications::Result<NotificationSettings>),
 }
@@ -187,12 +195,19 @@ pub(crate) struct TimelineNotification {
     pub messages: Vec<ShownMessage>,
     pub kind: NotificationKind,
     pub needs_render: bool,
+    /// Whether it needs a render after the next sync, which says whether the user already read some of it on another device.
+    /// Until then, it stays the way the notification service extension left it.
+    pub needs_render_after_sync: bool,
     /// Whether its next render shows it again even if it's gone, like after an action took it down.
     pub needs_repost: bool,
     /// When its next render stops waiting for the avatars and images it needs that aren't saved yet.
     pub media_deadline: Option<Instant>,
     /// Whether a message its notification showed went away since, so its next render doesn't wait for avatars or images.
     pub has_removed_posted_messages: bool,
+    /// When we last posted it, or found that an earlier run or the notification service extension did.
+    pub posted_at: Instant,
+    /// Whether the OS says that it doesn't show anymore. Apple's systems don't tell us when the user dismisses one.
+    pub is_gone: bool,
 }
 
 impl TimelineNotification {
@@ -201,9 +216,12 @@ impl TimelineNotification {
             messages: Vec::new(),
             kind,
             needs_render: false,
+            needs_render_after_sync: false,
             needs_repost: false,
             media_deadline: None,
             has_removed_posted_messages: false,
+            posted_at: Instant::now(),
+            is_gone: false,
         }
     }
 }
@@ -250,6 +268,11 @@ impl BadgeCount {
     /// Returns the count the OS shows with this many pending invites, which is 0 while notifications are off.
     pub(crate) fn get_count(&self, num_invites: usize, is_enabled: bool) -> u32 {
         if is_enabled { (self.rooms.len() + num_invites) as u32 } else { 0 }
+    }
+
+    /// Stops counting the room.
+    pub(crate) fn remove_room(&mut self, room_id: &RoomId) {
+        self.has_unsaved_changes |= self.rooms.remove(room_id);
     }
 }
 
@@ -383,6 +406,7 @@ async fn run_notifications_task(
         handled: HandledEvents::new(handled_events, last_sync_time, login_history),
         gaps,
         badge,
+        last_shown_check: None,
         avatars: AvatarCache::default(),
         images: ImageCache::default(),
         num_pending_shows: 0,
@@ -438,6 +462,9 @@ async fn run_notifications_task(
             let _ = crate_answers_sender.send(CrateAnswer::ActiveIds(Err(error)));
         }
     });
+    // This stops once the set is dropped.
+    let mut background_tasks = JoinSet::new();
+    background_tasks.spawn(recheck_unread_messages_on_changes(client));
     let _ = state.executor.send(ExecutorRequest::SetNotificationsTask(Some(state.requests.clone())));
     state.post_task_started();
     let _ = ready.send(());
@@ -541,6 +568,7 @@ async fn run_notifications_task(
         state.load_gaps().await;
         state.render_pending_notifications(true).await;
         state.delete_unused_images().await;
+        state.check_counted_notifications();
         state.apply_badge();
         // A UI tells us when to save, but without one the OS can stop us at any time,
         // and the notification service extension goes by what we saved, also after a crash.
@@ -613,7 +641,11 @@ impl NotificationsTaskState {
                 });
                 self.handle_crate_result(result);
             }
-            NotificationsRequest::ImportPushed => self.import_pushed_events().await,
+            NotificationsRequest::ImportPushed => {
+                // The notification service extension may have changed the badge meanwhile, even back to the count we last set.
+                self.badge.shown_count = None;
+                self.import_pushed_events().await;
+            }
             NotificationsRequest::OpenRoom(room_to_open) => {
                 // A tap can be on what the notification service extension showed.
                 self.import_pushed_events().await;
@@ -837,6 +869,9 @@ impl NotificationsTaskState {
             self.gaps.on_full_sync();
         }
         self.handled.record_sync(has_every_room);
+        for notification in self.timelines.values_mut() {
+            notification.needs_render |= mem::take(&mut notification.needs_render_after_sync);
+        }
     }
 
     async fn handle_generic_update(&mut self, update: Result<RoomEventCacheGenericUpdate, RecvError>) {
@@ -1010,22 +1045,54 @@ impl NotificationsTaskState {
     /// A joined room counts while it has unread messages that notify, unread mentions, or a notification up,
     /// unless the rooms list hides it.
     fn is_counted_in_badge(&self, room: &Room) -> bool {
-        let has_unread_messages = self.get_room_notifications(room.room_id()).any(|(_, notification)| match notification.kind {
-            NotificationKind::Live => !notification.messages.is_empty(),
-            NotificationKind::Legacy => true,
+        let has_notification = self.get_room_notifications(room.room_id()).any(|(_, notification)| match notification.kind {
+            NotificationKind::Live => !notification.messages.is_empty() && !notification.is_gone,
+            NotificationKind::Legacy => !notification.is_gone,
             NotificationKind::Replied => false,
         });
-        // Unread notifications alone can also be deletions, for example.
-        let has_notifying_messages = room.num_unread_messages() > 0 && room.num_unread_notifications() > 0;
-        is_listed_joined_room(room)
-            && (has_notifying_messages || get_num_unread_mentions(room) > 0 || has_unread_messages)
+        is_listed_joined_room(room) && (has_unread_notifying_messages(room) || has_notification)
+    }
+
+    /// Asks the OS which notifications still show if the badge counts a room only for its notification,
+    /// like one for a thread message without a mention.
+    fn check_counted_notifications(&mut self) {
+        let asked_at = Instant::now();
+        let is_due = |last_time: Instant| last_time + SHOWN_CHECK_INTERVAL <= asked_at;
+        let needs_check = self.is_available && self.last_shown_check.is_none_or(is_due)
+            && self.timelines.iter().any(|(timeline, notification)| {
+                let room_id = timeline.room_id();
+                !notification.is_gone && is_due(notification.posted_at) && self.badge.rooms.contains(room_id)
+                    && self.client.get_room(room_id).is_some_and(|room| !has_unread_notifying_messages(&room))
+            });
+        if !needs_check { return }
+        self.last_shown_check = Some(asked_at);
+        let crate_answers = self.crate_answers.clone();
+        let result = robius_notifications::get_active_notification_ids(move |result| {
+            let _ = crate_answers.send(CrateAnswer::StillShown { asked_at, result });
+        });
+        self.handle_crate_result(result);
+    }
+
+    /// Stops counting the rooms whose notifications didn't show anymore when we asked the OS at `asked_at`.
+    fn on_still_shown(&mut self, asked_at: Instant, ids: &[String]) {
+        let mut gone = Vec::new();
+        for (timeline, notification) in &mut self.timelines {
+            let id = NotificationKey::for_timeline(&self.own_user_id, timeline).to_notification_id();
+            // One that we just posted may not show yet.
+            if notification.posted_at + SHOWN_CHECK_INTERVAL > asked_at || notification.needs_render || ids.contains(&id) { continue }
+            notification.is_gone = true;
+            gone.push(timeline.room_id().clone());
+        }
+        for room_id in gone {
+            if self.badge.rooms.contains(&room_id) { self.update_badge_for_room(&room_id) }
+        }
     }
 
     /// Gives the OS the badge count if it changed, which is 0 while notifications are off.
     ///
-    /// It waits for the initial sync, since an earlier run's notifications only count once we take them over.
+    /// It waits for the first sync of every room, since the user may have read some of them on another device.
     fn apply_badge(&mut self) {
-        if !self.is_initial_sync_done || !self.is_available { return }
+        if self.num_full_syncs == 0 || !self.is_available { return }
         let Some(prefs) = &self.prefs else { return };
         let count = self.badge.get_count(self.invites.pending.len(), prefs.is_enabled);
         if self.badge.shown_count == Some(count) { return }
@@ -1091,6 +1158,10 @@ impl NotificationsTaskState {
                     }
                 });
                 self.reconcile_surviving_notifications().await;
+            }
+            CrateAnswer::StillShown { asked_at, result: Ok(ids) } => self.on_still_shown(asked_at, &ids),
+            CrateAnswer::StillShown { result: Err(error), .. } => {
+                self.on_crate_error(error, "Checking which notifications still show");
             }
             CrateAnswer::Permission(Ok(is_allowed)) => {
                 self.set_permission(if is_allowed { PermissionState::Granted } else { PermissionState::Denied });

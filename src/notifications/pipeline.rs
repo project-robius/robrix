@@ -27,7 +27,7 @@ use tokio::time::{Instant, timeout_at};
 use crate::{
     persistence::{HandledEvent, SavedMessage},
     settings::{app_preferences::AutoShowMedia, media_preview_config::get_room_media_rules},
-    sliding_sync::{TimelineKind, get_room_event_cache, is_listed_joined_room, is_outdated_room},
+    sliding_sync::{TimelineKind, get_room_event_cache, has_unread_notifying_messages, is_listed_joined_room, is_outdated_room},
 };
 use super::{
     NotificationKey, NotificationPrefs, OwnReceipt, PendingAction, VisibleScreens, get_conversation_id,
@@ -649,7 +649,7 @@ impl NotificationsTaskState {
     /// We only know the newest event it showed in each timeline, and without those the room's count decides.
     pub(crate) async fn is_legacy_notification_unread(&self, room: &Room, timeline: &TimelineKind) -> bool {
         let Some(posted_events) = self.posted_events.get(timeline) else {
-            return room.num_unread_notifications() > 0;
+            return has_unread_notifying_messages(room);
         };
         let posted = posted_events.iter().map(|(event_id, thread_root_event_id)| (event_id, thread_root_event_id, None));
         let read_events = get_read_events(room, posted, ReadCheck::ShownMessage).await;

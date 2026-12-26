@@ -2703,9 +2703,10 @@ async fn matrix_worker_task(
                             let _ = writeln!(text, "creators: {:?}, own user: {}", room.creators(), room.own_user_id());
                             let _ = writeln!(text, "successor (tombstone): {:?}", room.successor_room());
                             let _ = writeln!(text, "tags: {:?}", room.tags().await);
-                            let _ = writeln!(text, "unread: {} messages, {} mentions, {} mentions in threads, {} notifications, marked unread: {}",
+                            let _ = writeln!(text, "unread: {} messages, {} mentions, {} mentions in threads, {} notifications, \
+                                {} messages that still notify, marked unread: {}",
                                 room.num_unread_messages(), room.num_unread_mentions(), room.num_unread_thread_mentions(),
-                                room.num_unread_notifications(), room.is_marked_unread(),
+                                room.num_unread_notifications(), room.read_receipts().notifying_messages.len(), room.is_marked_unread(),
                             );
                             let _ = writeln!(text, "latest event timestamp: {:?}, recency stamp: {:?}",
                                 room.latest_event_timestamp(), room.recency_stamp(),
@@ -7149,6 +7150,11 @@ pub async fn get_room_event_cache(client: &Client, room_id: &RoomId) -> Option<(
 /// Returns the number of unread mentions in the given room, including the ones in its threads.
 pub(crate) fn get_num_unread_mentions(room: &Room) -> u64 {
     room.num_unread_mentions() + room.num_unread_thread_mentions()
+}
+
+/// Returns whether the given room has unread messages that notify the user or mention them, also in its threads.
+pub(crate) fn has_unread_notifying_messages(room: &Room) -> bool {
+    room.has_unread_notifying_messages() || get_num_unread_mentions(room) > 0
 }
 
 /// Returns the event cache of the given thread, if the client has an event cache.

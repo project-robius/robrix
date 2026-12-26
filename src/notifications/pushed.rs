@@ -9,16 +9,17 @@ use std::{
     fs::{File, TryLockError},
     io::{self, ErrorKind},
     mem,
-    path::PathBuf,
+    path::{Path, PathBuf},
     thread,
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
 use makepad_widgets::{error, warning};
+use matrix_sdk_base::read_receipts::ReadReceipts;
 use robius_notifications::{MAX_CONVERSATION_MESSAGES, PushedNotification};
 use ruma::{EventId, MilliSecondsSinceUnixEpoch, OwnedEventId, OwnedRoomId, RoomId, UserId};
 use rustc_hash::{FxHashMap, FxHashSet};
 use serde::{Deserialize, Serialize};
-use tokio::{sync::oneshot, time::sleep};
+use tokio::{sync::oneshot, time::{Instant, sleep}};
 use uuid::Uuid;
 use crate::{
     app_data_dir, is_app_data_shared,
@@ -67,16 +68,90 @@ pub(crate) enum PushedShown {
     Room { messages: Vec<SavedMessage> },
     /// The invites notification, for the invite that the event is.
     Invite,
-    /// Nothing: the user read the room's messages or answered its invite on another device,
-    /// so the app badge no longer counts what came before this.
+    /// Nothing: the user read everything in the room on another device, or left it or declined its invite there,
+    /// so the app badge no longer counts what came before this, and no notification shows it.
     ReadElsewhere,
+    /// Nothing: the user accepted the room's invite on another device, but still has something unread there.
+    InviteAccepted,
+    /// Nothing: these messages, oldest first, came without a push, and the extension can only show the push itself.
+    /// The app badge counts them, but Robrix still has to show them.
+    Missed { messages: Vec<UnreadMessage> },
+    /// Nothing: like `Missed`, but for an invite.
+    MissedInvite,
+}
+
+/// A message that makes the app badge count its room until the user reads it.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub(crate) struct UnreadMessage {
+    pub event_id: OwnedEventId,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub thread_root_event_id: Option<OwnedEventId>,
+    #[serde(default)]
+    pub is_mention: bool,
+}
+
+impl From<&SavedMessage> for UnreadMessage {
+    fn from(message: &SavedMessage) -> Self {
+        Self {
+            event_id: message.event_id.clone(),
+            thread_root_event_id: message.thread_root_event_id.clone(),
+            is_mention: message.is_mention,
+        }
+    }
+}
+
+impl From<&ShownMessage> for UnreadMessage {
+    fn from(message: &ShownMessage) -> Self {
+        Self {
+            event_id: message.event_id.clone(),
+            thread_root_event_id: message.thread_root_event_id.clone(),
+            is_mention: message.is_mention,
+        }
+    }
+}
+
+impl UnreadMessage {
+    /// Returns whether the app badge counts it even after its notification is gone.
+    /// Of the messages in threads, that's only the ones that mention the user.
+    pub(crate) fn counts_without_notification(&self) -> bool {
+        self.is_mention || self.thread_root_event_id.is_none()
+    }
 }
 
 impl PushedEvent {
+    /// Returns what we save once the app badge no longer counts a room or its invite, for the reason in `shown`.
+    pub(crate) fn new_uncounted(room_id: &RoomId, shown: PushedShown) -> Self {
+        Self { room_id: room_id.to_owned(), event_id: None, shown }
+    }
+
     /// Returns whether it showed the given event, on its own or among a notification's messages.
     pub(crate) fn has_shown(&self, event_id: &EventId) -> bool {
-        self.event_id.as_deref() == Some(event_id)
-            || matches!(&self.shown, PushedShown::Room { messages } if messages.iter().any(|message| message.event_id == event_id))
+        match &self.shown {
+            PushedShown::Room { messages } => {
+                self.event_id.as_deref() == Some(event_id) || messages.iter().any(|message| message.event_id == event_id)
+            }
+            PushedShown::Invite => self.event_id.as_deref() == Some(event_id),
+            _ => false,
+        }
+    }
+
+    /// Returns whether it's about the given event, but didn't show it, since the extension could only show the push itself.
+    pub(crate) fn has_missed(&self, event_id: &EventId) -> bool {
+        match &self.shown {
+            PushedShown::Missed { messages } => messages.iter().any(|message| message.event_id == event_id),
+            PushedShown::MissedInvite => self.event_id.as_deref() == Some(event_id),
+            _ => false,
+        }
+    }
+
+    /// Returns the messages that make the app badge count its room, even after its notification is gone, oldest first.
+    pub(crate) fn get_counted_messages(&self) -> Vec<UnreadMessage> {
+        let messages: Vec<UnreadMessage> = match &self.shown {
+            PushedShown::Room { messages } => messages.iter().map(UnreadMessage::from).collect(),
+            PushedShown::Missed { messages } => messages.clone(),
+            _ => Vec::new(),
+        };
+        messages.into_iter().filter(UnreadMessage::counts_without_notification).collect()
     }
 
     /// Returns the timeline whose notification it showed, along with the messages that notification shows,
@@ -191,6 +266,12 @@ pub(crate) fn save_pushed_event(user_id: &UserId, pushed: &PushedEvent) -> anyho
     Ok(path)
 }
 
+/// Returns when [`save_pushed_event`] saved this file.
+fn get_saved_at(path: &Path) -> Option<MilliSecondsSinceUnixEpoch> {
+    let millis: u64 = path.file_name()?.to_str()?.split('-').next()?.parse().ok()?;
+    Some(MilliSecondsSinceUnixEpoch(millis.try_into().ok()?))
+}
+
 /// Loads what the notification service extension showed that Robrix hasn't deleted yet, oldest first,
 /// along with each file, which is `None` for a file that can't be read.
 ///
@@ -230,15 +311,17 @@ pub(crate) async fn load_pushed_events(user_id: &UserId) -> Vec<(PathBuf, Option
                 None
             }
         };
-        // A timeline's newer file also has the older messages if its notification still showed them then.
         let is_replaced = pushed.as_ref().is_some_and(|pushed| {
-            pushed_events.iter().filter_map(|(_, newer)| newer.as_ref()).any(|newer| match (&pushed.event_id, &pushed.shown) {
-                (Some(event_id), _) => newer.has_shown(event_id),
-                (None, PushedShown::ReadElsewhere) => {
-                    matches!(newer.shown, PushedShown::ReadElsewhere) && newer.room_id == pushed.room_id
+            let mut newer_events = pushed_events.iter().filter_map(|(_, newer)| newer.as_ref());
+            match &pushed.shown {
+                // A timeline's newer file also has the older messages if its notification still showed them then.
+                PushedShown::Room { .. } | PushedShown::Invite => {
+                    pushed.event_id.as_ref().is_some_and(|event_id| newer_events.any(|newer| newer.has_shown(event_id)))
                 }
-                _ => false,
-            })
+                PushedShown::ReadElsewhere | PushedShown::InviteAccepted | PushedShown::Missed { .. } | PushedShown::MissedInvite => {
+                    newer_events.any(|newer| matches!(newer.shown, PushedShown::ReadElsewhere) && newer.room_id == pushed.room_id)
+                }
+            }
         });
         if is_replaced {
             replaced_files.push(path);
@@ -251,13 +334,17 @@ pub(crate) async fn load_pushed_events(user_id: &UserId) -> Vec<(PathBuf, Option
     pushed_events
 }
 
-/// The last push for which the notification service extension also got everything before it that the device got no push for.
+/// How far the notification service extension got everything that the device got no push for.
 #[derive(Debug, Serialize, Deserialize)]
 pub(crate) struct CaughtUp {
-    /// The event that the push was about.
-    pub event_id: OwnedEventId,
-    /// When the homeserver got that event.
+    /// The event that the push was about, unless it only said that the user read something on another device.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub event_id: Option<OwnedEventId>,
+    /// When the homeserver got that event, or the last one before the push.
     pub received_at: MilliSecondsSinceUnixEpoch,
+    /// When we last checked what the user read on another device in every room that the app badge counts.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub checked_reads_at: Option<MilliSecondsSinceUnixEpoch>,
 }
 
 /// Remembers how far the notification service extension caught up, also after Robrix ran, and returns the file.
@@ -298,33 +385,90 @@ pub(crate) async fn load_posted_read_targets(user_id: &UserId, timeline: &Timeli
 }
 
 /// What the app badge counts, going by what Robrix saved and what the notification service extension showed since:
-/// the joined rooms with notifications, along with the pending invites.
+/// the joined rooms with messages that notified the user and are still unread, along with the pending invites.
+///
+/// A room also counts while one of its notifications shows, which this doesn't include.
 pub(crate) struct PushedBadge {
     pub rooms: FxHashSet<OwnedRoomId>,
     pub invites: FxHashSet<OwnedRoomId>,
 }
 
 impl PushedBadge {
-    pub(crate) fn new(saved: &SavedNotificationsState, pushed_events: &[PushedEvent]) -> Self {
+    pub(crate) fn new<'a>(saved: &SavedNotificationsState, pushed_events: impl IntoIterator<Item = &'a PushedEvent>) -> Self {
         let mut badge = Self {
             rooms: saved.badge_rooms.clone(),
             invites: saved.invites.iter().map(|(room_id, _)| room_id.clone()).collect(),
         };
-        pushed_events.iter().for_each(|pushed| badge.add(pushed));
+        pushed_events.into_iter().for_each(|pushed| badge.add(pushed));
         badge
     }
 
-    pub(crate) fn add(&mut self, pushed: &PushedEvent) {
-        match pushed.shown {
-            PushedShown::Room { .. } => self.rooms.insert(pushed.room_id.clone()),
-            PushedShown::Invite => self.invites.insert(pushed.room_id.clone()),
-            PushedShown::ReadElsewhere => self.rooms.remove(&pushed.room_id) | self.invites.remove(&pushed.room_id),
-        };
+    fn add(&mut self, pushed: &PushedEvent) {
+        match &pushed.shown {
+            PushedShown::Room { .. } | PushedShown::Missed { .. } => {
+                if !pushed.get_counted_messages().is_empty() { self.rooms.insert(pushed.room_id.clone()); }
+            }
+            PushedShown::Invite | PushedShown::MissedInvite => { self.invites.insert(pushed.room_id.clone()); }
+            PushedShown::ReadElsewhere => {
+                self.rooms.remove(&pushed.room_id);
+                self.invites.remove(&pushed.room_id);
+            }
+            PushedShown::InviteAccepted => { self.invites.remove(&pushed.room_id); }
+        }
+    }
+
+    /// Also counts the given room.
+    pub(crate) fn with_room(mut self, room_id: &RoomId) -> Self {
+        self.rooms.insert(room_id.to_owned());
+        self
     }
 
     pub(crate) fn get_count(&self) -> u32 {
         (self.rooms.len() + self.invites.len()) as u32
     }
+}
+
+/// Returns the messages that make the app badge count this joined room, newest first, going by what Robrix saved and what
+/// the notification service extension showed since, or `None` if Robrix counted it for a reason that we don't know.
+///
+/// The `read_receipts` are the ones that Robrix saved for the room. Of the messages that Robrix's own notifications showed,
+/// some only count while those show. This includes these too if `includes_posted`.
+pub(crate) fn get_counted_messages(
+    saved: &SavedNotificationsState,
+    pushed_events: &[PushedEvent],
+    read_receipts: Option<&ReadReceipts>,
+    room_id: &RoomId,
+    includes_posted: bool,
+) -> Option<Vec<UnreadMessage>> {
+    let mut counted: Vec<UnreadMessage> = Vec::new();
+    let mut add = |message: UnreadMessage| {
+        if !counted.iter().any(|other| other.event_id == message.event_id) { counted.push(message) }
+    };
+    for pushed in pushed_events.iter().rev().filter(|pushed| pushed.room_id == *room_id) {
+        // The user read everything before this.
+        if matches!(pushed.shown, PushedShown::ReadElsewhere) { return Some(counted) }
+        pushed.get_counted_messages().into_iter().rev().for_each(&mut add);
+    }
+    if !saved.badge_rooms.contains(room_id) { return Some(counted) }
+    let posted_messages = saved.posted_messages.get(room_id).filter(|messages| !messages.is_empty());
+    let mut is_known = posted_messages.is_some();
+    if let Some(ReadReceipts { notifying_messages, mentions, thread_mentions, .. }) = read_receipts {
+        is_known |= !notifying_messages.is_empty() || !mentions.is_empty() || !thread_mentions.is_empty();
+        for event_id in notifying_messages.iter().chain(mentions) {
+            add(UnreadMessage { event_id: event_id.clone(), thread_root_event_id: None, is_mention: mentions.contains(event_id) });
+        }
+        for mention in thread_mentions {
+            add(UnreadMessage {
+                event_id: mention.event_id.clone(),
+                thread_root_event_id: Some(mention.thread_root.clone()),
+                is_mention: true,
+            });
+        }
+    }
+    if includes_posted {
+        posted_messages.into_iter().flatten().rev().map(UnreadMessage::from).for_each(&mut add);
+    }
+    is_known.then_some(counted)
 }
 
 /// Returns the ids of the notifications showing now, or none if the OS doesn't say.
@@ -346,6 +490,15 @@ pub(crate) async fn get_active_notification_ids() -> FxHashSet<String> {
             FxHashSet::default()
         }
     }
+}
+
+/// Returns the timelines whose notifications these ids of notifications are for, for the given account.
+pub(crate) fn get_shown_timelines(active_ids: &FxHashSet<String>, user_id: &UserId) -> Vec<TimelineKind> {
+    active_ids.iter()
+        .filter_map(|id| NotificationKey::from_notification_id(id))
+        .filter(|key| key.user_id() == user_id)
+        .filter_map(|key| key.timeline())
+        .collect()
 }
 
 /// Deletes every pushed event of the given account, like at logout.
@@ -371,17 +524,27 @@ impl NotificationsTaskState {
         if pushed_events.is_empty() { return }
         // A timeline's newest file has all the messages its notification shows.
         let mut pushed_messages: FxHashMap<TimelineKind, Vec<SavedMessage>> = FxHashMap::default();
-        for (_, pushed) in &pushed_events {
+        for (path, pushed) in &pushed_events {
             let Some(pushed) = pushed else { continue };
             let Some((timeline, messages)) = pushed.get_timeline_messages() else {
-                if matches!(pushed.shown, PushedShown::ReadElsewhere) {
-                    // Our own sync brings what the user read, but not always which invites they answered.
-                    self.invites.remove_invite(&pushed.room_id);
-                    continue;
+                match pushed.shown {
+                    PushedShown::Invite => {
+                        let invite = pushed.event_id.iter().map(|event_id| HandledEvent { event_id: event_id.clone(), sent_at: None, was_shown: true });
+                        self.handled.mark_events_as_handled(&pushed.room_id, invite);
+                        self.invites.add_pushed_invite(&pushed.room_id);
+                    }
+                    PushedShown::ReadElsewhere => {
+                        pushed_messages.retain(|timeline, _| *timeline.room_id() != pushed.room_id);
+                        // Our own sync brings what the user read, but not always which invites they answered.
+                        self.invites.remove_invite(&pushed.room_id);
+                        if get_saved_at(path) > self.handled.last_sync_time {
+                            self.badge.remove_room(&pushed.room_id);
+                        }
+                    }
+                    PushedShown::InviteAccepted => self.invites.remove_invite(&pushed.room_id),
+                    // Nothing showed these, so they notify the user like any other new ones.
+                    PushedShown::Missed { .. } | PushedShown::MissedInvite | PushedShown::Room { .. } => {}
                 }
-                let invite = pushed.event_id.iter().map(|event_id| HandledEvent { event_id: event_id.clone(), sent_at: None, was_shown: true });
-                self.handled.mark_events_as_handled(&pushed.room_id, invite);
-                self.invites.add_pushed_invite(&pushed.room_id);
                 continue;
             };
             self.add_gap_before_pushed_messages(&pushed.room_id);
@@ -431,6 +594,9 @@ impl NotificationsTaskState {
                 Some(room) => self.restore_timeline_notification(room, timeline, None).await,
                 None => false,
             };
+            if let Some(state) = self.timelines.get_mut(timeline) {
+                state.needs_render_after_sync |= mem::take(&mut state.needs_render);
+            }
             // We can't show its messages again, so it stays as it is until it's read.
             if !is_restored && room.is_some() {
                 self.timelines.insert(timeline.clone(), TimelineNotification::new(NotificationKind::Legacy));
@@ -459,8 +625,11 @@ impl NotificationsTaskState {
             messages.push(message);
         }
         let has_added_any = merge_by_time(&mut state.messages, messages);
-        state.needs_render |= has_added_any || lacks_ours || has_both_shown;
+        state.needs_render |= has_both_shown;
+        state.needs_render_after_sync |= has_added_any || lacks_ours;
         if !has_added_any { return }
+        state.is_gone = false;
+        state.posted_at = Instant::now();
         let num_dropped = state.messages.len().saturating_sub(MAX_CONVERSATION_MESSAGES);
         let dropped: Vec<OwnedEventId> = state.messages.drain(..num_dropped).map(|message| message.event_id).collect();
         // A replied or leftover notification gets the extension's messages, like it would get a new one.

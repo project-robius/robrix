@@ -2,13 +2,16 @@
 //!
 //! The account's push rules hold these choices, so its homeserver and all of its devices go by them.
 
+use std::time::Duration;
+use futures_util::StreamExt;
+use makepad_widgets::{log, warning};
 use matrix_sdk::{
     Client, NotificationSettingsError, Room,
     notification_settings::{NotificationSettings, RoomNotificationMode, is_push_rule_for_encrypted_events},
     room::PushContext,
 };
 use ruma::{
-    events::AnySyncTimelineEvent,
+    events::{AnySyncTimelineEvent, GlobalAccountDataEvent, push_rules::PushRulesEventContent},
     push::{
         Action, AnyPushRuleRef, HighlightTweakValue, PredefinedContentRuleId, PredefinedOverrideRuleId, PredefinedRuleId,
         PredefinedUnderrideRuleId, RuleKind, Ruleset, SoundTweakValue, Tweak,
@@ -20,6 +23,11 @@ use super::render::is_dm;
 
 /// Which push rule it is: its kind and its ID.
 type PushRuleKey = (RuleKind, String);
+
+/// Where we save the push rules that the unread messages were last checked against.
+const CHECKED_PUSH_RULES_KEY: &[u8] = b"rs.robius.robrix.checked_push_rules";
+/// How long the push rules have to stay the same before we check the unread messages, since one setting can change several.
+const PUSH_RULES_CHECK_DELAY: Duration = Duration::from_secs(1);
 
 /// How something notifies the user.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -231,4 +239,34 @@ pub(crate) async fn makes_sound(room: &Room, event: &AnySyncTimelineEvent, raw_e
         return has_sound(&PushContext::new(context, ruleset).for_event(raw_event).await);
     }
     has_sound(actions)
+}
+
+/// Checks which unread messages still notify the user each time their push rules changed, also while Robrix was closed.
+///
+/// Otherwise, the app badge would keep counting rooms that don't notify the user anymore, and nothing in Robrix shows
+/// which ones those are.
+pub(super) async fn recheck_unread_messages_on_changes(client: Client) {
+    let observer = client.observe_events::<GlobalAccountDataEvent<PushRulesEventContent>, ()>();
+    let mut changes = observer.subscribe();
+    loop {
+        if let Err(e) = recheck_unread_messages(&client).await {
+            // The next change or the next start tries this again.
+            warning!("Couldn't check which unread messages still notify the user: {e}");
+        }
+        if changes.next().await.is_none() { return }
+        while let Ok(Some(_)) = tokio::time::timeout(PUSH_RULES_CHECK_DELAY, changes.next()).await {}
+    }
+}
+
+/// Checks which unread messages still notify the user, unless that was already done for their current push rules.
+async fn recheck_unread_messages(client: &Client) -> matrix_sdk::Result<()> {
+    let Some(event_cache) = client.event_cache() else { return Ok(()) };
+    let push_rules = serde_json::to_vec(&client.account().push_rules().await?)?;
+    if client.state_store().get_custom_value(CHECKED_PUSH_RULES_KEY).await?.is_some_and(|checked| checked == push_rules) {
+        return Ok(());
+    }
+    event_cache.recheck_notifying_messages().await?;
+    client.state_store().set_custom_value_no_read(CHECKED_PUSH_RULES_KEY, push_rules).await?;
+    log!("Checked which unread messages still notify the user, since their push rules changed.");
+    Ok(())
 }

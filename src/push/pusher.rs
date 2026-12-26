@@ -216,6 +216,9 @@ async fn get_pusher_for_endpoint(client: &Client, user_id: &UserId, endpoint: &E
             let mut data = JsonObject::new();
             data.insert("default_payload".into(), default_payload);
             data.insert("badge_payload".into(), badge_payload);
+            // It also comes if the device was offline, even though it can take the place of the push for the newest message,
+            // since the extension then gets that message itself.
+            data.insert("keep_badge_updates".into(), true.into());
             Ok(SavedPusher { pushkey, app_id, gateway: gateway.to_owned(), data })
         }
         Endpoint::Wns { .. } => Err(PusherError::Unavailable("Windows isn't supported yet".into())),
