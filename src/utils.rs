@@ -10,7 +10,7 @@ use matrix_sdk_ui::{spaces::SpaceRoom, timeline::{EventTimelineItem, PaginationE
 
 use crate::{
     settings::{settings_catalog::parse_settings_link, settings_screen::open_settings},
-    shared::popup_list::{enqueue_popup_notification, PopupKind},
+    shared::{popup_list::{enqueue_popup_notification, PopupKind}, room_links::link_rooms},
     sliding_sync::{submit_async_request, MatrixRequest, TimelineKind},
     space_service_sync::SpaceRoomExt,
 };
@@ -1354,15 +1354,32 @@ pub fn escape_text_and_line_breaks(text: &str) -> Cow<'_, str> {
     }
 }
 
-/// Returns whether the given `text` has a link that [`linkify_get_urls()`] would find.
+/// Returns whether the given `text` has a URL or an email address that [`linkify_get_urls()`] would find.
 pub fn has_link(text: &str) -> bool {
     linkify::LinkFinder::new().links(text).next().is_some()
 }
 
-/// Looks for bare links in the given `text` and converts them into proper HTML links.
+/// Looks for bare links, room addresses, and room IDs in the given `text` and converts them into proper HTML links.
 ///
 /// If `links_found` is provided, it will be populated with the list of URLs found in the text.
 pub fn linkify_get_urls<'t>(
+    text: &'t str,
+    is_html: bool,
+    links_found: Option<&mut Vec<Url>>,
+) -> Cow<'t, str> {
+    let linkified = linkify_urls(text, is_html, links_found);
+    // Now that each URL is in a link, any room address or ID that's left isn't part of a URL.
+    let with_room_links = match &linkified {
+        Cow::Borrowed(plaintext) if !is_html => link_rooms(&htmlize::escape_text(*plaintext)),
+        html => link_rooms(html),
+    };
+    with_room_links.map_or(linkified, Cow::Owned)
+}
+
+/// Looks for bare URLs and email addresses in the given `text` and converts them into proper HTML links.
+///
+/// See [`linkify_get_urls()`].
+fn linkify_urls<'t>(
     text: &'t str,
     is_html: bool,
     mut links_found: Option<&mut Vec<Url>>,
@@ -1486,11 +1503,19 @@ pub fn linkify_get_urls<'t>(
     Cow::Owned(linkified_text)
 }
 
-/// Looks for bare links in the given `text` and converts them into proper HTML links.
+/// Looks for bare links, room addresses, and room IDs in the given `text` and converts them into proper HTML links.
 ///
 /// To obtain the list of found URLs, use [`linkify_get_urls()`] instead.
 pub fn linkify(text: &str, is_html: bool) -> Cow<'_, str> {
     linkify_get_urls(text, is_html, None)
+}
+
+/// Returns the given plaintext as HTML, with the same links that [`linkify()`] adds and a `<br>` tag for each line break.
+pub fn linkify_plaintext(text: &str) -> String {
+    match linkify(text, false) {
+        Cow::Borrowed(plaintext) => escape_text_and_line_breaks(plaintext).into_owned(),
+        Cow::Owned(linkified) => linkified.replace('\n', "<br>"),
+    }
 }
 
 /// Returns true if the given `text` string ends with a valid href attribute opener.
@@ -1525,6 +1550,132 @@ pub fn ends_with_href(text: &str) -> bool {
 
     // Now we have found the equals sign, so search backwards for the `href` attribute.
     substr.trim_end().ends_with("href")
+}
+
+/// The elements that only format the text in them, so it belongs to the same text as what's right before and after them.
+const INLINE_ELEMENTS: [&str; 15] = [
+    "a", "b", "code", "del", "em", "font", "i", "mark", "s", "span", "strike", "strong", "sub", "sup", "u",
+];
+
+/// Puts a start tag and the given `end_tag` around parts of the text in the given HTML, except in the `skipped_elements`.
+///
+/// `find_parts` gets the characters of each run of text between two tags, along with the character before that run,
+/// if they belong to the same text. It returns the parts to put tags around, in order and without overlaps:
+/// each one's range in those characters, and its start tag.
+///
+/// Returns `None` if there are no such parts.
+pub fn wrap_html_text(
+    html: &str,
+    skipped_elements: &[&str],
+    end_tag: &str,
+    find_parts: impl Fn(Option<char>, &[char]) -> Vec<(Range<usize>, Cow<'static, str>)>,
+) -> Option<String> {
+    let mut wrapped_html = String::new();
+    let mut copied_until = 0;
+    // How many of the skipped elements we're in.
+    let mut skipped_depth = 0usize;
+    let mut prev_char = None;
+    let mut i = 0;
+    while i < html.len() {
+        let rest = &html[i..];
+        if rest.starts_with("<!--") {
+            i += rest.find("-->").map_or(rest.len(), |end| end + 3);
+            continue;
+        }
+        // Like in the HTML parser, only a `<` followed by a letter, `/` or `!` starts a tag.
+        if rest.starts_with('<') && rest[1..].starts_with(|c: char| c.is_ascii_alphabetic() || matches!(c, '/' | '!')) {
+            let tag_len = get_tag_len(rest);
+            let tag = rest[1..tag_len].trim_end_matches('>');
+            let (is_end_tag, tag) = tag.strip_prefix('/').map_or((false, tag), |tag| (true, tag));
+            let name = tag.split(|c: char| c.is_ascii_whitespace() || c == '/').next().unwrap_or_default();
+            let is_in = |elements: &[&str]| elements.iter().any(|element| element.eq_ignore_ascii_case(name));
+            if is_in(skipped_elements) {
+                if is_end_tag {
+                    skipped_depth = skipped_depth.saturating_sub(1);
+                } else if !tag.trim_end().ends_with('/') {
+                    skipped_depth += 1;
+                }
+            }
+            if !is_in(&INLINE_ELEMENTS) {
+                prev_char = None;
+            }
+            i += tag_len;
+            continue;
+        }
+        // A run of text, up to the next `<` after its first character (which may be a `<` that isn't a tag).
+        let text_len = rest.char_indices().skip(1).find(|&(_, c)| c == '<').map_or(rest.len(), |(len, _)| len);
+        if skipped_depth == 0 {
+            let text_chars = decode_html_text(&rest[..text_len]);
+            let chars: Vec<char> = text_chars.iter().map(|(c, _)| *c).collect();
+            for (part, start_tag) in find_parts(prev_char, &chars) {
+                let start = i + text_chars[part.start].1.start;
+                let end = i + text_chars[part.end - 1].1.end;
+                // Two parts can't both have some of one character reference.
+                if start < copied_until {
+                    continue;
+                }
+                wrapped_html.push_str(&html[copied_until..start]);
+                wrapped_html.push_str(&start_tag);
+                wrapped_html.push_str(&html[start..end]);
+                wrapped_html.push_str(end_tag);
+                copied_until = end;
+            }
+        }
+        prev_char = rest[..text_len].chars().next_back();
+        i += text_len;
+    }
+    if wrapped_html.is_empty() {
+        return None;
+    }
+    wrapped_html.push_str(&html[copied_until..]);
+    Some(wrapped_html)
+}
+
+/// Returns the length of the tag at the start of `html`, up to and including its `>`, skipping over quoted attribute values.
+fn get_tag_len(html: &str) -> usize {
+    let mut quote = None;
+    let mut prev = '<';
+    for (i, c) in html.char_indices().skip(1) {
+        match quote {
+            Some(q) if c == q => quote = None,
+            Some(_) => {}
+            None if c == '>' => return i + 1,
+            None if matches!(c, '"' | '\'') && prev == '=' => quote = Some(c),
+            None => {}
+        }
+        if !c.is_ascii_whitespace() {
+            prev = c;
+        }
+    }
+    html.len()
+}
+
+/// Returns each character that the given run of HTML text shows, along with the part of the run that writes it,
+/// which for a character reference like `&amp;` is the whole reference.
+fn decode_html_text(text: &str) -> Vec<(char, Range<usize>)> {
+    /// The most characters that we look for between a character reference's `&` and its `;`.
+    const MAX_REFERENCE_LEN: usize = 32;
+
+    let mut chars = Vec::with_capacity(text.len());
+    let mut i = 0;
+    while let Some(c) = text[i..].chars().next() {
+        let reference = (c == '&')
+            .then(|| text.as_bytes()[i + 1..].iter().take(MAX_REFERENCE_LEN + 1).position(|&b| b == b';'))
+            .flatten()
+            .filter(|&len| len > 0 && text[i + 1..i + 1 + len].chars().all(|c| c.is_ascii_alphanumeric() || c == '#'))
+            .map(|len| &text[i..i + len + 2]);
+        match reference.map(|reference| (reference, htmlize::unescape(reference))) {
+            Some((reference, decoded)) if decoded != reference => {
+                chars.extend(decoded.chars().map(|c| (c, i..i + reference.len())));
+                i += reference.len();
+            }
+            _ => {
+                chars.push((c, i..i + c.len_utf8()));
+                i += c.len_utf8();
+            }
+        }
+    }
+    chars
 }
 
 /// Joins the given items into a comma-separated list.

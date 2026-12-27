@@ -167,7 +167,6 @@ impl Widget for RoomPaneScreen {
                 cx.widget_action(self.widget_uid(), RoomPaneScreenAction::ShowPaneInPlace { room_name_id, kind });
                 continue;
             }
-            // Unlike a RoomScreen, we can't show a link in-app, so we just open it.
             if handle_link_clicked(&action) {
                 continue;
             }

@@ -34,6 +34,7 @@ pub mod progress_bar;
 pub mod recent_emojis;
 pub mod room_filter_input_bar;
 pub mod room_input_popup_menu;
+pub mod room_links;
 pub mod slash_commands;
 mod speech_input;
 pub mod speech_text_input;

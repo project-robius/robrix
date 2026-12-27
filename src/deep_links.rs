@@ -1,6 +1,8 @@
 //! Opening the links that the OS passes to Robrix, through `robius-url-handler`:
 //! the browser login's redirect back to Robrix, links to Matrix rooms, spaces, messages and users
 //! (`matrix:` URIs and matrix.to links), and Robrix's own links to its settings.
+//!
+//! This also opens the Matrix links that are clicked in Robrix outside of a `RoomScreen`, e.g., in a space's topic.
 
 use makepad_widgets::*;
 use matrix_sdk::ruma::matrix_uri::MatrixId;
@@ -62,12 +64,13 @@ pub fn on_shutdown() {
     robius_url_handler::on_app_exit();
 }
 
-/// A link that the OS opened in Robrix. This is NOT a widget action.
+/// A link to open in Robrix. This is NOT a widget action.
 #[derive(Debug)]
 enum DeepLinkAction {
+    /// A link that the OS opened in Robrix.
     Opened(OpenedUrl),
-    /// A link that waited for the login, which the home screen can show now.
-    OpenAfterLogin(String),
+    /// A link that the home screen can show now, e.g., one that waited for the login.
+    OpenInApp(String),
 }
 
 /// The links of one UI, kept in a `cx.global`.
@@ -79,7 +82,14 @@ struct DeepLinksUiState {
     resolving_link: Option<RoomLink>,
 }
 
-/// Handles the links that the OS opened in Robrix; returns whether `action` was consumed.
+/// Opens the given Matrix link in Robrix, wherever it was clicked.
+///
+/// A `RoomScreen` handles the links in it by itself, since it can also jump to an event in its timeline.
+pub fn open_in_app(url: String) {
+    Cx::post_action(DeepLinkAction::OpenInApp(url));
+}
+
+/// Handles the links to open in Robrix; returns whether `action` was consumed.
 pub fn handle_action(cx: &mut Cx, action: &Action, app_state: &AppState, ui: &WidgetRef) -> bool {
     match action.downcast_ref() {
         Some(DeepLinkAction::Opened(opened)) => {
@@ -88,7 +98,7 @@ pub fn handle_action(cx: &mut Cx, action: &Action, app_state: &AppState, ui: &Wi
             open_url(cx, app_state, &opened.url);
             return true;
         }
-        Some(DeepLinkAction::OpenAfterLogin(url)) => {
+        Some(DeepLinkAction::OpenInApp(url)) => {
             open_link(cx, app_state, url.clone());
             return true;
         }
@@ -117,7 +127,7 @@ pub fn handle_action(cx: &mut Cx, action: &Action, app_state: &AppState, ui: &Wi
     if let Some(LoginAction::LoginSuccess) = action.downcast_ref()
         && let Some(url) = cx.global::<DeepLinksUiState>().parked_link.take()
     {
-        Cx::post_action(DeepLinkAction::OpenAfterLogin(url));
+        Cx::post_action(DeepLinkAction::OpenInApp(url));
     }
     false
 }

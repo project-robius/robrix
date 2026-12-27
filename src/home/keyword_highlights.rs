@@ -7,7 +7,7 @@ use futures_util::{StreamExt, stream::BoxStream};
 use matrix_sdk::{Client, ruma::{events::{GlobalAccountDataEvent, push_rules::PushRulesEventContent}, push::{Action, Ruleset}}};
 use matrix_sdk_ui::timeline::{EventTimelineItem, Message};
 
-use crate::sliding_sync::current_user_id;
+use crate::{sliding_sync::current_user_id, utils::wrap_html_text};
 
 /// The tags around a keyword in a message's HTML, which `MessageHtml` draws as a highlighter's mark.
 const MARK_START_TAG: &str = "<mark>";
@@ -105,110 +105,11 @@ pub fn highlight_keywords<'a>(html: Cow<'a, str>, keywords: Option<&KeywordRules
     }
 }
 
-/// Returns the HTML of the given plaintext with the given keywords highlighted, or `None` if it has none of them.
-pub fn highlight_keywords_in_plaintext(text: &str, keywords: Option<&KeywordRules>) -> Option<String> {
-    tag_keywords(&htmlize::escape_text(text), keywords?).map(|html| html.replace('\n', "<br>"))
-}
-
 /// Returns the given HTML with a tag around each of the given keywords in its text, or `None` if it has none.
 fn tag_keywords(html: &str, keywords: &KeywordRules) -> Option<String> {
-    let mut tagged_html = String::new();
-    let mut copied_until = 0;
-    // How many elements that a mark can't go inside of we're in.
-    let mut depth_without_marks = 0usize;
-    let mut i = 0;
-    while i < html.len() {
-        let rest = &html[i..];
-        if rest.starts_with("<!--") {
-            i += rest.find("-->").map_or(rest.len(), |end| end + 3);
-            continue;
-        }
-        // Like in the HTML parser, only a `<` followed by a letter, `/` or `!` starts a tag.
-        if rest.starts_with('<') && rest[1..].starts_with(|c: char| c.is_ascii_alphabetic() || matches!(c, '/' | '!')) {
-            let tag_len = get_tag_len(rest);
-            let tag = rest[1..tag_len].trim_end_matches('>');
-            let (is_end_tag, tag) = tag.strip_prefix('/').map_or((false, tag), |tag| (true, tag));
-            let name = tag.split(|c: char| c.is_ascii_whitespace() || c == '/').next().unwrap_or_default();
-            if ELEMENTS_WITHOUT_MARKS.iter().any(|element| element.eq_ignore_ascii_case(name)) {
-                if is_end_tag {
-                    depth_without_marks = depth_without_marks.saturating_sub(1);
-                } else if !tag.trim_end().ends_with('/') {
-                    depth_without_marks += 1;
-                }
-            }
-            i += tag_len;
-            continue;
-        }
-        // A run of text, up to the next `<` after its first character (which may be a `<` that isn't a tag).
-        let text_len = rest.char_indices().skip(1).find(|&(_, c)| c == '<').map_or(rest.len(), |(len, _)| len);
-        if depth_without_marks == 0 {
-            let text_chars = decode_html_text(&rest[..text_len]);
-            let chars: Vec<char> = text_chars.iter().map(|(c, _)| *c).collect();
-            for keyword in find_keywords(&chars, keywords) {
-                let start = i + text_chars[keyword.start].1.start;
-                let end = i + text_chars[keyword.end - 1].1.end;
-                // Two keywords can't both have part of one character reference.
-                if start < copied_until {
-                    continue;
-                }
-                tagged_html.push_str(&html[copied_until..start]);
-                tagged_html.push_str(MARK_START_TAG);
-                tagged_html.push_str(&html[start..end]);
-                tagged_html.push_str(MARK_END_TAG);
-                copied_until = end;
-            }
-        }
-        i += text_len;
-    }
-    if tagged_html.is_empty() {
-        return None;
-    }
-    tagged_html.push_str(&html[copied_until..]);
-    Some(tagged_html)
-}
-
-/// Returns the length of the tag at the start of `html`, up to and including its `>`, skipping over quoted attribute values.
-fn get_tag_len(html: &str) -> usize {
-    let mut quote = None;
-    let mut prev = '<';
-    for (i, c) in html.char_indices().skip(1) {
-        match quote {
-            Some(q) if c == q => quote = None,
-            Some(_) => {}
-            None if c == '>' => return i + 1,
-            None if matches!(c, '"' | '\'') && prev == '=' => quote = Some(c),
-            None => {}
-        }
-        if !c.is_ascii_whitespace() {
-            prev = c;
-        }
-    }
-    html.len()
-}
-
-/// Returns each character that the given run of HTML text shows, along with the part of the run that writes it,
-/// which for a character reference like `&amp;` is the whole reference.
-fn decode_html_text(text: &str) -> Vec<(char, Range<usize>)> {
-    let mut chars = Vec::with_capacity(text.len());
-    let mut i = 0;
-    while let Some(c) = text[i..].chars().next() {
-        let reference = (c == '&')
-            .then(|| text[i + 1..].find(';'))
-            .flatten()
-            .filter(|&len| (1..=32).contains(&len) && text[i + 1..i + 1 + len].chars().all(|c| c.is_ascii_alphanumeric() || c == '#'))
-            .map(|len| &text[i..i + len + 2]);
-        match reference.map(|reference| (reference, htmlize::unescape(reference))) {
-            Some((reference, decoded)) if decoded != reference => {
-                chars.extend(decoded.chars().map(|c| (c, i..i + reference.len())));
-                i += reference.len();
-            }
-            _ => {
-                chars.push((c, i..i + c.len_utf8()));
-                i += c.len_utf8();
-            }
-        }
-    }
-    chars
+    wrap_html_text(html, &ELEMENTS_WITHOUT_MARKS, MARK_END_TAG, |_, text| {
+        find_keywords(text, keywords).into_iter().map(|keyword| (keyword, MARK_START_TAG.into())).collect()
+    })
 }
 
 /// Returns where all of the given keywords are in `text`, as ranges of its chars, in order and without overlaps.

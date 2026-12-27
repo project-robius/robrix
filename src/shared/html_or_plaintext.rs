@@ -363,12 +363,13 @@ impl RobrixHtmlLink {
         scope: &mut Scope,
         walk: Walk,
     ) -> DrawStep {
-        let line_pt = scope.data.get_mut::<TextFlow>().map(|tf| tf.line_font_size());
+        let text_flow = scope.data.get_mut::<TextFlow>().map(|tf| (tf.line_font_size(), tf.max_lines > 0));
         if let Some(matrix_id) = self.matrix_id.as_ref() {
             if let Some(mut pill) = self.matrix_link_pill(cx, ids!(matrix_link)).borrow_mut() {
                 pill.populate_pill(cx, self.url.clone(), matrix_id, &self.via, self.text.as_ref());
-                if let Some(line_pt) = line_pt {
+                if let Some((line_pt, has_max_lines)) = text_flow {
                     pill.scale_to_line(cx, line_pt);
+                    pill.set_max_title_width(cx, has_max_lines);
                 }
             }
         }
@@ -537,6 +538,16 @@ impl MatrixLinkPill {
         }
         if let Some(mut avatar_text) = avatar_text_ref.borrow_mut() {
             avatar_text.draw_text.text_style.font_size = base.avatar_text_pt * scale;
+        }
+    }
+
+    /// Lets the title take up a whole line, or a bit less in a text with a limited number of lines.
+    fn set_max_title_width(&mut self, cx: &mut Cx, has_max_lines: bool) {
+        // When such a text is cut off after a pill that takes up the whole last line, there's no room for the "…",
+        // which then replaces the whole pill. This leaves enough room for it, even in a narrow rooms list.
+        let factor = if has_max_lines { 0.88 } else { 1.0 };
+        if let Some(mut title) = self.label(cx, ids!(title)).borrow_mut() {
+            title.walk.width = Size::Fit { min: None, max: Some(FitBound::Rel { base: Base::Line, factor }) };
         }
     }
 
