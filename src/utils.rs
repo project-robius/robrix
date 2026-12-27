@@ -10,7 +10,7 @@ use matrix_sdk_ui::{spaces::SpaceRoom, timeline::{EventTimelineItem, PaginationE
 
 use crate::{
     settings::{settings_catalog::parse_settings_link, settings_screen::open_settings},
-    shared::{popup_list::{enqueue_popup_notification, PopupKind}, room_links::link_rooms},
+    shared::{matrix_links::add_matrix_links, popup_list::{enqueue_popup_notification, PopupKind}},
     sliding_sync::{submit_async_request, MatrixRequest, TimelineKind},
     space_service_sync::SpaceRoomExt,
 };
@@ -1359,7 +1359,7 @@ pub fn has_link(text: &str) -> bool {
     linkify::LinkFinder::new().links(text).next().is_some()
 }
 
-/// Looks for bare links, room addresses, and room IDs in the given `text` and converts them into proper HTML links.
+/// Looks for bare links, room addresses, room IDs, and user IDs in the given `text` and converts them into proper HTML links.
 ///
 /// If `links_found` is provided, it will be populated with the list of URLs found in the text.
 pub fn linkify_get_urls<'t>(
@@ -1369,11 +1369,11 @@ pub fn linkify_get_urls<'t>(
 ) -> Cow<'t, str> {
     let linkified = linkify_urls(text, is_html, links_found);
     // Now that each URL is in a link, any room address or ID that's left isn't part of a URL.
-    let with_room_links = match &linkified {
-        Cow::Borrowed(plaintext) if !is_html => link_rooms(&htmlize::escape_text(*plaintext)),
-        html => link_rooms(html),
+    let with_matrix_links = match &linkified {
+        Cow::Borrowed(plaintext) if !is_html => add_matrix_links(&htmlize::escape_text(*plaintext)),
+        html => add_matrix_links(html),
     };
-    with_room_links.map_or(linkified, Cow::Owned)
+    with_matrix_links.map_or(linkified, Cow::Owned)
 }
 
 /// Looks for bare URLs and email addresses in the given `text` and converts them into proper HTML links.
@@ -1503,7 +1503,7 @@ fn linkify_urls<'t>(
     Cow::Owned(linkified_text)
 }
 
-/// Looks for bare links, room addresses, and room IDs in the given `text` and converts them into proper HTML links.
+/// Looks for bare links, room addresses, room IDs, and user IDs in the given `text` and converts them into proper HTML links.
 ///
 /// To obtain the list of found URLs, use [`linkify_get_urls()`] instead.
 pub fn linkify(text: &str, is_html: bool) -> Cow<'_, str> {

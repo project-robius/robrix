@@ -423,6 +423,8 @@ struct MatrixLinkPill {
 
     #[live] bg_color: Vec4f,
     #[live] bg_color_mention: Vec4f,
+    /// Whether this pill is part of an invite, so that the user can choose to hide its avatar.
+    #[live] is_invite: bool,
 
     #[rust] matrix_id: Option<MatrixId>,
     #[rust] via: Vec<OwnedServerName>,
@@ -556,6 +558,7 @@ impl MatrixLinkPill {
         self.url = url;
         self.matrix_id = Some(matrix_id.clone());
         self.via = via.to_vec();
+        self.avatar(cx, ids!(avatar)).set_is_invite(self.is_invite);
 
         let is_room_mention = link_text == "@room";
         let is_self_mention = matches!(matrix_id, MatrixId::User(uid) if current_user_id().is_some_and(|u| &u == uid));

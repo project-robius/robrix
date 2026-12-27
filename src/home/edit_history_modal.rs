@@ -19,7 +19,7 @@ use matrix_sdk::{
             poll::unstable_start::UnstablePollStartEventContent,
             relation::RelationType,
             room::message::{
-                EmoteMessageEventContent, FormattedBody, MessageType, NoticeMessageEventContent,
+                EmoteMessageEventContent, MessageType, NoticeMessageEventContent,
                 Relation, RoomMessageEventContentWithoutRelation, TextMessageEventContent,
             },
         },
@@ -510,20 +510,11 @@ fn populate_version_content(
                 .then_some(&request.room_id);
             match &message.msgtype {
                 MessageType::Text(TextMessageEventContent { body, formatted, .. })
-                | MessageType::Notice(NoticeMessageEventContent { body, formatted, .. }) => {
+                | MessageType::Notice(NoticeMessageEventContent { body, formatted, .. })
+                | MessageType::Emote(EmoteMessageEventContent { body, formatted, .. }) => {
+                    let emote_sender = matches!(message.msgtype, MessageType::Emote(_)).then_some(request.sender_name.as_str());
                     populate_text_message_content(
-                        cx, widget, body, formatted.as_ref(), room_mention_room_id, None, None, None, None, should_show_media,
-                    );
-                }
-                // An emote begins with its sender's name.
-                MessageType::Emote(EmoteMessageEventContent { body, formatted, .. }) => {
-                    let body = format!("* {} {body}", request.sender_name);
-                    let formatted = formatted.as_ref().map(|formatted| FormattedBody {
-                        format: formatted.format.clone(),
-                        body: format!("* {} {}", htmlize::escape_text(&request.sender_name), formatted.body),
-                    });
-                    populate_text_message_content(
-                        cx, widget, &body, formatted.as_ref(), room_mention_room_id, None, None, None, None, should_show_media,
+                        cx, widget, emote_sender, body, formatted.as_ref(), room_mention_room_id, None, None, None, None, should_show_media,
                     );
                 }
                 // We don't show any media here, only its caption or file name.
