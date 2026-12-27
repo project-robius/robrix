@@ -10,7 +10,7 @@ use matrix_sdk_ui::{spaces::SpaceRoom, timeline::{EventTimelineItem, PaginationE
 
 use crate::{
     settings::{settings_catalog::parse_settings_link, settings_screen::open_settings},
-    shared::{matrix_links::add_matrix_links, popup_list::{enqueue_popup_notification, PopupKind}},
+    shared::{matrix_links::{add_matrix_links, starts_user_id, starts_with_matrix_link}, popup_list::{enqueue_popup_notification, PopupKind}},
     sliding_sync::{submit_async_request, MatrixRequest, TimelineKind},
     space_service_sync::SpaceRoomExt,
 };
@@ -1356,19 +1356,28 @@ pub fn escape_text_and_line_breaks(text: &str) -> Cow<'_, str> {
 
 /// Returns whether the given `text` has a URL or an email address that [`linkify_get_urls()`] would find.
 pub fn has_link(text: &str) -> bool {
-    linkify::LinkFinder::new().links(text).next().is_some()
+    find_links(text).next().is_some()
+}
+
+/// Returns the URLs and email addresses in the given `text`.
+fn find_links(text: &str) -> impl Iterator<Item = linkify::Link<'_>> {
+    linkify::LinkFinder::new()
+        .links(text)
+        // In a text like `“@first.last:matrix.org”`, the crate finds an email address, `“@first.last`.
+        .filter(|link| *link.kind() != linkify::LinkKind::Email
+            || link.as_str().find('@').is_none_or(|i| !starts_user_id(text, link.start() + i)))
 }
 
 /// Looks for bare links, room addresses, room IDs, and user IDs in the given `text` and converts them into proper HTML links.
 ///
-/// If `links_found` is provided, it will be populated with the list of URLs found in the text.
+/// If `links_found` is provided, it will be populated with the list of URLs found in the text, except for Matrix links.
 pub fn linkify_get_urls<'t>(
     text: &'t str,
     is_html: bool,
     links_found: Option<&mut Vec<Url>>,
 ) -> Cow<'t, str> {
     let linkified = linkify_urls(text, is_html, links_found);
-    // Now that each URL is in a link, any room address or ID that's left isn't part of a URL.
+    // Now that all other URLs are in links, any room address, ID, or Matrix link that's left isn't part of one.
     let with_matrix_links = match &linkified {
         Cow::Borrowed(plaintext) if !is_html => add_matrix_links(&htmlize::escape_text(*plaintext)),
         html => add_matrix_links(html),
@@ -1376,7 +1385,8 @@ pub fn linkify_get_urls<'t>(
     with_matrix_links.map_or(linkified, Cow::Owned)
 }
 
-/// Looks for bare URLs and email addresses in the given `text` and converts them into proper HTML links.
+/// Looks for bare URLs and email addresses in the given `text` and converts them into proper HTML links,
+/// except for Matrix links, which are up to [`add_matrix_links()`].
 ///
 /// See [`linkify_get_urls()`].
 fn linkify_urls<'t>(
@@ -1386,10 +1396,19 @@ fn linkify_urls<'t>(
 ) -> Cow<'t, str> {
     const MAILTO: &str = "mailto:";
 
-    use linkify::{Link, LinkFinder, LinkKind};
+    use linkify::{Link, LinkKind};
     use std::fmt::Write as _;
-    let mut links = LinkFinder::new()
-        .links(text)
+    // Closure to unescape a link if it's from HTML.
+    let unescaped = |text| {
+        if is_html {
+            htmlize::unescape(text)
+        } else {
+            Cow::from(text)
+        }
+    };
+    let mut links = find_links(text)
+        // The crate can take what comes after a Matrix link as part of it, e.g., the `”` in `“https://matrix.to/#/#robrix:matrix.org”`.
+        .filter(|link| !starts_with_matrix_link(&unescaped(link.as_str())))
         .peekable();
     if links.peek().is_none() {
         return Cow::Borrowed(text);
@@ -1411,13 +1430,7 @@ fn linkify_urls<'t>(
             htmlize::escape_attribute(text)
         }
     };
-    let parse_url = |text: &str| {
-        if is_html {
-            Url::parse(&htmlize::unescape(text))
-        } else {
-            Url::parse(text)
-        }
-    };
+    let parse_url = |text| Url::parse(&unescaped(text));
 
     let mut linkified_text = String::with_capacity(text.len() + 64);
     let mut last_end_index = 0;

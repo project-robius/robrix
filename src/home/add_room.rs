@@ -93,6 +93,15 @@ script_mod! {
         }
     }
 
+    // The topic in a room's preview.
+    let PreviewTopic = CollapsibleHtml {
+        padding: Inset{left: 20, top: 5, right: 10, bottom: 10}
+        html +: {
+            font_size: 11
+            font_color: (MESSAGE_TEXT_COLOR)
+        }
+    }
+
     // The scrollable content of the AddRoomScreen, beneath its header and its user profile pane.
     let AddRoomScreenContent = ScrollYView {
         width: Fill, height: Fill,
@@ -319,12 +328,12 @@ script_mod! {
                 draw_text +: { text_style: theme.font_regular { font_size: 12 } }
             }
 
-            room_topic := CollapsibleHtml {
-                padding: Inset{left: 20, top: 5, right: 10, bottom: 10}
-                html +: {
-                    font_size: 11
-                    font_color: (MESSAGE_TEXT_COLOR)
-                }
+            room_topic := PreviewTopic {}
+
+            // The topic of a room that the user is invited to, who can choose to hide the avatars in it.
+            invite_topic := PreviewTopic {
+                visible: false
+                html +: { a +: { matrix_link_view +: { matrix_link +: { is_invite: true } } } }
             }
 
             buttons_view := View {
@@ -1124,7 +1133,8 @@ impl Widget for AddRoomScreen {
 
                 // Populate the content of the fetched room preview.
                 let room_avatar = fetched_room_summary.avatar(cx, ids!(room_avatar));
-                room_avatar.set_is_invite(frp.state == Some(RoomState::Invited));
+                let is_invite = frp.state == Some(RoomState::Invited);
+                room_avatar.set_is_invite(is_invite);
                 room_avatar.show_room(cx, &frp.room_avatar, Some(TextAvatarBgColor::UnknownRoom));
 
                 let (room_or_space_lc, room_or_space_uc) = match &frp.room_type {
@@ -1152,9 +1162,12 @@ impl Widget for AddRoomScreen {
                 let subsection_topic = fetched_room_summary.label(cx, ids!(subsection_topic));
                 subsection_topic.set_text(cx, &format!("{room_or_space_uc} Topic"));
                 subsection_topic.set_visible(cx, topic.is_some());
-                let room_topic = fetched_room_summary.widget(cx, ids!(room_topic));
-                room_topic.set_text(cx, topic.unwrap_or_default());
-                room_topic.set_visible(cx, topic.is_some());
+                for (topic_id, is_used) in [(ids!(room_topic), !is_invite), (ids!(invite_topic), is_invite)] {
+                    let topic = topic.filter(|_| is_used);
+                    let topic_view = fetched_room_summary.widget(cx, topic_id);
+                    topic_view.set_text(cx, topic.unwrap_or_default());
+                    topic_view.set_visible(cx, topic.is_some());
+                }
 
                 let room_summary = fetched_room_summary.label(cx, ids!(room_summary));
                 let join_room_button = fetched_room_summary.button(cx, ids!(join_room_button));
