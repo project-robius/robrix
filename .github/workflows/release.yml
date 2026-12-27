@@ -669,6 +669,7 @@ jobs:
           MAKEPAD_ANDROID_ABI: ${{ matrix.abi }}
           AWS_LC_SYS_CMAKE_BUILDER: 1
           MAKEPAD_ANDROID_FULL_NDK: true
+          ROBRIX_PACKAGING_BUILD: 1
           ## The push gateway for Google Play services (see packaging/push-notifications.md).
           ROBRIX_PUSH_GATEWAY: ${{ vars.ROBRIX_PUSH_GATEWAY }}
           ## Fat LTO takes ~7 MB off the apk and ~35 MB off the installed size.
