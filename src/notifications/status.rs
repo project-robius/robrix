@@ -3,10 +3,11 @@
 use std::borrow::Cow;
 use makepad_widgets::warning;
 use robius_notifications::{Completion, LockScreenVisibility, Notification, ReplyUpdate};
-use ruma::EventId;
+use ruma::{EventId, TransactionId};
 use tokio::sync::{oneshot, watch};
+use crate::sliding_sync::TimelineKind;
 use super::{
-    MESSAGES_CHANNEL, META_THREAD_ROOT_EVENT_ID, NotificationKey, NotificationsRequest, PendingAction,
+    META_THREAD_ROOT_EVENT_ID, META_TRANSACTION_ID, NotificationKey, NotificationsRequest, PendingAction, UNSENT_CHANNEL,
     executor::{TaskLink, get_prefs},
     journal::JournalEntry,
 };
@@ -48,6 +49,7 @@ pub(crate) struct ReplyStatus<'a> {
     pub key: NotificationKey,
     text: &'a str,
     thread_root_event_id: Option<&'a EventId>,
+    transaction_id: Option<&'a TransactionId>,
     /// Whether the room's notification still shows the reply, for when no notifications task runs to tell.
     is_reply_shown: bool,
 }
@@ -60,6 +62,7 @@ impl<'a> ReplyStatus<'a> {
                 key: NotificationKey::ReplyStatus { user_id: user_id.clone(), room_id: room_id.clone(), entry_id: entry.id },
                 text,
                 thread_root_event_id: thread_root_event_id.as_deref(),
+                transaction_id: entry.transaction_id.as_deref(),
                 is_reply_shown,
             }),
             PendingAction::MarkAsRead { .. } => None,
@@ -108,11 +111,16 @@ impl<'a> ReplyStatus<'a> {
         match task {
             Some(task) => {
                 let (ack, acked) = oneshot::channel();
-                let _ = task.0.send(NotificationsRequest::UpdateAfterReply { key: self.key.clone(), update: Box::new(update), ack });
+                let _ = task.0.send(NotificationsRequest::UpdateAfterReply {
+                    key: self.key.clone(),
+                    thread_root_event_id: self.thread_root_event_id.map(ToOwned::to_owned),
+                    update: Box::new(update),
+                    ack,
+                });
                 let _ = acked.await;
             }
             None => {
-                if let Err(e) = show_reply_update(&self.key, update, self.is_reply_shown) {
+                if let Err(e) = show_reply_update(&self.key, self.thread_root_event_id, update, self.is_reply_shown) {
                     warning!("Couldn't show how a quick reply is going: {e}");
                 }
             }
@@ -142,7 +150,7 @@ impl<'a> ReplyStatus<'a> {
     fn build_notice(&self, room_name: Option<&str>, status: &str, text: Option<&str>) -> Notification {
         let mut notice = Notification::new()
             .set_id(self.key.to_notification_id())
-            .set_channel(MESSAGES_CHANNEL.into())
+            .set_channel(UNSENT_CHANNEL.into())
             .set_title(room_name.unwrap_or("Your reply"))
             .set_body(text.map_or_else(|| status.to_owned(), |text| format!("{status}\n{text}")));
         if text.is_some() {
@@ -151,18 +159,28 @@ impl<'a> ReplyStatus<'a> {
         if let Some(thread_root_event_id) = self.thread_root_event_id {
             notice = notice.add_metadata(META_THREAD_ROOT_EVENT_ID, thread_root_event_id.as_str());
         }
+        if let Some(transaction_id) = self.transaction_id {
+            notice = notice.add_metadata(META_TRANSACTION_ID, transaction_id.as_str());
+        }
         notice
     }
 }
 
-/// Shows how the reply with status notice `key` is going: on the room's notification while that still shows
-/// the reply, else in the reply's own status notice, which goes once the reply is sent.
-pub(crate) fn show_reply_update(key: &NotificationKey, update: ReplyUpdate, is_reply_shown: bool) -> robius_notifications::Result<()> {
+/// Shows how the reply with status notice `key`, which went to the thread with the given root, if any, is going:
+/// on the notification it came from while that still shows the reply, else in the reply's own status notice,
+/// which goes once the reply is sent.
+pub(crate) fn show_reply_update(
+    key: &NotificationKey,
+    thread_root_event_id: Option<&EventId>,
+    update: ReplyUpdate,
+    is_reply_shown: bool,
+) -> robius_notifications::Result<()> {
     let NotificationKey::ReplyStatus { user_id, room_id, .. } = key else { return Ok(()) };
     let is_sent = update.is_sent;
     let shown = if is_reply_shown {
-        let room_key = NotificationKey::Room { user_id: user_id.clone(), room_id: room_id.clone() };
-        robius_notifications::update_after_reply(&room_key.to_notification_id(), update)
+        let timeline = TimelineKind::new(room_id.clone(), thread_root_event_id.map(ToOwned::to_owned));
+        let replied_key = NotificationKey::for_timeline(user_id, &timeline);
+        robius_notifications::update_after_reply(&replied_key.to_notification_id(), update)
     } else {
         update.notice.map_or(Ok(()), |notice| notice.show().map(drop))
     };

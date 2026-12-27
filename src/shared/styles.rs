@@ -13,10 +13,12 @@ script_mod! {
     mod.widgets.ICON_ADD_WALLET       = crate_resource("self://resources/icons/add_wallet.svg")
     mod.widgets.ICON_ARROW_LEFT       = crate_resource("self://resources/icons/arrow_left.svg")
     mod.widgets.ICON_ARROW_RIGHT      = crate_resource("self://resources/icons/arrow_right.svg")
+    mod.widgets.ICON_AT_SIGN          = crate_resource("self://resources/icons/at_sign.svg")
     mod.widgets.ICON_BROKEN_IMAGE     = crate_resource("self://resources/icons/broken_image.svg")
     mod.widgets.ICON_FORBIDDEN        = crate_resource("self://resources/icons/forbidden.svg")
     mod.widgets.ICON_CHECKMARK        = crate_resource("self://resources/icons/checkmark.svg")
     mod.widgets.ICON_CHEVRON_DOWN     = crate_resource("self://resources/icons/chevron_down.svg")
+    mod.widgets.ICON_CHAT             = crate_resource("self://resources/icons/double_chat.svg")
     mod.widgets.ICON_CHEVRON_UP       = crate_resource("self://resources/icons/chevron_up.svg")
     mod.widgets.ICON_CHEVRON_RIGHT    = crate_resource("self://resources/icons/chevron_right.svg")
     mod.widgets.ICON_CLOSE            = crate_resource("self://resources/icons/close.svg")
@@ -36,13 +38,17 @@ script_mod! {
     mod.widgets.ICON_JOIN_ROOM        = crate_resource("self://resources/icons/join_room.svg")
     mod.widgets.ICON_JUMP             = crate_resource("self://resources/icons/go_back.svg")
     mod.widgets.ICON_LOCATION_PIN     = crate_resource("self://resources/icons/location-pin.svg")
+    mod.widgets.ICON_LOCK             = crate_resource("self://resources/icons/lock.svg")
+    mod.widgets.ICON_LOCK_OPEN        = crate_resource("self://resources/icons/lock_open.svg")
     mod.widgets.ICON_LOGOUT           = crate_resource("self://resources/icons/logout.svg")
     mod.widgets.ICON_MEMBERS          = crate_resource("self://resources/icons/members.svg")
     mod.widgets.ICON_MUTE             = crate_resource("self://resources/icons/microphone_off.svg")
     mod.widgets.ICON_NOTIFICATIONS    = crate_resource("self://resources/icons/notifications.svg")
     mod.widgets.ICON_LINK             = crate_resource("self://resources/icons/link.svg")
     mod.widgets.ICON_MORE             = crate_resource("self://resources/icons/more.svg")
+    mod.widgets.ICON_PAUSE            = crate_resource("self://resources/icons/pause.svg")
     mod.widgets.ICON_PIN              = crate_resource("self://resources/icons/pin.svg")
+    mod.widgets.ICON_PLAY             = crate_resource("self://resources/icons/play.svg")
     mod.widgets.ICON_POLL             = crate_resource("self://resources/icons/poll.svg")
     mod.widgets.ICON_POLL_END         = crate_resource("self://resources/icons/poll_end.svg")
     mod.widgets.ICON_UNPIN            = crate_resource("self://resources/icons/unpin.svg")
@@ -67,6 +73,7 @@ script_mod! {
     mod.widgets.ICON_PANE_TO_TOP      = crate_resource("self://resources/icons/square_chevron_up.svg")
     mod.widgets.ICON_PANE_TO_BOTTOM   = crate_resource("self://resources/icons/square_chevron_down.svg")
     mod.widgets.ICON_UPLOAD           = crate_resource("self://resources/icons/upload.svg")
+    mod.widgets.ICON_USER             = crate_resource("self://resources/icons/user.svg")
     mod.widgets.ICON_VIEW_SOURCE      = crate_resource("self://resources/icons/view_source.svg")
     mod.widgets.ICON_WARNING          = crate_resource("self://resources/icons/warning.svg")
     mod.widgets.ICON_ZOOM_IN          = crate_resource("self://resources/icons/zoom_in.svg")
@@ -211,6 +218,12 @@ script_mod! {
     mod.widgets.COLOR_BG_FLOATING = #xFFFFFF
     mod.widgets.COLOR_FLOATING_ITEM_BG_HOVER = #xEFF3F8
     mod.widgets.COLOR_FLOATING_ITEM_BG_SELECTED = #xF0F5FF
+    // A card within a floating surface, e.g., each version of a message in its edit history.
+    mod.widgets.COLOR_FLOATING_CARD_BG = #xF0F5FF
+    // A gray button on such a card, e.g., the button to copy one version of a message.
+    mod.widgets.COLOR_FLOATING_CARD_BUTTON_BG = #xD3D3D3
+    mod.widgets.COLOR_FLOATING_CARD_BUTTON_BG_HOVER = #xC4C4C4
+    mod.widgets.COLOR_FLOATING_CARD_BUTTON_BG_DOWN = #xB5B5B5
 
     // What a list item, e.g., a room, message, or menu item, darkens to on hover or press.
     mod.widgets.COLOR_LIST_ITEM_BG_HOVER = #xEFF3F8
@@ -291,6 +304,13 @@ script_mod! {
     mod.widgets.COLOR_MENTION_HIGHLIGHT_BG = #xFFFFD1
     mod.widgets.COLOR_MENTION_HIGHLIGHT_BG_HOVER = #xFFF9C2
     mod.widgets.COLOR_MENTION_HIGHLIGHT_BAR = #xE5A800
+    // A notification keyword in a message that it highlighted, marked as if with a highlighter.
+    mod.widgets.COLOR_KEYWORD_HIGHLIGHT = #xFFD94D
+    mod.widgets.COLOR_KEYWORD_HIGHLIGHT_TEXT = #x333
+    // A link on that mark, which is light in both themes.
+    mod.widgets.COLOR_KEYWORD_HIGHLIGHT_LINK = #x0000EE
+    mod.widgets.COLOR_KEYWORD_HIGHLIGHT_LINK_HOVER = #x0F744A
+    mod.widgets.COLOR_KEYWORD_HIGHLIGHT_LINK_PRESSED = #xCC0000
 
     mod.widgets.COLOR_REACTION_BG = #xF7F9FA
     mod.widgets.COLOR_REACTION_BORDER = #xB6BABF
@@ -388,9 +408,7 @@ script_mod! {
     mod.widgets.COLOR_READ_MARKER = #xD41E29
     mod.widgets.COLOR_MESSAGE_CODE_BG = #x00000012
     mod.widgets.COLOR_MESSAGE_QUOTE_BG = #x00000012
-    mod.widgets.COLOR_TYPING_NOTICE_BG = #xE8F4FF
     mod.widgets.COLOR_FAILED_SEND_BANNER_BORDER = #xE34B4F
-    mod.widgets.COLOR_IMAGE_PLACEHOLDER_BG = #xDDDDDD
     mod.widgets.COLOR_LINK_PILL_TEXT = #xFFFFFF
     mod.widgets.COLOR_LINK_PILL_AVATAR_BG = #xFFFFFF
 
@@ -451,6 +469,12 @@ script_mod! {
     mod.widgets.COLOR_DOCK_DROP_PREVIEW_MIX = #xFFFFFF00
     mod.widgets.COLOR_PANE_GRAB_HANDLE_DOTS = vec4(1.0, 1.0, 1.0, 0.92)
 
+    mod.widgets.COLOR_IMAGE_PREVIEW_OVERLAY_BG = #x00000099
+    mod.widgets.COLOR_IMAGE_PREVIEW_FG = #xFFFFFF
+    mod.widgets.COLOR_IMAGE_PREVIEW_FG_MUTED = #xE8E8E8
+    mod.widgets.COLOR_IMAGE_PREVIEW_FG_GREEN = #x7FE08E
+    mod.widgets.COLOR_IMAGE_PREVIEW_FG_RED = #xFFB0AA
+
     mod.widgets.COLOR_IMAGE_VIEWER_FG = #xFFFFFF
     mod.widgets.COLOR_IMAGE_VIEWER_FG_MUTED = #xFFFFFFBF
     mod.widgets.COLOR_IMAGE_VIEWER_BUTTON_BG_HOVER = #xFFFFFF26
@@ -499,6 +523,11 @@ script_mod! {
     mod.widgets.COLOR_NO_PREVIEW_ICON_ACCENT = #x7AA8E8
 
     mod.widgets.COLOR_SETTINGS_LIST_BG = #xF6F8F9
+    // Each card that groups related settings together.
+    mod.widgets.COLOR_SETTINGS_CARD_BG = #xF5F7FA
+    // The lines around each card and between its settings, and beneath each category's title,
+    // dark enough to see against the card.
+    mod.widgets.COLOR_SETTINGS_CARD_BORDER = #xC9CED6
 
     // Code view syntax colors, one per kind of code token.
     mod.widgets.COLOR_CODE_TEXT = #x24292E

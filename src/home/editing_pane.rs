@@ -2,17 +2,19 @@ use makepad_widgets::{text::selection::Cursor, *};
 use matrix_sdk::{
     room::edit::EditedContent,
     ruma::{
-        events::room::message::{FormattedBody, MessageType, RoomMessageEventContentWithoutRelation},
+        OwnedTransactionId, TransactionId,
+        events::{Mentions, room::message::{FormattedBody, MessageType, RoomMessageEventContentWithoutRelation}},
     },
 };
 use matrix_sdk_ui::timeline::{EventTimelineItem, MsgLikeKind, TimelineEventItemId, TimelineItemContent};
 
-use crate::shared::mentionable_text_input::{MentionableTextInputWidgetExt, MentionableTextInputWidgetRefExt, MentionableTextInputState};
+use crate::shared::mentionable_text_input::{contains_room_mention, MentionableTextInputWidgetExt, MentionableTextInputWidgetRefExt, MentionableTextInputState};
 use crate::{
-    settings::app_preferences::{AppPreferencesGlobal, AppPreferencesAction},
+    home::send_status_indicator::stringify_timeline_send_error,
+    notifications::RejectedEdit,
     shared::popup_list::{enqueue_popup_notification, PopupKind},
     sliding_sync::{submit_async_request, MatrixRequest, TimelineKind},
-    utils::has_only_soft_keyboard,
+    utils::{self, has_only_soft_keyboard},
 };
 
 script_mod! {
@@ -128,6 +130,8 @@ script_mod! {
 /// Action emitted by the EditingPane widget.
 #[derive(Clone, Default, Debug)]
 pub enum EditingPaneAction {
+    /// The user has just saved or canceled their edit, so the editing pane is about to close.
+    Finished,
     /// The editing pane has been fully closed/hidden.
     Hidden,
     #[default]
@@ -145,10 +149,12 @@ impl ActionDefaultRef for EditingPaneAction {
 struct EditingPaneInfo {
     event_tl_item: EventTimelineItem,
     timeline_kind: TimelineKind,
+    /// The ID of the rejected edit that this pane was shown with, if any.
+    rejected_edit_id: Option<OwnedTransactionId>,
 }
 
 /// A view that slides in from the bottom of the screen to allow editing a message.
-#[derive(Script, Widget, Animator)]
+#[derive(Script, ScriptHook, Widget, Animator)]
 pub struct EditingPane {
     #[source] source: ScriptObjectRef,
     #[deref] view: View,
@@ -167,17 +173,6 @@ pub struct EditingPane {
     #[rust] next_frame: NextFrame,
 }
 
-impl ScriptHook for EditingPane {
-    fn on_after_new(&mut self, vm: &mut ScriptVm) {
-        vm.with_cx_mut(|cx| {
-            let send_on_enter = cx.global::<AppPreferencesGlobal>().0.send_on_enter;
-            self.mentionable_text_input(cx, ids!(editing_content.edit_text_input))
-                .text_input_ref()
-                .set_submit_on_enter(send_on_enter);
-        });
-    }
-}
-
 impl Widget for EditingPane {
     fn handle_event(&mut self, cx: &mut Cx, event: &Event, scope: &mut Scope) {
         // Handle the next-frame event scheduled after hide animation completes.
@@ -187,16 +182,6 @@ impl Widget for EditingPane {
         }
 
         self.view.handle_event(cx, event, scope);
-
-        if let Event::Actions(actions) = event {
-            for action in actions {
-                if let Some(AppPreferencesAction::SendOnEnterChanged(v)) = action.downcast_ref() {
-                    self.mentionable_text_input(cx, ids!(editing_content.edit_text_input))
-                        .text_input_ref()
-                        .set_submit_on_enter(*v);
-                }
-            }
-        }
 
         if !self.visible { return; }
 
@@ -220,7 +205,7 @@ impl Widget for EditingPane {
                 self.is_animating_out = false;
                 self.info = None;
                 cx.widget_action(self.widget_uid(), EditingPaneAction::Hidden);
-                cx.revert_key_focus();
+                self.release_key_focus(cx);
                 self.redraw(cx);
                 self.next_frame = cx.new_next_frame();
                 return;
@@ -241,6 +226,7 @@ impl Widget for EditingPane {
                 || edit_text_input.escaped(actions)
             {
                 self.hide(cx);
+                cx.widget_action(self.widget_uid(), EditingPaneAction::Finished);
                 return;
             }
 
@@ -260,104 +246,39 @@ impl Widget for EditingPane {
                 // The edit is the text as shown now, so stop adding dictated words to it.
                 mentionable_input.cancel_dictation(cx);
                 let edited_text = mentionable_input.add_via_to_room_links(edit_text_input.text().trim());
-                let edited_content = match info.event_tl_item.content() {
+                let edit = match info.event_tl_item.content() {
                     TimelineItemContent::MsgLike(msg_like_content) => {
                         match &msg_like_content.kind {
                             MsgLikeKind::Message(message) => {
-                                // Only these types of messages can be edited.
-                                let mut edited_content = match message.msgtype() {
-                                    // TODO: try to distinguish between plaintext, markdown, and html messages,
-                                    //       For now, we just assume that all messages are markdown.
-                                    //       But this is a problem, since the body of the text/emote message might not be markdown.
-
-                                    // TODO: also handle "/html" or "/plain" prefixes, just like when sending new messages.
-                                    MessageType::Text(_text) => EditedContent::RoomMessage(
-                                        RoomMessageEventContentWithoutRelation::text_markdown(&edited_text),
-                                    ),
-                                    MessageType::Emote(_emote) => EditedContent::RoomMessage(
-                                        RoomMessageEventContentWithoutRelation::emote_markdown(
-                                            &edited_text,
-                                        ),
-                                    ),
-                                    // TODO: support adding/removing attachments.
-                                    //       For now, we just support modifying the body/formatted body of the message.
-                                    // TODO: once we update the matrix-sdk dependency, we can use the new
-                                    //       `EditedContent::MediaCaption` variant to edit media messages captions only.
-                                    MessageType::Image(image) => {
-                                        let mut new_image_msg = image.clone();
-                                        if image.formatted.is_some() {
-                                            new_image_msg.formatted = FormattedBody::markdown(&edited_text);
-                                        }
-                                        new_image_msg.body = edited_text.clone();
-                                        EditedContent::RoomMessage(
-                                            RoomMessageEventContentWithoutRelation::new(
-                                                MessageType::Image(new_image_msg),
-                                            ),
-                                        )
-                                    },
-                                    MessageType::Audio(audio) => {
-                                        let mut new_audio_msg = audio.clone();
-                                        if audio.formatted.is_some() {
-                                            new_audio_msg.formatted = FormattedBody::markdown(&edited_text);
-                                        }
-                                        new_audio_msg.body = edited_text.clone();
-                                        EditedContent::RoomMessage(
-                                            RoomMessageEventContentWithoutRelation::new(
-                                                MessageType::Audio(new_audio_msg),
-                                            ),
-                                        )
-                                    },
-                                    MessageType::File(file) => {
-                                        let mut new_file_msg = file.clone();
-                                        if file.formatted.is_some() {
-                                            new_file_msg.formatted = FormattedBody::markdown(&edited_text);
-                                        }
-                                        new_file_msg.body = edited_text.clone();
-                                        EditedContent::RoomMessage(
-                                            RoomMessageEventContentWithoutRelation::new(MessageType::File(
-                                                new_file_msg,
-                                            )),
-                                        )
-                                    },
-                                    MessageType::Video(video) => {
-                                        let mut new_video_msg = video.clone();
-                                        if video.formatted.is_some() {
-                                            new_video_msg.formatted = FormattedBody::markdown(&edited_text);
-                                        }
-                                        new_video_msg.body = edited_text.clone();
-                                        EditedContent::RoomMessage(
-                                            RoomMessageEventContentWithoutRelation::new(
-                                                MessageType::Video(new_video_msg),
-                                            ),
-                                        )
-                                    },
-                                    _non_editable => {
-                                        enqueue_popup_notification(
-                                            "That message type cannot be edited.",
-                                            PopupKind::Error,
-                                            None,
-                                        );
-                                        self.hide(cx);
-                                        return;
-                                    },
-                                };
-
                                 // Re-add the original message's mentions, but only if they're still present in the edited text.
-                                if let EditedContent::RoomMessage(new_message_content) = &mut edited_content {
-                                    let mut mentions = mentionable_input.get_mentions_in(&edited_text);
-                                    if let Some(existing) = message.mentions() {
-                                        for user_id in &existing.user_ids {
-                                            if edited_text.contains(&format!("]({})", user_id.matrix_to_uri())) {
-                                                mentions.user_ids.insert(user_id.clone());
-                                            }
+                                let mut mentions = mentionable_input.get_mentions_in(&edited_text);
+                                if let Some(existing) = message.mentions() {
+                                    for user_id in &existing.user_ids {
+                                        if edited_text.contains(&format!("]({})", user_id.matrix_to_uri())) {
+                                            mentions.user_ids.insert(user_id.clone());
                                         }
                                     }
-                                    new_message_content.mentions = Some(mentions);
+                                    mentions.room |= existing.room && contains_room_mention(&edited_text);
                                 }
-                                // TODO: once we update the matrix-sdk dependency, also set the
-                                //       mentions on the EditedContent::MediaCaption variant.
-
-                                edited_content
+                                let Some(edit) = MessageEdit::new(message.msgtype(), edited_text, mentions) else {
+                                    enqueue_popup_notification(
+                                        "That message type cannot be edited.",
+                                        PopupKind::Error,
+                                        None,
+                                    );
+                                    self.hide(cx);
+                                    return;
+                                };
+                                edit
+                            }
+                            // This pane can still have the text of a rejected edit.
+                            MsgLikeKind::Redacted => {
+                                enqueue_popup_notification(
+                                    "That message was deleted, so it cannot be edited.",
+                                    PopupKind::Error,
+                                    None,
+                                );
+                                return;
                             }
                             // Polls are edited in the poll editor modal, not here.
                             _ => {
@@ -383,9 +304,10 @@ impl Widget for EditingPane {
                 submit_async_request(MatrixRequest::EditMessage {
                     timeline_kind: info.timeline_kind.clone(),
                     timeline_event_item_id: info.event_tl_item.identifier(),
-                    edited_content,
+                    edit,
                 });
                 mentionable_input.clear_mentions();
+                cx.widget_action(self.widget_uid(), EditingPaneAction::Finished);
 
                 // TODO: show a loading spinner within the accept button.
             }
@@ -454,13 +376,37 @@ impl Widget for EditingPane {
 
 impl EditingPane {
     fn hide(&mut self, cx: &mut Cx) {
+        self.forget_rejected_edit();
         let input = self.mentionable_text_input(cx, ids!(editing_content.edit_text_input));
         input.cancel_dictation(cx);
         input.hide_popup(cx);
         self.is_input_focus_pending = false;
         self.is_animating_out = true;
         self.animator_play(cx, ids!(panel.hide));
+        self.release_key_focus(cx);
         self.redraw(cx);
+    }
+
+    /// Takes the key focus away from this pane, which can't use it once it's hidden.
+    fn release_key_focus(&self, cx: &mut Cx) {
+        // Without this check, a pane that was never drawn would seem to have the key focus if nothing else does.
+        if cx.key_focus().is_empty() { return }
+        let edit_text_input = self.mentionable_text_input(cx, ids!(editing_content.edit_text_input)).text_input_ref();
+        if edit_text_input.key_focus(cx)
+            || self.button(cx, ids!(accept_button)).key_focus(cx)
+            || self.button(cx, ids!(cancel_button)).key_focus(cx)
+        {
+            cx.set_key_focus(Area::Empty);
+        }
+    }
+
+    /// Drops the rejected edit that this pane was shown with, if any, now that the user has sent it again or given up on it.
+    fn forget_rejected_edit(&mut self) {
+        if let Some(transaction_id) = self.info.as_mut().and_then(|info| info.rejected_edit_id.take()) {
+            submit_async_request(MatrixRequest::ForgetRejectedEdit { transaction_id });
+            // This timeline's next one can be shown now.
+            SignalToUI::set_ui_signal();
+        }
     }
 
     /// Returns `true` if this pane is currently being shown.
@@ -479,23 +425,18 @@ impl EditingPane {
         self.is_submit_blocked = is_blocked;
     }
 
-    /// Shows this pane to edit the given event again, with the text of an edit that failed to send.
-    pub fn show_failed_edit(
-        &mut self,
-        cx: &mut Cx,
-        event_tl_item: EventTimelineItem,
-        timeline_kind: TimelineKind,
-        edited_text: &str,
-    ) {
-        self.show(cx, event_tl_item, timeline_kind);
-        if !self.is_editing() { return; }
-        let edit_text_input = self.mentionable_text_input(cx, ids!(editing_content.edit_text_input));
-        edit_text_input.set_text(cx, edited_text);
-        edit_text_input.text_input_ref().set_cursor(
-            cx,
-            Cursor { index: edited_text.len(), prefer_next_row: false },
-            false,
-        );
+    /// Shows this pane to edit the given event again, with the text of an edit that was rejected.
+    ///
+    /// This works even if the event can't be edited anymore, e.g., because it was deleted,
+    /// so that the user can still get at what they typed.
+    pub fn show_rejected_edit(&mut self, cx: &mut Cx, event_tl_item: EventTimelineItem, edit: RejectedEdit) {
+        let info = EditingPaneInfo {
+            event_tl_item,
+            timeline_kind: edit.timeline_kind,
+            rejected_edit_id: Some(edit.transaction_id),
+        };
+        self.show_with_text(cx, info, &edit.text);
+        self.mentionable_text_input(cx, ids!(editing_content.edit_text_input)).add_possible_mentions(&edit.mentions);
     }
 
     /// Call this when the result of an edit operation is received.
@@ -522,7 +463,7 @@ impl EditingPane {
             },
             Err(e) => {
                 enqueue_popup_notification(
-                    format!("Failed to edit message: {}", e),
+                    format!("Couldn't send your edit: {}", stringify_timeline_send_error(&e)),
                     PopupKind::Error,
                     None,
                 );
@@ -546,24 +487,24 @@ impl EditingPane {
             return;
         }
 
-        let edit_text_input = self.mentionable_text_input(cx, ids!(editing_content.edit_text_input));
-
-        if let Some(message) = event_tl_item.content().as_message() {
-            edit_text_input.set_text(cx, message.body());
-        } else {
+        let Some(message) = event_tl_item.content().as_message() else {
             enqueue_popup_notification(
                 "That message cannot be edited.",
                 PopupKind::Error,
                 Some(4.0),
             );
             return;
-        }
+        };
+        let text = utils::markdown_from_message(message.msgtype());
+        self.show_with_text(cx, EditingPaneInfo { event_tl_item, timeline_kind, rejected_edit_id: None }, &text);
+    }
 
-
-        self.info = Some(EditingPaneInfo {
-            event_tl_item,
-            timeline_kind,
-        });
+    fn show_with_text(&mut self, cx: &mut Cx, info: EditingPaneInfo, text: &str) {
+        // The user can start another edit while this pane is shown.
+        self.forget_rejected_edit();
+        self.info = Some(info);
+        let edit_text_input = self.mentionable_text_input(cx, ids!(editing_content.edit_text_input));
+        edit_text_input.set_text(cx, text);
 
         self.visible = true;
         self.is_animating_out = false;
@@ -596,6 +537,7 @@ impl EditingPane {
         mentionable_input.release_microphone();
         Some(EditingPaneState {
             event_tl_item: info.event_tl_item.clone(),
+            rejected_edit_id: info.rejected_edit_id.clone(),
             mentionable_input_state: mentionable_input.save_state(),
         })
     }
@@ -607,12 +549,13 @@ impl EditingPane {
         editing_pane_state: EditingPaneState,
         timeline_kind: TimelineKind,
     ) {
-        let EditingPaneState { event_tl_item, mentionable_input_state } = editing_pane_state;
+        let EditingPaneState { event_tl_item, rejected_edit_id, mentionable_input_state } = editing_pane_state;
         self.mentionable_text_input(cx, ids!(editing_content.edit_text_input))
             .restore_state(cx, mentionable_input_state);
         self.info = Some(EditingPaneInfo {
             event_tl_item,
             timeline_kind,
+            rejected_edit_id,
         });
         self.visible = true;
         self.is_animating_out = false;
@@ -660,6 +603,14 @@ impl EditingPaneRef {
     ) {
         let Some(mut inner) = self.borrow_mut() else { return };
         inner.handle_edit_result(cx, timeline_event_item_id, edit_result);
+    }
+
+    /// Returns whether the user has just saved or canceled their edit in this `EditingPane`.
+    pub fn was_finished(&self, actions: &Actions) -> bool {
+        matches!(
+            actions.find_widget_action(self.widget_uid()).cast_ref(),
+            EditingPaneAction::Finished,
+        )
     }
 
     /// Returns whether this `EditingPane` was hidden by the given actions, i.e.,
@@ -711,16 +662,23 @@ impl EditingPaneRef {
         inner.set_submit_blocked(is_blocked);
     }
 
-    /// See [`EditingPane::show_failed_edit()`].
-    pub fn show_failed_edit(
-        &self,
-        cx: &mut Cx,
-        event_tl_item: EventTimelineItem,
-        timeline_kind: TimelineKind,
-        edited_text: &str,
-    ) {
+    /// See [`EditingPane::show_rejected_edit()`].
+    pub fn show_rejected_edit(&self, cx: &mut Cx, event_tl_item: EventTimelineItem, edit: RejectedEdit) {
         let Some(mut inner) = self.borrow_mut() else { return };
-        inner.show_failed_edit(cx, event_tl_item, timeline_kind, edited_text);
+        inner.show_rejected_edit(cx, event_tl_item, edit);
+    }
+
+    /// Returns whether this pane was shown with the rejected edit with the given ID.
+    pub fn has_rejected_edit(&self, transaction_id: &TransactionId) -> bool {
+        self.borrow().is_some_and(|inner| {
+            inner.info.as_ref().is_some_and(|info| info.rejected_edit_id.as_deref() == Some(transaction_id))
+        })
+    }
+
+    /// See [`EditingPane::forget_rejected_edit()`].
+    pub fn forget_rejected_edit(&self) {
+        let Some(mut inner) = self.borrow_mut() else { return };
+        inner.forget_rejected_edit();
     }
 
     /// Hides the editing pane immediately and clears its state without animating it out.
@@ -732,9 +690,7 @@ impl EditingPaneRef {
             .cancel_dictation(cx);
         inner.mentionable_text_input(cx, ids!(editing_content.edit_text_input))
             .hide_popup(cx);
-        if inner.visible {
-            cx.revert_key_focus();
-        }
+        inner.release_key_focus(cx);
         inner.visible = false;
         inner.animator_cut(cx, ids!(panel.hide));
         inner.is_animating_out = false;
@@ -753,5 +709,78 @@ impl EditingPaneRef {
 /// The state of the EditingPane, used for saving/restoring its state.
 pub struct EditingPaneState {
     event_tl_item: EventTimelineItem,
+    rejected_edit_id: Option<OwnedTransactionId>,
     mentionable_input_state: MentionableTextInputState,
+}
+
+/// An edit of a message's text, before it's built into the edited content to send.
+///
+/// Building that content means parsing Markdown, so the background task
+/// that sends the edit builds it with [`MessageEdit::into_content()`], not the UI thread.
+#[derive(Clone, Debug)]
+pub struct MessageEdit {
+    /// The message before this edit, which keeps everything but its text.
+    original: MessageType,
+    /// The edited text, in Markdown.
+    text: String,
+    mentions: Mentions,
+}
+
+impl MessageEdit {
+    /// Returns an edit of the given message's text, or `None` if that type of message can't be edited.
+    fn new(original: &MessageType, text: String, mentions: Mentions) -> Option<Self> {
+        matches!(
+            original,
+            MessageType::Text(_) | MessageType::Emote(_) | MessageType::Image(_)
+                | MessageType::Audio(_) | MessageType::File(_) | MessageType::Video(_)
+        ).then(|| Self { original: original.clone(), text, mentions })
+    }
+
+    /// Builds the edited content to send.
+    ///
+    /// This parses Markdown, so don't call it on the UI thread.
+    pub fn into_content(self) -> EditedContent {
+        /// Replaces a media message's caption with the given Markdown.
+        fn set_caption(body: &mut String, formatted: &mut Option<FormattedBody>, markdown: &str) {
+            *body = utils::plain_body_from_markdown(markdown);
+            *formatted = FormattedBody::markdown(markdown);
+        }
+
+        let text = self.text.as_str();
+        let msgtype = match self.original {
+            // TODO: try to distinguish between plaintext, markdown, and html messages,
+            //       For now, we just assume that all messages are markdown.
+            //       But this is a problem, since the body of the text/emote message might not be markdown.
+
+            // TODO: also handle "/html" or "/plain" prefixes, just like when sending new messages.
+            MessageType::Emote(_) => utils::with_plain_body(MessageType::emote_markdown(text)),
+            // TODO: support adding/removing attachments.
+            //       For now, we just support modifying the body/formatted body of the message.
+            // TODO: once we update the matrix-sdk dependency, we can use the new
+            //       `EditedContent::MediaCaption` variant to edit media messages captions only.
+            MessageType::Image(mut image) => {
+                set_caption(&mut image.body, &mut image.formatted, text);
+                MessageType::Image(image)
+            }
+            MessageType::Audio(mut audio) => {
+                set_caption(&mut audio.body, &mut audio.formatted, text);
+                MessageType::Audio(audio)
+            }
+            MessageType::File(mut file) => {
+                set_caption(&mut file.body, &mut file.formatted, text);
+                MessageType::File(file)
+            }
+            MessageType::Video(mut video) => {
+                set_caption(&mut video.body, &mut video.formatted, text);
+                MessageType::Video(video)
+            }
+            // `new()` allows only text messages besides the types above.
+            _ => utils::with_plain_body(MessageType::text_markdown(text)),
+        };
+        let mut content = RoomMessageEventContentWithoutRelation::new(msgtype);
+        // TODO: once we update the matrix-sdk dependency, also set the
+        //       mentions on the EditedContent::MediaCaption variant.
+        content.mentions = Some(self.mentions);
+        EditedContent::RoomMessage(content)
+    }
 }

@@ -16,12 +16,13 @@ use matrix_sdk::{
     room::RoomMember,
     ruma::{
         events::{Mentions, room::member::MembershipState},
-        OwnedRoomId, OwnedUserId,
+        OwnedRoomId, OwnedUserId, UserId,
     },
 };
 use crate::{
     home::rooms_list::RoomsListRef,
     profile::user_profile::member_display_name,
+    settings::app_preferences::AppPreferencesGlobal,
     shared::{
         emoji_catalog::{can_draw, get_emoji_catalog, get_shortcode, with_skin_tone, without_skin_tone},
         emoji_picker::{EmojiPickerAction, get_picked_emoji},
@@ -138,6 +139,14 @@ impl Widget for MentionableTextInput {
             self.redraw(cx);
         }
 
+        // Holding down Enter shouldn't send anything, as its press may have just picked a mention, or saved an edit
+        // and brought the user back to a message that they aren't done writing.
+        if let Event::KeyDown(KeyEvent { key_code: KeyCode::ReturnKey | KeyCode::NumpadEnter, is_repeat: true, modifiers, .. }) = event
+            && (modifiers.is_primary() || (cx.global::<AppPreferencesGlobal>().0.send_on_enter && !modifiers.any()))
+        {
+            return;
+        }
+
         // Handle events/actions that are relevant to a currently-open mention popup.
         if popup_ref.is_open_for(uid) {
             // On a window resize, the textinput moved, so re-anchor the popup to the cursor.
@@ -168,7 +177,7 @@ impl Widget for MentionableTextInput {
                             popup_ref.move_focus(cx, -1);
                             return;
                         }
-                        KeyCode::ReturnKey => {
+                        KeyCode::ReturnKey | KeyCode::NumpadEnter => {
                             if let Some(item) = popup_ref.focused_item() {
                                 self.selection_made(cx, item);
                                 return;
@@ -295,7 +304,15 @@ impl Widget for MentionableTextInput {
     }
 
     fn draw_walk(&mut self, cx: &mut Cx2d, scope: &mut Scope, walk: Walk) -> DrawStep {
-        self.view.draw_walk(cx, scope, walk)
+        let text_input = self.text_input_ref();
+        let send_on_enter = cx.global::<AppPreferencesGlobal>().0.send_on_enter;
+        // Drawing the text input also tells the platform whether a physical Enter key adds a line. If so, mobile platforms
+        // add it without sending us the key press, which the popup needs, so we never tell them that while it's open.
+        let does_popup_need_enter = !has_only_soft_keyboard(cx) && self.popup_ref(cx).is_open_for(self.widget_uid());
+        text_input.set_submit_on_enter(send_on_enter || does_popup_need_enter);
+        let step = self.view.draw_walk(cx, scope, walk);
+        text_input.set_submit_on_enter(send_on_enter);
+        step
     }
 
     fn text(&self) -> String {
@@ -453,7 +470,7 @@ impl MentionableTextInput {
         let text_to_insert = match &item {
             MentionItem::User { user_id, display_name, .. } => {
                 self.possible_mentions.user_ids.insert(user_id.clone());
-                format!("[{}]({}) ", display_name, user_id.matrix_to_uri())
+                format!("{} ", user_mention_link(user_id, display_name))
             }
             MentionItem::NotifyRoom { .. } => {
                 self.possible_mentions.room = true;
@@ -634,6 +651,39 @@ impl MentionableTextInputRef {
         inner.mentioned_room_links = state.mentioned_room_links;
     }
 
+    /// Inserts a mention of the given user in place of the selected text, or at the cursor if there's none,
+    /// then focuses this input so that the user can keep typing after it.
+    pub fn insert_mention(&self, cx: &mut Cx, user_id: &UserId, name: &str) {
+        let Some(mut inner) = self.borrow_mut() else { return };
+        inner.close_popup(cx);
+        let text_input = inner.text_input_ref();
+        // `replace_range` refuses to replace text that a soft keyboard is still composing, and setting the selection ends that.
+        let selection = text_input.selection();
+        text_input.set_selection(cx, selection);
+        let (start, end) = (selection.start().index, selection.end().index);
+        let text = text_input.text();
+        // Keep the mention apart from the words around it.
+        let space_before = if text[..start].chars().next_back().is_some_and(|c| !c.is_whitespace()) { " " } else { "" };
+        let space_after = if text[end..].chars().next().is_some_and(char::is_whitespace) { "" } else { " " };
+        let mention = format!("{space_before}{}{space_after}", user_mention_link(user_id, name));
+        match text_input.replace_range(cx, start..end, &mention, UndoGroup::New) {
+            Ok(()) => {
+                inner.possible_mentions.user_ids.insert(user_id.to_owned());
+            }
+            Err(e) => error!("Failed to insert a mention of {user_id} into the message input: {e:?}"),
+        }
+        text_input.set_key_focus(cx);
+    }
+
+    /// Adds the given mentions to the ones that this input's text might have,
+    /// e.g., when a message that failed to send is put back into this input.
+    pub fn add_possible_mentions(&self, mentions: &Mentions) {
+        if let Some(mut inner) = self.borrow_mut() {
+            inner.possible_mentions.user_ids.extend(mentions.user_ids.iter().cloned());
+            inner.possible_mentions.room |= mentions.room;
+        }
+    }
+
     /// Clears the possible mentions, e.g., after we've sent the edit.
     pub fn clear_mentions(&self) {
         if let Some(mut inner) = self.borrow_mut() {
@@ -653,7 +703,7 @@ impl MentionableTextInputRef {
         let entered_text = inner.add_via_to_room_links(entered_text);
         match slash_commands::parse_input(&entered_text, inner.user_power_levels) {
             SlashCommandOutcome::Message(message) => SlashCommandOutcome::Message(
-                message.add_mentions(inner.real_mentions_in_markdown(&entered_text))
+                message.with_mentions(inner.real_mentions_in_markdown(&entered_text))
             ),
             other => other,
         }
@@ -778,8 +828,13 @@ struct ActiveTrigger {
     start_byte: usize,
 }
 
+/// Returns the Markdown link that mentions the given user, with `name` as its text.
+fn user_mention_link(user_id: &UserId, name: &str) -> String {
+    format!("[{name}]({})", user_id.matrix_to_uri())
+}
+
 /// Returns true if `text` contains a standalone `@room` word.
-fn contains_room_mention(text: &str) -> bool {
+pub(crate) fn contains_room_mention(text: &str) -> bool {
     const ROOM_MENTION: &str = "@room";
     text.match_indices(ROOM_MENTION).any(|(i, _)| {
         let has_whitespace_before = text[..i].chars().next_back().is_none_or(|c| c.is_whitespace());

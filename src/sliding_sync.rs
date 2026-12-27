@@ -6,16 +6,16 @@ use eyeball::Subscriber;
 use eyeball_im::VectorDiff;
 use futures_util::{future::{Abortable, OptionFuture, join_all}, pin_mut, stream, StreamExt};
 use imbl::Vector;
-use makepad_widgets::{error, image_cache::image_size_by_data, log, warning, Cx, SignalToUI, WidgetUid};
+use makepad_widgets::{error, log, warning, Cx, SignalToUI, WidgetUid};
 use matrix_sdk_base::{crypto::{DecryptionSettings, TrustRequirement}, latest_event::LatestEventValue as BaseLatestEventValue};
 use matrix_sdk::{
-    authentication::oauth::{error::{OAuthDiscoveryError, OAuthError}, registration::{ApplicationType, ClientMetadata, Localized, OAuthGrantType}, OAuthAuthorizationData}, config::RequestConfig, encryption::{identities::Device, recovery::{IdentityResetHandle, RecoveryError, RecoveryState}, secret_storage::SecretStorageError, CrossSigningResetAuthType, EncryptionSettings}, event_cache::{EventCacheDropHandles, RoomEventCache, ThreadEventCache}, event_handler::EventHandlerDropGuard, media::MediaRequestParameters, room::{edit::EditedContent, reply::Reply, Receipts, RoomMemberRole}, serde_helpers::{extract_relation, extract_thread_root}, ruma::{
-        api::{client::{alias::get_alias, authenticated_media::get_media_preview, discovery::get_authorization_server_metadata::v1::{AccountManagementAction, AccountManagementActionData, Prompt}, profile::{AvatarUrl, DisplayName}, receipt::create_receipt::v3::ReceiptType, session::get_login_types::v3::LoginType, uiaa::{self, AuthData, AuthType, MatrixUserIdentifier, UserIdentifier}}, error::{ErrorKind, RetryAfter}}, events::{
+    authentication::oauth::{error::{OAuthDiscoveryError, OAuthError}, registration::{ApplicationType, ClientMetadata, Localized, OAuthGrantType}, OAuthAuthorizationData}, config::RequestConfig, encryption::{identities::Device, recovery::{IdentityResetHandle, RecoveryError, RecoveryState}, secret_storage::{ImportError, SecretStorageError}, CrossSigningResetAuthType, EncryptionSettings}, event_cache::{EventCacheDropHandles, RoomEventCache, ThreadEventCache}, event_handler::EventHandlerDropGuard, media::MediaRequestParameters, room::{edit::EditedContent, reply::Reply, Receipts, RoomMemberRole}, serde_helpers::{extract_relation, extract_thread_root}, ruma::{
+        api::{client::{alias::get_alias, authenticated_media::get_media_preview, discovery::get_authorization_server_metadata::v1::{AccountManagementAction, AccountManagementActionData, Prompt}, membership::joined_rooms, profile::{AvatarUrl, DisplayName}, receipt::create_receipt::v3::ReceiptType, session::get_login_types::v3::LoginType, state::get_state_event_for_key, uiaa::{self, AuthData, AuthType, MatrixUserIdentifier, UserIdentifier}}, error::{ErrorKind, RetryAfter}}, events::{
             media_preview_config::MediaPreviewConfigEventContent,
             receipt::{ReceiptThread, ReceiptType as ReceiptEventType},
             relation::RelationType,
             room::{
-                encrypted::Relation as EncryptedRelation, member::MembershipState, message::{MessageType, Relation, RoomMessageEventContent, TextMessageEventContent}, pinned_events::RoomPinnedEventsEventContent, power_levels::{RoomPowerLevels, SyncRoomPowerLevelsEvent}, redaction::SyncRoomRedactionEvent, tombstone::RoomTombstoneEventContent, MediaSource
+                encrypted::Relation as EncryptedRelation, member::{MembershipState, RoomMemberEventContent}, message::{LocationMessageEventContent, MessageType, Relation, RoomMessageEventContent, TextMessageEventContent}, power_levels::{RoomPowerLevels, SyncRoomPowerLevelsEvent}, redaction::SyncRoomRedactionEvent, tombstone::RoomTombstoneEventContent, MediaSource
             }, poll::{unstable_end::UnstablePollEndEventContent, unstable_response::UnstablePollResponseEventContent, unstable_start::{NewUnstablePollStartEventContent, UnstablePollStartContentBlock, UnstablePollStartEventContent}}, AnyMessageLikeEventContent, AnySyncMessageLikeEvent, AnySyncTimelineEvent, MessageLikeEventType, StateEventType
         }, MilliSecondsSinceUnixEpoch, OwnedEventId, OwnedMxcUri, OwnedRoomId, OwnedTransactionId, OwnedUserId, RoomOrAliasId, TransactionId, UserId, serde::Raw
     }, notification_settings::RoomNotificationMode, send_queue::{LocalEcho, LocalEchoContent, RoomSendQueueUpdate, SendQueueUpdate}, sliding_sync::VersionBuilder, store::SerializableEventContent, Client, ClientBuildError, HttpError, OwnedServerName, Room, RoomDisplayName, RoomMemberships, RoomState, SessionChange, SuccessorRoom
@@ -24,31 +24,33 @@ use matrix_sdk::Error;
 #[cfg(not(target_os = "ios"))]
 use matrix_sdk::utils::local_server::{LocalServerBuilder, LocalServerResponse};
 use matrix_sdk_ui::{
-    RoomListService, Timeline, encryption_sync_service, room_list_service::{self, RoomListItem, RoomListLoadingState, filters}, sync_service::{self, SyncService}, timeline::{AttachmentSource, EventSendState, LatestEventValue, RedactError, RoomExt, TimelineEventItemId, TimelineFocus, TimelineItem, TimelineItemContent, TimelineReadReceiptTracking, TimelineDetails}
+    RoomListService, Timeline, encryption_sync_service, room_list_service::{self, RoomListItem, RoomListLoadingState, filters}, sync_service::{self, SyncService}, timeline::{AttachmentSource, EditError, EventSendState, LatestEventValue, Profile, RedactError, RoomExt, TimelineEventItemId, TimelineFocus, TimelineItem, TimelineItemContent, TimelineReadReceiptTracking, TimelineDetails}
 };
 use robius_notifications::Completion;
 #[cfg(not(target_os = "ios"))]
 use robius_open::Uri;
-use ruma::{EventId, OwnedRoomAliasId, OwnedRoomOrAliasId, RoomId, events::{fully_read::FullyReadEventContent, tag::Tags}, room::JoinRuleSummary};
+use ruma::{EventId, OwnedRoomAliasId, OwnedRoomOrAliasId, RoomId, events::{fully_read::FullyReadEventContent, tag::{TagName, Tags}}, room::JoinRuleSummary};
 use rustc_hash::FxBuildHasher;
+use serde::{Deserialize, Serialize};
 use tokio::{
     runtime::Handle,
     sync::{broadcast, mpsc::{Sender, UnboundedReceiver, UnboundedSender}, oneshot, watch, Notify}, task::JoinHandle, time::{Instant, error::Elapsed},
 };
 use url::Url;
-use std::{borrow::Cow, cmp::{max, min}, future::Future, iter::Peekable, ops::{Deref, DerefMut, Not}, path::{Path, PathBuf}, sync::{Arc, LazyLock, Mutex, atomic::{AtomicBool, AtomicU64, Ordering}}, time::{Duration, SystemTime}};
+use std::{borrow::Cow, cmp::{max, min}, future::Future, iter::Peekable, ops::{Deref, DerefMut, Not}, path::{Path, PathBuf}, sync::{Arc, LazyLock, Mutex, atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering}}, time::{Duration, SystemTime}};
 use std::io;
 use hashbrown::{HashMap, HashSet};
+use crate::deep_links::{LOGIN_REDIRECT_SCHEME, LOGIN_REDIRECT_URI};
 use crate::{
     app::AppStateAction, app_data_dir, cache_dir, avatar_cache::AvatarUpdate, event_preview::{BeforeText, TextPreview, text_preview_of_poll_with_votes, text_preview_of_raw_timeline_event, text_preview_of_timeline_item}, home::{
-        add_room::KnockResultAction, create_room_modal::{CreateRoomAction, NewRoomDetails, create_room}, invite_screen::{JoinRoomResultAction, LeaveRoomResultAction}, link_preview::LinkPreviewData, main_desktop_ui::MainDesktopUiAction, navigation_tab_bar::NavigationBarAction, poll::{ChosenPollVote, PollData, PollVoteStatus, poll_end_fallback_text}, poll_editor_modal::{PollEditError, PollEditorModalAction, PollVoters}, room_screen::{InviteResultAction, RoomLink, RoomLinkDestination, RoomLinkResolved, TimelineUpdate}, rooms_list::{self, InvitedRoomInfo, InviterInfo, JoinedRoomInfo, LatestEventPreview, RoomsListUpdate, enqueue_rooms_list_update}, rooms_list_header::{RoomListSyncStatus, RoomsListHeaderAction}, send_status_indicator::{stringify_send_error, stringify_timeline_send_error, upload_percent}, timeline_items::index_of_event, tombstone_footer::SuccessorRoomDetails
-    }, login::login_screen::LoginAction, logout::{logout_confirm_modal::LogoutAction, logout_state_machine::{LogoutConfig, is_logout_in_progress, is_logout_past_point_of_no_return, logout_with_state_machine}}, media_cache::{MediaCacheEntry, MediaCacheEntryRef}, moderation::{self, MemberModeration, ReportTarget, UserMessage}, notifications::{self, ExecutorRequest, ExecutorSender, NotificationKey, NotificationPrefs, NotificationsRequestSender, NotificationsTask, OwnReceipt, PendingAction, SessionEnd, SessionState}, persistence::{self, ClientSessionPersisted, load_app_state}, profile::{
+        add_room::KnockResultAction, create_room_modal::{CreateRoomAction, NewRoomDetails, create_room}, editing_pane::MessageEdit, event_reaction_list::get_reaction_name, invite_screen::{JoinRoomResultAction, LeaveRoomResultAction}, keyword_highlights::observe_keyword_rules, link_preview::LinkPreviewData, main_desktop_ui::MainDesktopUiAction, navigation_tab_bar::NavigationBarAction, poll::{ChosenPollVote, PollData, PollVoteStatus, poll_end_fallback_text}, poll_editor_modal::{PollEditError, PollEditorModalAction, PollVoters}, room_screen::{InviteResultAction, RoomLink, RoomLinkDestination, RoomLinkResolved, TimelineUpdate}, rooms_list::{self, InvitedRoomInfo, InviterInfo, JoinedRoomInfo, LatestEventPreview, RoomsListUpdate, enqueue_rooms_list_update}, rooms_list_header::{RoomListSyncStatus, RoomsListHeaderAction}, send_status_indicator::{stringify_send_error, stringify_timeline_send_error, upload_percent}, timeline_items::index_of_event, tombstone_footer::SuccessorRoomDetails
+    }, image_utils::get_media_upload_info, join_leave_room_modal::{JoinLeaveModalKind, JoinLeaveRoomModalAction}, leftover_rooms_sync::leftover_rooms_handler, login::login_screen::LoginAction, logout::{delete_account_modal::DeleteAccountModalAction, logout_confirm_modal::LogoutAction, logout_state_machine::{AccountDeletion, LogoutConfig, delete_account_with_state_machine, is_logout_in_progress, is_logout_past_point_of_no_return, logout_with_state_machine}}, media_cache::{MediaCacheEntry, MediaCacheEntryRef}, moderation::{self, MemberModeration, ReportTarget, UserMessage}, notifications::{self, ExecutorRequest, ExecutorSender, NotificationKey, NotificationPrefs, NotificationsRequestSender, NotificationsTask, OwnReceipt, PendingAction, PinChanges, RoomAction, SessionEnd, SessionState}, persistence::{self, ClientSessionPersisted, load_app_state}, profile::{
         user_profile::UserProfile,
         user_profile_cache::{UserProfileUpdate, enqueue_user_profile_update},
         user_verification_cache::{UserVerificationState, UserVerificationUpdate, enqueue_user_verification_update},
-    }, room::{FetchedRoomPreview, RoomAvatar, RoomPreviewAction, membership::{JoinMethod, RemovedBy, RoomMembership, RoomMembershipUpdate, enqueue_room_membership_update}, pinned_messages_list::PinnedMessagesAction, room_members_list::{LISTED_MEMBERSHIPS, RoomMembersChanged, RoomMembersFetchAction}}, room_info_sync::{room_info_subscriber_handler, set_room_notification_mode}, room_preview_cache::{RoomPreviewUpdate, enqueue_room_preview_update}, settings::{account_settings::AccountManagementUrl, media_preview_config::{RoomMediaRules, get_room_media_rules, handle_media_preview_config_subscriber, observe_room_media_rules, spawn_media_preview_config_writer}, notification_settings::{AccountNotificationRulesChange, spawn_account_notification_rules_handler}}, shared::{
-        attachment_download::{MediaDownloadResult, media_source_mxc}, avatar::AvatarState, file_upload_modal::{AttachmentUpload, FileUploadAttemptId, FileUploadMetadata}, jump_to_bottom_button::UnreadMessageCount, mention_popup::{MentionItem, RoomMentionCandidate}, mentionable_text_input::MentionMatches, popup_list::{PopupKind, enqueue_popup_notification}, recent_emojis::{handle_recent_emojis_subscriber, spawn_recent_emoji_writer}
-    }, space_service_sync::space_service_loop, threads_list_sync::{get_bundled_thread_summary, threads_list_subscriber_handler}, utils::{self, AVATAR_THUMBNAIL_FORMAT, MatchQuality, RoomNameId, VecDiff, alias_localpart, get_name_or_alias}, verification::{add_verification_event_handlers_and_sync_client, handle_user_devices_subscriber, handle_user_identities_subscriber}
+    }, push::{self, PushRequest}, room::{BasicRoomDetails, FetchedRoomPreview, RoomAvatar, RoomPreviewAction, leave_warning::LeaveImpact, membership::{JoinMethod, RemovedBy, RoomMembership, RoomMembershipUpdate, enqueue_room_membership_update}, pinned_messages_list::PinnedMessagesAction, room_members_list::{LISTED_MEMBERSHIPS, RoomMembersChanged, RoomMembersFetchAction}}, room_info_sync::{num_joined_members, room_info_subscriber_handler, set_room_notification_mode}, room_preview_cache::{RoomPreviewUpdate, enqueue_room_preview_update}, settings::{account_settings::AccountManagementUrl, media_preview_config::{RoomMediaRules, get_room_media_rules, handle_media_preview_config_subscriber, observe_room_media_rules, spawn_media_preview_config_writer}, notification_settings::{AccountNotificationRulesChange, spawn_account_notification_rules_handler}}, shared::{
+        attachment_download::{MediaDownloadResult, media_source_mxc, stringify_download_error}, avatar::AvatarState, file_upload_modal::{AttachmentUpload, FileUploadAttemptId, FileUploadMetadata}, jump_to_bottom_button::UnreadMessageCount, mention_popup::{MentionItem, RoomMentionCandidate}, mentionable_text_input::MentionMatches, popup_list::{PopupItem, PopupKind, enqueue_popup_item, enqueue_popup_notification}, recent_emojis::{handle_recent_emojis_subscriber, spawn_recent_emoji_writer}, slash_commands::NewMessage
+    }, space_service_sync::space_service_loop, threads_list_sync::{get_bundled_thread_summary, threads_list_subscriber_handler}, unreads_sync::unreads_subscriber_handler, utils::{self, AVATAR_THUMBNAIL_FORMAT, MatchQuality, RoomNameId, STORAGE_PROBLEM_TEXT, UNKNOWN_ERROR_TEXT, VecDiff, alias_localpart, explain_matrix_error, get_name_or_alias, stringify_event_cache_error, stringify_http_error, stringify_io_error, stringify_timeline_load_error}, verification::{add_verification_event_handlers_and_sync_client, handle_user_devices_subscriber, handle_user_identities_subscriber}
 };
 
 #[derive(Parser, Default)]
@@ -204,14 +206,15 @@ async fn build_client(
     let mut builder = base_client_builder(&db_path, &passphrase)
         .server_name_or_homeserver_url(homeserver_url)
         // The sliding sync proxy has now been deprecated in favor of native sliding sync.
-        .sliding_sync_version_builder(VersionBuilder::DiscoverUnstable);
+        .sliding_sync_version_builder(VersionBuilder::DiscoverUnstable)
+        .cross_process_store_config(matrix_sdk::cross_process_lock::CrossProcessLockConfig::multi_process(persistence::MAIN_PROCESS_NAME));
 
     if let Some(proxy) = cli.proxy.as_ref() {
         builder = builder.proxy(proxy.clone());
     }
 
     let client = builder.build().await?;
-    persistence::set_session_callbacks(&client);
+    persistence::prepare_session_client(&client, persistence::MAIN_PROCESS_NAME).await;
     let homeserver_url =  client.homeserver().to_string();
     Ok((
         client,
@@ -248,7 +251,7 @@ async fn login(
                 status: format!("Logging in as {}...", cli.user_id),
             });
             // Attempt to login using the CLI-provided username & password.
-            let login_result = client
+            client
                 .matrix_auth()
                 .login_username(&cli.user_id, &cli.password)
                 .initial_device_display_name("robrix-un-pw")
@@ -260,16 +263,16 @@ async fn login(
                 // enqueue_popup_notification(status.clone());
                 enqueue_rooms_list_update(RoomsListUpdate::Status { status });
                 if let Err(e) = persistence::save_session(&client, client_session).await {
-                    let err_msg = format!("Failed to save session state to storage: {e}");
-                    error!("{err_msg}");
-                    enqueue_popup_notification(err_msg, PopupKind::Error, None);
+                    error!("Failed to save session state to storage: {e:?}");
+                    enqueue_popup_notification(
+                        "Failed to save your login, so you may need to log in again the next time you start Robrix.",
+                        PopupKind::Error,
+                        None,
+                    );
                 }
                 Ok((client, None))
             } else {
-                let err_msg = format!("Failed to login as {}: {:?}", cli.user_id, login_result);
-                enqueue_popup_notification(err_msg.clone(), PopupKind::Error, None);
-                enqueue_rooms_list_update(RoomsListUpdate::Status { status: err_msg.clone() });
-                bail!(err_msg);
+                bail!("BUG: the client isn't logged in as {} even though its login succeeded", cli.user_id);
             }
         }
 
@@ -382,7 +385,7 @@ pub enum RecoveryAction {
     Recovered,
     RecoveryFailed(String),
     /// The homeserver wants the user to approve the identity reset first.
-    IdentityResetNeedsApproval(IdentityResetAuth),
+    IdentityResetNeedsApproval(ApprovalMethod),
     IdentityResetDone,
     /// `is_incomplete` means the reset already changed the account before it failed.
     IdentityResetFailed {
@@ -399,7 +402,7 @@ impl std::fmt::Debug for RecoveryAction {
             Self::BackupHeldByOtherDevice => write!(f, "BackupHeldByOtherDevice"),
             Self::Recovered => write!(f, "Recovered"),
             Self::RecoveryFailed(e) => write!(f, "RecoveryFailed({e})"),
-            Self::IdentityResetNeedsApproval(auth) => write!(f, "IdentityResetNeedsApproval({auth:?})"),
+            Self::IdentityResetNeedsApproval(method) => write!(f, "IdentityResetNeedsApproval({method:?})"),
             Self::IdentityResetDone => write!(f, "IdentityResetDone"),
             Self::IdentityResetFailed { error, is_incomplete } => write!(f, "IdentityResetFailed({error}, is_incomplete: {is_incomplete})"),
             Self::IdentityResetAbandoned => write!(f, "IdentityResetAbandoned"),
@@ -407,13 +410,45 @@ impl std::fmt::Debug for RecoveryAction {
     }
 }
 
-/// How the user can approve an encryption identity reset.
-#[derive(Clone, Debug)]
-pub enum IdentityResetAuth {
+/// How the user can approve a sensitive change to their account,
+/// like resetting its encryption identity or deleting it.
+#[derive(Clone, Debug, PartialEq)]
+pub enum ApprovalMethod {
     /// Approve on this web page: an OAuth account page or a legacy SSO fallback page.
-    BrowserApproval(Url),
+    Browser(Url),
     /// Enter the account password.
     Password,
+}
+
+impl ApprovalMethod {
+    /// Returns the way to approve a request that the homeserver answered with the given `info`,
+    /// or `None` if Robrix doesn't support any of the ways that it accepts.
+    pub fn from_uiaa_info(client: &Client, info: &uiaa::UiaaInfo) -> Option<Self> {
+        let has_single_stage = |stage: AuthType| info.flows.iter()
+            .any(|flow| flow.stages.len() == 1 && flow.stages[0] == stage);
+        if has_single_stage(AuthType::Password) {
+            return Some(Self::Password);
+        }
+        // Legacy SSO accounts approve on the fallback web page, which we then acknowledge.
+        let session = info.session.as_ref().filter(|_| has_single_stage(AuthType::Sso))?;
+        let mut url = client.homeserver();
+        // `pop_if_empty` keeps the path prefix of a homeserver served under one.
+        url.path_segments_mut().ok()?
+            .pop_if_empty()
+            .extend(["_matrix", "client", "v3", "auth", "m.login.sso", "fallback", "web"]);
+        url.query_pairs_mut().append_pair("session", session);
+        Some(Self::Browser(url))
+    }
+}
+
+/// Returns the data that approves a request with the given user's password.
+pub fn password_auth_data(user_id: &UserId, password: String, session: Option<String>) -> AuthData {
+    let mut auth = uiaa::Password::new(
+        UserIdentifier::Matrix(MatrixUserIdentifier::new(user_id.to_string())),
+        password,
+    );
+    auth.session = session;
+    AuthData::Password(auth)
 }
 
 /// An identity reset waiting on the user's approval or password.
@@ -457,7 +492,7 @@ pub enum DirectMessageRoomAction {
 }
 
 /// Either a main room timeline or a thread-focused timeline.
-#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum TimelineKind {
     MainRoom {
         room_id: OwnedRoomId,
@@ -468,6 +503,14 @@ pub enum TimelineKind {
     },
 }
 impl TimelineKind {
+    /// Returns the thread with the given root, or the room's main timeline without one.
+    pub fn new(room_id: OwnedRoomId, thread_root_event_id: Option<OwnedEventId>) -> Self {
+        match thread_root_event_id {
+            Some(thread_root_event_id) => TimelineKind::Thread { room_id, thread_root_event_id },
+            None => TimelineKind::MainRoom { room_id },
+        }
+    }
+
     pub fn room_id(&self) -> &OwnedRoomId {
         match self {
             TimelineKind::MainRoom { room_id } => room_id,
@@ -520,6 +563,12 @@ pub enum MatrixRequest {
     Logout {
         is_desktop: bool,
     },
+    /// Request to delete the user's account, and then log out.
+    #[doc(alias("deactivate"))]
+    DeleteAccount {
+        deletion: AccountDeletion,
+        is_desktop: bool,
+    },
     /// Request from a new UI to attach to the Matrix core, which starts the session's UI phase
     /// (sync, the rooms list, notifications) or gives this UI its own copies of the UI-facing tasks.
     AttachUi,
@@ -532,12 +581,26 @@ pub enum MatrixRequest {
     /// The user dismissed the given notification.
     NotificationDismissed {
         key: NotificationKey,
+        /// Dropping this tells the OS that we're done with this dismissal, which we do once its state is saved.
+        completion: Completion,
     },
     /// Request to finish the notification work that the OS started Robrix for.
     ResumeNotificationWork {
         /// Dropping this tells the OS that we're done with this work.
         completion: Completion,
     },
+    /// Request from a timeline that was just loaded to get its rejected edits,
+    /// each via a [`TimelineUpdate::EditRejected`], and the user's votes that haven't been sent yet,
+    /// each via a [`TimelineUpdate::PollVote`].
+    GetUnsentChanges {
+        timeline_kind: TimelineKind,
+    },
+    /// The user has sent the rejected edit with the given ID again or given up on it, so we don't have to keep it.
+    ForgetRejectedEdit {
+        transaction_id: OwnedTransactionId,
+    },
+    /// A request for the pusher manager, e.g. a push that arrived, or a new endpoint from the push service.
+    Push(PushRequest),
     /// Request to paginate the older (or newer) events of a room or thread timeline.
     PaginateTimeline {
         timeline_kind: TimelineKind,
@@ -545,11 +608,16 @@ pub enum MatrixRequest {
         num_events: u16,
         direction: PaginationDirection,
     },
+    /// The given timeline doesn't show the items of the last [`TimelineUpdate::DroppedItems`] anymore,
+    /// so they don't have to be kept up to date.
+    ForgetDroppedItems {
+        timeline_kind: TimelineKind,
+    },
     /// Request to edit the content of an event in the given room's timeline.
     EditMessage {
         timeline_kind: TimelineKind,
         timeline_event_item_id: TimelineEventItemId,
-        edited_content: EditedContent,
+        edit: MessageEdit,
     },
     /// Request to fetch the full details of the given event in the given room's timeline.
     FetchDetailsForEvent {
@@ -605,6 +673,11 @@ pub enum MatrixRequest {
     /// Request to leave the given room.
     LeaveRoom {
         room_id: OwnedRoomId,
+    },
+    /// Works out what leaving the given joined room would mean for it,
+    /// and then opens a [`JoinLeaveRoomModal`](crate::join_leave_room_modal::JoinLeaveRoomModal) to ask the user about it.
+    ConfirmLeavingRoom {
+        details: BasicRoomDetails,
     },
     /// Request to get the actual list of members in a room.
     ///
@@ -715,7 +788,6 @@ pub enum MatrixRequest {
     /// That receipt covers older thread replies too, and each thread with newer replies gets its own.
     MarkRoomAsRead {
         room_id: OwnedRoomId,
-        receipt_type: ReceiptType,
     },
     /// Request to set the favorite flag for the given room.
     SetIsFavorite {
@@ -794,6 +866,9 @@ pub enum MatrixRequest {
     /// Request to fetch the URL of the homeserver's account management page.
     /// The response is delivered via [`AccountDataAction::AccountManagementUrlFetched`].
     GetAccountManagementUrl,
+    /// Request to fetch the URL of the homeserver's web page for deleting an account.
+    /// The response is delivered via [`DeleteAccountModalAction::UrlFetched`].
+    GetAccountDeletionUrl,
     /// Request to verify this device by sending an outgoing verification request
     /// to the user's other logged-in devices, which'll open the verification modal.
     RequestSelfVerification,
@@ -841,7 +916,7 @@ pub enum MatrixRequest {
     /// Request to send a message to the given room.
     SendMessage {
         timeline_kind: TimelineKind,
-        message: RoomMessageEventContent,
+        message: MessageToSend,
         replied_to: Option<Reply>,
         #[cfg(feature = "tsp")]
         sign_with_tsp: bool,
@@ -873,6 +948,10 @@ pub enum MatrixRequest {
     },
     /// Cancel an in-flight `LoginViaBrowser` request.
     CancelBrowserLogin,
+    /// A URL that the OS opened in Robrix, with which the browser passes a login back to Robrix.
+    BrowserLoginRedirect {
+        url: String,
+    },
     /// Replies with the current `RecoveryAction::StateChanged`.
     GetRecoveryState,
     /// Set up secret storage and key backup, replying with the new recovery key.
@@ -912,11 +991,30 @@ pub enum MatrixRequest {
         /// Whether to subscribe or unsubscribe.
         subscribe: bool,
     },
-    /// Subscribe to changes in the set of pinned events (their IDs only) for the given room.
-    ///
-    /// This is only valid for the main room timeline, not for thread-focused timelines.
+    /// Subscribe to changes in the set of pinned events (their IDs only) in the given timeline's room,
+    /// which are sent to the UI via that timeline's update sender.
     SubscribeToPinnedEventIds {
+        timeline_kind: TimelineKind,
+        /// Whether to subscribe or unsubscribe.
+        subscribe: bool,
+    },
+    /// Move the given room's read marker to the given event after the user left the room,
+    /// unless they've marked the room as unread meanwhile, since they want to come back to where they were.
+    MoveReadMarkerAfterLeaving {
         room_id: OwnedRoomId,
+        event_id: OwnedEventId,
+    },
+    /// Stop counting the mentions in the given messages as unread, including the ones that edits added to them,
+    /// since the user has seen them, even though no read receipt covers those edits
+    /// (see [`crate::unreads_sync::UnreadMention::is_added_by_edit`]).
+    MarkMentionsAsSeen {
+        room_id: OwnedRoomId,
+        event_ids: Vec<OwnedEventId>,
+    },
+    /// Subscribe to what the user hasn't read yet in the given timeline,
+    /// which is sent to the UI via that timeline's update sender.
+    SubscribeToUnreads {
+        timeline_kind: TimelineKind,
         /// Whether to subscribe or unsubscribe.
         subscribe: bool,
     },
@@ -996,12 +1094,12 @@ pub enum MatrixRequest {
         /// since nobody else had voted when the poll editor opened.
         only_if_no_other_votes: bool,
     },
-    /// Votes in the given poll, which replaces the user's earlier vote.
+    /// Votes in the given poll, which replaces the user's earlier vote, even without a connection.
     ///
     /// No answers takes back the user's vote. We tell every timeline of the poll's room
     /// how the vote is going (see `TimelineUpdate::PollVote`).
     RespondToPoll {
-        timeline_kind: TimelineKind,
+        room_id: OwnedRoomId,
         poll_start_event_id: OwnedEventId,
         vote: ChosenPollVote,
     },
@@ -1063,6 +1161,14 @@ pub enum MatrixRequest {
         fetch_id: u64,
         stop: oneshot::Receiver<()>,
     },
+    /// Requests the edit history of the given message: its original content and each edit of it.
+    ///
+    /// See [`edit_history_modal::fetch_edit_history()`](crate::home::edit_history_modal::fetch_edit_history).
+    GetEditHistory {
+        room_id: OwnedRoomId,
+        event_id: OwnedEventId,
+        fetch_id: u64,
+    },
     /// Removes the given messages from the given room.
     ///
     /// See [`moderation::remove_user_messages()`].
@@ -1078,7 +1184,7 @@ pub enum MatrixRequest {
         timeline_kind: TimelineKind,
         timeline_event_id: TimelineEventItemId,
     },
-    /// Pin or unpin the given event in the given room.
+    /// Pin or unpin the given event in the given room, even without a connection.
     ///
     /// The result is shown to the user as a popup notification.
     #[doc(alias("unpin"))]
@@ -1087,7 +1193,7 @@ pub enum MatrixRequest {
         event_id: OwnedEventId,
         pin: bool,
     },
-    /// Unpin all of the pinned events in the given room.
+    /// Unpin all of the pinned events in the given room, even without a connection.
     ///
     /// The result is shown to the user as a popup notification.
     UnpinAllEvents {
@@ -1151,6 +1257,29 @@ pub enum MatrixRequest {
         query: String,
         limit: u32,
     },
+}
+
+/// A message that [`MatrixRequest::SendMessage`] sends.
+#[derive(Clone, Debug)]
+pub enum MessageToSend {
+    /// A message that the user entered in the message input.
+    Entered(NewMessage),
+    /// The user's location, as a `geo:` URI.
+    Location(String),
+}
+
+impl MessageToSend {
+    /// Builds the content to send for this message.
+    ///
+    /// This can parse Markdown or HTML, so don't call it on the UI thread.
+    fn to_content(&self) -> RoomMessageEventContent {
+        match self {
+            Self::Entered(message) => message.to_content(),
+            Self::Location(geo_uri) => RoomMessageEventContent::new(MessageType::Location(
+                LocationMessageEventContent::new(geo_uri.clone(), geo_uri.clone())
+            )),
+        }
+    }
 }
 
 /// Submits a request to the worker thread to be executed asynchronously.
@@ -1232,21 +1361,23 @@ async fn matrix_worker_task(
     identity_reset: IdentityResetSlot,
     e2ee_ready: watch::Receiver<bool>,
     session_state: watch::Receiver<SessionState>,
+    push_requests: UnboundedSender<PushRequest>,
 ) -> Result<()> {
     log!("Started matrix_worker_task.");
 
     // The async tasks that are spawned to subscribe to changes in our own user's read receipts for each room.
     let mut subscribers_own_user_read_receipts: HashMap<OwnedRoomId, JoinHandle<()>> = HashMap::new();
-    // The async tasks that are spawned to subscribe to changes in the pinned events for each room.
-    let mut subscribers_pinned_events: HashMap<OwnedRoomId, JoinHandle<()>> = HashMap::new();
+    // The async tasks that are spawned to subscribe to changes in the pinned events for each room or thread timeline.
+    let mut subscribers_pinned_events: HashMap<TimelineKind, JoinHandle<()>> = HashMap::new();
+    // The async tasks that are spawned to subscribe to what's unread in each room or thread timeline.
+    let mut subscribers_unreads: HashMap<TimelineKind, JoinHandle<()>> = HashMap::new();
     // Notifying this cancels the browser login currently in flight.
     let mut browser_login_cancel: Option<Arc<Notify>> = None;
+    // Passes the redirect URLs that the OS opens in Robrix to the browser login currently in flight.
+    let mut browser_login_redirects: Option<UnboundedSender<String>> = None;
     // The async tasks spawned to handle media downloads, keyed by MxcUri.
     // Here we intentionally use a `std` Mutex, not async, since it's cheaper under no contention.
     let download_tasks: Arc<Mutex<HashMap<OwnedMxcUri, ActiveDownload>>> = Arc::new(Mutex::new(HashMap::new()));
-    // The user's latest vote in each poll they've voted in (and the timeline they voted from),
-    // which that poll's `send_poll_votes` task sends.
-    let mut poll_vote_senders: HashMap<OwnedEventId, watch::Sender<(TimelineKind, ChosenPollVote)>> = HashMap::new();
     let recent_emoji_writer = spawn_recent_emoji_writer();
     let media_preview_config_writer = spawn_media_preview_config_writer();
     let account_notification_rules_requests = spawn_account_notification_rules_handler(session_state);
@@ -1278,18 +1409,38 @@ async fn matrix_worker_task(
                 });
             }
 
+            MatrixRequest::DeleteAccount { deletion, is_desktop } => {
+                Handle::current().spawn(async move {
+                    if let Err(e) = delete_account_with_state_machine(deletion, is_desktop).await {
+                        error!("Failed to delete the account: {e:?}");
+                    }
+                });
+            }
+
             MatrixRequest::AttachUi => ui_generation.send_modify(|generation| *generation += 1),
 
             MatrixRequest::NotificationAction { action, completion } => {
                 let _ = executor.send(ExecutorRequest::Submit { action, completion });
             }
 
-            MatrixRequest::NotificationDismissed { key } => {
-                let _ = executor.send(ExecutorRequest::Dismissed { key });
+            MatrixRequest::NotificationDismissed { key, completion } => {
+                let _ = executor.send(ExecutorRequest::Dismissed { key, completion });
             }
 
             MatrixRequest::ResumeNotificationWork { completion } => {
                 let _ = executor.send(ExecutorRequest::Replay { completion: Some(completion) });
+            }
+
+            MatrixRequest::GetUnsentChanges { timeline_kind } => {
+                let _ = executor.send(ExecutorRequest::GetUnsentChanges { timeline_kind });
+            }
+
+            MatrixRequest::ForgetRejectedEdit { transaction_id } => {
+                let _ = executor.send(ExecutorRequest::ForgetRejectedEdit { transaction_id });
+            }
+
+            MatrixRequest::Push(request) => {
+                let _ = push_requests.send(request);
             }
 
             MatrixRequest::PaginateTimeline {timeline_kind, num_events, direction} => {
@@ -1307,7 +1458,12 @@ async fn matrix_worker_task(
                 });
             }
 
-            MatrixRequest::EditMessage { timeline_kind, timeline_event_item_id, edited_content } => {
+            MatrixRequest::ForgetDroppedItems { timeline_kind } => {
+                let Some(timeline) = get_timeline(&timeline_kind) else { continue };
+                let _forget_task = Handle::current().spawn(async move { timeline.forget_dropped_items().await });
+            }
+
+            MatrixRequest::EditMessage { timeline_kind, timeline_event_item_id, edit } => {
                 let Some((timeline, sender)) = get_timeline_and_sender(&timeline_kind) else {
                     log!("BUG: {timeline_kind} not found for edit request");
                     // The editing pane still has the user's text, so they just need to know it wasn't sent.
@@ -1318,7 +1474,8 @@ async fn matrix_worker_task(
                 // Spawn a new async task that will make the actual edit request.
                 let _edit_task = Handle::current().spawn(async move {
                     log!("Sending request to edit message {timeline_event_item_id:?} in {timeline_kind}...");
-                    let result = timeline.edit(&timeline_event_item_id, edited_content).await;
+                    // Building the edit parses Markdown, so we do it here rather than on the UI thread.
+                    let result = edit_message(&timeline, &timeline_event_item_id, edit.into_content()).await;
                     match result {
                         Ok(_) => {
                             log!("Successfully edited message {timeline_event_item_id:?} in {timeline_kind}.");
@@ -1500,7 +1657,7 @@ async fn matrix_worker_task(
                                     .remove(&thread_root_event_id);
                             }
                             enqueue_popup_notification(
-                                format!("Failed to create thread-focused timeline. Please retry opening the thread again later.\n\nError: {error}"),
+                                format!("Failed to load this thread: {}\n\nPlease try opening it again later.", stringify_timeline_load_error(&error)),
                                 PopupKind::Error,
                                 None,
                             );
@@ -1546,8 +1703,9 @@ async fn matrix_worker_task(
                             });
                         }
                         Err(error) => {
+                            error!("Failed to knock on room {room_or_alias_id}: {error:?}");
                             enqueue_popup_notification(
-                                format!("Failed to knock on room.\n\nError: {error}."),
+                                format!("Failed to knock on room: {}", explain_matrix_error(&error)),
                                 PopupKind::Error,
                                 None,
                             );
@@ -1572,11 +1730,14 @@ async fn matrix_worker_task(
                                 room_id,
                                 user_id,
                             }),
-                            Err(error) => Cx::post_action(InviteResultAction::Failed {
-                                room_id,
-                                user_id,
-                                error,
-                            }),
+                            Err(error) => {
+                                error!("Failed to invite user {user_id} to room {room_id}: {error:?}");
+                                Cx::post_action(InviteResultAction::Failed {
+                                    room_id,
+                                    user_id,
+                                    error,
+                                });
+                            }
                         }
                     }
                     else {
@@ -1704,6 +1865,21 @@ async fn matrix_worker_task(
                 });
             }
 
+            MatrixRequest::ConfirmLeavingRoom { details } => {
+                let Some(client) = get_client() else { continue };
+                let _confirm_leaving_task = Handle::current().spawn(async move {
+                    let impact = match client.get_room(details.room_id()) {
+                        Some(room) => LeaveImpact::of_leaving(&room).await,
+                        // Leaving this room will fail too, which then tells the user why.
+                        None => LeaveImpact::default(),
+                    };
+                    Cx::post_action(JoinLeaveRoomModalAction::Open {
+                        kind: JoinLeaveModalKind::LeaveRoom { details, impact },
+                        show_tip: false,
+                    });
+                });
+            }
+
             MatrixRequest::GetRoomMembers { timeline_kind, memberships, local_only } => {
                 // This can race with the room being left, so it's not a bug.
                 let Some((timeline, sender)) = get_timeline_and_sender(&timeline_kind) else {
@@ -1714,9 +1890,9 @@ async fn matrix_worker_task(
                 let _get_members_task = Handle::current().spawn(async move {
                     fetch_room_members(timeline.room(), memberships, local_only, |result| {
                         let update = match result {
-                            Ok(members) => {
+                            Ok((members, is_complete)) => {
                                 log!("Got {} members for {timeline_kind}", members.len());
-                                TimelineUpdate::RoomMembersListFetched { members }
+                                TimelineUpdate::RoomMembersListFetched { members, is_complete }
                             }
                             Err(error) => {
                                 error!("Failed to get members for {timeline_kind}: {error}");
@@ -1744,7 +1920,7 @@ async fn matrix_worker_task(
                     fetch_room_members(&room, LISTED_MEMBERSHIPS, local_only, |result| {
                         let room_id = room_id.clone();
                         Cx::post_action(match result {
-                            Ok(members) => RoomMembersFetchAction::Fetched { room_id, members: Arc::new(members) },
+                            Ok((members, _)) => RoomMembersFetchAction::Fetched { room_id, members: Arc::new(members) },
                             Err(error) => RoomMembersFetchAction::Failed { room_id, error },
                         });
                     }).await;
@@ -1901,6 +2077,15 @@ async fn matrix_worker_task(
                             let member = if local_only {
                                 room.get_member_no_sync(&user_id).await
                             } else {
+                                // Loading the room's members can take a while, and it fails without a connection,
+                                // so first show the profile that the user has according to the room's history.
+                                if !room.are_members_synced() && let Some(profile) = room.find_profile_in_history(&user_id).await {
+                                    enqueue_user_profile_update(UserProfileUpdate::UserProfileOnly(UserProfile {
+                                        username: profile.content.displayname,
+                                        user_id: user_id.clone(),
+                                        avatar_state: AvatarState::Known(profile.content.avatar_url),
+                                    }));
+                                }
                                 room.get_member(&user_id).await
                             };
                             if let Ok(Some(room_member)) = member {
@@ -1946,9 +2131,12 @@ async fn matrix_worker_task(
                         }
 
                         match update.as_mut() {
-                            Some(UserProfileUpdate::Full { new_profile: UserProfile { username, .. }, .. }) if username.is_none() => {
+                            Some(UserProfileUpdate::Full { new_profile, room_member, .. }) if new_profile.username.is_none() => {
                                 if let Ok(response) = client.account().fetch_user_profile_of(&user_id).await {
-                                    *username = response.get_static::<DisplayName>().ok().flatten();
+                                    new_profile.username = response.get_static::<DisplayName>().ok().flatten();
+                                    if room_member.left_without_profile() {
+                                        new_profile.avatar_state = AvatarState::Known(response.get_static::<AvatarUrl>().ok().flatten());
+                                    }
                                 }
                             }
                             _ => { }
@@ -2028,7 +2216,7 @@ async fn matrix_worker_task(
                             room_id,
                             is_marked_unread: None,
                             unread_messages: UnreadMessageCount::Known(timeline.room().num_unread_messages()),
-                            unread_mentions: timeline.room().num_unread_mentions(),
+                            unread_mentions: get_num_unread_mentions(timeline.room()),
                         });
                     }
                 });
@@ -2039,83 +2227,59 @@ async fn matrix_worker_task(
                     log!("BUG: skipping set unread flag request for not-yet-known room {room_id}");
                     continue;
                 };
-                let _set_unread_task = Handle::current().spawn(async move {
-                    let result = main_timeline.room().set_unread_flag(mark_as_unread).await;
-                    match result {
-                        Ok(_) => {
-                            log!("Set unread flag to {} for room {}", mark_as_unread, room_id);
-                            enqueue_rooms_list_update(RoomsListUpdate::UpdateMarkedUnread {
-                                room_id,
-                                is_marked_unread: mark_as_unread,
-                            });
-                        }
-                        Err(e) => error!("Failed to set unread flag to {} for room {}: {:?}", mark_as_unread, room_id, e),
-                    }
-                });
+                submit_room_actions(&executor, main_timeline.room(), vec![RoomAction::SetUnreadFlag { is_marked_unread: mark_as_unread }]);
             }
 
-            MatrixRequest::MarkRoomAsRead { room_id, receipt_type } => {
+            MatrixRequest::MarkRoomAsRead { room_id } => {
                 let Some(main_timeline) = get_room_timeline(&room_id) else {
                     log!("BUG: skipping mark-as-read request for not-yet-known room {room_id}");
                     continue;
                 };
                 let executor = executor.clone();
                 let _mark_read_task = Handle::current().spawn(async move {
-                    let Some(latest_event_id) = main_timeline.latest_event_id().await else {
-                        if main_timeline.room().num_unread_messages() > 0 {
+                    let room = main_timeline.room();
+                    let mut actions = Vec::new();
+                    if let Some(latest_event_id) = main_timeline.latest_event_id().await {
+                        // The room's receipt covers older events in threads too, so only threads with newer events need their own,
+                        // at their newest event from someone else.
+                        let mut main_receipt_event_id = latest_event_id.clone();
+                        let mut thread_targets: Vec<(OwnedEventId, OwnedEventId)> = Vec::new();
+                        for (event_id, root_event_id) in get_newest_events(room).await {
+                            let Some(root_event_id) = root_event_id else {
+                                main_receipt_event_id = event_id;
+                                break;
+                            };
+                            if !thread_targets.iter().any(|(root, _)| *root == root_event_id) {
+                                thread_targets.push((root_event_id, event_id));
+                            }
+                        }
+                        actions.extend(thread_targets.into_iter().map(|(root_event_id, event_id)| RoomAction::Read {
+                            thread: ReceiptThread::Thread(root_event_id),
+                            event_id,
+                            fallback_event_id: None,
+                        }));
+                        actions.push(RoomAction::Read {
+                            thread: ReceiptThread::Unthreaded,
+                            event_id: main_receipt_event_id,
+                            fallback_event_id: None,
+                        });
+                        // The fully-read marker has to stay on an event that the timeline shows.
+                        actions.push(RoomAction::MoveReadMarker { event_id: latest_event_id });
+                    } else {
+                        if room.num_unread_messages() > 0 {
                             warning!("Room {room_id} has unread messages but no timeline events, so we can only clear its unread flag.");
                         }
-                        // If we can't get the latest event, just mark it as read.
-                        match main_timeline.room().set_unread_flag(false).await {
-                            Ok(_) => enqueue_rooms_list_update(RoomsListUpdate::UpdateMarkedUnread {
-                                room_id,
-                                is_marked_unread: false,
-                            }),
-                            Err(e) => error!("Failed to clear unread flag for empty room {room_id}: {e:?}"),
-                        }
-                        return;
-                    };
-
-                    // The room (unlike the timeline) always puts the main receipt on that event, which covers older thread
-                    // replies, so only threads with newer replies need their own, at their newest reply from someone else.
-                    let room = main_timeline.room();
-                    let mut thread_targets: Vec<(OwnedEventId, OwnedEventId)> = Vec::new();
-                    if let Some((event_cache, _drop_handles)) = get_room_event_cache(&room.client(), &room_id).await {
-                        let own_user_id = room.own_user_id();
-                        let _ = event_cache.rfind_map_event_in_memory_by(|event| {
-                            let event_id = event.event_id()?;
-                            if latest_event_id == event_id { return Some(()) }
-                            if let Some(root_event_id) = extract_thread_root(event.raw())
-                                && event.sender().as_deref() != Some(own_user_id)
-                                && !thread_targets.iter().any(|(root, _)| *root == root_event_id)
-                            {
-                                thread_targets.push((root_event_id, event_id.to_owned()));
-                            }
-                            None
-                        }).await;
-                    }
-
-                    match room.send_multiple_receipts(build_read_receipts(latest_event_id, &receipt_type)).await {
-                        Ok(()) => {
-                            log!("Marked room {room_id} as fully read");
-                            let user_id = room.own_user_id().to_owned();
-                            let receipt = OwnReceipt::Room { room_id: room_id.clone() };
-                            let _ = executor.send(ExecutorRequest::OwnReceiptSent { user_id, receipt });
-                            enqueue_rooms_list_update(RoomsListUpdate::UpdateNumUnreadMessages {
-                                room_id: room_id.clone(),
-                                is_marked_unread: Some(false),
-                                unread_messages: UnreadMessageCount::Known(0),
-                                unread_mentions: 0,
-                            });
-                        }
-                        Err(e) => error!("Failed to mark room {room_id} as fully read: {e:?}"),
-                    }
-
-                    for (root_event_id, event_id) in thread_targets {
-                        if let Err(e) = room.send_single_receipt(receipt_type.clone(), ReceiptThread::Thread(root_event_id), event_id).await {
-                            error!("Failed to mark a thread in room {room_id} as read: {e:?}");
+                        // Any events we do have are in threads, so a receipt on the newest one covers the unread mentions in them.
+                        if let Some((event_cache, _drop_handles)) = get_room_event_cache(&room.client(), &room_id).await
+                            && let Ok(Some(event_id)) = event_cache.rfind_map_event_in_memory_by(|event| event.event_id().map(ToOwned::to_owned)).await
+                        {
+                            actions.push(RoomAction::Read { thread: ReceiptThread::Unthreaded, event_id, fallback_event_id: None });
                         }
                     }
+                    actions.push(RoomAction::SetUnreadFlag { is_marked_unread: false });
+                    submit_room_actions(&executor, room, actions);
+                    let user_id = room.own_user_id().to_owned();
+                    let _ = executor.send(ExecutorRequest::OwnReceiptAdded { user_id, receipt: OwnReceipt::Room { room_id } });
                 });
             }
 
@@ -2124,13 +2288,7 @@ async fn matrix_worker_task(
                     log!("BUG: skipping set favorite flag request for not-yet-known room {room_id}");
                     continue;
                 };
-                let _set_favorite_task = Handle::current().spawn(async move {
-                    let result = main_timeline.room().set_is_favourite(is_favorite, None).await;
-                    match result {
-                        Ok(_) => log!("Set favorite to {} for room {}", is_favorite, room_id),
-                        Err(e) => error!("Failed to set favorite to {} for room {}: {:?}", is_favorite, room_id, e),
-                    }
-                });
+                submit_room_actions(&executor, main_timeline.room(), vec![RoomAction::SetTag { tag: TagName::Favorite, is_set: is_favorite }]);
             }
 
             MatrixRequest::SetIsLowPriority { room_id, is_low_priority } => {
@@ -2138,13 +2296,7 @@ async fn matrix_worker_task(
                     log!("BUG: skipping set low priority flag request for not-yet-known room {room_id}");
                     continue;
                 };
-                let _set_lp_task = Handle::current().spawn(async move {
-                    let result = main_timeline.room().set_is_low_priority(is_low_priority, None).await;
-                    match result {
-                        Ok(_) => log!("Set low priority to {} for room {}", is_low_priority, room_id),
-                        Err(e) => error!("Failed to set low priority to {} for room {}: {:?}", is_low_priority, room_id, e),
-                    }
-                });
+                submit_room_actions(&executor, main_timeline.room(), vec![RoomAction::SetTag { tag: TagName::LowPriority, is_set: is_low_priority }]);
             }
 
             MatrixRequest::SetRoomNotificationMode { room_id, mode } => {
@@ -2188,8 +2340,11 @@ async fn matrix_worker_task(
                             Cx::post_action(AccountDataAction::AvatarChanged(avatar_url));
                         }
                         Err(e) => {
-                            let err_msg = format!("Failed to {} avatar: {e}", if is_removing { "remove" } else { "set" });
-                            Cx::post_action(AccountDataAction::AvatarChangeFailed(err_msg));
+                            let verb = if is_removing { "remove" } else { "set" };
+                            error!("Failed to {verb} avatar: {e:?}");
+                            Cx::post_action(AccountDataAction::AvatarChangeFailed(
+                                format!("Failed to {verb} avatar: {}", explain_matrix_error(&e))
+                            ));
                         }
                     }
                 });
@@ -2236,7 +2391,9 @@ async fn matrix_worker_task(
                             Cx::post_action(AccountDataAction::DisplayNameChanged(new_display_name));
                         }
                         Err(e) => {
-                            let err_msg = format!("Failed to {} display name: {e}", if is_removing { "remove" } else { "set" });
+                            let verb = if is_removing { "remove" } else { "set" };
+                            error!("Failed to {verb} display name: {e:?}");
+                            let err_msg = format!("Failed to {verb} display name: {}", explain_matrix_error(&e));
                             enqueue_popup_notification(err_msg.clone(), PopupKind::Error, Some(5.0));
                             Cx::post_action(AccountDataAction::DisplayNameChangeFailed(err_msg));
                         }
@@ -2277,7 +2434,7 @@ async fn matrix_worker_task(
                     Cx::post_action(match client.encryption().recovery().enable().await {
                         Ok(key) => RecoveryAction::RecoveryKeyCreated(key),
                         Err(RecoveryError::BackupExistsOnServer) => RecoveryAction::BackupHeldByOtherDevice,
-                        Err(e) => RecoveryAction::RecoveryFailed(format!("Could not set up key backup: {e}")),
+                        Err(e) => RecoveryAction::RecoveryFailed(describe_recovery_error("Could not set up key backup", &e)),
                     });
                 });
             }
@@ -2295,7 +2452,7 @@ async fn matrix_worker_task(
                     } else {
                         match recovery.reset_key().await {
                             Ok(key) => RecoveryAction::RecoveryKeyCreated(key),
-                            Err(e) => RecoveryAction::RecoveryFailed(format!("Could not change the recovery key: {e}")),
+                            Err(e) => RecoveryAction::RecoveryFailed(describe_recovery_error("Could not change the recovery key", &e)),
                         }
                     });
                 });
@@ -2311,7 +2468,7 @@ async fn matrix_worker_task(
                         Err(RecoveryError::SecretStorage(SecretStorageError::SecretStorageKey(_))) => RecoveryAction::RecoveryFailed(
                             String::from("That recovery key isn't correct. Check it and try again.")
                         ),
-                        Err(e) => RecoveryAction::RecoveryFailed(format!("Could not restore from that recovery key: {e}")),
+                        Err(e) => RecoveryAction::RecoveryFailed(describe_recovery_error("Could not restore from that recovery key", &e)),
                     });
                 });
             }
@@ -2335,7 +2492,7 @@ async fn matrix_worker_task(
                         Ok(None) => return Cx::post_action(RecoveryAction::IdentityResetDone),
                         Err(e) => {
                             Cx::post_action(RecoveryAction::IdentityResetFailed {
-                                error: format!("Could not reset your encryption identity: {e}"),
+                                error: describe_recovery_error("Could not reset your encryption identity", &e),
                                 is_incomplete: false,
                             });
                             return Cx::post_action(RecoveryAction::StateChanged(recovery.state()));
@@ -2346,31 +2503,17 @@ async fn matrix_worker_task(
                         CrossSigningResetAuthType::OAuth(info) => {
                             let mut auth = uiaa::OAuth::new();
                             auth.session = Some(info.session.clone());
-                            Some((IdentityResetAuth::BrowserApproval(info.approval_url.clone()), Some(AuthData::OAuth(auth))))
+                            Some((ApprovalMethod::Browser(info.approval_url.clone()), Some(AuthData::OAuth(auth))))
                         }
                         CrossSigningResetAuthType::Uiaa(info) => {
-                            let has_single_stage = |stage: AuthType| info.auth_info().flows.iter()
-                                .any(|flow| flow.stages.len() == 1 && flow.stages[0] == stage);
-                            if has_single_stage(AuthType::Password) {
-                                Some((IdentityResetAuth::Password, None))
-                            }
-                            // Legacy SSO accounts approve on the fallback web page, which we then acknowledge.
-                            else if let Some(session) = has_single_stage(AuthType::Sso).then(|| info.session().to_owned()) {
-                                // `pop_if_empty` keeps the path prefix of a homeserver served under one.
-                                let mut url = client.homeserver();
-                                let is_url_built = url.path_segments_mut()
-                                    .map(|mut segments| { segments.pop_if_empty().extend(["_matrix", "client", "v3", "auth", "m.login.sso", "fallback", "web"]); })
-                                    .is_ok();
-                                is_url_built.then(|| {
-                                    url.query_pairs_mut().append_pair("session", &session);
-                                    (IdentityResetAuth::BrowserApproval(url), Some(AuthData::fallback_acknowledgement(session)))
-                                })
-                            } else {
-                                None
-                            }
+                            ApprovalMethod::from_uiaa_info(&client, info.auth_info()).map(|method| {
+                                let browser_auth = matches!(method, ApprovalMethod::Browser(_))
+                                    .then(|| AuthData::fallback_acknowledgement(info.session().to_owned()));
+                                (method, browser_auth)
+                            })
                         }
                     };
-                    let Some((auth, browser_auth)) = approval else {
+                    let Some((method, browser_auth)) = approval else {
                         handle.cancel().await;
                         return Cx::post_action(RecoveryAction::IdentityResetFailed {
                             error: String::from("Your homeserver requires an authentication method that Robrix doesn't support for resetting your encryption identity."),
@@ -2382,7 +2525,7 @@ async fn matrix_worker_task(
                         abandon: Arc::new(Notify::new()),
                         browser_auth,
                     });
-                    Cx::post_action(RecoveryAction::IdentityResetNeedsApproval(auth));
+                    Cx::post_action(RecoveryAction::IdentityResetNeedsApproval(method));
                 });
             }
 
@@ -2403,15 +2546,11 @@ async fn matrix_worker_task(
                         (Some(auth), _) => auth,
                         (None, Some(password)) => {
                             let Some(user_id) = client.user_id() else { return };
-                            let mut auth = uiaa::Password::new(
-                                UserIdentifier::Matrix(MatrixUserIdentifier::new(user_id.to_string())),
-                                password,
-                            );
-                            auth.session = match handle.auth_type() {
+                            let session = match handle.auth_type() {
                                 CrossSigningResetAuthType::Uiaa(info) => Some(info.session().to_owned()),
                                 CrossSigningResetAuthType::OAuth(_) => None,
                             };
-                            AuthData::Password(auth)
+                            password_auth_data(user_id, password, session)
                         }
                         (None, None) => return Cx::post_action(RecoveryAction::IdentityResetFailed {
                             error: String::from("Please enter your password."),
@@ -2437,7 +2576,7 @@ async fn matrix_worker_task(
                             {
                                 format!("Your homeserver rejected that: {}", auth_error.message)
                             } else {
-                                format!("Could not reset your encryption identity: {e}")
+                                describe_recovery_error("Could not reset your encryption identity", &e)
                             };
                             Cx::post_action(RecoveryAction::IdentityResetFailed { error, is_incomplete: true });
                         }
@@ -2455,26 +2594,20 @@ async fn matrix_worker_task(
             MatrixRequest::GetAccountManagementUrl => {
                 let Some(client) = get_client() else { continue };
                 let _account_management_url_task = Handle::current().spawn(async move {
-                    // Only homeservers that use oauth have an account management page.
-                    let url = match client.oauth().cached_server_metadata().await {
-                        Ok(md) => {
-                            let url = if md.is_account_management_action_supported(&AccountManagementAction::Profile) {
-                                md.account_management_url_with_action(AccountManagementActionData::Profile)
-                            } else {
-                                md.account_management_uri
-                            };
-                            url.map_or(AccountManagementUrl::Unavailable, AccountManagementUrl::Known)
-                        }
-                        Err(e @ OAuthDiscoveryError::NotSupported) => {
-                            log!("The current homeserver has no account management page: {e}");
-                            AccountManagementUrl::Unavailable
-                        }
-                        Err(e) => {
-                            warning!("Couldn't discover the account management page: {e}");
-                            AccountManagementUrl::Unknown
-                        }
-                    };
+                    let url = get_account_management_url(
+                        &client, AccountManagementAction::Profile, AccountManagementActionData::Profile,
+                    ).await;
                     Cx::post_action(AccountDataAction::AccountManagementUrlFetched(url));
+                });
+            }
+
+            MatrixRequest::GetAccountDeletionUrl => {
+                let Some(client) = get_client() else { continue };
+                Handle::current().spawn(async move {
+                    let url = get_account_management_url(
+                        &client, AccountManagementAction::AccountDeactivate, AccountManagementActionData::AccountDeactivate,
+                    ).await;
+                    Cx::post_action(DeleteAccountModalAction::UrlFetched(url));
                 });
             }
 
@@ -2525,7 +2658,7 @@ async fn matrix_worker_task(
                     if let Err(e) = result {
                         error!("Failed to acknowledge the identity reset of {user_id}: {e:?}");
                         enqueue_popup_notification(
-                            format!("Couldn't accept {user_id}'s new identity. Error: {e}"),
+                            format!("Couldn't accept {user_id}'s new identity: {STORAGE_PROBLEM_TEXT}"),
                             PopupKind::Error,
                             None,
                         );
@@ -2570,9 +2703,10 @@ async fn matrix_worker_task(
                             let _ = writeln!(text, "creators: {:?}, own user: {}", room.creators(), room.own_user_id());
                             let _ = writeln!(text, "successor (tombstone): {:?}", room.successor_room());
                             let _ = writeln!(text, "tags: {:?}", room.tags().await);
-                            let _ = writeln!(text, "unread: {} messages, {} mentions, {} notifications, marked unread: {}",
-                                room.num_unread_messages(), room.num_unread_mentions(),
-                                room.num_unread_notifications(), room.is_marked_unread(),
+                            let _ = writeln!(text, "unread: {} messages, {} mentions, {} mentions in threads, {} notifications, \
+                                {} messages that still notify, marked unread: {}",
+                                room.num_unread_messages(), room.num_unread_mentions(), room.num_unread_thread_mentions(),
+                                room.num_unread_notifications(), room.read_receipts().notifying_messages.len(), room.is_marked_unread(),
                             );
                             let _ = writeln!(text, "latest event timestamp: {:?}, recency stamp: {:?}",
                                 room.latest_event_timestamp(), room.recency_stamp(),
@@ -2646,11 +2780,14 @@ async fn matrix_worker_task(
                             PopupKind::Success,
                             Some(6.0),
                         ),
-                        Err(e) => enqueue_popup_notification(
-                            format!("Failed to clear the event cache: {e}"),
-                            PopupKind::Error,
-                            None,
-                        ),
+                        Err(e) => {
+                            error!("Failed to clear the event cache: {e:?}");
+                            enqueue_popup_notification(
+                                format!("Failed to clear the event cache: {}", stringify_event_cache_error(&e)),
+                                PopupKind::Error,
+                                None,
+                            );
+                        }
                     }
                 });
             }
@@ -2676,9 +2813,13 @@ async fn matrix_worker_task(
                                     .map(|uri| uri.to_string())
                             }
                         };
-                        link.map_err(|e| e.to_string())
+                        link.map_err(|e| {
+                            error!("Failed to generate a link to room {room_id}: {e:?}");
+                            explain_matrix_error(&e).into_owned()
+                        })
                     } else {
-                        Err(format!("Room {room_id} not found"))
+                        error!("Failed to generate a link to unknown room {room_id}");
+                        Err(String::from("Robrix couldn't find this room."))
                     };
                     Cx::post_action(MatrixLinkAction { room_id, copy_to_clipboard, result });
                 });
@@ -2697,7 +2838,7 @@ async fn matrix_worker_task(
                     if let Err(e) = block_result {
                         error!("Failed to {}block user {user_id}: {e:?}", if block { "" } else { "un" });
                         enqueue_popup_notification(
-                            format!("Couldn't {}block {user_id}. Error: {e}", if block { "" } else { "un" }),
+                            format!("Couldn't {}block {user_id}: {}", if block { "" } else { "un" }, explain_matrix_error(&e)),
                             PopupKind::Error,
                             None,
                         );
@@ -2793,7 +2934,7 @@ async fn matrix_worker_task(
 
                     while update_receiver.next().await.is_some() {
                         let unread_count = timeline.room().num_unread_messages();
-                        let unread_mentions = timeline.room().num_unread_mentions();
+                        let unread_mentions = get_num_unread_mentions(timeline.room());
                         match sender.send(TimelineUpdate::NewUnreadMessagesCount(
                             UnreadMessageCount::Known(unread_count)
                         )) {
@@ -2813,27 +2954,26 @@ async fn matrix_worker_task(
                 }
             }
 
-            MatrixRequest::SubscribeToPinnedEventIds { room_id, subscribe } => {
+            MatrixRequest::SubscribeToPinnedEventIds { timeline_kind, subscribe } => {
                 if !subscribe {
-                    if let Some(task_handler) = subscribers_pinned_events.remove(&room_id) {
+                    if let Some(task_handler) = subscribers_pinned_events.remove(&timeline_kind) {
                         task_handler.abort();
                     }
                     continue;
                 }
-                let kind = TimelineKind::MainRoom { room_id: room_id.clone() };
-                let Some((main_timeline, sender)) = get_timeline_and_sender(&kind) else {
-                    log!("BUG: skipping subscribe to pinned events request for unknown room {room_id}");
+                let Some((timeline, sender)) = get_timeline_and_sender(&timeline_kind) else {
+                    log!("BUG: skipping subscribe to pinned events request for unknown timeline {timeline_kind}");
                     continue;
                 };
                 let subscribe_pinned_events_task = Handle::current().spawn(async move {
                     // Send an initial update, as a subscriber almost always wants an update
                     // when first subscribing; plus, the stream may not receive an update immediately.
-                    let mut pinned_events = main_timeline.room().pinned_event_ids().unwrap_or_default();
+                    let mut pinned_events = timeline.room().pinned_event_ids().unwrap_or_default();
                     match sender.send(TimelineUpdate::PinnedEventIds(pinned_events.clone())) {
                         Ok(()) => SignalToUI::set_ui_signal(),
                         Err(_) => log!("Failed to send initial pinned events update to UI."),
                     }
-                    let update_receiver = main_timeline.room().pinned_event_ids_stream();
+                    let update_receiver = timeline.room().pinned_event_ids_stream();
                     pin_mut!(update_receiver);
                     while let Some(new_pinned_events) = update_receiver.next().await {
                         // This stream receives updates to ANY change to the room's info, not just its pinned events.
@@ -2847,9 +2987,22 @@ async fn matrix_worker_task(
                         }
                     }
                 });
-                if let Some(old) = subscribers_pinned_events.insert(room_id, subscribe_pinned_events_task) {
+                if let Some(old) = subscribers_pinned_events.insert(timeline_kind, subscribe_pinned_events_task) {
                     old.abort();
                 }
+            }
+
+            MatrixRequest::SubscribeToUnreads { timeline_kind, subscribe } => {
+                if let Some(old) = subscribers_unreads.remove(&timeline_kind) {
+                    old.abort();
+                }
+                if !subscribe { continue }
+                let Some((timeline, sender)) = get_timeline_and_sender(&timeline_kind) else {
+                    log!("BUG: skipping subscribe to unreads request for unknown timeline {timeline_kind}");
+                    continue;
+                };
+                let task = Handle::current().spawn(unreads_subscriber_handler(timeline, timeline_kind.clone(), sender));
+                subscribers_unreads.insert(timeline_kind, task);
             }
 
             MatrixRequest::SubscribeToIdentityResets { room_id, subscribe } => {
@@ -2935,14 +3088,30 @@ async fn matrix_worker_task(
             MatrixRequest::LoginViaBrowser { homeserver, kind } => {
                 let cancel = Arc::new(Notify::new());
                 browser_login_cancel = Some(cancel.clone());
+                let (redirect_sender, redirects) = tokio::sync::mpsc::unbounded_channel();
+                browser_login_redirects = Some(redirect_sender);
                 Handle::current().spawn(
-                    browser_login_task(kind, homeserver, cancel, login_sender.clone())
+                    browser_login_task(kind, homeserver, cancel, redirects, login_sender.clone())
                 );
             }
 
             MatrixRequest::CancelBrowserLogin => {
                 if let Some(cancel) = browser_login_cancel.take() {
                     cancel.notify_one();
+                }
+                // We cancel the login first, since it fails once it can't get a redirect anymore.
+                browser_login_redirects = None;
+            }
+
+            MatrixRequest::BrowserLoginRedirect { url } => {
+                // The login that this redirect belongs to may have ended, e.g., in an earlier run of Robrix.
+                if browser_login_redirects.as_ref().is_none_or(|redirects| redirects.send(url).is_err()) {
+                    warning!("Got a login redirect, but no browser login is waiting for one.");
+                    enqueue_popup_notification(
+                        "That login has already ended. Please log in again.",
+                        PopupKind::Warning,
+                        None,
+                    );
                 }
             }
 
@@ -2984,24 +3153,27 @@ async fn matrix_worker_task(
 
                 // Spawn a new async task that will send the actual message.
                 let _send_message_task = Handle::current().spawn(async move {
-                    log!("Sending message to {timeline_kind}: {message:?}...");
-                    let message = {
+                    // Building the content parses Markdown or HTML, so we do it here rather than on the UI thread.
+                    // If sending fails, we give the UI back the original `message` to restore.
+                    let content = message.to_content();
+                    log!("Sending message to {timeline_kind}: {content:?}...");
+                    let content = {
                         #[cfg(not(feature = "tsp"))] {
-                            message
+                            content
                         }
 
                         #[cfg(feature = "tsp")] {
-                            let mut message = message;
+                            let mut content = content;
                             if sign_with_tsp {
                                 log!("Signing message with TSP...");
-                                match serde_json::to_vec(&message) {
+                                match serde_json::to_vec(&content) {
                                     Ok(message_bytes) => {
                                         log!("Serialized message to bytes, length {}", message_bytes.len());
                                         match crate::tsp::sign_anycast_with_default_vid(&message_bytes) {
                                             Ok(signed_msg) => {
                                                 log!("Successfully signed message with TSP, length {}", signed_msg.len());
                                                 use matrix_sdk::ruma::serde::Base64;
-                                                message.tsp_signature = Some(Base64::new(signed_msg));
+                                                content.tsp_signature = Some(Base64::new(signed_msg));
                                             }
                                             Err(e) => {
                                                 error!("Failed to sign message with TSP: {e:?}");
@@ -3029,7 +3201,7 @@ async fn matrix_worker_task(
                                     }
                                 }
                             }
-                            message
+                            content
                         }
                     };
 
@@ -3040,7 +3212,7 @@ async fn matrix_worker_task(
                             enforce_thread: reply.enforce_thread,
                             add_mentions: reply.add_mentions,
                         };
-                        match timeline.room().make_reply_event(message.clone().into(), reply).await {
+                        match timeline.room().make_reply_event(content.into(), reply).await {
                             Ok(content) => content.into(),
                             Err(e) => {
                                 error!("Failed to build reply content to send to {timeline_kind}: {e:?}");
@@ -3056,7 +3228,7 @@ async fn matrix_worker_task(
                             }
                         }
                     } else {
-                        message.clone().into()
+                        content.into()
                     };
                     match timeline.send(content).await {
                         Ok(_send_handle) => log!("Sent {r_or_m} to {timeline_kind}."),
@@ -3128,7 +3300,13 @@ async fn matrix_worker_task(
                         });
                         SignalToUI::set_ui_signal();
 
-                        if let Some(max_size) = exceeds_upload_limit(upload.file_data.size, &timeline_kind).await {
+                        // Until the file is in the send queue, it'd be lost if Robrix closes, so we don't wait for long here.
+                        // The SDK checks the limit again before it uploads the file.
+                        let exceeded_limit = tokio::time::timeout(
+                            UPLOAD_LIMIT_TIMEOUT,
+                            exceeds_upload_limit(upload.file_data.size, &timeline_kind),
+                        ).await;
+                        if let Ok(Some(max_size)) = exceeded_limit {
                             let error = format!(
                                 "file size of ({}) exceeds the homeserver's {} limit.",
                                 utils::format_decimal_file_size(upload.file_data.size),
@@ -3149,7 +3327,7 @@ async fn matrix_worker_task(
                                 error!("Failed to read attachment {:?} for {timeline_kind}: {e:?}", upload.file_data.path());
                                 let _ = sender_clone.send(TimelineUpdate::FileUploadError {
                                     upload_id,
-                                    error: format!("couldn't read the file: {e}"),
+                                    error: format!("couldn't read the file: {}", stringify_io_error(&e)),
                                     retryable_upload: Some(upload.clone()),
                                 });
                                 SignalToUI::set_ui_signal();
@@ -3168,40 +3346,48 @@ async fn matrix_worker_task(
                         let content_type: Mime = file_data.mime_type.parse()
                             .unwrap_or(mime::APPLICATION_OCTET_STREAM);
 
-                        let image_dimensions: Option<(u32, u32)> = if content_type.type_() == mime::IMAGE {
-                            image_size_by_data(&bytes, file_data.path()).ok()
-                                .map(|(w, h)| (w as u32, h as u32))
-                        } else {
-                            None
-                        };
-                        let matrix_file_size = || matrix_sdk::ruma::UInt::try_from(file_data.size).ok();
+                        // Decoding a big image or a video takes a while, so we get its info on a blocking thread.
+                        let bytes = Arc::new(bytes);
+                        let media_info = tokio::task::spawn_blocking({
+                            let (content_type, path, bytes) = (content_type.clone(), file_data.path().to_owned(), Arc::clone(&bytes));
+                            move || get_media_upload_info(&content_type, &path, &bytes)
+                        });
+                        // The file isn't in the send queue yet, so if that takes too long, we send it without its info.
+                        let media_info = tokio::time::timeout(MEDIA_INFO_TIMEOUT, media_info).await
+                            .map(Result::unwrap_or_default)
+                            .unwrap_or_else(|_elapsed| {
+                                warning!("Took too long to get the media info of {}", file_data.file_name());
+                                Default::default()
+                            });
+                        // That thread is usually done with the bytes by now, so this doesn't copy them.
+                        let bytes = Arc::try_unwrap(bytes).unwrap_or_else(|bytes| bytes.as_ref().clone());
 
                         // Create AttachmentInfo based on the MIME type
+                        let size = matrix_sdk::ruma::UInt::try_from(file_data.size).ok();
+                        let (width, height) = media_info.dimensions
+                            .map(|(width, height)| (width.into(), height.into()))
+                            .unzip();
                         let info = match content_type.type_() {
                             mime::IMAGE => AttachmentInfo::Image(BaseImageInfo {
-                                width: image_dimensions.map(|(width, _height)| width.into()),
-                                height: image_dimensions.map(|(_width, height)| height.into()),
-                                size: matrix_file_size(),
-                                blurhash: None,
-                                is_animated: None,
+                                width,
+                                height,
+                                size,
+                                blurhash: media_info.blurhash,
+                                is_animated: media_info.is_animated,
                             }),
                             mime::VIDEO => AttachmentInfo::Video(BaseVideoInfo {
-                                // TODO: Extract actual dimensions and duration from video
-                                width: None,
-                                height: None,
-                                duration: None,
-                                size: matrix_file_size(),
-                                blurhash: None,
+                                width,
+                                height,
+                                duration: media_info.duration,
+                                size,
+                                blurhash: media_info.blurhash,
                             }),
                             mime::AUDIO => AttachmentInfo::Audio(BaseAudioInfo {
-                                // TODO: Extract actual duration from audio
-                                duration: None,
-                                size: matrix_file_size(),
+                                duration: media_info.duration,
+                                size,
                                 waveform: None,
                             }),
-                            _ => AttachmentInfo::File(BaseFileInfo {
-                                size: matrix_file_size(),
-                            }),
+                            _ => AttachmentInfo::File(BaseFileInfo { size }),
                         };
 
                         if let Err(e) = timeline.send_attachment(
@@ -3210,6 +3396,7 @@ async fn matrix_worker_task(
                             TimelineAttachmentConfig {
                                 txn_id: Some(txn_id.clone()),
                                 info: Some(info),
+                                thumbnail: media_info.thumbnail,
                                 caption: file_data.caption.as_ref().map(TextMessageEventContent::plain),
                                 in_reply_to: upload.in_reply_to.clone(),
                                 ..Default::default()
@@ -3218,7 +3405,7 @@ async fn matrix_worker_task(
                             error!("Failed to send attachment to {timeline_kind}: {e:?}");
                             let _ = sender_clone.send(TimelineUpdate::FileUploadError {
                                 upload_id,
-                                error: format!("{e}"),
+                                error: stringify_timeline_send_error(&e).to_owned(),
                                 retryable_upload: Some(upload.clone()),
                             });
                             SignalToUI::set_ui_signal();
@@ -3302,7 +3489,7 @@ async fn matrix_worker_task(
                 });
             }
             MatrixRequest::ReadReceipt { timeline_kind, event_id, receipt_type } => {
-                let Some((timeline, sender)) = get_timeline_and_sender(&timeline_kind) else {
+                let Some(timeline) = get_timeline(&timeline_kind) else {
                     log!("BUG: {timeline_kind} not found when sending read receipt, {event_id}");
                     continue;
                 };
@@ -3311,23 +3498,58 @@ async fn matrix_worker_task(
                 // Unread counts get refreshed by the own_user_read_receipts subscriber,
                 // so we don't need to send any updates to the UI here.
                 let _send_rr_task = Handle::current().spawn(async move {
-                    match timeline.send_single_receipt(receipt_type.clone(), event_id.clone()).await {
-                        Ok(sent) => {
-                            log!("{} {receipt_type} read receipt to {timeline_kind} for event {event_id}", if sent { "Sent" } else { "Already sent" });
-                            let user_id = timeline.room().own_user_id().to_owned();
-                            let receipt = OwnReceipt::Timeline { timeline: timeline_kind, event_id };
-                            let _ = executor.send(ExecutorRequest::OwnReceiptSent { user_id, receipt });
+                    let mut actions = Vec::new();
+                    let mut read_event_id = event_id.clone();
+                    if matches!(receipt_type, ReceiptType::FullyRead) {
+                        // The fully-read marker has to stay on an event that the timeline shows.
+                        if let Some((_, event_id)) = timeline.receipt_target(receipt_type, &event_id).await {
+                            actions.push(RoomAction::MoveReadMarker { event_id });
                         }
-                        Err(_e) => {
-                            error!("Failed to send {receipt_type} read receipt to {timeline_kind} for event {event_id}; error: {_e:?}");
-                            // Tell the RoomScreen to forget that it sent this read receipt so it can retry later.
-                            if sender.send(TimelineUpdate::ReadReceiptSendFailed { receipt_type, event_id }).is_ok() {
-                                SignalToUI::set_ui_signal();
-                            }
+                        actions.push(RoomAction::SetUnreadFlag { is_marked_unread: false });
+                    } else {
+                        if let Some(newest_event_id) = get_newest_seen_event_id(&timeline, &timeline_kind, &event_id).await {
+                            read_event_id = newest_event_id;
+                        }
+                        if let Some((thread, target_event_id)) = timeline.receipt_target(receipt_type, &read_event_id).await {
+                            // The homeserver rejects an event that it thinks is in another timeline, but not one that the timeline shows.
+                            let fallback_event_id = (target_event_id != event_id).then_some(event_id);
+                            actions.push(RoomAction::Read { thread, event_id: target_event_id, fallback_event_id });
                         }
                     }
+                    submit_room_actions(&executor, timeline.room(), actions);
+                    let user_id = timeline.room().own_user_id().to_owned();
+                    let receipt = OwnReceipt::Timeline { timeline: timeline_kind, event_id: read_event_id };
+                    let _ = executor.send(ExecutorRequest::OwnReceiptAdded { user_id, receipt });
                 });
             },
+
+            MatrixRequest::MoveReadMarkerAfterLeaving { room_id, event_id } => {
+                let Some(timeline) = get_room_timeline(&room_id) else {
+                    log!("BUG: skipping move read marker request for not-yet-known room {room_id}");
+                    continue;
+                };
+                let executor = executor.clone();
+                let _move_marker_task = Handle::current().spawn(async move {
+                    if timeline.room().is_marked_unread() { return }
+                    if let Some((_, event_id)) = timeline.receipt_target(ReceiptType::FullyRead, &event_id).await {
+                        submit_room_actions(&executor, timeline.room(), vec![RoomAction::MoveReadMarker { event_id }]);
+                    }
+                });
+            }
+
+            MatrixRequest::MarkMentionsAsSeen { room_id, event_ids } => {
+                let Some(timeline) = get_room_timeline(&room_id) else {
+                    log!("BUG: skipping mark mentions as seen request for not-yet-known room {room_id}");
+                    continue;
+                };
+                let _mark_seen_task = Handle::current().spawn(async move {
+                    let room = timeline.room();
+                    let Some((event_cache, _drop_handles)) = get_room_event_cache(&room.client(), &room_id).await else { return };
+                    if let Err(e) = event_cache.mark_mentions_as_seen(event_ids).await {
+                        error!("Failed to mark mentions in room {room_id} as seen: {e:?}");
+                    }
+                });
+            }
 
             MatrixRequest::GetUserReadReceipt { timeline_kind, user_id } => {
                 let Some((timeline, sender)) = get_timeline_and_sender(&timeline_kind) else {
@@ -3436,7 +3658,10 @@ async fn matrix_worker_task(
                             log!("Sent toggle reaction {reaction:?} to {timeline_kind}.");
                             SignalToUI::set_ui_signal();
                         },
-                        Err(_e) => error!("Failed to send toggle reaction to {timeline_kind}; error: {_e:?}"),
+                        Err(e) => {
+                            error!("Failed to send toggle reaction to {timeline_kind}; error: {e:?}");
+                            enqueue_popup_notification(format!("Couldn't react to this message: {}", stringify_timeline_send_error(&e)), PopupKind::Error, Some(8.0));
+                        }
                     }
                 });
             },
@@ -3486,20 +3711,12 @@ async fn matrix_worker_task(
                 });
             }
 
-            MatrixRequest::RespondToPoll { timeline_kind, poll_start_event_id, vote } => {
-                // Every timeline of this room shows this vote in the poll until it has been sent.
-                update_poll_vote_in_room(timeline_kind.room_id(), &poll_start_event_id, &vote);
-                // If we've sent a vote in this poll already, its task sends this one when it's ready.
-                if let Some(sender) = poll_vote_senders.get(&poll_start_event_id)
-                    && sender.send((timeline_kind.clone(), vote.clone())).is_ok()
-                {
+            MatrixRequest::RespondToPoll { room_id, poll_start_event_id, vote } => {
+                let Some(room) = get_client().and_then(|client| client.get_room(&room_id)) else {
+                    error!("Room {room_id} not found for poll response request");
                     continue;
-                }
-                let (sender, receiver) = watch::channel((timeline_kind, vote));
-                poll_vote_senders.insert(poll_start_event_id.clone(), sender);
-                let _send_poll_votes_task = Handle::current().spawn(
-                    send_poll_votes(poll_start_event_id, receiver)
-                );
+                };
+                submit_room_actions(&executor, &room, vec![RoomAction::Vote { poll_start_event_id, vote }]);
             }
 
             MatrixRequest::EndPoll { timeline_kind, poll_start_event_id } => {
@@ -3508,7 +3725,27 @@ async fn matrix_worker_task(
                     enqueue_popup_notification("Couldn't end the poll: this room isn't available right now.", PopupKind::Error, None);
                     continue;
                 };
+                // The user's own vote has to get there first. If it hasn't been sent yet, it goes into the same send queue as the end.
+                let (reply, unsent_vote) = oneshot::channel();
+                let _ = executor.send(ExecutorRequest::TakeUnsentVote {
+                    room_id: timeline_kind.room_id().clone(),
+                    poll_start_event_id: poll_start_event_id.clone(),
+                    reply,
+                });
                 let _end_poll_task = Handle::current().spawn(async move {
+                    if let Ok(Some(mut vote)) = unsent_vote.await {
+                        let content = AnyMessageLikeEventContent::UnstablePollResponse(
+                            UnstablePollResponseEventContent::new(vote.answers.clone(), poll_start_event_id.clone())
+                        );
+                        vote.status = match timeline.send(content).await {
+                            Ok(_send_handle) => PollVoteStatus::Sent,
+                            Err(e) => {
+                                error!("Failed to send the user's vote before ending the poll in {timeline_kind}: {e:?}");
+                                PollVoteStatus::Dropped
+                            }
+                        };
+                        update_poll_vote_in_room(timeline_kind.room_id(), &poll_start_event_id, &vote);
+                    }
                     // Like other clients, we name the poll's top answers in the fallback text.
                     let fallback_text = timeline.item_by_event_id(&poll_start_event_id).await
                         .and_then(|item| item.content().as_poll().map(poll_end_fallback_text))
@@ -3556,8 +3793,8 @@ async fn matrix_worker_task(
                             let msg = match (&timeline_event_id, &e) {
                                 (TimelineEventItemId::TransactionId(_), matrix_sdk_ui::timeline::Error::RedactError(RedactError::InvalidLocalEchoState)) =>
                                     "This message was already sent, so it can't be cancelled. You can delete it instead.".to_string(),
-                                (TimelineEventItemId::TransactionId(_), e) => format!("Couldn't cancel sending this message: {e}"),
-                                (_, e) => format!("Failed to redact message. Error: {e}"),
+                                (TimelineEventItemId::TransactionId(_), e) => format!("Couldn't cancel sending this message: {}", stringify_timeline_send_error(e)),
+                                (_, e) => format!("Couldn't delete this message: {}", stringify_timeline_send_error(e)),
                             };
                             enqueue_popup_notification(msg, PopupKind::Error, Some(8.0));
                         }
@@ -3583,6 +3820,13 @@ async fn matrix_worker_task(
             MatrixRequest::GetUserMessages { room_id, user_id, fetch_id, stop } => {
                 let Some(client) = get_client() else { continue };
                 let _fetch_task = Handle::current().spawn(moderation::fetch_user_messages(client, room_id, user_id, fetch_id, stop));
+            },
+
+            MatrixRequest::GetEditHistory { room_id, event_id, fetch_id } => {
+                let Some(client) = get_client() else { continue };
+                let _fetch_task = Handle::current().spawn(
+                    crate::home::edit_history_modal::fetch_edit_history(client, room_id, event_id, fetch_id)
+                );
             },
 
             MatrixRequest::RemoveUserMessages { room_id, messages, reason, stop } => {
@@ -3614,7 +3858,11 @@ async fn matrix_worker_task(
                     };
                     if let Err(e) = send_handle.unwedge().await {
                         error!("Failed to retry sending{timeline_event_id:?} in {timeline_kind}: {e:?}");
-                        enqueue_popup_notification(format!("Couldn't retry sending: {e}"), PopupKind::Error, Some(8.0));
+                        enqueue_popup_notification(
+                            format!("Couldn't retry sending: {}", stringify_timeline_send_error(&e.into())),
+                            PopupKind::Error,
+                            Some(8.0),
+                        );
                         return;
                     }
                     // We still need to re-enable the send queue, since `unwedge()` doesn't do that itself
@@ -3631,54 +3879,22 @@ async fn matrix_worker_task(
             },
 
             MatrixRequest::PinEvent { room_id, event_id, pin } => {
-                let Some(client) = get_client() else { continue };
-                let _pin_task = Handle::current().spawn(async move {
-                    let Some(room) = client.get_room(&room_id) else {
-                        error!("Room {room_id} not found for pin event request");
-                        return;
-                    };
-                    let result = if pin {
-                        room.pin_event(&event_id).await
-                    } else {
-                        room.unpin_event(&event_id).await
-                    };
-                    let (message, kind, auto_dismissal_duration) = match result {
-                        Ok(true) => (
-                            format!("Successfully {} message.", if pin { "pinned" } else { "unpinned" }),
-                            PopupKind::Success,
-                            Some(4.0),
-                        ),
-                        Ok(false) => (
-                            format!("Message was already {}.", if pin { "pinned" } else { "unpinned" }),
-                            PopupKind::Info,
-                            Some(4.0),
-                        ),
-                        Err(e) => (
-                            format!("Failed to {} message. Error: {e}", if pin { "pin" } else { "unpin" }),
-                            PopupKind::Error,
-                            None,
-                        ),
-                    };
-                    enqueue_popup_notification(message, kind, auto_dismissal_duration);
-                });
+                let Some(room) = get_client().and_then(|client| client.get_room(&room_id)) else {
+                    error!("Room {room_id} not found for pin event request");
+                    continue;
+                };
+                let changes = if pin { PinChanges::pin(event_id) } else { PinChanges::unpin(vec![event_id]) };
+                submit_room_actions(&executor, &room, vec![RoomAction::ChangePins(changes)]);
             }
 
             MatrixRequest::UnpinAllEvents { room_id } => {
-                let Some(client) = get_client() else { continue };
-                let _unpin_all_task = Handle::current().spawn(async move {
-                    let Some(room) = client.get_room(&room_id) else {
-                        error!("Room {room_id} not found for unpin all events request");
-                        return;
-                    };
-                    match room.send_state_event(RoomPinnedEventsEventContent::new(Vec::new())).await {
-                        Ok(_) => enqueue_popup_notification("Unpinned all messages.", PopupKind::Success, Some(4.0)),
-                        Err(e) => enqueue_popup_notification(
-                            format!("Failed to unpin all messages. Error: {e}"),
-                            PopupKind::Error,
-                            None,
-                        ),
-                    }
-                });
+                let Some(room) = get_client().and_then(|client| client.get_room(&room_id)) else {
+                    error!("Room {room_id} not found for unpin all events request");
+                    continue;
+                };
+                // If someone pins another message before this gets sent, that one stays pinned.
+                let changes = PinChanges::unpin(room.pinned_event_ids().unwrap_or_default());
+                submit_room_actions(&executor, &room, vec![RoomAction::ChangePins(changes)]);
             }
 
             MatrixRequest::GetUrlPreview { url, on_fetched, destination, update_sender } => {
@@ -3710,7 +3926,7 @@ async fn matrix_worker_task(
                 // Note: in this code block, we always want to call `on_download_result` with any error.
 
                 let Some(client) = get_client() else {
-                    on_download_result(MediaDownloadResult::Failed("Matrix client is not available".to_string()));
+                    on_download_result(MediaDownloadResult::Failed("you've been logged out.".into()));
                     continue;
                 };
                 let mxc_uri = media_source_mxc(&media_source).clone();
@@ -3734,8 +3950,8 @@ async fn matrix_worker_task(
                                 Ok(bytes)
                             }
                             Err(e) => {
-                                error!("Failed to fetch media content for attachment {filename:?}: {e}");
-                                Err(e.to_string())
+                                error!("Failed to fetch media content for attachment {filename:?}: {e:?}");
+                                Err(stringify_download_error(&e))
                             }
                         };
                     if let Some(active) = download_tasks2.lock().unwrap().remove(&mxc_uri2) {
@@ -3772,6 +3988,12 @@ async fn matrix_worker_task(
 
     error!("matrix_worker_task task ended unexpectedly");
     bail!("matrix_worker_task task ended unexpectedly")
+}
+
+/// Has what the user did in the given room count right away, and tells their homeserver about it, even if that takes a while.
+fn submit_room_actions(executor: &ExecutorSender, room: &Room, actions: Vec<RoomAction>) {
+    let (user_id, room_id) = (room.own_user_id().to_owned(), room.room_id().to_owned());
+    let _ = executor.send(ExecutorRequest::RoomActions { user_id, room_id, actions });
 }
 
 /// Builds the receipts that mark a room as read up to `event_id`:
@@ -3856,6 +4078,10 @@ pub fn start_matrix_core() -> Handle {
 /// Returns a handle to the Tokio runtime that is used to run async background tasks.
 pub fn start_matrix_tokio() -> Result<Handle> {
     let rt = start_matrix_core();
+    // A sync that ran only for pushes starts again for the first UI, which wants it running.
+    if !HAS_UI_STARTED.swap(true, Ordering::AcqRel) {
+        request_sync_service_lifecycle("UI started");
+    }
     submit_async_request(MatrixRequest::AttachUi);
     Ok(rt)
 }
@@ -4064,8 +4290,8 @@ struct JoinedRoomDetails {
     room_info_subscriber: Option<RoomDataSubscriber<UnboundedSender<Option<RoomNotificationMode>>>>,
     /// The task that watches for this room's members' identity resets while this room is shown.
     identity_resets_subscriber: Option<JoinHandle<()>>,
-    /// The task that keeps this room's preview in the rooms list up to date while its latest message is a poll.
-    latest_poll_subscriber: Option<JoinHandle<()>>,
+    /// The task that keeps this room's preview in the rooms list up to date while its latest event stays the same.
+    latest_event_updater: Option<JoinHandle<()>>,
 }
 impl Drop for JoinedRoomDetails {
     fn drop(&mut self) {
@@ -4079,7 +4305,7 @@ impl Drop for JoinedRoomDetails {
         if let Some(task) = self.identity_resets_subscriber.take() {
             task.abort();
         }
-        if let Some(task) = self.latest_poll_subscriber.take() {
+        if let Some(task) = self.latest_event_updater.take() {
             task.abort();
         }
     }
@@ -4171,141 +4397,15 @@ fn get_timeline(kind: &TimelineKind) -> Option<Arc<Timeline>> {
         .map(|details| details.timeline.clone())
 }
 
-/// How long to wait after one of the user's votes in a poll has been sent before sending another one.
-///
-/// Clicking through a poll's answers would otherwise send votes as fast as the homeserver takes them,
-/// until it rate-limits them, which holds up the room's other messages too.
-const POLL_VOTE_INTERVAL: Duration = Duration::from_secs(1);
-
-/// Sends the user's votes in the given poll one at a time, whenever `votes` changes.
-///
-/// Each vote waits until the one before it has been sent (plus [`POLL_VOTE_INTERVAL`]),
-/// so the user's newer choices replace each other meanwhile, and only the latest one is sent next.
-/// Sending a vote before the one before it was sent would let the timeline show the earlier one
-/// in place of the newer one, once it finally got sent (e.g., after being rate-limited).
-///
-/// Each vote comes with the timeline it was chosen in. We tell every timeline of the poll's room
-/// how each vote went, which they show until the user's latest vote has been sent.
-async fn send_poll_votes(
-    poll_start_event_id: OwnedEventId,
-    mut votes: watch::Receiver<(TimelineKind, ChosenPollVote)>,
-) {
-    // The first vote hasn't been sent yet.
-    votes.mark_changed();
-    while votes.changed().await.is_ok() {
-        let (timeline_kind, mut vote) = votes.borrow_and_update().clone();
-        vote.status = if send_poll_vote(&timeline_kind, &poll_start_event_id, vote.answers.clone()).await {
-            PollVoteStatus::Sent
-        } else {
-            PollVoteStatus::Failed
-        };
-        update_poll_vote_in_room(timeline_kind.room_id(), &poll_start_event_id, &vote);
-        tokio::time::sleep(POLL_VOTE_INTERVAL).await;
-    }
-}
-
-/// Sends a vote for the given answers in the given poll, and waits until it has been sent.
-///
-/// Returns whether it was sent. If it wasn't, the user has been told why, and it won't be sent later.
-async fn send_poll_vote(timeline_kind: &TimelineKind, poll_start_event_id: &OwnedEventId, answers: Vec<String>) -> bool {
-    // A vote for no answers takes back the user's earlier vote.
-    let takes_back = answers.is_empty();
-    let Some(timeline) = get_timeline(timeline_kind) else {
-        log!("BUG: {timeline_kind} not found for poll response request");
-        enqueue_popup_notification(
-            format!("Couldn't {}: this room isn't available right now.", vote_action_text(takes_back)),
-            PopupKind::Error,
-            None,
-        );
-        return false;
-    };
-    let room = timeline.room();
-    // We'd rather tell the user than send their vote whenever we're back online.
-    if is_offline() {
-        report_failed_vote(room, takes_back, "you're offline.").await;
-        return false;
-    }
-    let send_queue = room.send_queue();
-    // We listen before sending, so we can't miss our vote's updates.
-    let (echoes, mut updates) = match send_queue.subscribe().await {
-        Ok(subscription) => subscription,
-        Err(e) => {
-            error!("Failed to subscribe to the send queue before voting in poll {poll_start_event_id}: {e:?}");
-            report_failed_vote(room, takes_back, "its outgoing messages couldn't be checked.").await;
-            return false;
-        }
-    };
-    // A message that failed to send holds up everything queued after it, including our vote.
-    if echoes.iter().any(|echo| matches!(echo.content, LocalEchoContent::Event { send_error: Some(_), .. })) {
-        report_failed_vote(room, takes_back, "an earlier message there couldn't be sent. Retry or cancel it, then try again.").await;
-        return false;
-    }
-    let content = AnyMessageLikeEventContent::UnstablePollResponse(
-        UnstablePollResponseEventContent::new(answers, poll_start_event_id.clone())
-    );
-    let send_handle = match timeline.send(content).await {
-        Ok(send_handle) => send_handle,
-        Err(e) => {
-            error!("Failed to send poll response to {timeline_kind}: {e:?}");
-            report_failed_vote(room, takes_back, stringify_timeline_send_error(&e)).await;
-            return false;
-        }
-    };
-    let txn_id = send_handle.transaction_id().to_owned();
-    loop {
-        match updates.recv().await {
-            Ok(RoomSendQueueUpdate::SentEvent { transaction_id, .. }) if transaction_id == txn_id => {
-                log!("Sent poll response to {timeline_kind}.");
-                return true;
-            }
-            // `handle_send_queue_subscriber` tells the user about our vote failing for good, and cancels it.
-            Ok(RoomSendQueueUpdate::SendError { transaction_id, is_recoverable: false, .. }
-                | RoomSendQueueUpdate::CancelledLocalEvent { transaction_id }
-            ) if transaction_id == txn_id => return false,
-            // Any error that gets retried pauses the room's send queue, which holds up our vote until then,
-            // possibly for a long time (e.g., until we're back online), so we cancel it and tell the user.
-            // Being rate-limited is the exception, since that only delays it for a few seconds.
-            Ok(RoomSendQueueUpdate::SendError { error, is_recoverable: true, .. })
-                if !matches!(error.client_api_error_kind(), Some(ErrorKind::LimitExceeded(_))) =>
-            {
-                // If our vote is being sent already, we let it finish.
-                if let Ok(true) = send_handle.abort().await {
-                    report_failed_vote(room, takes_back, stringify_send_error(&error)).await;
-                    return false;
-                }
-            }
-            Ok(_) => {}
-            // We may have missed our vote's update, so we check whether it's still waiting to be sent.
-            Err(broadcast::error::RecvError::Lagged(_)) => match send_queue.subscribe().await {
-                Ok((echoes, new_updates)) if echoes.iter().any(|echo| echo.transaction_id == txn_id) => {
-                    updates = new_updates;
-                }
-                _ => return true,
-            },
-            Err(broadcast::error::RecvError::Closed) => return false,
-        }
-    }
-}
-
-/// Tells the user that their vote in a poll in the given room couldn't be sent, and why.
-async fn report_failed_vote(room: &Room, takes_back: bool, reason: &str) {
-    let room_name = RoomNameId::from_room(room).await;
-    enqueue_popup_notification(
-        format!("Couldn't {} in {room_name}: {reason}", vote_action_text(takes_back)),
-        PopupKind::Error,
-        Some(8.0),
-    );
-}
-
 /// Returns what the user was doing with their vote in a poll, as in "Couldn't send your vote".
 ///
 /// `takes_back` is whether the vote was for no answers, which takes back their earlier vote.
-fn vote_action_text(takes_back: bool) -> &'static str {
+pub(crate) fn vote_action_text(takes_back: bool) -> &'static str {
     if takes_back { "take back your vote" } else { "send your vote" }
 }
 
 /// Tells every timeline of the given room how the user's vote in the given poll is going.
-fn update_poll_vote_in_room(room_id: &RoomId, poll_start_event_id: &OwnedEventId, vote: &ChosenPollVote) {
+pub(crate) fn update_poll_vote_in_room(room_id: &RoomId, poll_start_event_id: &OwnedEventId, vote: &ChosenPollVote) {
     let senders = ALL_JOINED_ROOMS.lock().unwrap().get(room_id)
         .map(|room_info| room_info.all_timeline_update_senders())
         .unwrap_or_default();
@@ -4350,11 +4450,28 @@ async fn edit_poll(
     }
     let edited_content = EditedContent::PollStart { fallback_text, new_content: poll };
     timeline.edit(timeline_event_item_id, edited_content).await
-        .map_err(|e| PollEditError::Failed(e.to_string()))
+        .map_err(|e| PollEditError::Failed(stringify_timeline_send_error(&e).into()))
+}
+
+/// Edits the given message.
+///
+/// The user might have started this edit a while ago, so if the message was already sent,
+/// this doesn't need it to still be in the timeline.
+async fn edit_message(
+    timeline: &Timeline,
+    timeline_event_item_id: &TimelineEventItemId,
+    new_content: EditedContent,
+) -> Result<(), matrix_sdk_ui::timeline::Error> {
+    let TimelineEventItemId::EventId(event_id) = timeline_event_item_id else {
+        return timeline.edit(timeline_event_item_id, new_content).await;
+    };
+    let edit = timeline.room().make_edit_event(event_id, new_content).await.map_err(EditError::RoomError)?;
+    timeline.send(edit).await?;
+    Ok(())
 }
 
 /// Obtains the lock on `ALL_JOINED_ROOMS` and returns the timeline and timeline update sender for the given timeline kind.
-fn get_timeline_and_sender(kind: &TimelineKind) -> Option<(Arc<Timeline>, crossbeam_channel::Sender<TimelineUpdate>)> {
+pub(crate) fn get_timeline_and_sender(kind: &TimelineKind) -> Option<(Arc<Timeline>, crossbeam_channel::Sender<TimelineUpdate>)> {
     get_per_timeline_details(ALL_JOINED_ROOMS.lock().unwrap().deref_mut(), kind)
         .map(|details| (details.timeline.clone(), details.timeline_update_sender.clone()))
 }
@@ -4398,7 +4515,14 @@ async fn own_display_name(client: &Client) -> Option<String> {
 
 /// The singleton sync service.
 static SYNC_SERVICE: Mutex<Option<Arc<SyncService>>> = Mutex::new(None);
+/// Whether the UI wants sync running, which it doesn't while it's in the background.
 static SYNC_SERVICE_DESIRED_RUNNING: AtomicBool = AtomicBool::new(true);
+/// Whether a UI started in this process; until one does, only pushes run the sync service.
+/// It lives with the other sync lifecycle statics, which the UI thread and the Matrix tasks share.
+static HAS_UI_STARTED: AtomicBool = AtomicBool::new(false);
+/// How many pushes are keeping the sync service running, see [`BackgroundSyncHold`].
+/// A static because the UI thread's synchronous start and stop calls read it next to `SYNC_SERVICE_DESIRED_RUNNING`.
+static NUM_BACKGROUND_SYNC_HOLDS: AtomicUsize = AtomicUsize::new(0);
 static SYNC_SERVICE_ASSUMED_RUNNING: AtomicBool = AtomicBool::new(false);
 static SYNC_SERVICE_LIFECYCLE_LOCK: LazyLock<tokio::sync::Mutex<()>> =
     LazyLock::new(|| tokio::sync::Mutex::new(()));
@@ -4458,15 +4582,34 @@ pub async fn wait_to_retry_if_offline(request_error: &matrix_sdk::Error) -> bool
 }
 
 pub fn sync_service_desired_running() -> bool {
-    SYNC_SERVICE_DESIRED_RUNNING.load(Ordering::Acquire)
+    SYNC_SERVICE_DESIRED_RUNNING.load(Ordering::Acquire) || NUM_BACKGROUND_SYNC_HOLDS.load(Ordering::Acquire) > 0
+}
+
+/// Returns whether the sync service should run now: while a UI in the foreground wants it, or a push holds it.
+fn should_sync_service_run() -> bool {
+    is_foreground_sync_desired() || NUM_BACKGROUND_SYNC_HOLDS.load(Ordering::Acquire) > 0
+}
+
+/// Returns whether a UI wants sync running, which then brings in whatever a push is about.
+pub fn is_foreground_sync_desired() -> bool {
+    HAS_UI_STARTED.load(Ordering::Acquire) && SYNC_SERVICE_DESIRED_RUNNING.load(Ordering::Acquire)
 }
 
 pub fn set_sync_service_desired_running(running: bool, reason: &'static str) {
-    let previous = SYNC_SERVICE_DESIRED_RUNNING.swap(running, Ordering::AcqRel);
-    if previous == running && SYNC_SERVICE_ASSUMED_RUNNING.load(Ordering::Acquire) == running {
+    SYNC_SERVICE_DESIRED_RUNNING.store(running, Ordering::Release);
+    request_sync_service_lifecycle(reason);
+}
+
+/// Starts or stops the sync service in the background, unless it's already how it should be.
+///
+/// Without a sync service there's nothing to do, since whoever sets one up applies this state then.
+fn request_sync_service_lifecycle(reason: &'static str) {
+    let should_run = should_sync_service_run();
+    if get_sync_service().is_none() { return }
+    if SYNC_SERVICE_ASSUMED_RUNNING.load(Ordering::Acquire) == should_run {
         log!(
-            "Matrix sync service already desired {}; skipping lifecycle request ({reason}).",
-            if running { "running" } else { "stopped" }
+            "Matrix sync service already {}; skipping lifecycle request ({reason}).",
+            if should_run { "running" } else { "stopped" }
         );
         return;
     }
@@ -4474,10 +4617,31 @@ pub fn set_sync_service_desired_running(running: bool, reason: &'static str) {
     get_or_create_tokio_runtime().spawn(apply_sync_service_desired_state(reason));
 }
 
+/// Keeps the sync service running while it lives, even without a UI or while the UI is in the background,
+/// so the event a push is about can come in.
+pub struct BackgroundSyncHold {
+    reason: &'static str,
+}
+
+impl BackgroundSyncHold {
+    pub fn new(reason: &'static str) -> Self {
+        NUM_BACKGROUND_SYNC_HOLDS.fetch_add(1, Ordering::AcqRel);
+        request_sync_service_lifecycle(reason);
+        Self { reason }
+    }
+}
+
+impl Drop for BackgroundSyncHold {
+    fn drop(&mut self) {
+        NUM_BACKGROUND_SYNC_HOLDS.fetch_sub(1, Ordering::AcqRel);
+        request_sync_service_lifecycle(self.reason);
+    }
+}
+
 async fn apply_sync_service_desired_state(reason: &'static str) {
     let _guard = SYNC_SERVICE_LIFECYCLE_LOCK.lock().await;
     loop {
-        let desired = SYNC_SERVICE_DESIRED_RUNNING.load(Ordering::Acquire);
+        let desired = should_sync_service_run();
         if SYNC_SERVICE_ASSUMED_RUNNING.load(Ordering::Acquire) == desired {
             break;
         }
@@ -4500,6 +4664,10 @@ async fn apply_sync_service_desired_state(reason: &'static str) {
 
 pub fn stop_sync_service_for_shutdown(timeout: Duration) -> Result<(), Elapsed> {
     SYNC_SERVICE_DESIRED_RUNNING.store(false, Ordering::Release);
+    // Where only the UI goes away (Android), a push that's still being handled stops sync once it's done.
+    if NUM_BACKGROUND_SYNC_HOLDS.load(Ordering::Acquire) > 0 {
+        return Ok(());
+    }
     let Some(sync_service) = get_sync_service() else {
         SYNC_SERVICE_ASSUMED_RUNNING.store(false, Ordering::Release);
         return Ok(());
@@ -4699,7 +4867,7 @@ impl RoomListServiceRoomInfo {
             latest_event_timestamp: room.latest_event_timestamp(),
             latest_event_is_unsent: room.latest_event_is_unsent(),
             num_unread_messages: room.num_unread_messages(),
-            num_unread_mentions: room.num_unread_mentions(),
+            num_unread_mentions: get_num_unread_mentions(&room),
             display_name,
             room_avatar,
             canonical_alias,
@@ -4770,7 +4938,8 @@ impl UiTasks {
                 handle_blocked_user_list_subscriber(client.clone()),
                 handle_recent_emojis_subscriber(client.clone()),
                 handle_media_preview_config_subscriber(client.clone(), app_state_load, room_list_service.state(), is_media_preview_config_loaded_sender),
-                handle_room_list_service_state_subscriber(room_list_service.state()),
+                handle_room_list_service_state_subscriber(room_list_service.state(), executor.clone()),
+                Handle::current().spawn(leftover_rooms_handler(client.clone(), room_list_service.state())),
                 handle_sync_service_state_subscriber(sync_service.state(), executor.clone()),
             ],
             room_list_service_task: Some(Handle::current().spawn(room_list_service_loop(room_list_service, is_media_preview_config_loaded.clone()))),
@@ -4787,9 +4956,20 @@ impl UiTasks {
     }
 }
 
+/// A push's request that the session sync, which it does even without a UI.
+pub(crate) struct BackgroundSyncRequest {
+    /// The account the push is for.
+    pub user_id: OwnedUserId,
+    /// The room of the event the push is about, which a sync without a UI subscribes to so the event comes in.
+    pub room_id: Option<OwnedRoomId>,
+    /// Gets the session's notifications task once sync is starting, or `None` if this session can't sync for the push.
+    pub reply: oneshot::Sender<Option<NotificationsRequestSender>>,
+}
+
 /// Performs the Matrix client login or session restore, and then runs that session until it ends.
 ///
 /// Its core (send queue, token refreshes) runs with or without a UI, but its UI phase (sync, rooms list, notifications) waits for one.
+/// A push can start sync and notifications without a UI, which a UI that attaches later takes over.
 async fn start_matrix_client_login_and_sync(rt: Handle, requests: UnboundedReceiver<MatrixRequest>) {
     let (login_sender, mut login_receiver) = tokio::sync::mpsc::channel(1);
     let identity_reset: IdentityResetSlot = Arc::new(Mutex::new(None));
@@ -4799,16 +4979,20 @@ async fn start_matrix_client_login_and_sync(rt: Handle, requests: UnboundedRecei
     let (ui_generation_sender, mut ui_generation) = watch::channel(0_u64);
     let (session_sender, session_receiver) = watch::channel(SessionState::Restoring);
     let executor = notifications::spawn_executor(session_receiver);
+    let (background_sync_sender, mut background_sync_requests) = tokio::sync::mpsc::unbounded_channel::<BackgroundSyncRequest>();
+    let push_requests = push::spawn_pusher_manager(session_sender.subscribe(), background_sync_sender);
 
     // Spawn the async worker task that handles matrix requests.
     // We must do this now such that the matrix worker task can listen for incoming login requests
     // from the UI, and forward them to this task (via the login_sender --> login_receiver).
-    let mut matrix_worker_task_handle = rt.spawn(matrix_worker_task(requests, login_sender, ui_generation_sender, executor.clone(), identity_reset.clone(), e2ee_ready, session_sender.subscribe()));
+    let mut matrix_worker_task_handle = rt.spawn(matrix_worker_task(requests, login_sender, ui_generation_sender, executor.clone(), identity_reset.clone(), e2ee_ready, session_sender.subscribe(), push_requests));
 
     let most_recent_user_id = persistence::most_recent_user_id().await;
     log!("Most recent user ID: {most_recent_user_id:?}");
     // The OS can add its own arguments when it launches Robrix (e.g., for a notification), which just fail this parse.
-    let cli_parse_result = Cli::try_parse();
+    // The links that it opens in Robrix are arguments too, which `deep_links` handles.
+    let app_urls = crate::deep_links::get_app_urls();
+    let cli_parse_result = Cli::try_parse_from(std::env::args().filter(|arg| !app_urls.is_url_to_open(arg)));
     let cli_has_valid_username_password = cli_parse_result.as_ref()
         .is_ok_and(|cli| !cli.user_id.is_empty() && !cli.password.is_empty());
     log!("CLI parsing succeeded? {}. CLI has valid UN+PW? {}",
@@ -4850,10 +5034,9 @@ async fn start_matrix_client_login_and_sync(rt: Handle, requests: UnboundedRecei
                         Ok(new_login) => Some(new_login),
                         Err(e) => {
                             error!("CLI-based login failed: {e:?}");
-                            login_failure = Some(format!("Could not login with CLI-provided arguments.\n\nPlease login manually.\n\nError: {e}"));
-                            enqueue_rooms_list_update(RoomsListUpdate::Status {
-                                status: format!("Login failed: {e:?}"),
-                            });
+                            let error_message = stringify_login_error(&e);
+                            login_failure = Some(format!("Could not login with CLI-provided arguments.\n\nPlease login manually.\n\n{error_message}"));
+                            enqueue_rooms_list_update(RoomsListUpdate::Status { status: format!("Login failed: {error_message}") });
                             None
                         }
                     }
@@ -4917,10 +5100,9 @@ async fn start_matrix_client_login_and_sync(rt: Handle, requests: UnboundedRecei
                                 Ok((client, sync_token)) => break (client, sync_token),
                                 Err(e) => {
                                     error!("Login failed: {e:?}");
-                                    Cx::post_action(LoginAction::LoginFailure(format!("{e}")));
-                                    enqueue_rooms_list_update(RoomsListUpdate::Status {
-                                        status: format!("Login failed: {e}"),
-                                    });
+                                    let error_message = stringify_login_error(&e);
+                                    enqueue_rooms_list_update(RoomsListUpdate::Status { status: format!("Login failed: {error_message}") });
+                                    Cx::post_action(LoginAction::LoginFailure(error_message));
                                 }
                             }
                         },
@@ -4991,7 +5173,7 @@ async fn start_matrix_client_login_and_sync(rt: Handle, requests: UnboundedRecei
             handle_session_changes(&client, expiry_message_sender),
             // Subscribe before enabling the send queue so we get ALL the updates possible,
             // especially for pending messages that were not yet sent.
-            handle_send_queue_subscriber(client.clone()),
+            handle_send_queue_subscriber(client.clone(), executor.clone()),
             // The SDK lets only one caller wait on its e2ee setup, so we tell everyone else when it's done.
             rt.spawn({
                 let (client, e2ee_ready_sender) = (client.clone(), e2ee_ready_sender.clone());
@@ -5008,11 +5190,18 @@ async fn start_matrix_client_login_and_sync(rt: Handle, requests: UnboundedRecei
 
         // The session's UI phase: the first UI to attach sets up sync and notifications,
         // and each UI after it gets its own `UiTasks` on the same client and sync service.
+        // A push that comes before any UI sets up sync and notifications without one, which the first UI takes over.
         let mut ui_generation_started = 0;
         let mut sync_service: Option<Arc<SyncService>> = None;
         let mut notifications_sender: Option<NotificationsRequestSender> = None;
         let mut ui_tasks = UiTasks::default();
         let mut has_sync_service_failed = false;
+        // Whether this session's verification and membership handlers are set up, which happens once.
+        let mut has_session_handlers = false;
+        // The tasks that keep a sync without a UI going, until a UI's own `UiTasks` replace them.
+        let mut headless_task_handles: Vec<JoinHandle<()>> = Vec::new();
+        // The rooms of the events that pushes were about, which a sync without a UI subscribes to.
+        let mut push_room_ids: Vec<OwnedRoomId> = Vec::new();
 
         // Now, this task becomes an infinite loop that starts the UI phase whenever a UI attaches,
         // and monitors the state of the core matrix-related background tasks.
@@ -5028,6 +5217,12 @@ async fn start_matrix_client_login_and_sync(rt: Handle, requests: UnboundedRecei
                     && let Some(notifications_sender) = &notifications_sender
                 {
                     log!("A new UI attached; restarting the tasks that keep it up to date.");
+                    // The UI's own tasks replace those of a sync that ran for pushes, and its rooms list subscribes to every room.
+                    abort_and_await_handles(&mut headless_task_handles).await;
+                    push_room_ids.clear();
+                    if let Some(cleanup) = cleanup_orphan_db_dirs.take() {
+                        cleanup.await;
+                    }
                     ui_tasks.abort_and_await().await;
                     Cx::post_action(LoginAction::LoginSuccess);
                     notifications_sender.notify_ui_attached();
@@ -5037,34 +5232,23 @@ async fn start_matrix_client_login_and_sync(rt: Handle, requests: UnboundedRecei
                     if let Some(cleanup) = cleanup_orphan_db_dirs.take() {
                         cleanup.await;
                     }
-                    // Eagerly fetch the homeserver's supported versions such that it gets cached locally.
-                    if let Err(e) = client.supported_versions().await {
-                        warning!("Couldn't cache the homeserver's supported versions: {e:?}");
+                    if !has_session_handlers {
+                        has_session_handlers = true;
+                        add_session_handlers(&client, &mut session_task_handles).await;
                     }
-                    session_task_handles.extend([
-                        // Listen for changes to our verification status and incoming verification requests.
-                        add_verification_event_handlers_and_sync_client(client.clone()),
-                        // Listen for changes to our membership in any room, e.g., when we get kicked or banned.
-                        handle_room_membership_subscriber(client.clone()),
-                    ]);
-                    add_room_member_event_handlers(&client);
 
                     Cx::post_action(LoginAction::Status {
                         title: "Connecting".into(),
                         status: "Setting up sync service...".into(),
                     });
-                    let new_sync_service = match SyncService::builder(client.clone())
-                        .with_offline_mode()
-                        .build()
-                        .await
-                    {
-                        Ok(ss) => Arc::new(ss),
+                    let new_sync_service = match build_sync_service(&client).await {
+                        Ok(ss) => ss,
                         Err(e) => {
                             error!("Failed to create SyncService: {e:?}");
                             let err_msg = if is_invalid_token_error(&e) {
                                 INVALID_TOKEN_TEXT.to_string()
                             } else {
-                                format!("Please restart Robrix.\n\nFailed to create Matrix sync service: {e}.")
+                                String::from("Please restart Robrix.\n\nFailed to set up syncing with your homeserver.")
                             };
                             login_failure = Some(err_msg.clone());
                             enqueue_popup_notification(err_msg.clone(), PopupKind::Error, None);
@@ -5088,6 +5272,7 @@ async fn start_matrix_client_login_and_sync(rt: Handle, requests: UnboundedRecei
                         is_account_switch,
                     ).await;
                     session_task_handles.push(join_handle);
+                    requests.notify_ui_attached();
                     // Attempt to load the previously-saved app state.
                     // One-shot, drops on its own; not tracked.
                     let app_state_load = handle_load_app_state(logged_in_user_id.clone(), requests.clone());
@@ -5122,6 +5307,66 @@ async fn start_matrix_client_login_and_sync(rt: Handle, requests: UnboundedRecei
                 }
                 // The next iteration starts the UI phase for the UI that just attached.
                 Ok(()) = ui_generation.changed() => continue,
+                Some(BackgroundSyncRequest { user_id, room_id, reply }) = background_sync_requests.recv() => {
+                    // A push for another account or one that already gave up gets nothing, and so does a session that's ending.
+                    if user_id != logged_in_user_id
+                        || reply.is_closed()
+                        || is_logout_in_progress()
+                        || TOKEN_EXPIRED.load(Ordering::Acquire)
+                    {
+                        let _ = reply.send(None);
+                        continue;
+                    }
+                    if sync_service.is_none() {
+                        log!("A push came before any UI attached; starting sync and notifications without one.");
+                        if !has_session_handlers {
+                            has_session_handlers = true;
+                            add_session_handlers(&client, &mut session_task_handles).await;
+                        }
+                        let new_sync_service = match build_sync_service(&client).await {
+                            Ok(ss) => ss,
+                            Err(e) => {
+                                error!("Failed to create SyncService for a push: {e:?}");
+                                let _ = reply.send(None);
+                                // A UI would end the session for this too, and its login screen says why.
+                                if is_invalid_token_error(&e) {
+                                    login_failure = Some(INVALID_TOKEN_TEXT.to_string());
+                                    has_sync_service_failed = true;
+                                    break;
+                                }
+                                continue;
+                            }
+                        };
+                        // The notifications task must be ready before the first sync, so it sees every message in it.
+                        let NotificationsTask { join_handle, requests } = notifications::spawn_notifications_task(
+                            &client,
+                            new_sync_service.room_list_service(),
+                            &executor,
+                            is_account_switch,
+                        ).await;
+                        session_task_handles.push(join_handle);
+                        // Without a UI, the saved app state has the user's prefs.
+                        requests.set_prefs(persistence::load_saved_notification_prefs(&logged_in_user_id).await);
+                        headless_task_handles.push(handle_sync_service_state_subscriber(new_sync_service.state(), executor.clone()));
+                        if let Some(_existing) = SYNC_SERVICE.lock().unwrap().replace(new_sync_service.clone()) {
+                            error!("BUG: unexpectedly replaced an existing sync service when syncing for a push.");
+                        }
+                        sync_service = Some(new_sync_service);
+                        notifications_sender = Some(requests);
+                    }
+                    // Without a UI, nothing else subscribes to rooms, so the push's room gets a subscription that brings its event in.
+                    if ui_generation_started == 0
+                        && let Some(room_id) = room_id
+                        && !push_room_ids.contains(&room_id)
+                        && let Some(sync_service) = &sync_service
+                    {
+                        push_room_ids.push(room_id);
+                        let room_ids: Vec<&RoomId> = push_room_ids.iter().map(|room_id| room_id.as_ref()).collect();
+                        sync_service.room_list_service().set_room_subscriptions(&room_ids).await;
+                    }
+                    apply_sync_service_desired_state("push received").await;
+                    let _ = reply.send(notifications_sender.clone());
+                }
                 result = &mut matrix_worker_task_handle => {
                     match result {
                         Ok(Ok(())) => {
@@ -5154,14 +5399,11 @@ async fn start_matrix_client_login_and_sync(rt: Handle, requests: UnboundedRecei
                         }
                         Ok(Err(e)) => {
                             error!("Error: room list service loop task ended:\n\t{e:?}");
+                            const ROOM_LIST_FAILED_TEXT: &str = "Please restart Robrix.\n\nThe service that loads your rooms has failed.";
                             rooms_list::enqueue_rooms_list_update(RoomsListUpdate::Status {
-                                status: e.to_string(),
+                                status: ROOM_LIST_FAILED_TEXT.to_owned(),
                             });
-                            enqueue_popup_notification(
-                                format!("Room list service  error: {e}"),
-                                PopupKind::Error,
-                                None,
-                            );
+                            enqueue_popup_notification(ROOM_LIST_FAILED_TEXT, PopupKind::Error, None);
                         },
                         Err(e) => {
                             error!("BUG: failed to join room list service loop task: {e:?}");
@@ -5179,7 +5421,7 @@ async fn start_matrix_client_login_and_sync(rt: Handle, requests: UnboundedRecei
                         Ok(Err(e)) => {
                             error!("Error: space service loop task ended:\n\t{e:?}");
                             enqueue_popup_notification(
-                                format!("Spaces sync service has died. Rooms will still be synced, but spaces won't until you restart Robrix.\n\nError: {e}"),
+                                "Spaces sync service has died. Rooms will still be synced, but spaces won't until you restart Robrix.",
                                 PopupKind::Error,
                                 None,
                             );
@@ -5215,6 +5457,7 @@ async fn start_matrix_client_login_and_sync(rt: Handle, requests: UnboundedRecei
                 notifications_sender.end_session(end).await;
             }
             ui_tasks.abort_and_await().await;
+            abort_and_await_handles(&mut headless_task_handles).await;
             abort_and_await_handles(&mut session_task_handles).await;
             // An identity reset still waiting on approval belongs to the old session.
             if let Some(reset) = identity_reset.lock().unwrap().take() {
@@ -5232,9 +5475,33 @@ async fn start_matrix_client_login_and_sync(rt: Handle, requests: UnboundedRecei
             notifications_sender.notify_ui_detached().await;
         }
         ui_tasks.abort_and_await().await;
+        abort_and_await_handles(&mut headless_task_handles).await;
         abort_and_await_handles(&mut session_task_handles).await;
         return;
     }
+}
+
+/// Sets up what a session needs once before its first sync, with or without a UI.
+async fn add_session_handlers(client: &Client, session_task_handles: &mut Vec<JoinHandle<()>>) {
+    // Eagerly fetch the homeserver's supported versions such that it gets cached locally.
+    if let Err(e) = client.supported_versions().await {
+        warning!("Couldn't cache the homeserver's supported versions: {e:?}");
+    }
+    session_task_handles.extend([
+        // Listen for changes to our verification status and incoming verification requests.
+        add_verification_event_handlers_and_sync_client(client.clone()),
+        // Listen for changes to our membership in any room, e.g., when we get kicked or banned.
+        handle_room_membership_subscriber(client.clone()),
+    ]);
+    add_room_member_event_handlers(client);
+}
+
+async fn build_sync_service(client: &Client) -> Result<Arc<SyncService>, sync_service::Error> {
+    SyncService::builder(client.clone())
+        .with_offline_mode()
+        .build()
+        .await
+        .map(Arc::new)
 }
 
 
@@ -5337,7 +5604,7 @@ async fn room_list_service_loop(
                                 let result = match old_room {
                                     // We may have missed updates to a room we already have, so we check it for changes.
                                     Some(old_room) => update_room(&old_room, &room_info, &room_list_service).await,
-                                    None => add_new_room(&room_info, &room_list_service).await,
+                                    None => add_new_room(&room_info).await,
                                 };
                                 if let Err(e) = result {
                                     error!("Failed to add new room: {:?} ({}); error: {:?}", room_info.display_name, room_info.room_id, e);
@@ -5378,7 +5645,7 @@ async fn room_list_service_loop(
                     if LOG_ROOM_LIST_DIFFS { log!("room_list: diff PushFront"); }
                     let new_room = RoomListServiceRoomInfo::from_room(new_room.into_inner(), &current_user_id, true).await;
                     let room_id = new_room.room_id.clone();
-                    add_new_room(&new_room, &room_list_service).await?;
+                    add_new_room(&new_room).await?;
                     enqueue_rooms_list_update(RoomsListUpdate::RoomOrderUpdate(
                         VecDiff::PushFront { value: room_id }
                     ));
@@ -5388,7 +5655,7 @@ async fn room_list_service_loop(
                     if LOG_ROOM_LIST_DIFFS { log!("room_list: diff PushBack"); }
                     let new_room = RoomListServiceRoomInfo::from_room(new_room.into_inner(), &current_user_id, true).await;
                     let room_id = new_room.room_id.clone();
-                    add_new_room(&new_room, &room_list_service).await?;
+                    add_new_room(&new_room).await?;
                     enqueue_rooms_list_update(RoomsListUpdate::RoomOrderUpdate(
                         VecDiff::PushBack { value: room_id }
                     ));
@@ -5426,7 +5693,7 @@ async fn room_list_service_loop(
                     if LOG_ROOM_LIST_DIFFS { log!("room_list: diff Insert at {index}"); }
                     let new_room = RoomListServiceRoomInfo::from_room(new_room.into_inner(), &current_user_id, true).await;
                     let room_id = new_room.room_id.clone();
-                    add_new_room(&new_room, &room_list_service).await?;
+                    add_new_room(&new_room).await?;
                     enqueue_rooms_list_update(RoomsListUpdate::RoomOrderUpdate(
                         VecDiff::Insert { index, value: room_id }
                     ));
@@ -5583,13 +5850,27 @@ async fn fetch_room_members(
     room: &Room,
     memberships: RoomMemberships,
     local_only: bool,
-    send: impl Fn(Result<Vec<matrix_sdk::room::RoomMember>, String>),
+    // Takes the members, and whether none are missing.
+    send: impl Fn(Result<(Vec<matrix_sdk::room::RoomMember>, bool), String>),
 ) {
-    send(room.members_no_sync(memberships).await.map_err(|e| e.to_string()));
+    let describe_error = |e: Error| {
+        error!("Failed to get the members of room {}: {e:?}", room.room_id());
+        explain_matrix_error(&e).into_owned()
+    };
+    let get_local_members = async || {
+        // Check this first, as the missing members might arrive while we're getting the others.
+        let were_synced = room.are_members_synced();
+        let members = room.members_no_sync(memberships).await.map_err(describe_error)?;
+        // After a gap in the sync, the SDK assumes that some are missing even if we've just fetched all of them.
+        let num_joined = members.iter().filter(|member| *member.membership() == MembershipState::Join).count() as u64;
+        let is_complete = were_synced || (num_joined > 0 && num_joined == num_joined_members(room));
+        Ok((members, is_complete))
+    };
+    send(get_local_members().await);
     if !local_only && !room.are_members_synced() {
         match room.sync_members().await {
-            Ok(()) => send(room.members_no_sync(memberships).await.map_err(|e| e.to_string())),
-            Err(e) => send(Err(e.to_string())),
+            Ok(()) => send(get_local_members().await),
+            Err(e) => send(Err(describe_error(e))),
         }
     }
 }
@@ -5643,7 +5924,7 @@ async fn update_room(
                 }
                 RoomState::Joined => {
                     log!("update_room(): adding new Joined room: {:?} ({new_room_id})", new_room.display_name);
-                    return add_new_room(new_room, room_list_service).await;
+                    return add_new_room(new_room).await;
                 }
                 RoomState::Invited => {
                     log!("update_room(): adding new Invited room: {:?} ({new_room_id})", new_room.display_name);
@@ -5651,7 +5932,7 @@ async fn update_room(
                     if old_room.state == RoomState::Joined {
                         remove_room(old_room);
                     }
-                    return add_new_room(new_room, room_list_service).await;
+                    return add_new_room(new_room).await;
                 }
                 RoomState::Knocked => {
                     // TODO: handle Knocked rooms (e.g., can you re-knock? or cancel a prior knock?)
@@ -5665,7 +5946,7 @@ async fn update_room(
 
         // We haven't added this joined room yet, since we didn't know whether it was a space.
         if new_room.state == RoomState::Joined && !old_room.has_create_event {
-            return add_new_room(new_room, room_list_service).await;
+            return add_new_room(new_room).await;
         }
 
         // First, we check for changes to room data that is relevant to any room,
@@ -5877,7 +6158,7 @@ async fn update_room(
             old_room.room_id, new_room_id,
         );
         remove_room(old_room);
-        add_new_room(new_room, room_list_service).await
+        add_new_room(new_room).await
     }
 }
 
@@ -5943,10 +6224,7 @@ fn via_servers<'a>(
 
 
 /// Invoked when the room list service has received an update with a brand new room.
-async fn add_new_room(
-    new_room: &RoomListServiceRoomInfo,
-    room_list_service: &RoomListService,
-) -> Result<()> {
+async fn add_new_room(new_room: &RoomListServiceRoomInfo) -> Result<()> {
     match new_room.state {
         RoomState::Knocked => {
             log!("Got new Knocked room: {:?} ({})", new_room.display_name, new_room.room_id);
@@ -6047,7 +6325,7 @@ async fn add_new_room(
             threads_list_subscriber: None,
             room_info_subscriber: None,
             identity_resets_subscriber: None,
-            latest_poll_subscriber: None,
+            latest_event_updater: None,
         },
     );
     // A visible RoomScreen might still have this room's previous channel endpoints,
@@ -6055,7 +6333,7 @@ async fn add_new_room(
     Cx::post_action(TimelineEndpointsRecreated { room_id: new_room.room_id.clone() });
 
     let latest_event = new_room.room.latest_event().await;
-    let latest = get_latest_event_details(&latest_event, None, room_list_service.client()).await;
+    let latest = get_latest_event_details(&latest_event, None, &new_room.room).await;
     let room_name_id = RoomNameId::from((new_room.display_name.clone(), new_room.room_id.clone()));
     rooms_list::enqueue_rooms_list_update(RoomsListUpdate::AddJoinedRoom(JoinedRoomInfo {
         latest,
@@ -6077,7 +6355,7 @@ async fn add_new_room(
         media_rules: new_room.media_rules,
     }));
     // Start this after the update above, so the rooms list knows about the room first.
-    start_latest_poll_subscriber(&new_room.room, latest_event);
+    start_latest_event_updater(&new_room.room, latest_event);
 
     Cx::post_action(AppStateAction::RoomLoadedSuccessfully {
         room_name_id,
@@ -6138,11 +6416,11 @@ async fn load_outdated_room(room: &Room) -> bool {
     if room.is_space() || !is_outdated_room(room) || get_room_timeline(room.room_id()).is_some() {
         return false;
     }
-    let Some(sync_service) = get_sync_service() else { return false };
+    if get_sync_service().is_none() { return false }
     log!("Loading outdated room {}, which the rooms list hides.", room.room_id());
     enqueue_rooms_list_update(RoomsListUpdate::HideRoom { room_id: room.room_id().to_owned() });
     let room_info = RoomListServiceRoomInfo::from_room_ref(room, &current_user_id(), true).await;
-    add_new_room(&room_info, &sync_service.room_list_service()).await
+    add_new_room(&room_info).await
         .inspect_err(|e| error!("Failed to load outdated room {}: {e:?}", room.room_id()))
         .is_ok()
 }
@@ -6280,15 +6558,20 @@ fn handle_load_app_state(user_id: OwnedUserId, notifications_sender: Notificatio
         match load_app_state(&user_id).await {
             Ok(Some(app_state)) => {
                 log!("Loaded app state from persistent storage. Restoring now...");
-                notifications_sender.set_prefs(NotificationPrefs::from(&app_state.app_prefs));
+                notifications_sender.set_prefs(NotificationPrefs {
+                    is_auto_show_media_unsaved: app_state.unsaved_media_preview_config.media_previews.is_some(),
+                    ..NotificationPrefs::from(&app_state.app_prefs)
+                });
                 Cx::post_action(AppStateAction::RestoreAppStateFromPersistentState(Box::new(app_state)));
             }
             Ok(None) => {
                 // No saved file (fresh install) or file was unreadable; nothing to restore.
                 notifications_sender.set_prefs(NotificationPrefs::default());
+                Cx::post_action(AppStateAction::NoAppStateToRestore);
             }
             Err(_e) => {
                 notifications_sender.set_prefs(NotificationPrefs::default());
+                Cx::post_action(AppStateAction::NoAppStateToRestore);
                 log!("Failed to restore app state from persistent storage: {_e}");
                 enqueue_popup_notification(
                     "Could not restore the previous session's app state.",
@@ -6319,6 +6602,21 @@ fn is_invalid_token_error(e: &sync_service::Error) -> bool {
         sdk_error.client_api_error_kind(),
         Some(ErrorKind::UnknownToken { .. } | ErrorKind::MissingToken)
     )
+}
+
+/// Logs an error with the user's key backup or encryption identity, and returns a message explaining it to the user.
+fn describe_recovery_error(what_failed: &str, error: &RecoveryError) -> String {
+    error!("{what_failed}: {error:?}");
+    let reason = match error {
+        RecoveryError::Sdk(e)
+        | RecoveryError::SecretStorage(
+            SecretStorageError::Sdk(e) | SecretStorageError::ImportError { error: ImportError::Sdk(e), .. }
+        ) => explain_matrix_error(e),
+        RecoveryError::SecretStorage(SecretStorageError::MissingKeyInfo { .. }) => "your account doesn't have a recovery key.".into(),
+        RecoveryError::SecretStorage(SecretStorageError::Storage(_)) => STORAGE_PROBLEM_TEXT.into(),
+        _ => UNKNOWN_ERROR_TEXT.into(),
+    };
+    format!("{what_failed}: {reason}")
 }
 
 /// Subscribes to changes in the device's recovery state, and sends updates to the UI.
@@ -6445,20 +6743,51 @@ enum LocalSendKind {
     PollEnd,
 }
 
+impl LocalSendKind {
+    /// Returns `None` for a cancelled event, since the send queue doesn't report failures of those.
+    fn new(content: LocalEchoContent) -> Option<Self> {
+        Some(match content {
+            LocalEchoContent::Event { serialized_event, .. } => match serialized_event.deserialize() {
+                Ok(content) if is_edit(&content) => Self::Edit,
+                Ok(AnyMessageLikeEventContent::RoomMessage(msg)) => match msg.msgtype {
+                    _ if matches!(msg.relates_to, Some(Relation::Thread(_))) => Self::ThreadMessage,
+                    MessageType::Image(_) | MessageType::Video(_)
+                    | MessageType::File(_) | MessageType::Audio(_) => Self::Attachment,
+                    _ => Self::Message,
+                },
+                Ok(AnyMessageLikeEventContent::Reaction(reaction)) => Self::Reaction { key: reaction.relates_to.key },
+                Ok(AnyMessageLikeEventContent::UnstablePollResponse(response)) => Self::Vote {
+                    takes_back: response.poll_response.answers.is_empty(),
+                },
+                Ok(AnyMessageLikeEventContent::UnstablePollEnd(_)) => Self::PollEnd,
+                _ => Self::Message,
+            },
+            LocalEchoContent::React { key, .. } => Self::Reaction { key },
+            LocalEchoContent::Redaction { .. } => Self::Redaction,
+            LocalEchoContent::Cancelled => return None,
+        })
+    }
+}
+
 /// Watches the send queue for any failures and handles them appropriately.
 ///
 /// Recoverable errors will re-enable the send queue after a delay so messages
-/// can be auto-retried. Unrecoverable errors show a popup, and the failed request
-/// blocks anything queued after it until it's retried or cancelled.
-fn handle_send_queue_subscriber(client: Client) -> JoinHandle<()> {
+/// can be auto-retried. Unrecoverable errors show a popup (unless a notification
+/// says the same about a message), and the failed request blocks anything queued
+/// after it until it's retried or cancelled. The executor takes care of edits
+/// and deletions that failed for good, since the user has to hear about those.
+fn handle_send_queue_subscriber(client: Client, executor: ExecutorSender) -> JoinHandle<()> {
     let mut updates = client.send_queue().subscribe();
     Handle::current().spawn(async move {
-        // Failed edits, reactions, deletions, and poll updates from a previous run would block their room's queue.
+        let mut kinds: HashMap<OwnedTransactionId, LocalSendKind> = HashMap::new();
+        // Failed reactions and poll updates from a previous run would block their room's queue.
         match client.send_queue().local_echoes().await {
-            Ok(echoes) => for (_, echoes) in echoes { cancel_hidden_failed_sends(echoes).await },
+            Ok(echoes) => for (_, echoes) in echoes {
+                kinds.extend(echoes.iter().filter_map(|echo| Some((echo.transaction_id.clone(), LocalSendKind::new(echo.content.clone())?))));
+                cancel_hidden_failed_sends(echoes).await
+            }
             Err(e) => warning!("Couldn't check for previously failed send requests: {e}"),
         }
-        let mut kinds: HashMap<OwnedTransactionId, LocalSendKind> = HashMap::new();
         // The time when a room's queue should be woken up after a recoverable failure.
         let mut reenable_at: HashMap<OwnedRoomId, Instant> = HashMap::new();
         // If we missed updates and don't know which rooms they're for, we set this
@@ -6471,25 +6800,9 @@ fn handle_send_queue_subscriber(client: Client) -> JoinHandle<()> {
                 res = updates.recv() => match res {
                     Ok(SendQueueUpdate { room_id, update }) => match update {
                         RoomSendQueueUpdate::NewLocalEvent(echo) => {
-                            let kind = match echo.content {
-                                LocalEchoContent::Event { serialized_event, .. } => match serialized_event.deserialize() {
-                                    Ok(AnyMessageLikeEventContent::RoomMessage(msg)) => match msg.msgtype {
-                                        _ if matches!(msg.relates_to, Some(Relation::Replacement(_))) => LocalSendKind::Edit,
-                                        _ if matches!(msg.relates_to, Some(Relation::Thread(_))) => LocalSendKind::ThreadMessage,
-                                        MessageType::Image(_) | MessageType::Video(_)
-                                        | MessageType::File(_) | MessageType::Audio(_) => LocalSendKind::Attachment,
-                                        _ => LocalSendKind::Message,
-                                    },
-                                    Ok(AnyMessageLikeEventContent::UnstablePollResponse(response)) => LocalSendKind::Vote {
-                                        takes_back: response.poll_response.answers.is_empty(),
-                                    },
-                                    Ok(AnyMessageLikeEventContent::UnstablePollEnd(_)) => LocalSendKind::PollEnd,
-                                    _ => LocalSendKind::Message,
-                                },
-                                LocalEchoContent::React { key, .. } => LocalSendKind::Reaction { key },
-                                LocalEchoContent::Redaction { .. } => LocalSendKind::Redaction,
-                            };
-                            kinds.insert(echo.transaction_id, kind);
+                            if let Some(kind) = LocalSendKind::new(echo.content) {
+                                kinds.insert(echo.transaction_id, kind);
+                            }
                         }
                         RoomSendQueueUpdate::SentEvent { transaction_id, .. }
                         | RoomSendQueueUpdate::CancelledLocalEvent { transaction_id } => {
@@ -6508,24 +6821,12 @@ fn handle_send_queue_subscriber(client: Client) -> JoinHandle<()> {
 
                             error!("Unrecoverable send error in room {room_id}: {error:?}");
                             let room = client.get_room(&room_id);
-                            // What we tell the user became of the text they typed, if this was an edit.
-                            let mut edit_outcome = String::from("Your edit was discarded.");
-                            let mut popup_duration = Some(8.0);
+                            let mut is_message = false;
                             if let Some(room) = &room {
                                 match room.send_queue().subscribe().await {
                                     Ok((echoes, _)) => {
-                                        // A failed edit gets cancelled, so we give its text back to the user first.
-                                        let failed_edit = echoes.iter()
-                                            .find(|echo| echo.transaction_id == transaction_id)
-                                            .and_then(edit_in_local_echo);
-                                        if let Some((event_id, edited_text)) = failed_edit {
-                                            if return_failed_edit(&room_id, &event_id, &edited_text).await {
-                                                edit_outcome = "What you typed was kept, so you can try again.".into();
-                                            } else {
-                                                edit_outcome = format!("Your edit couldn't be put back in the editor, so here it is:\n\n{edited_text}");
-                                                popup_duration = None;
-                                            }
-                                        }
+                                        is_message = echoes.iter()
+                                            .any(|echo| echo.transaction_id == transaction_id && notifications::is_rejected_message(echo));
                                         cancel_hidden_failed_sends(echoes).await
                                     }
                                     Err(e) => warning!("Couldn't check for failed send requests in room {room_id}: {e}"),
@@ -6540,14 +6841,18 @@ fn handle_send_queue_subscriber(client: Client) -> JoinHandle<()> {
                                 Some(LocalSendKind::Message) => format!("Couldn't send a message in {room_name}: {desc}\n\nOpen the message's menu to edit, retry, or cancel it. Future messages won't send until you do."),
                                 Some(LocalSendKind::ThreadMessage) => format!("Couldn't send a thread reply in {room_name}: {desc}\n\nOpen that thread to retry or cancel it. Future messages won't send until you do."),
                                 Some(LocalSendKind::Attachment) => format!("Couldn't send an attachment in {room_name}: {desc}\n\nOpen the message's menu to retry or cancel it. Future messages won't send until you do."),
-                                Some(LocalSendKind::Edit) => format!("Couldn't send your edit in {room_name}: {desc}\n\n{edit_outcome}"),
-                                Some(LocalSendKind::Reaction { key }) => format!("Couldn't send your {key} reaction in {room_name}: {desc}"),
-                                Some(LocalSendKind::Redaction) => format!("Couldn't delete a message in {room_name}: {desc}"),
+                                Some(LocalSendKind::Edit | LocalSendKind::Redaction) => continue,
+                                Some(LocalSendKind::Reaction { key }) => format!("Couldn't send your {} reaction in {room_name}: {desc}", get_reaction_name(key)),
                                 Some(LocalSendKind::Vote { takes_back }) => format!("Couldn't {} in {room_name}: {desc}", vote_action_text(*takes_back)),
                                 Some(LocalSendKind::PollEnd) => format!("Couldn't end the poll in {room_name}: {desc}"),
                                 None => format!("Couldn't send to {room_name}: {desc}"),
                             };
-                            enqueue_popup_notification(msg, PopupKind::Error, popup_duration);
+                            let popup = PopupItem { message: msg.into(), kind: PopupKind::Error, auto_dismissal_duration: Some(8.0), id: None };
+                            if is_message {
+                                let _ = executor.send(ExecutorRequest::ShowRejectionPopup { room_id, popup });
+                            } else {
+                                enqueue_popup_item(popup);
+                            }
                         }
                         _ => {}
                     },
@@ -6585,51 +6890,15 @@ fn handle_send_queue_subscriber(client: Client) -> JoinHandle<()> {
     })
 }
 
-/// Returns the ID of the message that the given send request edits and the text of that edit, if it is an edit.
-fn edit_in_local_echo(echo: &LocalEcho) -> Option<(OwnedEventId, String)> {
-    let LocalEchoContent::Event { serialized_event, .. } = &echo.content else { return None };
-    let Ok(AnyMessageLikeEventContent::RoomMessage(msg)) = serialized_event.deserialize() else { return None };
-    let Some(Relation::Replacement(replacement)) = msg.relates_to else { return None };
-    Some((replacement.event_id, replacement.new_content.msgtype.body().to_owned()))
-}
-
-/// Sends the text of an edit that failed to send to the first of the room's timelines that has
-/// the edited message, so the user gets it back in the editor. Returns whether any timeline has it.
-async fn return_failed_edit(room_id: &RoomId, event_id: &OwnedEventId, edited_text: &str) -> bool {
-    // The main timeline comes first, so the text never shows up in two editors.
-    let timelines: Vec<_> = ALL_JOINED_ROOMS.lock().unwrap().get(room_id)
-        .map(|room| room.all_timelines()
-            .map(|details| (details.timeline.clone(), details.timeline_update_sender.clone()))
-            .collect()
-        )
-        .unwrap_or_default();
-    for (timeline, sender) in timelines {
-        if timeline.item_by_event_id(event_id).await.is_some()
-            && sender.send(TimelineUpdate::EditSendFailed {
-                event_id: event_id.clone(),
-                edited_text: edited_text.to_owned(),
-            }).is_ok()
-        {
-            SignalToUI::set_ui_signal();
-            return true;
-        }
-    }
-    false
-}
-
-/// Cancels failed requests that user can't retry or cancel (edits, reactions, deletions, votes, and poll ends),
+/// Cancels failed requests that user can't retry or cancel (reactions, votes, and poll ends),
 /// since you can't see them as timeline events, and they'll block everything queued after it.
+///
+/// The executor does that for failed edits and deletions, once it has told the user about them.
 async fn cancel_hidden_failed_sends(echoes: Vec<LocalEcho>) {
     for echo in echoes {
-        let aborted = match echo.content {
-            LocalEchoContent::Redaction { send_handle, send_error: Some(_), .. } => send_handle.abort().await,
-            LocalEchoContent::Event { serialized_event, send_handle, send_error: Some(_) } => {
-                if has_own_timeline_item(&serialized_event) { continue }
-                send_handle.abort().await
-            }
-            _ => continue,
-        };
-        match aborted {
+        let LocalEchoContent::Event { serialized_event, send_handle, send_error: Some(_) } = echo.content else { continue };
+        if has_own_timeline_item(&serialized_event) || serialized_event.deserialize().is_ok_and(|content| is_edit(&content)) { continue }
+        match send_handle.abort().await {
             Ok(true) => log!("Cancelled failed send request {}, which couldn't be retried.", echo.transaction_id),
             Ok(false) => { }
             Err(e) => error!("Failed to cancel failed send request {}: {e}", echo.transaction_id),
@@ -6639,13 +6908,33 @@ async fn cancel_hidden_failed_sends(echoes: Vec<LocalEcho>) {
 
 /// Returns whether a queued event shows up as its own timeline event, unlike an edit, a reaction, a vote or a poll end.
 pub(crate) fn has_own_timeline_item(serialized_event: &SerializableEventContent) -> bool {
-    match serialized_event.deserialize() {
-        Ok(AnyMessageLikeEventContent::RoomMessage(msg)) => !matches!(msg.relates_to, Some(Relation::Replacement(_))),
-        Ok(AnyMessageLikeEventContent::Reaction(_)
+    serialized_event.deserialize().map_or(true, |content| is_own_timeline_item(&content))
+}
+
+/// Returns whether an event with this content shows up as its own timeline event, see [`has_own_timeline_item()`].
+pub(crate) fn is_own_timeline_item(content: &AnyMessageLikeEventContent) -> bool {
+    match content {
+        AnyMessageLikeEventContent::Reaction(_)
             | AnyMessageLikeEventContent::UnstablePollResponse(_)
-            | AnyMessageLikeEventContent::UnstablePollEnd(_)
-        ) => false,
-        _ => true,
+            | AnyMessageLikeEventContent::UnstablePollEnd(_) => false,
+        content => !is_edit(content),
+    }
+}
+
+/// Returns whether this is an edit of a message or a poll.
+fn is_edit(content: &AnyMessageLikeEventContent) -> bool {
+    get_edited_event_id(content).is_some()
+}
+
+/// Returns the message or poll that this is an edit of, if it's one.
+pub(crate) fn get_edited_event_id(content: &AnyMessageLikeEventContent) -> Option<&EventId> {
+    match content {
+        AnyMessageLikeEventContent::RoomMessage(msg) => match &msg.relates_to {
+            Some(Relation::Replacement(edit)) => Some(&edit.event_id),
+            _ => None,
+        },
+        AnyMessageLikeEventContent::UnstablePollStart(UnstablePollStartEventContent::Replacement(edit)) => Some(&edit.relates_to.event_id),
+        _ => None,
     }
 }
 
@@ -6712,7 +7001,7 @@ fn handle_sync_service_state_subscriber(
     })
 }
 
-fn handle_room_list_service_state_subscriber(mut subscriber: Subscriber<room_list_service::State>) -> JoinHandle<()> {
+fn handle_room_list_service_state_subscriber(mut subscriber: Subscriber<room_list_service::State>, executor: ExecutorSender) -> JoinHandle<()> {
     /// How long the room list service can go without a sync response while it's running
     /// before we stop calling it fully synced: 30s for the server to answer an idle long-poll, plus slack for slow networks.
     const STALLED_SYNC_TIMEOUT: Duration = Duration::from_secs(40);
@@ -6721,10 +7010,15 @@ fn handle_room_list_service_state_subscriber(mut subscriber: Subscriber<room_lis
     log!("Initial room list service state is {state:?}");
     Handle::current().spawn(async move {
         let (last_synced_at_sender, last_synced_at_receiver) = watch::channel(None);
-        let post_sync_status = |is_fully_synced| Cx::post_action(RoomsListHeaderAction::SetSyncStatus(RoomListSyncStatus {
-            is_fully_synced,
-            last_sync_time: last_synced_at_receiver.clone(),
-        }));
+        let post_sync_status = |is_fully_synced| {
+            Cx::post_action(RoomsListHeaderAction::SetSyncStatus(RoomListSyncStatus {
+                is_fully_synced,
+                last_sync_time: last_synced_at_receiver.clone(),
+            }));
+            if is_fully_synced {
+                let _ = executor.send(ExecutorRequest::Synced);
+            }
+        };
         let mut is_fully_synced = matches!(state, room_list_service::State::Running);
         post_sync_status(is_fully_synced);
         loop {
@@ -6856,9 +7150,29 @@ pub async fn get_room_event_cache(client: &Client, room_id: &RoomId) -> Option<(
     client.event_cache()?.room(room_id).await.ok()
 }
 
+/// Returns the number of unread mentions in the given room, including the ones in its threads.
+pub(crate) fn get_num_unread_mentions(room: &Room) -> u64 {
+    room.num_unread_mentions() + room.num_unread_thread_mentions()
+}
+
+/// Returns whether the given room has unread messages that notify the user or mention them, also in its threads.
+pub(crate) fn has_unread_notifying_messages(room: &Room) -> bool {
+    room.has_unread_notifying_messages() || get_num_unread_mentions(room) > 0
+}
+
 /// Returns the event cache of the given thread, if the client has an event cache.
 pub async fn get_thread_event_cache(client: &Client, room_id: &RoomId, thread_root_event_id: &EventId) -> Option<(ThreadEventCache, Arc<EventCacheDropHandles>)> {
     client.event_cache()?.thread(room_id, thread_root_event_id).await.ok()
+}
+
+/// Waits for the sync to bring in the linked room, which we've joined.
+async fn wait_for_joined_room(client: &Client, room_id: &RoomId) -> Result<Room, String> {
+    let wait = |seconds| tokio::time::timeout(Duration::from_secs(seconds), client.await_room_remote_echo(room_id));
+    if let Ok(room) = wait(2).await {
+        return Ok(room);
+    }
+    enqueue_popup_notification("Robrix will open your link once its room is loaded.", PopupKind::Info, Some(5.0));
+    wait(60).await.map_err(|_| String::from("Couldn't open that link: its room is taking too long to load."))
 }
 
 /// Resolves a room link to determine whether we should show it as a room, space, or event.
@@ -6881,7 +7195,7 @@ async fn resolve_room_link(
                     return Err(format!(
                         "Couldn't open the link to {alias}: {}",
                         match e.client_api_error_kind() {
-                            Some(ErrorKind::NotFound) => "no room or space has that alias.",
+                            Some(ErrorKind::NotFound) => "no room or space has that address.",
                             _ => utils::stringify_matrix_error(&e),
                         },
                     ));
@@ -6889,8 +7203,19 @@ async fn resolve_room_link(
             }
         }
     };
-    let Some(mut room) = client.get_room(&room_id) else {
-        return Ok(RoomLinkDestination::NotJoined);
+    let mut room = match client.get_room(&room_id) {
+        Some(room) => room,
+        // We might have joined it, but not synced it yet, e.g., right after a login.
+        None => {
+            let has_joined = client.send(joined_rooms::v3::Request::new())
+                .with_request_config(request_config)
+                .await
+                .is_ok_and(|response| response.joined_rooms.contains(&room_id));
+            if !has_joined {
+                return Ok(RoomLinkDestination::NotJoined);
+            }
+            wait_for_joined_room(client, &room_id).await?
+        }
     };
     // We can't tell whether a room that we just joined is a space until its state arrives.
     wait_for_create_event(&room).await;
@@ -6948,6 +7273,74 @@ async fn resolve_room_link(
     }
 }
 
+/// Returns the newest event from someone else that the user has seen in the given timeline,
+/// if the given event is the timeline's newest item.
+///
+/// Edits and reactions aren't timeline items, so seeing the newest item means seeing the ones that came after it, too.
+/// Otherwise, a mention that was added by such an edit would stay unread.
+async fn get_newest_seen_event_id(timeline: &Timeline, timeline_kind: &TimelineKind, seen_event_id: &EventId) -> Option<OwnedEventId> {
+    let is_newest_item = timeline.items().await.iter().rev()
+        .filter_map(|item| item.as_event())
+        .find(|event| event.event_id() == Some(seen_event_id) || (event.event_id().is_some() && !event.content().is_redacted()))
+        .is_some_and(|event| event.event_id() == Some(seen_event_id));
+    if !is_newest_item { return None }
+
+    let room = timeline.room();
+    let Some(thread_root_event_id) = timeline_kind.thread_root_event_id() else {
+        return get_newest_events(room).await.into_iter()
+            .find_map(|(event_id, root_event_id)| root_event_id.is_none().then_some(event_id));
+    };
+    let (room_event_cache, _room_drop_handles) = get_room_event_cache(&room.client(), room.room_id()).await?;
+    let (thread_event_cache, _thread_drop_handles) = get_thread_event_cache(&room.client(), room.room_id(), thread_root_event_id).await?;
+    let (events, _subscriber) = thread_event_cache.subscribe().await.ok()?;
+    for event in events.iter().rev() {
+        if event.sender().as_deref() != Some(room.own_user_id())
+            && get_thread_root_event_id(&room_event_cache, extract_relation(event.raw())).await.is_some()
+        {
+            return event.event_id().map(ToOwned::to_owned);
+        }
+    }
+    None
+}
+
+/// Returns the newest events from other users in the given room, from newest to oldest, up to the newest message
+/// in the main timeline.
+///
+/// Each event comes with the root of the thread it's in, or `None` if it's in the main timeline.
+async fn get_newest_events(room: &Room) -> Vec<(OwnedEventId, Option<OwnedEventId>)> {
+    let Some((event_cache, _drop_handles)) = get_room_event_cache(&room.client(), room.room_id()).await else { return Vec::new() };
+    let own_user_id = room.own_user_id();
+    let mut events = Vec::new();
+    let _ = event_cache.rfind_map_event_in_memory_by(|event| {
+        if event.sender().as_deref() == Some(own_user_id) { return None }
+        let event_id = event.event_id()?.to_owned();
+        let relation = extract_relation(event.raw());
+        let is_main_message = relation.is_none();
+        events.push((event_id, relation));
+        is_main_message.then_some(())
+    }).await;
+
+    let mut newest_events = Vec::with_capacity(events.len());
+    for (event_id, relation) in events {
+        newest_events.push((event_id, get_thread_root_event_id(&event_cache, relation).await));
+    }
+    newest_events
+}
+
+/// Returns the root of the thread that an event with the given relation is in, or `None` if it's in the main timeline.
+///
+/// An edit or a reaction is in the same timeline as the event it's for. For homeservers, deleted messages and deletions
+/// are in the main timeline, so they reject read receipts for threads on those.
+async fn get_thread_root_event_id(
+    event_cache: &RoomEventCache,
+    relation: Option<(RelationType, OwnedEventId)>,
+) -> Option<OwnedEventId> {
+    match relation? {
+        (RelationType::Thread, root_event_id) => Some(root_event_id),
+        (_, related_event_id) => extract_thread_root(event_cache.find_event(&related_event_id).await.ok()??.raw()),
+    }
+}
+
 /// Resolves a receipt's target to the nearest event the timeline can display,
 /// since receipts can refer to non-visible events like reactions, edits, or redactions.
 async fn resolve_receipt_target(
@@ -6994,7 +7387,7 @@ async fn text_preview_of_latest_thread_reply(
     let raw = latest_reply_event.raw();
     let sender_id = raw.get_field::<OwnedUserId>("sender").ok().flatten()?;
     let sender_room_member = match room.get_member_no_sync(&sender_id).await {
-        Ok(Some(rm)) => Some(rm),
+        Ok(Some(rm)) if !rm.left_without_profile() => Some(rm),
         _ => room.get_member(&sender_id).await.ok().flatten(),
     };
     let sender_name = sender_room_member.as_ref()
@@ -7022,11 +7415,16 @@ async fn text_preview_of_latest_thread_reply(
 ///
 /// If the latest event is a poll, `timeline_poll` is that same poll from the room's timeline (if known),
 /// in which case the preview includes its votes. The `latest_event_value` doesn't have those.
+///
+/// A message in a thread gets a "[Thread]" prefix, to tell it apart from messages in the main timeline.
 async fn get_latest_event_details(
     latest_event_value: &LatestEventValue,
     timeline_poll: Option<&PollData>,
-    client: &Client,
+    room: &Room,
 ) -> Option<LatestEventPreview> {
+    let client = &room.client();
+    let is_in_thread = matches!(latest_event_value, LatestEventValue::Remote { .. } | LatestEventValue::Local { .. })
+        && is_latest_event_in_thread(room).await;
     macro_rules! get_sender_username {
         ($profile:expr, $sender:expr, $is_own:expr) => {{
             match $profile {
@@ -7046,7 +7444,8 @@ async fn get_latest_event_details(
             Some(poll) => text_preview_of_poll_with_votes(poll),
             None => text_preview_of_timeline_item(content, sender, sender_username),
         };
-        utils::collapse_html_line_breaks(preview.format_with(sender_username, true))
+        let text = utils::collapse_html_line_breaks(preview.format_with(sender_username, true));
+        if is_in_thread { format!("[Thread] {text}") } else { text }
     };
 
     match latest_event_value {
@@ -7081,13 +7480,44 @@ async fn get_latest_event_details(
     }    
 }
 
+/// Returns whether the given room's latest event is in a thread, which the SDK's `LatestEventValue` doesn't say.
+///
+/// The latest event of an edited message is its newest edit, which isn't in a thread itself,
+/// so for an edit we check the message it edits.
+async fn is_latest_event_in_thread(room: &Room) -> bool {
+    /// The `m.relates_to` field of an event's content.
+    #[derive(serde::Deserialize)]
+    struct RelatesTo {
+        rel_type: RelationType,
+        event_id: OwnedEventId,
+    }
+    let relation = match room.deref().latest_event() {
+        BaseLatestEventValue::Remote(event) => extract_relation(event.raw()),
+        BaseLatestEventValue::LocalIsSending(local)
+        | BaseLatestEventValue::LocalHasBeenSent { value: local, .. }
+        | BaseLatestEventValue::LocalCannotBeSent(local) => local.content.raw().0
+            .get_field::<RelatesTo>("m.relates_to").ok().flatten()
+            .map(|relates_to| (relates_to.rel_type, relates_to.event_id)),
+        _ => None,
+    };
+    match relation {
+        Some((RelationType::Thread, _)) => true,
+        Some((RelationType::Replacement, edited_event_id)) => {
+            let Some((event_cache, _drop_handles)) = get_room_event_cache(&room.client(), room.room_id()).await else { return false };
+            event_cache.find_event(&edited_event_id).await.ok().flatten()
+                .is_some_and(|edited_event| extract_thread_root(edited_event.raw()).is_some())
+        }
+        _ => false,
+    }
+}
+
 /// Handles the given updated latest event for the given room.
 ///
 /// This function sends a `RoomsListUpdate::UpdateLatestEvent`
 /// to update the latest event in the RoomsListEntry for the given room.
 async fn update_latest_event(room: &Room) {
     let latest_event = room.latest_event().await;
-    let latest = get_latest_event_details(&latest_event, None, &room.client()).await;
+    let latest = get_latest_event_details(&latest_event, None, room).await;
     if latest.is_none() {
         // Some latest events have no preview, like one from a blocked user, so we leave the current preview as is.
         if room.latest_event_timestamp().is_some() { return }
@@ -7106,11 +7536,11 @@ async fn update_latest_event(room: &Room) {
             });
         }
     }
-    // Wait for the previous poll's task to stop, or else it could still replace this newer preview.
-    let old_subscriber = ALL_JOINED_ROOMS.lock().unwrap()
+    // Wait for the previous latest event's task to stop, or else it could still replace this newer preview.
+    let old_updater = ALL_JOINED_ROOMS.lock().unwrap()
         .get_mut(room.room_id())
-        .and_then(|jrd| jrd.latest_poll_subscriber.take());
-    if let Some(task) = old_subscriber {
+        .and_then(|jrd| jrd.latest_event_updater.take());
+    if let Some(task) = old_updater {
         task.abort();
         let _ = task.await;
     }
@@ -7118,31 +7548,89 @@ async fn update_latest_event(room: &Room) {
         room_id: room.room_id().to_owned(),
         latest,
     });
-    start_latest_poll_subscriber(room, latest_event);
+    start_latest_event_updater(room, latest_event);
 }
 
-/// If the given latest event of the given room is a poll, this starts the task that keeps
-/// the room's preview up to date with that poll. See [`latest_poll_subscriber_handler()`].
-fn start_latest_poll_subscriber(room: &Room, latest_event: LatestEventValue) {
-    let (LatestEventValue::Remote { content, .. } | LatestEventValue::Local { content, .. }) = &latest_event else { return };
-    if !content.is_poll() {
+/// Starts the task that updates the given room's preview after it first showed the given latest event, if needed:
+/// * If we don't know the event's sender yet, their name replaces their user ID once we've fetched it.
+///   The homeserver only tells us about those who sent a room's newest events, but the preview may show
+///   an older message, e.g., if others have reacted to it or joined the room since then.
+/// * If the event is a poll, see [`latest_poll_subscriber_handler()`].
+fn start_latest_event_updater(room: &Room, mut latest_event: LatestEventValue) {
+    let is_sender_unknown = matches!(
+        latest_event,
+        LatestEventValue::Remote { is_own: false, profile: TimelineDetails::Unavailable, .. }
+    );
+    let poll_id = get_latest_poll_id(room, &latest_event);
+    if !is_sender_unknown && poll_id.is_none() {
         return;
+    }
+    let mut all_joined_rooms = ALL_JOINED_ROOMS.lock().unwrap();
+    let Some(jrd) = all_joined_rooms.get_mut(room.room_id()) else { return };
+    let timeline = jrd.main_timeline.timeline.clone();
+    jrd.latest_event_updater = Some(Handle::current().spawn(async move {
+        let room = timeline.room();
+        if is_sender_unknown && let LatestEventValue::Remote { sender, profile, .. } = &mut latest_event {
+            match fetch_member_profile(room, sender).await {
+                Ok(sender_profile) => {
+                    *profile = TimelineDetails::Ready(sender_profile);
+                    enqueue_rooms_list_update(RoomsListUpdate::UpdateLatestEvent {
+                        room_id: room.room_id().to_owned(),
+                        latest: get_latest_event_details(&latest_event, None, room).await,
+                    });
+                }
+                Err(e) => warning!("Failed to fetch the name of {sender} for the preview of room {}: {e}", room.room_id()),
+            }
+        }
+        if let Some(poll_id) = poll_id {
+            latest_poll_subscriber_handler(timeline, poll_id, latest_event).await;
+        }
+    }));
+}
+
+/// Fetches the given member's profile in the given room, once there's a connection.
+///
+/// Unlike `Room::get_member()`, this doesn't fetch all other members of the room too.
+async fn fetch_member_profile(room: &Room, user_id: &UserId) -> Result<Profile> {
+    loop {
+        let request = get_state_event_for_key::v3::Request::new(
+            room.room_id().to_owned(),
+            StateEventType::RoomMember,
+            user_id.to_string(),
+        );
+        match room.client().send(request).await.map_err(Error::from) {
+            Ok(response) => {
+                let member = response.into_content().deserialize_as_unchecked::<RoomMemberEventContent>()?;
+                return Ok(Profile {
+                    display_name: member.displayname,
+                    avatar_url: member.avatar_url,
+                    ..Default::default()
+                });
+            }
+            Err(e) => if !wait_to_retry_if_offline(&e).await {
+                return Err(e.into());
+            }
+        }
+    }
+}
+
+/// If the given latest event of the given room is a poll, this returns that poll's ID.
+fn get_latest_poll_id(room: &Room, latest_event: &LatestEventValue) -> Option<OwnedEventId> {
+    let (LatestEventValue::Remote { content, .. } | LatestEventValue::Local { content, .. }) = latest_event else { return None };
+    if !content.is_poll() {
+        return None;
     }
     // Only the base room's version of the latest event includes its ID.
     // There isn't one until the poll has been sent, upon which we update the latest event again.
     let base_latest_event = room.deref().latest_event();
-    let Some(mut poll_id) = base_latest_event.event_id() else { return };
+    let poll_id = base_latest_event.event_id()?;
     // The latest event of an edited poll is its newest edit, but the timeline only has the poll itself.
     if let BaseLatestEventValue::Remote(event) = &base_latest_event
         && let Some((RelationType::Replacement, edited_poll_id)) = extract_relation(event.raw())
     {
-        poll_id = edited_poll_id;
+        return Some(edited_poll_id);
     }
-    let mut all_joined_rooms = ALL_JOINED_ROOMS.lock().unwrap();
-    let Some(jrd) = all_joined_rooms.get_mut(room.room_id()) else { return };
-    jrd.latest_poll_subscriber = Some(Handle::current().spawn(
-        latest_poll_subscriber_handler(jrd.main_timeline.timeline.clone(), poll_id, latest_event)
-    ));
+    Some(poll_id)
 }
 
 /// Updates a room's preview in the rooms list whenever the poll that it shows changes,
@@ -7167,7 +7655,7 @@ async fn latest_poll_subscriber_handler(
     let mut shown_text = None;
     loop {
         if let Some(poll) = polls.last()
-            && let Some(latest) = get_latest_event_details(&latest_event, Some(poll), &room.client()).await
+            && let Some(latest) = get_latest_event_details(&latest_event, Some(poll), room).await
             // Other things change the poll's timeline item too, like read receipts.
             && shown_text.as_ref() != Some(&latest.text)
         {
@@ -7182,6 +7670,12 @@ async fn latest_poll_subscriber_handler(
     }
 }
 
+
+/// How long an attachment waits for the homeserver to tell us its max upload size.
+const UPLOAD_LIMIT_TIMEOUT: Duration = Duration::from_secs(1);
+
+/// How long an attachment waits for its thumbnail, length, etc. Even big files need much less than that.
+const MEDIA_INFO_TIMEOUT: Duration = Duration::from_secs(10);
 
 /// Returns the homeserver's max upload size if `size` exceeds it.
 ///
@@ -7219,16 +7713,19 @@ pub async fn upload_avatar_image(client: &Client, file_data: &FileUploadMetadata
             utils::format_decimal_file_size(max_size),
         ));
     }
-    let data = tokio::fs::read(file_data.path()).await
-        .map_err(|e| format!("Couldn't read \"{name}\": {e}"))?;
+    let data = tokio::fs::read(file_data.path()).await.map_err(|e| {
+        error!("Failed to read avatar image {name}: {e:?}");
+        format!("Couldn't read \"{name}\": {}", stringify_io_error(&e))
+    })?;
     let content_type: Mime = file_data.mime_type.parse().unwrap_or(mime::APPLICATION_OCTET_STREAM);
     client.media().upload(&content_type, data, None).await
         .map(|response| response.content_uri)
         .map_err(|e| avatar_rejection_message(&e, &size, &file_data.mime_type))
 }
 
-/// Returns human-readable errors explaining why the homeserver refused an avatar upload.
+/// Logs an error from uploading or setting an avatar, and returns a message explaining it to the user.
 fn avatar_rejection_message(error: &matrix_sdk::Error, size: &str, mime_type: &str) -> String {
+    error!("Failed to upload an avatar ({size}, {mime_type}): {error:?}");
     let status_code = error.as_client_api_error().map(|e| e.status_code.as_u16());
     match status_code {
         Some(403) => format!(
@@ -7239,7 +7736,7 @@ fn avatar_rejection_message(error: &matrix_sdk::Error, size: &str, mime_type: &s
         Some(413) => format!(
             "This image ({size}) is too large for your homeserver. Please choose a smaller one."
         ),
-        _ => format!("Failed to upload avatar: {error}"),
+        _ => format!("Failed to upload avatar: {}", explain_matrix_error(error)),
     }
 }
 
@@ -7374,7 +7871,7 @@ async fn pinned_messages_subscriber_handler(
         Ok(timeline) => timeline,
         Err(error) => {
             error!("Failed to create the pinned events timeline for room {room_id}: {error}");
-            Cx::post_action(PinnedMessagesAction::Failed { room_id, error: error.to_string() });
+            Cx::post_action(PinnedMessagesAction::Failed { room_id, error: stringify_timeline_load_error(&error).to_owned() });
             return;
         }
     };
@@ -7651,6 +8148,11 @@ async fn timeline_subscriber_handler(
     if timeline_update_sender.send(TimelineUpdate::MediaRules(media_rules)).is_err() {
         return;
     }
+    // Likewise, a message that a keyword highlighted shows its keywords right away.
+    let (keyword_rules, mut new_keyword_rules) = observe_keyword_rules(&timeline.room().client()).await;
+    if timeline_update_sender.send(TimelineUpdate::KeywordRules(keyword_rules)).is_err() {
+        return;
+    }
     let (mut timeline_items, initial_subscriber) = timeline.subscribe().await;
     let mut subscriber: TimelineItemsStream = Box::pin(initial_subscriber);
     log!("Received initial timeline update of {} items for room {room_id}, thread {thread_root_event_id:?}.", timeline_items.len());
@@ -7663,6 +8165,9 @@ async fn timeline_subscriber_handler(
         return;
     }
     SignalToUI::set_ui_signal();
+    submit_async_request(MatrixRequest::GetUnsentChanges {
+        timeline_kind: TimelineKind::new(room_id.clone(), thread_root_event_id.clone()),
+    });
 
     // the event ID to search for while loading previous items into the timeline.
     let mut target_event_id = None;
@@ -7683,8 +8188,13 @@ async fn timeline_subscriber_handler(
     let mut pagination: Option<TimelinePaginationOperation> = None;
     // The latest upload progress that was sent to the UI: `(item index, percent)`.
     let mut latest_progress_update: Option<(usize, usize)> = None;
+    // The items that get dropped from the timeline, once the UI shows it.
+    let mut dropped_items = None;
 
     loop {
+        if is_timeline_open && dropped_items.is_none() {
+            dropped_items = Some(timeline.subscribe_to_dropped_items().await);
+        }
         if pagination.is_none() && !pending_pagination.is_empty() {
             let request = pending_pagination.remove(0);
             pagination = Some(TimelinePaginationOperation::new(timeline.clone(), request));
@@ -7794,6 +8304,13 @@ async fn timeline_subscriber_handler(
         Some(media_rules) = new_media_rules.next() => {
             enqueue_rooms_list_update(RoomsListUpdate::UpdateMediaRules { room_id: room_id.clone(), media_rules });
             if timeline_update_sender.send(TimelineUpdate::MediaRules(media_rules)).is_err() {
+                return;
+            }
+            SignalToUI::set_ui_signal();
+        }
+
+        Some(keyword_rules) = new_keyword_rules.next() => {
+            if timeline_update_sender.send(TimelineUpdate::KeywordRules(keyword_rules)).is_err() {
                 return;
             }
             SignalToUI::set_ui_signal();
@@ -8076,6 +8593,14 @@ async fn timeline_subscriber_handler(
             }
         }
 
+        // This comes last because the UI only needs these items if it already knows that the timeline dropped them.
+        Some(items) = async { dropped_items.as_mut()?.next().await }, if is_timeline_open => {
+            if timeline_update_sender.send(TimelineUpdate::DroppedItems(items)).is_err() {
+                return;
+            }
+            SignalToUI::set_ui_signal();
+        }
+
         else => {
             break;
         }
@@ -8084,25 +8609,49 @@ async fn timeline_subscriber_handler(
     error!("Error: unexpectedly ended timeline subscriber for room {room_id}, thread {thread_root_event_id:?}.");
 }
 
-/// The redirect URI for iOS, where the OAuth callback is delivered to the app itself.
-/// Authorization servers only accept custom schemes that reverse the `client_uri` host.
-const CUSTOM_SCHEME_REDIRECT_URI: &str = "rs.robius.robrix:/login";
-#[cfg(target_os = "ios")]
-const CUSTOM_SCHEME_CALLBACK: &str = "rs.robius.robrix";
-
-/// Shown in the browser tab once the homeserver redirects back to Robrix.
+/// Shown in the browser tab once the homeserver redirects back to Robrix's local web server.
 #[cfg(not(target_os = "ios"))]
 const LOGIN_REDIRECT_PAGE: &str = "<!doctype html><html><head><meta charset=\"utf-8\"><title>Robrix</title></head>\
 <body style=\"font-family: sans-serif; text-align: center; padding-top: 3em\">\
 <h2>Almost done!</h2><p>You can close this tab and return to Robrix.</p></body></html>";
+
+/// Fetches the URL of the homeserver's web page where the user can perform the given `action`,
+/// or that of its account management page if it has no page for that action.
+async fn get_account_management_url(
+    client: &Client,
+    action: AccountManagementAction,
+    action_data: AccountManagementActionData<'_>,
+) -> AccountManagementUrl {
+    // Only homeservers that use oauth have an account management page.
+    match client.oauth().cached_server_metadata().await {
+        Ok(md) => {
+            let url = if md.is_account_management_action_supported(&action) {
+                md.account_management_url_with_action(action_data)
+            } else {
+                md.account_management_uri
+            };
+            url.map_or(AccountManagementUrl::Unavailable, AccountManagementUrl::Known)
+        }
+        Err(e @ OAuthDiscoveryError::NotSupported) => {
+            log!("The current homeserver has no account management page: {e}");
+            AccountManagementUrl::Unavailable
+        }
+        Err(e) => {
+            warning!("Couldn't discover the account management page: {e}");
+            AccountManagementUrl::Unknown
+        }
+    }
+}
 
 /// Queries the homeserver for login methods and posts the result to the login screen.
 ///
 /// This function builds a client but we keep it around so the upcoming login can reuse it.
 async fn discover_login_methods(homeserver: String) {
     let result = async {
-        let (client, client_session) = get_or_build_login_client(&homeserver).await
-            .map_err(|e| format!("Could not connect to the homeserver.\n\n{e}"))?;
+        let (client, client_session) = get_or_build_login_client(&homeserver).await.map_err(|e| {
+            error!("Failed to connect to homeserver {homeserver:?}: {e:?}");
+            stringify_client_build_error(&e)
+        })?;
         let oauth_supports_create_account = match client.oauth().server_metadata().await {
             Ok(metadata) => Some(metadata.prompt_values_supported.contains(&Prompt::Create)),
             Err(e) => {
@@ -8116,7 +8665,10 @@ async fn discover_login_methods(homeserver: String) {
         let flows = match client.matrix_auth().get_login_types().await {
             Ok(response) => response.flows,
             Err(_) if oauth_supports_create_account.is_some() => Vec::new(),
-            Err(e) => return Err(format!("Could not query the homeserver's login methods.\n\n{e}")),
+            Err(e) => {
+                error!("Failed to query the login methods of homeserver {homeserver:?}: {e:?}");
+                return Err(format!("Could not query the homeserver's login methods: {}", explain_matrix_error(&e.into())));
+            }
         };
         let methods = LoginMethods {
             has_oauth: oauth_supports_create_account.is_some(),
@@ -8158,6 +8710,7 @@ async fn browser_login_task(
     kind: BrowserLoginKind,
     homeserver: String,
     cancel: Arc<Notify>,
+    mut redirects: UnboundedReceiver<String>,
     login_sender: Sender<LoginRequest>,
 ) {
     Cx::post_action(LoginAction::BrowserLoginStarted);
@@ -8166,21 +8719,19 @@ async fn browser_login_task(
         status: "Connecting to the homeserver...".into(),
     });
     let login = async {
-        let (client, client_session) = get_or_build_login_client(&homeserver).await
-            .map_err(|e| format!("Could not create client object. Please try to login again.\n\nError: {e}"))?;
-        warmup_homeserver_connection(&client).await
-            .map_err(|e| format!("Could not reach homeserver: {e}"))?;
+        let (client, client_session) = get_or_build_login_client(&homeserver).await?;
+        warmup_homeserver_connection(&client).await.map_err(Error::from)?;
         let finished = match kind {
             // We don't really know for sure if this homeserver has OAuth, so fall back to SSO if it doesn't.
-            BrowserLoginKind::OAuth { create_account } => match oauth_login(&client, create_account).await {
+            BrowserLoginKind::OAuth { create_account } => match oauth_login(&client, create_account, &mut redirects).await {
                 Err(Error::OAuth(e)) if matches!(*e, OAuthError::Discovery(OAuthDiscoveryError::NotSupported)) => {
-                    legacy_sso_login(&client).await
+                    legacy_sso_login(&client, &mut redirects).await
                 }
                 result => result,
             },
-            BrowserLoginKind::LegacySso => legacy_sso_login(&client).await,
-        }.map_err(|e| format!("Login failed: {e}"))?;
-        Ok::<_, String>(finished.then_some((client, client_session)))
+            BrowserLoginKind::LegacySso => legacy_sso_login(&client, &mut redirects).await,
+        }?;
+        Ok::<_, anyhow::Error>(finished.then_some((client, client_session)))
     };
     let result = tokio::select! {
         biased;
@@ -8202,10 +8753,40 @@ async fn browser_login_task(
             Cx::post_action(LoginAction::LoginCancelled);
         }
         Err(e) => {
-            error!("Browser login failed: {e}");
-            Cx::post_action(LoginAction::LoginFailure(e));
+            error!("Browser login failed: {e:?}");
+            Cx::post_action(LoginAction::LoginFailure(stringify_login_error(&e)));
         }
     }
+}
+
+/// Returns an error message explaining why we couldn't connect to a homeserver to log in to it.
+fn stringify_client_build_error(error: &ClientBuildError) -> String {
+    let reason = match error {
+        ClientBuildError::Http(HttpError::Reqwest(e)) if !e.is_timeout() => "please check its address and your internet connection.",
+        ClientBuildError::Http(e) => stringify_http_error(e),
+        // Something at that address answered us, but not like a homeserver does.
+        ClientBuildError::AutoDiscovery(_) => "there's no Matrix homeserver at that address.",
+        ClientBuildError::InvalidServerName | ClientBuildError::Url(_) => "that's not a valid homeserver address.",
+        ClientBuildError::SlidingSyncVersion(_) => "it doesn't support sliding sync, which Robrix needs.",
+        ClientBuildError::SqliteStore(_) => STORAGE_PROBLEM_TEXT,
+        _ => UNKNOWN_ERROR_TEXT,
+    };
+    format!("Could not connect to the homeserver: {reason}")
+}
+
+/// Returns the text explaining why a login failed, which goes beneath a title that says it did.
+fn stringify_login_error(error: &anyhow::Error) -> String {
+    if let Some(error) = error.downcast_ref::<ClientBuildError>() {
+        return stringify_client_build_error(error);
+    }
+    let reason = match error.downcast_ref::<Error>() {
+        // These come from `browser_login_error()`, so their texts are meant for the user.
+        Some(Error::Io(error)) if error.get_ref().is_some() => error.to_string().into(),
+        Some(error) => explain_matrix_error(error),
+        None => UNKNOWN_ERROR_TEXT.into(),
+    };
+    let mut chars = reason.chars();
+    chars.next().map_or_else(String::new, |first| first.to_uppercase().chain(chars).collect())
 }
 
 /// Pings the homeserver before SSO opens a browser or sheet, retrying once.
@@ -8223,17 +8804,40 @@ async fn warmup_homeserver_connection(client: &Client) -> matrix_sdk::HttpResult
     }
 }
 
-async fn oauth_login(client: &Client, create_account: bool) -> Result<bool, Error> {
+/// Logs what went wrong with a browser login, and returns an error with a text that tells the user about it.
+///
+/// See [`stringify_login_error()`], which shows that text.
+fn browser_login_error(text: &'static str, details: impl std::fmt::Display) -> Error {
+    error!("Browser login error: {details}");
+    Error::Io(io::Error::other(text))
+}
+
+const BAD_LOGIN_REDIRECT_TEXT: &str = "the login page didn't send Robrix what it needs.";
+#[cfg(target_os = "ios")]
+const LOGIN_PAGE_FAILED_TEXT: &str = "the login page couldn't be opened.";
+
+async fn oauth_login(
+    client: &Client,
+    create_account: bool,
+    #[cfg_attr(target_os = "ios", allow(unused))]
+    redirects: &mut UnboundedReceiver<String>,
+) -> Result<bool, Error> {
     let parse = |url: &str| Url::parse(url).expect("hardcoded URL should parse");
 
+    // Without a way back through our scheme's URLs, the browser redirects to a local web server.
     #[cfg(not(target_os = "ios"))]
-    let (redirect_uri, redirect_handle) = LocalServerBuilder::new()
-        .response(LocalServerResponse::Html(LOGIN_REDIRECT_PAGE.to_owned()))
-        .spawn()
-        .await?;
+    let (redirect_uri, local_server) = if can_redirect_to_robrix().await {
+        (parse(LOGIN_REDIRECT_URI), None)
+    } else {
+        let (redirect_uri, redirect_handle) = LocalServerBuilder::new()
+            .response(LocalServerResponse::Html(LOGIN_REDIRECT_PAGE.to_owned()))
+            .spawn()
+            .await?;
+        (redirect_uri, Some(redirect_handle))
+    };
 
     #[cfg(target_os = "ios")]
-    let redirect_uri = parse(CUSTOM_SCHEME_REDIRECT_URI);
+    let redirect_uri = parse(LOGIN_REDIRECT_URI);
 
     let metadata = ClientMetadata {
         client_name: Some(Localized::new("Robrix".to_owned(), None)),
@@ -8244,7 +8848,7 @@ async fn oauth_login(client: &Client, create_account: bool) -> Result<bool, Erro
                 redirect_uris: vec![
                     parse("http://127.0.0.1/"),
                     parse("http://[::1]/"),
-                    parse(CUSTOM_SCHEME_REDIRECT_URI),
+                    parse(LOGIN_REDIRECT_URI),
                 ],
             }],
             Localized::new(parse("https://robius.rs/"), None),
@@ -8257,14 +8861,18 @@ async fn oauth_login(client: &Client, create_account: bool) -> Result<bool, Erro
     if create_account {
         login = login.prompt(vec![Prompt::Create]);
     }
-    let OAuthAuthorizationData { url, .. } = login.build().await?;
+    #[cfg_attr(target_os = "ios", allow(unused_variables))]
+    let OAuthAuthorizationData { url, state } = login.build().await?;
 
     #[cfg(not(target_os = "ios"))]
     let callback = {
         open_login_url(url.as_str())?;
-        redirect_handle.await
-            .ok_or_else(|| io::Error::other("The login redirect had no query string"))?
-            .into()
+        match local_server {
+            Some(redirect_handle) => redirect_handle.await
+                .ok_or_else(|| browser_login_error(BAD_LOGIN_REDIRECT_TEXT, "the redirect had no query string"))?
+                .into(),
+            None => wait_for_login_redirect(redirects, Some(state.secret())).await?.into(),
+        }
     };
 
     #[cfg(target_os = "ios")]
@@ -8277,26 +8885,92 @@ async fn oauth_login(client: &Client, create_account: bool) -> Result<bool, Erro
     Ok(true)
 }
 
-async fn legacy_sso_login(client: &Client) -> Result<bool, Error> {
+async fn legacy_sso_login(
+    client: &Client,
+    #[cfg_attr(target_os = "ios", allow(unused))]
+    redirects: &mut UnboundedReceiver<String>,
+) -> Result<bool, Error> {
     let auth = client.matrix_auth();
 
-    #[cfg(not(target_os = "ios"))]
-    auth.login_sso(|sso_url: String| async move { open_login_url(&format!("{sso_url}&action=login")) })
-        .initial_device_display_name("robrix-sso")
-        .await?;
+    #[cfg(not(target_os = "ios"))] {
+        if can_redirect_to_robrix().await {
+            let sso_url = auth.get_sso_login_url(LOGIN_REDIRECT_URI, None).await?;
+            open_login_url(&format!("{sso_url}&action=login"))?;
+            let callback_url = wait_for_login_redirect(redirects, None).await?;
+            auth.login_with_sso_callback(callback_url.into())
+                .map_err(|e| browser_login_error(BAD_LOGIN_REDIRECT_TEXT, e))?
+                .initial_device_display_name("robrix-sso")
+                .await?;
+        } else {
+            // Without a way back through our scheme's URLs, this redirects to a local web server.
+            auth.login_sso(|sso_url: String| async move { open_login_url(&format!("{sso_url}&action=login")) })
+                .initial_device_display_name("robrix-sso")
+                .await?;
+        }
+    }
 
     #[cfg(target_os = "ios")] {
-        let sso_url = auth.get_sso_login_url(CUSTOM_SCHEME_REDIRECT_URI, None).await?;
+        let sso_url = auth.get_sso_login_url(LOGIN_REDIRECT_URI, None).await?;
         let Some(callback_url) = run_ios_web_auth_session(&format!("{sso_url}&action=login")).await? else {
             return Ok(false);
         };
         auth.login_with_sso_callback(callback_url.into())
-            .map_err(|e| Error::Io(io::Error::other(format!("Failed to parse SSO callback for loginToken: {e}"))))?
+            .map_err(|e| browser_login_error(BAD_LOGIN_REDIRECT_TEXT, e))?
             .initial_device_display_name("robrix-sso")
             .await?;
     }
 
     Ok(true)
+}
+
+/// Whether the OS opens the URLs of our login redirect's scheme in this very Robrix,
+/// so the browser can pass a login back to us without a local web server.
+///
+/// It doesn't, e.g., for a macOS build that isn't running from its app bundle,
+/// or a Windows or Linux build that isn't the installed one.
+#[cfg(not(target_os = "ios"))]
+async fn can_redirect_to_robrix() -> bool {
+    let opens_robrix = tokio::task::spawn_blocking(|| robius_url_handler::opens_this_app(LOGIN_REDIRECT_SCHEME)).await;
+    match opens_robrix {
+        Ok(Ok(opens_robrix)) => opens_robrix,
+        Ok(Err(e)) => {
+            warning!("Couldn't tell whether login redirects open in Robrix, so we use a local web server instead: {e}");
+            false
+        }
+        Err(e) => {
+            error!("Couldn't tell whether login redirects open in Robrix: {e}");
+            false
+        }
+    }
+}
+
+/// Waits for the browser to pass the login back to Robrix through our scheme's URL.
+///
+/// With a `state`, it skips the redirects of an earlier login attempt, whose browser tab may still finish.
+#[cfg(not(target_os = "ios"))]
+async fn wait_for_login_redirect(
+    redirects: &mut UnboundedReceiver<String>,
+    state: Option<&str>,
+) -> Result<Url, Error> {
+    loop {
+        let Some(url) = redirects.recv().await else {
+            return Err(Error::Io(io::Error::other("Robrix stopped waiting for the login to finish.")));
+        };
+        let url = match Url::parse(&url) {
+            Ok(url) => url,
+            Err(e) => {
+                warning!("Ignoring a login redirect that isn't a valid URL: {e}");
+                continue;
+            }
+        };
+        if let Some(state) = state
+            && !url.query_pairs().any(|(key, value)| key == "state" && value == state)
+        {
+            warning!("Ignoring a login redirect from an earlier login attempt.");
+            continue;
+        }
+        return Ok(url);
+    }
 }
 
 #[cfg(not(target_os = "ios"))]
@@ -8305,9 +8979,9 @@ fn open_login_url(url: &str) -> Result<(), Error> {
         title: "Opening your browser...".into(),
         status: "Please finish logging in using your browser, and then come back to Robrix.".into(),
     });
-    Uri::new(url).open().map_err(|e| {
-        Error::Io(io::Error::other(format!("Unable to open the login page in your browser. Error: {e:?}")))
-    })
+    Uri::new(url).open().map_err(|e|
+        browser_login_error("the login page couldn't be opened in your browser.", format!("{e:?}"))
+    )
 }
 
 /// Opens `url` in an `ASWebAuthenticationSession` sheet, which keeps Robrix in the foreground,
@@ -8332,24 +9006,24 @@ async fn run_ios_web_auth_session(url: &str) -> Result<Option<Url>, Error> {
     });
     let (tx, rx) = oneshot::channel::<robius_web_auth_session::Result<String>>();
     let tx = std::sync::Mutex::new(Some(tx));
-    let handle = robius_web_auth_session::AuthSession::new(url, CUSTOM_SCHEME_CALLBACK)
+    let handle = robius_web_auth_session::AuthSession::new(url, LOGIN_REDIRECT_SCHEME)
         .start(move |result| {
             if let Some(tx) = tx.lock().unwrap().take() {
                 let _ = tx.send(result);
             }
         })
-        .map_err(|e| Error::Io(io::Error::other(format!("Failed to start ASWebAuthenticationSession: {e}"))))?;
+        .map_err(|e| browser_login_error(LOGIN_PAGE_FAILED_TEXT, format!("failed to start ASWebAuthenticationSession: {e}")))?;
     let _dismiss_on_drop = DismissOnDrop(handle);
 
-    let result = rx.await.map_err(|_| Error::Io(io::Error::other(
-        "ASWebAuthenticationSession completion handler dropped without firing"
-    )))?;
+    let result = rx.await.map_err(|_|
+        browser_login_error(LOGIN_PAGE_FAILED_TEXT, "ASWebAuthenticationSession completion handler dropped without firing")
+    )?;
     match result {
-        Ok(callback_url) => Url::parse(&callback_url).map(Some).map_err(|e| {
-            Error::Io(io::Error::other(format!("Invalid login callback URL ({callback_url:?}): {e}")))
-        }),
+        Ok(callback_url) => Url::parse(&callback_url).map(Some).map_err(|e|
+            browser_login_error(BAD_LOGIN_REDIRECT_TEXT, format!("invalid login callback URL: {e}"))
+        ),
         Err(robius_web_auth_session::Error::UserCancelled) => Ok(None),
-        Err(e) => Err(Error::Io(io::Error::other(format!("ASWebAuthenticationSession failed: {e}")))),
+        Err(e) => Err(browser_login_error(LOGIN_PAGE_FAILED_TEXT, format!("ASWebAuthenticationSession failed: {e}"))),
     }
 }
 

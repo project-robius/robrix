@@ -5,7 +5,7 @@
 
 use makepad_widgets::*;
 
-use crate::{LivePtr, widget_ref_from_live_ptr};
+use crate::{LivePtr, scan_live_ptrs, widget_ref_from_live_ptr};
 
 script_mod! {
     use mod.prelude.widgets.*
@@ -73,6 +73,10 @@ impl WidgetNode for LazyView {
 }
 
 impl Widget for LazyView {
+    fn scan(&mut self, cx: &mut Cx, scan: &ScanEvent, scope: &mut Scope) {
+        scan_live_ptrs(cx, scan, scope, &[self.template]);
+    }
+
     fn handle_event(&mut self, cx: &mut Cx, event: &Event, scope: &mut Scope) {
         self.content.handle_event(cx, event, scope);
     }

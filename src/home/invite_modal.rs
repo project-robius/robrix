@@ -5,7 +5,7 @@ use ruma::OwnedUserId;
 
 use crate::home::room_screen::InviteResultAction;
 use crate::sliding_sync::{MatrixRequest, submit_async_request};
-use crate::utils::{RoomNameId, has_only_soft_keyboard};
+use crate::utils::{RoomNameId, explain_matrix_error, has_only_soft_keyboard};
 
 
 script_mod! {
@@ -232,7 +232,7 @@ impl WidgetMatchEvent for InviteModal {
                         if self.room_name_id.as_ref().is_some_and(|rni| rni.room_id() == room_id)
                             && invited_user_id == user_id
                     => {
-                        let status = format!("Failed to send invite: {error}");
+                        let status = format!("Failed to send invite: {}", explain_matrix_error(error));
                         status_label.set_text(cx, &status);
                         status_view.set_visible(cx, true);
                         confirm_button.set_enabled(cx, true);

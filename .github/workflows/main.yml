@@ -44,13 +44,11 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v5
-      ## Clippy never links, so makepad's wayland build script only needs these files to exist.
-      - name: Stub out wayland's pkg-config files
+      ## Clippy never links, so makepad's wayland build script only needs this file to exist.
+      - name: Stub out wayland's pkg-config file
         run: |
           mkdir -p "$RUNNER_TEMP/pkgconfig"
-          for lib in wayland-client wayland-egl; do
-            printf 'Name: %s\nDescription: Stub for clippy\nVersion: 1.0\n' "$lib" > "$RUNNER_TEMP/pkgconfig/$lib.pc"
-          done
+          printf 'Name: wayland-client\nDescription: Stub for clippy\nVersion: 1.0\n' > "$RUNNER_TEMP/pkgconfig/wayland-client.pc"
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: rustfmt, clippy

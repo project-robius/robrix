@@ -16,11 +16,16 @@ pub fn enqueue_popup_notification(
     kind: PopupKind,
     auto_dismissal_duration: Option<f64>,
 ) {
-    let mut popup_item = PopupItem {
+    enqueue_popup_item(PopupItem {
         message: message.into(),
         kind,
         auto_dismissal_duration,
-    };
+        id: None,
+    });
+}
+
+/// Displays the given popup notification, just like [`enqueue_popup_notification`] does.
+pub fn enqueue_popup_item(mut popup_item: PopupItem) {
     // Limit auto dismiss duration to 180 seconds
     popup_item.auto_dismissal_duration = popup_item
         .auto_dismissal_duration
@@ -78,6 +83,8 @@ pub struct PopupItem {
     pub auto_dismissal_duration: Option<f64>,
     /// Kind of the popup defined by [`PopupKind`].
     pub kind: PopupKind,
+    /// If a popup with the same ID is still shown, this one replaces it, so that they don't pile up.
+    pub id: Option<LiveId>,
 }
 
 script_mod! {
@@ -360,6 +367,7 @@ script_mod! {
 
 /// A widget that displays a vertical list of popups.
 struct PopupEntry {
+    id: Option<LiveId>,
     view: View,
     close_timer: Timer,
     kind: PopupKind,
@@ -486,6 +494,9 @@ impl RobrixPopupNotification {
     /// The popup's content is a string given by the `PopupItem` parameter.
     /// New popup will be displayed below the previous ones.
     pub fn push(&mut self, cx: &mut Cx, popup_item: PopupItem) {
+        if popup_item.id.is_some() && let Some(index) = self.popups.iter().position(|popup| popup.id == popup_item.id) {
+            cx.stop_timer(self.popups.remove(index).close_timer);
+        }
         let view = view_from_live_ptr(cx, self.content);
         view.label(cx, ids!(popup_label)).set_text(cx, &popup_item.message);
 
@@ -498,6 +509,7 @@ impl RobrixPopupNotification {
             Timer::empty()
         };
         self.popups.push(PopupEntry {
+            id: popup_item.id,
             view,
             close_timer,
             kind: popup_item.kind,
@@ -622,6 +634,7 @@ impl RobrixPopupNotification {
             .auto_dismissal_duration
             .map(|duration| duration.min(3. * 60.));
         self.popups.push(PopupEntry {
+            id: popup_item.id,
             view,
             close_timer,
             kind: popup_item.kind,

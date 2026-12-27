@@ -1,18 +1,23 @@
 //! Robrix's per-process notifications setup and the crate's two interaction handlers.
 
 use makepad_widgets::{Cx, error};
+use matrix_sdk_ui::timeline::TimelineEventItemId;
 use robius_notifications::{AppIdentity, Completion, Delivery, Interaction, InteractionKind, Launch};
 use ruma::{EventId, RoomId};
 use crate::sliding_sync::{MatrixRequest, start_matrix_core, submit_async_request};
 use super::{
-    MARK_AS_READ_ACTION_ID, META_READ_TARGETS, META_ROOM_ID, META_THREAD_ROOT_EVENT_ID, NotificationKey, NotificationsAction,
-    ParsedInteraction, ParsedInteractionKind, PendingAction, REPLY_ACTION_ID, ReadTargets,
+    MARK_AS_READ_ACTION_ID, META_EVENT_ID, META_READ_TARGETS, META_ROOM_ID, META_THREAD_ROOT_EVENT_ID, META_TRANSACTION_ID,
+    NotificationKey, NotificationsAction, ParsedInteraction, ParsedInteractionKind, PendingAction, REPLY_ACTION_ID, ReadTargets, parse_conversation_id,
 };
+
+/// Robrix's id with the OS's notifications and push services. Dev builds get their own,
+/// so they never take over a packaged Robrix's notifications or pushes.
+pub(crate) const APP_ID: &str = if cfg!(packaging_build) { "rs.robius.robrix" } else { "rs.robius.robrix.dev" };
 
 /// Registers Robrix with the OS's notifications; runs once per process, before any UI.
 pub fn init_process() {
-    let (id, name) = if cfg!(packaging_build) { ("rs.robius.robrix", "Robrix") } else { ("rs.robius.robrix.dev", "Robrix (dev)") };
-    let identity = AppIdentity::new(id, name)
+    let name = if cfg!(packaging_build) { "Robrix" } else { "Robrix (dev)" };
+    let identity = AppIdentity::new(APP_ID, name)
         .set_status_icon(include_bytes!("../../resources/icons/notification_small_icon.png"))
         .set_single_instance(true);
     match robius_notifications::register_app(identity) {
@@ -23,10 +28,12 @@ pub fn init_process() {
     if let Err(e) = robius_notifications::set_interaction_handler(handle_interaction) {
         error!("Couldn't set the notification interaction handler: {e}");
     }
-    // A process the OS started only for notifications ends once the crate says it's idle.
+    // A process the OS started without a UI, for notifications or pushes, ends once the crate says it's idle.
     if let Err(e) = robius_notifications::set_idle_handler(Cx::quit_background_launch) {
         error!("Couldn't set the notification idle handler: {e}");
     }
+    // While Robrix is active, it shows what each pushed message needs itself.
+    robius_notifications::set_present_pushed_while_active(false);
 }
 
 /// The crate's background handler: actions go to the executor, everything else waits for a UI.
@@ -42,7 +49,7 @@ pub(crate) fn handle_interaction(interaction: Interaction, completion: Completio
             submit_async_request(MatrixRequest::ResumeNotificationWork { completion });
         }
         // Only a running core has state to clear, so a dismissal never starts one.
-        ParsedInteractionKind::Dismissed { key } => submit_async_request(MatrixRequest::NotificationDismissed { key }),
+        ParsedInteractionKind::Dismissed { key } => submit_async_request(MatrixRequest::NotificationDismissed { key, completion }),
         // Taps and the settings link need a UI; this brings one up where the OS doesn't.
         _ => {
             Cx::request_ui();
@@ -63,27 +70,55 @@ impl ParsedInteraction {
     /// Parses an interaction with one of our notifications, or returns `None` if it's not one we act on.
     fn parse(interaction: &Interaction) -> Option<Self> {
         let get_metadata = |key: &str| interaction.metadata.iter().find_map(|(k, value)| (k == key).then_some(value.as_str()));
-        let get_thread_root_event_id = || get_metadata(META_THREAD_ROOT_EVENT_ID).and_then(|id| EventId::parse(id).ok());
         let key = NotificationKey::from_notification_id(&interaction.notification_id);
+        // The thread whose notification it is, if any.
+        let key_thread_root_event_id = key.as_ref().and_then(NotificationKey::thread_root_event_id).map(ToOwned::to_owned);
+        // A message in a room's notification from before threads had notifications of their own says which thread it's in.
+        let get_thread_root_event_id = || key_thread_root_event_id.clone()
+            .or_else(|| get_metadata(META_THREAD_ROOT_EVENT_ID).and_then(|id| EventId::parse(id).ok()));
         let kind = match (&interaction.kind, &key) {
             (InteractionKind::ResumeWork, _) => ParsedInteractionKind::ResumeWork,
             (InteractionKind::OpenSettings, _) => ParsedInteractionKind::OpenSettings,
             (InteractionKind::OpenConversation { conversation_id }, _) => {
-                ParsedInteractionKind::OpenConversation { room_id: RoomId::parse(conversation_id).ok()? }
+                let timeline = parse_conversation_id(conversation_id)?;
+                ParsedInteractionKind::OpenConversation {
+                    room_id: timeline.room_id().clone(),
+                    thread_root_event_id: timeline.thread_root_event_id().cloned(),
+                }
             }
-            (InteractionKind::Activated, None) if interaction.notification_id.is_empty() => ParsedInteractionKind::OpenApp,
-            // The invites notification opens the newest invite it shows.
-            (InteractionKind::Activated, Some(NotificationKey::Invites { .. })) => {
+            // A placeholder that doesn't name an account only says which room its newest message is in.
+            (InteractionKind::Activated, None) => match get_metadata(META_ROOM_ID).and_then(|id| RoomId::parse(id).ok()) {
+                Some(room_id) => ParsedInteractionKind::OpenConversation { room_id, thread_root_event_id: None },
+                None => ParsedInteractionKind::OpenApp,
+            },
+            // These open the room of the newest invite or message they're about.
+            (InteractionKind::Activated, Some(NotificationKey::Invites { .. } | NotificationKey::Placeholder { .. })) => {
                 match get_metadata(META_ROOM_ID).and_then(|id| RoomId::parse(id).ok()) {
-                    Some(room_id) => ParsedInteractionKind::OpenRoom { room_id, thread_root_event_id: None },
+                    Some(room_id) => ParsedInteractionKind::OpenRoom { room_id, thread_root_event_id: None, timeline_event_id: None },
                     None => ParsedInteractionKind::OpenApp,
                 }
             }
+            (InteractionKind::Activated, Some(NotificationKey::Test { .. })) => ParsedInteractionKind::OpenApp,
+            (InteractionKind::Activated, Some(NotificationKey::UnsentMessage { timeline, transaction_id, .. })) => ParsedInteractionKind::OpenRoom {
+                room_id: timeline.room_id().clone(),
+                thread_root_event_id: timeline.thread_root_event_id().cloned(),
+                timeline_event_id: Some(TimelineEventItemId::TransactionId(transaction_id.clone())),
+            },
+            (InteractionKind::Activated, Some(NotificationKey::UnsentEdit { timeline, event_id, .. }
+                | NotificationKey::UnsentDeletion { timeline, event_id, .. })) => ParsedInteractionKind::OpenRoom {
+                room_id: timeline.room_id().clone(),
+                thread_root_event_id: timeline.thread_root_event_id().cloned(),
+                timeline_event_id: Some(TimelineEventItemId::EventId(event_id.clone())),
+            },
             (InteractionKind::Activated, Some(key)) => ParsedInteractionKind::OpenRoom {
                 room_id: key.room_id()?.to_owned(),
                 thread_root_event_id: get_thread_root_event_id(),
+                timeline_event_id: get_metadata(META_EVENT_ID)
+                    .and_then(|id| EventId::parse(id).ok())
+                    .map(TimelineEventItemId::EventId)
+                    .or_else(|| get_metadata(META_TRANSACTION_ID).map(|id| TimelineEventItemId::TransactionId(id.into()))),
             },
-            (InteractionKind::Reply { action_id, text }, Some(NotificationKey::Room { user_id, room_id }))
+            (InteractionKind::Reply { action_id, text }, Some(NotificationKey::Room { user_id, room_id } | NotificationKey::Thread { user_id, room_id, .. }))
                 if action_id == REPLY_ACTION_ID =>
             {
                 ParsedInteractionKind::Action(PendingAction::Reply {
@@ -94,12 +129,13 @@ impl ParsedInteraction {
                     read_targets: ReadTargets::from_metadata(get_metadata(META_READ_TARGETS)?)?,
                 })
             }
-            (InteractionKind::Action { id }, Some(NotificationKey::Room { user_id, room_id }))
+            (InteractionKind::Action { id }, Some(NotificationKey::Room { user_id, room_id } | NotificationKey::Thread { user_id, room_id, .. }))
                 if id == MARK_AS_READ_ACTION_ID =>
             {
                 ParsedInteractionKind::Action(PendingAction::MarkAsRead {
                     user_id: user_id.clone(),
                     room_id: room_id.clone(),
+                    thread_root_event_id: key_thread_root_event_id.clone(),
                     read_targets: ReadTargets::from_metadata(get_metadata(META_READ_TARGETS)?)?,
                 })
             }

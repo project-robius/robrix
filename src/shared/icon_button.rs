@@ -37,7 +37,7 @@ script_mod! {
                     }
                 }
             }
-            // We color a disabled button's icon ourselves, so the disabled look leaves its opacity alone.
+            // A disabled button's icon turns gray like its label, instead of fading.
             disabled: {
                 default: @off
                 off: AnimatorState {
@@ -45,6 +45,7 @@ script_mod! {
                     apply: {
                         draw_bg: {disabled: 0.0}
                         draw_text: {disabled: 0.0}
+                        draw_icon: {disabled: 0.0}
                     }
                 }
                 on: AnimatorState {
@@ -52,6 +53,7 @@ script_mod! {
                     apply: {
                         draw_bg: {disabled: 1.0}
                         draw_text: {disabled: 1.0}
+                        draw_icon: {disabled: 1.0}
                     }
                 }
             }
@@ -77,7 +79,16 @@ script_mod! {
             border_color_2: vec4(-1.0, -1.0, -1.0, -1.0)
         }
 
-        draw_icon.color: (COLOR_TEXT_ON_ACCENT)
+        draw_icon +: {
+            color: (COLOR_TEXT_ON_ACCENT)
+            disabled: instance(0.0)
+            color_disabled: uniform(COLOR_FG_DISABLED)
+            get_color: fn() {
+                let base = self.eval_gradient()
+                let color = self.color.mix(self.color_disabled, self.disabled)
+                return vec4(color.rgb * color.a * base.a, color.a * base.a) * self.opacity
+            }
+        }
         icon_walk: Walk{width: 16, height: 16}
 
         draw_text +: {
@@ -142,6 +153,15 @@ script_mod! {
             color_hover: (COLOR_TEXT)
             color_down: (COLOR_TEXT)
         }
+    }
+
+    // A small gray button with just a copy icon.
+    mod.widgets.SmallCopyButton = mod.widgets.RobrixNeutralIconButton {
+        margin: 0,
+        padding: 5,
+        spacing: 0,
+        draw_icon.svg: (ICON_COPY)
+        icon_walk: Walk{width: 13, height: 13, margin: 0}
     }
 }
 

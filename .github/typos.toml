@@ -1,6 +1,10 @@
 [default]
-# Skip hex colors, including shorthand and Makepad's #x prefix.
-extend-ignore-re = ['(?i)#x?[0-9a-f]{1,8}\b']
+extend-ignore-re = [
+    # Skip hex colors, including shorthand and Makepad's #x prefix.
+    '(?i)#x?[0-9a-f]{1,8}\b',
+    # Skip Web Push (VAPID) public keys in base64url.
+    '\bB[0-9A-Za-z_-]{86}',
+]
 
 # Skip the auto-generated third-party license artifacts when spell-checking:
 # they contain third-party crate names (e.g. `flate2`, `writeable`) and verbatim

@@ -2,8 +2,11 @@ use std::{fmt::Debug, io::Write};
 
 use makepad_widgets::*;
 use serde::{self, Deserialize, Serialize, de::DeserializeOwned};
-use matrix_sdk::ruma::{OwnedUserId, UserId};
-use crate::{app::AppState, app_data_dir, persistence::persistent_state_dir, settings::app_preferences::{AppPreferences, Appearance}};
+use matrix_sdk::ruma::{OwnedUserId, UserId, events::media_preview_config::MediaPreviewConfigEventContent};
+use crate::{
+    app::AppState, app_data_dir, notifications::NotificationPrefs, persistence::persistent_state_dir,
+    settings::app_preferences::{AppPreferences, Appearance},
+};
 
 const LATEST_APP_STATE_FILE_NAME: &str = "latest_app_state.json";
 
@@ -24,19 +27,17 @@ pub struct WindowGeomState {
     pub inner_size: (f64, f64),
     /// A tuple containing the x and y position of the window's top-left corner.
     pub position: (f64, f64),
-    /// Whether the window was maximized or fullscreen. This is makepad's legacy
-    /// maximize-or-fullscreen flag; restoring it maximizes everywhere but macOS.
+    /// Whether the window was maximized or fullscreen. Restoring it maximizes the window,
+    /// which on macOS makes it fullscreen.
     pub is_fullscreen: bool,
 }
 
 /// Loads, tracks and saves [`WindowGeomState`].
 ///
-/// The tracking exists because a window restored maximized never reports a floating
-/// size of its own until the user un-maximizes it, so there would be nothing but the
-/// maximized size left to save.
+/// The tracking exists because a maximized window doesn't report its floating size.
 #[derive(Default, Debug)]
 pub struct WindowGeomTracker {
-    floating_size: Option<Vec2d>,
+    latest: Option<WindowGeomState>,
 }
 
 impl WindowGeomTracker {
@@ -52,53 +53,53 @@ impl WindowGeomTracker {
         };
         let geom: WindowGeomState = serde_json::from_reader(file).map_err(|e| anyhow::anyhow!(e))?;
         log!("Restoring window geometry: {geom:?}");
-        let inner_size = dvec2(geom.inner_size.0, geom.inner_size.1);
-        self.floating_size = Some(inner_size);
         window_ref.configure_window(
             cx,
-            inner_size,
+            dvec2(geom.inner_size.0, geom.inner_size.1),
             dvec2(geom.position.0, geom.position.1),
-            geom.is_fullscreen,
+            false,
             "Robrix".to_string(),
         );
+        if geom.is_fullscreen {
+            window_ref.maximize(cx);
+        }
+        self.latest = Some(geom);
         Ok(())
     }
 
-    /// Updates the latest known window geometry based on the given new geom.
-    pub fn observe(&mut self, geom: &WindowGeom) {
-        if !geom.is_fullscreen && geom.inner_size.x > 0.0 && geom.inner_size.y > 0.0 {
-            self.floating_size = Some(geom.inner_size);
+    /// Updates the latest known window geometry based on the given change.
+    pub fn observe(&mut self, cx: &Cx, change: &WindowGeomChangeEvent) {
+        let geom = &change.new_geom;
+        if geom.inner_size.x <= 0.0 || geom.inner_size.y <= 0.0 {
+            return; // It opened minimized.
         }
+        let is_fullscreen = geom.is_fullscreen || geom.is_maximized;
+        let inner_size = match &self.latest {
+            // While maximized/fullscreen, the current size IS the maximized size,
+            // so we need to keep the previous floating (non-maximized) window size
+            // so that we'll have something to go back to upon de-maximizing the window.
+            Some(latest) if is_fullscreen => latest.inner_size,
+            _ => {
+                // Undo any UI-zoom override, since `configure_window` takes native points.
+                let size = cx.windows[change.window_id].layout_vec2d_to_native_points(geom.inner_size);
+                (size.x, size.y)
+            }
+        };
+        self.latest = Some(WindowGeomState {
+            inner_size,
+            // This is already in the units `configure_window` expects (physical screen
+            // pixels on Windows/X11, points on macOS), so no DPI adjustment here.
+            position: (geom.position.x, geom.position.y),
+            is_fullscreen,
+        });
     }
 
     /// Saves the window's geometry to persistent storage.
-    pub fn save(&self, cx: &Cx, window_ref: WindowRef) -> anyhow::Result<()> {
-        // Undo any UI-zoom override, since `configure_window` takes native points.
-        let layout_to_native = window_ref.window_id()
-            .map(|id| {
-                let window = &cx.windows[id];
-                window.effective_dpi_factor() / window.native_dpi_factor()
-            })
-            .unwrap_or(1.0);
-        let is_fullscreen = window_ref.is_fullscreen(cx);
-        // While maximized/fullscreen, the current size IS the maximized size,
-        // so we need to keep the previous floating (non-maximized) window size
-        // so that we'll have something to go back to upon de-maximizing the window.
-        let inner_size = match self.floating_size {
-            Some(size) if is_fullscreen => size,
-            _ => window_ref.get_inner_size(cx),
-        } * layout_to_native;
-        // `get_position` is already in the units `configure_window` expects (physical
-        // screen pixels on Windows/X11, points on macOS), so no DPI adjustment here.
-        let position = window_ref.get_position(cx);
-        let geom = WindowGeomState {
-            inner_size: (inner_size.x, inner_size.y),
-            position: (position.x, position.y),
-            is_fullscreen,
-        };
+    pub fn save(&self) -> anyhow::Result<()> {
+        let Some(geom) = &self.latest else { return Ok(()) };
         std::fs::write(
             app_data_dir().join(WINDOW_GEOM_STATE_FILE_NAME),
-            serde_json::to_string(&geom)?,
+            serde_json::to_string(geom)?,
         )?;
         log!("Successfully saved window geometry: {geom:?}");
         Ok(())
@@ -199,21 +200,40 @@ pub async fn load_app_state(user_id: &UserId) -> anyhow::Result<Option<AppState>
     }
 }
 
+/// The parts of the saved app state that code without a UI needs.
+#[derive(Deserialize)]
+struct SavedAppPrefs {
+    #[serde(default, deserialize_with = "crate::utils::deserialize_or_default")]
+    app_prefs: AppPreferences,
+    #[serde(default, deserialize_with = "crate::utils::deserialize_or_default")]
+    unsaved_media_preview_config: MediaPreviewConfigEventContent,
+}
+
 /// Loads just the preferences from the saved app state, for code that runs without a UI.
 ///
 /// Unlike [`load_app_state`], this never moves a file it can't read.
 pub async fn load_saved_app_prefs(user_id: &UserId) -> Option<AppPreferences> {
-    #[derive(Deserialize)]
-    struct SavedAppPrefs {
-        #[serde(default, deserialize_with = "crate::utils::deserialize_or_default")]
-        app_prefs: AppPreferences,
+    load_saved_app_prefs_and_media_config(user_id).await.map(|saved| saved.app_prefs)
+}
+
+/// Loads the notification prefs that a UI would give the notifications task, from the saved app state,
+/// or the defaults if there isn't one.
+pub(crate) async fn load_saved_notification_prefs(user_id: &UserId) -> NotificationPrefs {
+    match load_saved_app_prefs_and_media_config(user_id).await {
+        Some(saved) => NotificationPrefs {
+            is_auto_show_media_unsaved: saved.unsaved_media_preview_config.media_previews.is_some(),
+            ..NotificationPrefs::from(&saved.app_prefs)
+        },
+        None => NotificationPrefs::default(),
     }
+}
+
+async fn load_saved_app_prefs_and_media_config(user_id: &UserId) -> Option<SavedAppPrefs> {
     let state_path = persistent_state_dir(user_id).join(LATEST_APP_STATE_FILE_NAME);
     let Ok(bytes) = tokio::fs::read(state_path).await else { return None };
     serde_json::from_slice::<SavedAppPrefs>(&bytes)
         .inspect_err(|e| warning!("Failed to read the preferences in the saved app state: {e}"))
         .ok()
-        .map(|saved| saved.app_prefs)
 }
 
 /// Loads a setting we save per device rather than per account, or its default if there isn't a valid one.

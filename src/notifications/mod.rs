@@ -1,37 +1,64 @@
 //! System notifications for new messages and invites, shown through `robius-notifications`.
 
 use matrix_sdk::Client;
-use robius_notifications::{Completion, ReplyUpdate};
-use ruma::{OwnedEventId, OwnedRoomId, OwnedUserId, UserId, api::client::receipt::create_receipt::v3::ReceiptType};
+use matrix_sdk_ui::timeline::TimelineEventItemId;
+use robius_notifications::{Completion, Notification, ReplyUpdate};
+use ruma::{OwnedEventId, OwnedRoomId, OwnedTransactionId, OwnedUserId, UserId, api::client::receipt::create_receipt::v3::ReceiptType};
 use serde::{Deserialize, Serialize};
-use tokio::{sync::{mpsc::UnboundedSender, oneshot}, task::JoinHandle};
+use tokio::{sync::{mpsc::UnboundedSender, oneshot}, task::JoinHandle, time::Instant};
 use uuid::Uuid;
-use crate::sliding_sync::TimelineKind;
+use crate::{home::poll::ChosenPollVote, push::PushSubject, settings::app_preferences::AutoShowMedia, shared::popup_list::PopupItem, sliding_sync::TimelineKind};
 use self::journal::JournalEntry;
 
 mod actions;
 mod avatars;
 mod executor;
+mod extension;
+mod gaps;
 mod handled;
 mod ids;
+mod images;
 mod interaction;
 mod journal;
+mod levels;
+mod missed;
 mod pipeline;
+mod push_work;
+mod pushed;
+mod read_elsewhere;
 mod read_state;
+mod rejected_edits;
 mod render;
 mod status;
 mod task;
 mod ui;
+mod unsent_messages;
+mod unsent_room_actions;
 
 pub use self::{
+    gaps::Gap,
     ids::*,
     interaction::init_process,
+    levels::{NotificationLevel, NotifyAbout},
+    rejected_edits::RejectedEdit,
     ui::{
-        init, handle_action, on_visible_screens_changed, clear_tapped_timeline, on_app_active_changed, save_state, on_shutdown,
-        get_permission_state, request_permission, check_permission, open_system_settings,
+        init, handle_action, on_visible_screens_changed, set_timeline_at_bottom, set_shown_unsent_changes, clear_tapped_timeline,
+        on_app_active_changed, on_background, on_foreground, save_state, on_shutdown, get_permission_state,
+        request_permission, check_permission, open_system_settings, show_test_notification,
     },
 };
-pub(crate) use self::{executor::spawn_executor, task::spawn_notifications_task};
+pub(crate) use self::{
+    executor::spawn_executor,
+    extension::handle_pushed_notification,
+    images::MessageImage,
+    interaction::APP_ID,
+    levels::{are_bot_messages_on, needs_every_encrypted_message, set_bot_messages_on},
+    missed::{fetch_invited_rooms, fetch_rooms},
+    render::{MessageBody, TEST_NOTIFICATION_TITLE, get_message_type_text, get_test_notification_body},
+    task::spawn_notifications_task,
+    unsent_messages::is_rejected_message,
+    unsent_room_actions::{PinChanges, RoomAction},
+};
 
 
 /// The prefs the task and the executor need; `From<&AppPreferences>` and `Default` live in app_preferences.rs.
@@ -41,6 +68,11 @@ pub(crate) struct NotificationPrefs {
     pub is_content_shown: bool,
     pub are_user_avatars_hidden: bool,
     pub are_room_avatars_hidden: bool,
+    /// Where others' images show right away, which each room's media rules can override.
+    pub auto_show_media: AutoShowMedia,
+    /// Whether `auto_show_media` is a choice the user made here that isn't saved to their account yet,
+    /// which then wins over the account's media preview config, like it does in the timeline.
+    pub is_auto_show_media_unsaved: bool,
     pub receipt_type: ReceiptType,
 }
 
@@ -75,6 +107,10 @@ pub enum PermissionState {
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(crate) struct VisibleScreens {
     pub timelines: Vec<TimelineKind>,
+    /// Those of `timelines` that aren't scrolled up, so they show the user's messages that haven't been sent yet.
+    pub timelines_at_bottom: Vec<TimelineKind>,
+    /// The messages in `timelines` that are on screen and that the user edited or deleted, but where that hasn't been sent yet.
+    pub unsent_changes: Vec<OwnedEventId>,
     pub invites: Vec<OwnedRoomId>,
 }
 
@@ -87,16 +123,35 @@ pub(crate) enum NotificationsAction {
     PermissionChanged(PermissionState),
     Interaction(ParsedInteraction),
     /// A notification tap is opening this timeline, which counts as reading what it shows once it's on screen.
-    OpenedFromTap(TimelineKind),
+    OpenedFromTap(TappedTimeline),
+    /// We don't know this room yet, like when the user was invited to it while Robrix was closed.
+    OpenOnceLoaded(RoomToOpen),
+}
+
+/// What a tap on a notification or on a shortcut opens.
+#[derive(Clone, Debug)]
+pub(crate) struct RoomToOpen {
+    pub room_id: OwnedRoomId,
+    pub thread_root_event_id: Option<OwnedEventId>,
+    /// The message to go to there.
+    pub timeline_event_id: Option<TimelineEventItemId>,
+    pub is_notification_tap: bool,
+}
+
+/// A timeline that a notification tap opens.
+#[derive(Clone, Debug)]
+pub(crate) struct TappedTimeline {
+    pub timeline_kind: TimelineKind,
+    /// The message to go to there: the one the notification was for, or the earliest of several.
+    /// One that hasn't been sent only has a transaction ID.
+    pub timeline_event_id: Option<TimelineEventItemId>,
 }
 
 /// Emitted once a timeline that a notification tap opened is on screen, which counts as reading what it shows.
 ///
 /// This is NOT a widget action.
 #[derive(Clone, Debug)]
-pub(crate) struct TappedTimelineShown {
-    pub timeline_kind: TimelineKind,
-}
+pub(crate) struct TappedTimelineShown(pub TappedTimeline);
 
 /// A notification interaction, parsed off the UI thread without touching the SDK.
 #[derive(Clone, Debug)]
@@ -110,8 +165,13 @@ pub(crate) struct ParsedInteraction {
 
 #[derive(Clone, Debug)]
 pub(crate) enum ParsedInteractionKind {
-    OpenRoom { room_id: OwnedRoomId, thread_root_event_id: Option<OwnedEventId> },
-    OpenConversation { room_id: OwnedRoomId },
+    OpenRoom {
+        room_id: OwnedRoomId,
+        thread_root_event_id: Option<OwnedEventId>,
+        /// The message to go to there, if the notification was for messages.
+        timeline_event_id: Option<TimelineEventItemId>,
+    },
+    OpenConversation { room_id: OwnedRoomId, thread_root_event_id: Option<OwnedEventId> },
     OpenApp,
     OpenSettings,
     /// Reply or Mark as read, for the executor.
@@ -128,12 +188,16 @@ pub enum PendingAction {
         user_id: OwnedUserId,
         room_id: OwnedRoomId,
         text: String,
+        /// The thread it goes to, whose notification it came from, or `None` for the main timeline.
         thread_root_event_id: Option<OwnedEventId>,
         read_targets: ReadTargets,
     },
     MarkAsRead {
         user_id: OwnedUserId,
         room_id: OwnedRoomId,
+        /// The thread whose notification it came from, or `None` for the main timeline's.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        thread_root_event_id: Option<OwnedEventId>,
         read_targets: ReadTargets,
     },
 }
@@ -145,12 +209,18 @@ impl PendingAction {
         }
     }
 
-    pub fn to_room_key(&self) -> NotificationKey {
-        let (Self::Reply { user_id, room_id, .. } | Self::MarkAsRead { user_id, room_id, .. }) = self;
-        NotificationKey::Room { user_id: user_id.clone(), room_id: room_id.clone() }
+    /// Returns the timeline whose notification this came from.
+    pub fn timeline(&self) -> TimelineKind {
+        let (Self::Reply { room_id, thread_root_event_id, .. } | Self::MarkAsRead { room_id, thread_root_event_id, .. }) = self;
+        TimelineKind::new(room_id.clone(), thread_root_event_id.clone())
     }
 
-    /// Returns whether this came from the newest message of a room notification that carried `posted`.
+    /// Returns the key of the notification this came from.
+    pub fn to_notification_key(&self) -> NotificationKey {
+        NotificationKey::for_timeline(self.user_id(), &self.timeline())
+    }
+
+    /// Returns whether this came from the newest message of a notification that carried `posted`.
     pub fn is_from_newest_message(&self, posted: Option<&ReadTargets>) -> bool {
         let (Self::Reply { read_targets, .. } | Self::MarkAsRead { read_targets, .. }) = self;
         read_targets.is_from_newest_message(posted)
@@ -171,11 +241,32 @@ pub(crate) enum ExecutorRequest {
     /// From the replay task: what the journal holds for the signed-in user (empty when signed out).
     ReplayLoaded { entries: Vec<JournalEntry> },
     Finished { entry_id: Uuid, keep_entry: bool },
-    Dismissed { key: NotificationKey },
-    /// From the matrix worker: the server took one of the user's own receipts, which we pass on to the notifications task.
-    OwnReceiptSent { user_id: OwnedUserId, receipt: OwnReceipt },
+    Dismissed { key: NotificationKey, completion: Completion },
+    /// From the matrix worker: what the user did in a room, in the order in which their homeserver should hear about it.
+    RoomActions { user_id: OwnedUserId, room_id: OwnedRoomId, actions: Vec<RoomAction> },
+    /// From the UI's session: we're up to date with the homeserver again, or for the first time.
+    Synced,
+    /// From the matrix worker: the user has read something, which we pass on to the notifications task.
+    OwnReceiptAdded { user_id: OwnedUserId, receipt: OwnReceipt },
     SetNotificationsTask(Option<NotificationsRequestSender>),
     SetPrefs(NotificationPrefs),
+    /// From the UI, see `NotificationsRequest::SetInForeground`.
+    SetInForeground { is_in_foreground: bool, hold: Option<Completion> },
+    /// From the notifications task, which knows whether the user is using Robrix right now.
+    SetAppActive { is_app_active: bool },
+    /// Shows a popup that says that a message in this room was rejected, unless a notification says the same.
+    ShowRejectionPopup { room_id: OwnedRoomId, popup: PopupItem },
+    /// Shows the rejection popups that waited, since the OS doesn't show our notifications about unsent messages.
+    ShowWaitingPopups,
+    /// From a timeline that was just loaded, which gets its rejected edits and the user's votes that we haven't sent yet.
+    GetUnsentChanges { timeline_kind: TimelineKind },
+    /// From the matrix worker, which takes over sending the user's vote in this poll if we haven't sent it yet.
+    TakeUnsentVote { room_id: OwnedRoomId, poll_start_event_id: OwnedEventId, reply: oneshot::Sender<Option<ChosenPollVote>> },
+    /// From the UI: the user has sent this rejected edit again or given up on it.
+    ForgetRejectedEdit { transaction_id: OwnedTransactionId },
+    /// The UI went away, which waits until the ack drops while we finish sending what we can
+    /// and tell the user about messages that haven't been sent.
+    UiDetached { ack: oneshot::Sender<()> },
 }
 
 pub(crate) type ExecutorSender = UnboundedSender<ExecutorRequest>;
@@ -192,7 +283,8 @@ impl NotificationsRequestSender {
         let _ = self.0.send(NotificationsRequest::UiAttached);
     }
 
-    /// Tells the task no UI is attached and waits until it wrote its dedup state.
+    /// Tells the task no UI is attached and waits until it wrote its dedup state,
+    /// and until the user knows about any message that didn't get sent.
     pub(crate) async fn notify_ui_detached(&self) {
         let (ack, acked) = oneshot::channel();
         let _ = self.0.send(NotificationsRequest::UiDetached { ack });
@@ -205,6 +297,20 @@ impl NotificationsRequestSender {
         let _ = self.0.send(NotificationsRequest::EndSession { end, ack });
         let _ = acked.await;
     }
+
+    /// Has the task handle what the push `id` is about, even without a UI; `done` gets an answer
+    /// (or drops) once it's handled or `deadline` passed.
+    pub(crate) fn push_received(&self, id: u64, subject: PushSubject, deadline: Instant, done: oneshot::Sender<()>) {
+        let _ = self.0.send(NotificationsRequest::PushReceived { id, subject, deadline, done });
+    }
+
+    /// Shows whatever's pending now, saves the task's state and ends the work for the push `id`,
+    /// since the OS is taking back the time it gave us for it; returns once that's done.
+    pub(crate) async fn finish_push_work(&self, id: u64) {
+        let (ack, acked) = oneshot::channel();
+        let _ = self.0.send(NotificationsRequest::FinishPushWork { id, ack });
+        let _ = acked.await;
+    }
 }
 
 pub(crate) struct NotificationsTask {
@@ -215,13 +321,19 @@ pub(crate) struct NotificationsTask {
 pub(crate) enum NotificationsRequest {
     SetPrefs(NotificationPrefs),
     /// A new UI's first request, which attaches it once we know what it shows.
-    UiReady { is_app_active: bool, visible: VisibleScreens },
+    UiReady { is_app_active: bool, is_in_foreground: bool, visible: VisibleScreens },
     SetAppActive { is_app_active: bool },
+    /// Whether the app is in the foreground, outside of which the OS may stop it at any time.
+    /// The `hold` is what keeps it running until everything is sent.
+    SetInForeground { is_in_foreground: bool, hold: Option<Completion> },
+    /// Takes over what the notification service extension showed, before sync starts again.
+    ImportPushed,
     SetVisibleScreens(VisibleScreens),
     RequestPermission,
     CheckPermission,
-    /// Opens a joined room or an invite, ignoring any other room so we never offer to join it.
-    OpenRoom { room_id: OwnedRoomId, thread_root_event_id: Option<OwnedEventId>, is_notification_tap: bool },
+    /// Opens a joined room or an invite. We never offer to join any other room,
+    /// but answer with [`NotificationsAction::OpenOnceLoaded`], since the sync may still bring it.
+    OpenRoom(RoomToOpen),
     UiAttached,
     UiDetached { ack: oneshot::Sender<()> },
     /// From the UI's pause, background and quit, after which the OS can stop Robrix without warning.
@@ -229,11 +341,28 @@ pub(crate) enum NotificationsRequest {
     /// The ack is `true` if the task took care of the notification itself.
     ActionSubmitted { action: PendingAction, ack: oneshot::Sender<bool> },
     StatusNoticeShown { key: NotificationKey },
-    /// How a reply is going, from the executor. It goes on the room's notification only while that
-    /// still shows the reply; otherwise only the reply's status notice (`key`) shows it.
-    UpdateAfterReply { key: NotificationKey, update: Box<ReplyUpdate>, ack: oneshot::Sender<()> },
-    Dismissed { key: NotificationKey },
-    /// The server took one of the user's own receipts, so what it covers goes without waiting for sync to bring it back.
-    OwnReceiptSent { user_id: OwnedUserId, receipt: OwnReceipt },
+    /// Shows that a message, an edit or a deletion hasn't been sent, unless the user has that message on screen.
+    ShowUnsentMessage { key: NotificationKey, notification: Box<Notification> },
+    CancelStatusNotice { key: NotificationKey },
+    /// How a reply is going, from the executor. It goes on the notification it came from, which is that of the thread
+    /// with the given root or else the room's main timeline's, only while that still shows the reply;
+    /// otherwise only the reply's status notice (`key`) shows it.
+    UpdateAfterReply {
+        key: NotificationKey,
+        thread_root_event_id: Option<OwnedEventId>,
+        update: Box<ReplyUpdate>,
+        ack: oneshot::Sender<()>,
+    },
+    /// Dropping `completion` tells the OS that we're done with the dismissal.
+    Dismissed { key: NotificationKey, completion: Completion },
+    /// The user has read something, so what that covers goes without waiting for sync to bring back their receipt.
+    OwnReceiptAdded { user_id: OwnedUserId, receipt: OwnReceipt },
     EndSession { end: SessionEnd, ack: oneshot::Sender<()> },
+    /// A push came, so we judge candidates even without a UI until what it's about is handled or `deadline` passes,
+    /// and then answer on `done`.
+    PushReceived { id: u64, subject: PushSubject, deadline: Instant, done: oneshot::Sender<()> },
+    /// The OS is taking back the time it gave us for the push `id`, so what's pending shows now.
+    FinishPushWork { id: u64, ack: oneshot::Sender<()> },
+    /// A test push that the user asked for came through this push service.
+    ShowTestNotification { provider_name: String },
 }

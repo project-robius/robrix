@@ -612,7 +612,7 @@ impl Widget for InviteScreen {
         let reject_and_block_button = self.view.button(cx, ids!(reject_and_block_button));
         reject_and_block_button.set_visible(
             cx,
-            info.inviter.as_ref().is_some_and(|i| !is_user_blocked(&i.user_id)),
+            !is_ended && info.inviter.as_ref().is_some_and(|i| !is_user_blocked(&i.user_id)),
         );
         cancel_button.set_visible(cx, !is_ended);
         accept_button.set_visible(cx, !is_ended);
@@ -650,9 +650,6 @@ impl Widget for InviteScreen {
                 accept_button.set_text(cx, "Joined!");
             }
             InviteState::RoomLeft => {
-                cancel_button.set_visible(cx, false);
-                accept_button.set_visible(cx, false);
-                reject_and_block_button.set_visible(cx, false);
                 let completion_text = match self.ended_by.as_ref() {
                     Some(membership) => invite_ended_text(membership, room_or_space),
                     None if self.was_rejected_here => String::from("Invite successfully rejected. You may close this invite."),

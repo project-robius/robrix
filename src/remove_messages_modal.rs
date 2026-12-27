@@ -111,13 +111,9 @@ script_mod! {
                             border_radius: 2.0
                         }
 
-                        // An Icon ignores `set_visible`, so this wrapper is what hides the checkmark.
-                        checkmark := View {
-                            width: Fit, height: Fit
-                            Icon {
-                                icon_walk: Walk{width: 11, height: 11}
-                                draw_icon +: { svg: (ICON_CHECKMARK), color: (COLOR_ACTIVE_PRIMARY_DARKER) }
-                            }
+                        checkmark := Icon {
+                            icon_walk: Walk{width: 11, height: 11}
+                            draw_icon +: { svg: (ICON_CHECKMARK), color: (COLOR_ACTIVE_PRIMARY_DARKER) }
                         }
                     }
 
@@ -498,7 +494,7 @@ impl RemoveMessagesModal {
         }
         let Some(request) = self.request.as_ref() else { return };
         let description = match error {
-            Some(error) => format!("Couldn't load {}'s messages.\n\nError: {error}", request.user_name),
+            Some(error) => format!("Couldn't load {}'s messages: {error}", request.user_name),
             None => format!("{} has no messages in \"{}\" that you can see.", request.user_name, request.room_name),
         };
         let title = if error.is_some() { "Error loading messages!" } else { "No messages to remove" };

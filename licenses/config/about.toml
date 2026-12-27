@@ -48,6 +48,7 @@ accepted = [
     "CDLA-Permissive-2.0",
     "OpenSSL",
     "LGPL-2.1-or-later",
+    "IJG",
 ]
 
 # Built-in clarifications cargo-about ships for crates whose license metadata
@@ -63,18 +64,3 @@ workarounds = [
     "cocoa",
     "wasmtime",
 ]
-
-# The two Makepad sub-crates below omit the `license` field in their own
-# Cargo.toml. The Makepad project ships a single MIT LICENSE at its repo root
-# (Copyright 2023 Makepad B.V.); point the harvester at it explicitly.
-[makepad-latex-math.clarify]
-license = "MIT"
-[[makepad-latex-math.clarify.files]]
-path = "../../LICENSE"
-checksum = "3855d73a873244ec424ac5781d5d8fc8e2a789ff9d2f1cb804bec585a64ea88f"
-
-[makepad-regex.clarify]
-license = "MIT"
-[[makepad-regex.clarify.files]]
-path = "../../LICENSE"
-checksum = "3855d73a873244ec424ac5781d5d8fc8e2a789ff9d2f1cb804bec585a64ea88f"

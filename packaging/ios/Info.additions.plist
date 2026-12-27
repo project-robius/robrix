@@ -13,6 +13,21 @@
     <true/>
     <key>LSSupportsOpeningDocumentsInPlace</key>
     <true/>
+    <!-- Matrix links (`matrix:u/alice:example.org`) and Robrix's own links (`robrix://settings/appearance`). -->
+    <key>CFBundleURLTypes</key>
+    <array>
+        <dict>
+            <key>CFBundleURLName</key>
+            <string>rs.robius.robrix</string>
+            <key>CFBundleURLSchemes</key>
+            <array>
+                <string>matrix</string>
+                <string>robrix</string>
+            </array>
+            <key>CFBundleTypeRole</key>
+            <string>Viewer</string>
+        </dict>
+    </array>
     <!-- With the entitlement from our provisioning profile, this lets notifications show the sender's avatar. -->
     <key>NSUserActivityTypes</key>
     <array>

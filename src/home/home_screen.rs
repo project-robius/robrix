@@ -3,6 +3,7 @@ use matrix_sdk::{RoomState, ruma::{OwnedEventId, OwnedRoomId}};
 
 use crate::{
     app::{AppState, AppStateAction, SelectedRoom},
+    directory_search::SearchQuery,
     home::{
         nav_history::{GoBackAction, GoForwardAction, can_show, is_same_place},
         nav_history_menu::{LongPressWatcher, NavHistoryDirection, request_nav_history_menu},
@@ -10,7 +11,7 @@ use crate::{
         invite_screen::{InviteScreenWidgetRefExt, JoinRoomResultAction},
         navigation_tab_bar::{NavigationBarAction, SelectedTab},
         room_pane_screen::{RoomPaneScreenAction, RoomPaneScreenWidgetRefExt},
-        room_screen::{NavigateToLinkAction, RoomScreenWidgetRefExt},
+        room_screen::{NavigateToLinkAction, RoomScreenRef, RoomScreenWidgetRefExt},
         rooms_list::{AcceptedInviteKind, RoomsListAction, RoomsListRef, RoomsListUpdate, enqueue_rooms_list_update},
         rooms_list_header::RoomsListHeaderAction,
         space_lobby::SpaceLobbyScreenWidgetRefExt,
@@ -221,6 +222,9 @@ script_mod! {
                     home_page := View {
                         width: Fill, height: Fill
                         flow: Down
+                        // A room tab's hover card can extend over the navigation bar,
+                        // and a clipped view gets no mouse moves out there.
+                        clip_x: false, clip_y: false
 
                         View {
                             width: Fill,
@@ -531,6 +535,14 @@ pub fn effective_is_desktop(cx: &mut Cx) -> bool {
         .unwrap_or(true) // Before the first selection, default to desktop view mode
 }
 
+/// Returns a copy of the given action if it navigates to a room, a space, or what a link leads to.
+fn clone_navigation(action: &Action) -> Option<Action> {
+    match action.downcast_ref() {
+        Some(navigation @ (AppStateAction::NavigateToRoom { .. } | AppStateAction::NavigateToSpace { .. })) => Some(Box::new(navigation.clone())),
+        _ => action.downcast_ref::<NavigateToLinkAction>().map(|navigation| Box::new(navigation.clone()) as Action),
+    }
+}
+
 /// Returns the id of the page that shows the given navigation tab.
 fn page_for_tab(tab: &SelectedTab) -> LiveId {
     match tab {
@@ -589,8 +601,8 @@ pub struct HomeScreen {
     /// Also includes an optional room ID to be closed once the awaited room has been loaded.
     #[rust] waiting_to_navigate_to_room: Option<WaitingNavigation>,
 
-    /// A navigation request that came before the rooms list existed, which we post again once it does.
-    #[rust] parked_navigation: Option<AppStateAction>,
+    /// A navigation request that came before the rooms list existed, which we post again once that list has its rooms.
+    #[rust] parked_navigation: Option<Action>,
 }
 
 impl ScriptHook for HomeScreen {
@@ -650,7 +662,12 @@ impl Widget for HomeScreen {
                             && let Some(page) = self.view.page_flip(cx, ids!(home_screen_page_flip))
                                 .page(cx, page_for_tab(&SelectedTab::AddRoom))
                         {
-                            page.add_room_screen(cx, ids!(add_room_screen)).search_for_room(cx, address);
+                            let add_room_screen = page.add_room_screen(cx, ids!(add_room_screen));
+                            if matches!(SearchQuery::parse(address), Some(SearchQuery::UserLink(_))) {
+                                add_room_screen.search_for_person(cx, address);
+                            } else {
+                                add_room_screen.search_for_room(cx, address);
+                            }
                         }
                     }
                     Some(NavigationBarAction::CloseAddRoom) => {
@@ -677,11 +694,11 @@ impl Widget for HomeScreen {
                                 error!("BUG: failed to set active page to show settings screen.");
                             }
                         }
-                        // Tapping Settings while it's already open scrolls it back up to its top.
+                        // Tapping Settings while it's already open goes back up to its top.
                         else if let Some(settings_page) = self.view.page_flip(cx, ids!(home_screen_page_flip))
                             .page(cx, page_for_tab(&SelectedTab::Settings))
                         {
-                            settings_page.settings_screen(cx, ids!(settings_screen)).scroll_to_top(cx);
+                            settings_page.settings_screen(cx, ids!(settings_screen)).return_to_top(cx);
                         }
                     }
                     Some(NavigationBarAction::CloseSettings) => {
@@ -904,6 +921,13 @@ impl Widget for HomeScreen {
                     room_pane::dock_when_shown(cx, timeline_kind, RoomPaneKind::PinnedMessages, saved);
                 }
 
+                // The rooms list is built on the home page's first draw, so wait for that and for the signal after it.
+                // The same goes for the desktop UI, which goes to linked messages itself.
+                if !cx.has_global::<RoomsListRef>() && let Some(navigation) = clone_navigation(action) {
+                    self.parked_navigation = Some(navigation);
+                    continue;
+                }
+
                 // A clicked room/space link leads to another screen, so show that screen
                 // and then jump to the linked event in it.
                 // If that screen is already open somewhere, we just go to it directly.
@@ -916,6 +940,14 @@ impl Widget for HomeScreen {
                             let timeline_screen = room_pane::timeline_screen(room_name_id, timeline_kind);
                             if self.navigate_to_screen(cx, app_state, timeline_screen) {
                                 self.jump_to_event_when_shown(cx, timeline_kind, event_id.clone(), description.clone());
+                            }
+                        }
+                        Some(NavigateToLinkAction::Mention { room_name_id, mention }) => {
+                            let timeline_kind = mention.timeline_kind(room_name_id.room_id());
+                            if self.navigate_to_screen(cx, app_state, room_pane::timeline_screen(room_name_id, &timeline_kind))
+                                && let Some(room_screen) = self.destination_room_screen(cx)
+                            {
+                                room_screen.jump_to_mention_when_shown(cx, &timeline_kind, mention.clone());
                             }
                         }
                         None => {}
@@ -1013,14 +1045,6 @@ impl Widget for HomeScreen {
                     self.view.stack_navigation(cx, ids!(view_stack)).pop_to_root(cx);
                     self.waiting_to_navigate_to_room = None;
                     self.parked_navigation = None;
-                }
-
-                // The rooms list is built on the home page's first draw, so wait for that.
-                if let Some(navigation @ (AppStateAction::NavigateToRoom { .. } | AppStateAction::NavigateToSpace { .. })) = action.downcast_ref()
-                    && !cx.has_global::<RoomsListRef>()
-                {
-                    self.parked_navigation = Some(navigation.clone());
-                    continue;
                 }
 
                 match action.downcast_ref() {
@@ -1128,6 +1152,14 @@ impl Widget for HomeScreen {
 
         self.view.handle_event(cx, event, scope);
 
+        // With this signal, the rooms list took in the rooms that were loaded before it existed.
+        // If we continued a parked navigation any earlier, we'd wait forever for its room to be loaded.
+        if matches!(event, Event::Signal)
+            && let Some(navigation) = self.parked_navigation.take_if(|_| cx.has_global::<RoomsListRef>())
+        {
+            cx.extend_actions(vec![navigation]);
+        }
+
         // Now that we've forwarded the event (above) to our children, the AdaptiveView instance
         // has properly updated its view mode, so we can now query and sync it across robrix.
         if let Event::Actions(_) = event {
@@ -1173,9 +1205,9 @@ impl Widget for HomeScreen {
         // the PageFlip widget will have been reset to its default,
         // so we must re-set it to the correct page based on `app_state.selected_tab`.
         self.update_active_page_from_selection(cx, app_state);
-        // That built the home page and its rooms list, so a navigation we parked can go ahead now.
-        if let Some(navigation) = self.parked_navigation.take_if(|_| cx.has_global::<RoomsListRef>()) {
-            cx.action(navigation);
+        // That built the home page and its rooms list, so a navigation we parked can go ahead upon the next signal.
+        if self.parked_navigation.is_some() && cx.has_global::<RoomsListRef>() {
+            SignalToUI::set_ui_signal();
         }
 
         self.view.draw_walk(cx, scope, walk)
@@ -1702,7 +1734,7 @@ impl HomeScreen {
                 thread_root_event_id: None,
             });
         } else {
-            error!("Couldn't determine where joined space {space_name_id} should be shown; opening it here.");
+            error!("Couldn't determine where joined space {space_name_id:?} should be shown; opening it here.");
             self.show_joined_space(cx, app_state, &space_name_id, None, room_to_close.as_ref());
         }
     }
@@ -1814,12 +1846,16 @@ impl HomeScreen {
 
     /// Jumps to the given event in the timeline screen that's shown (or being transitioned to).
     fn jump_to_event_when_shown(&self, cx: &mut Cx, timeline_kind: &TimelineKind, event_id: OwnedEventId, description: String) {
-        let stack_navigation = self.view.stack_navigation(cx, ids!(view_stack));
-        if let Some(view_id) = stack_navigation.destination_view() {
-            stack_navigation.view_by_id(cx, view_id)
-                .room_screen(cx, ids!(room_screen))
-                .jump_to_event_when_shown(cx, timeline_kind, event_id, description);
+        if let Some(room_screen) = self.destination_room_screen(cx) {
+            room_screen.jump_to_event_when_shown(cx, timeline_kind, event_id, description);
         }
+    }
+
+    /// Returns the timeline screen that's shown (or being transitioned to).
+    fn destination_room_screen(&self, cx: &mut Cx) -> Option<RoomScreenRef> {
+        let stack_navigation = self.view.stack_navigation(cx, ids!(view_stack));
+        let view_id = stack_navigation.destination_view()?;
+        Some(stack_navigation.view_by_id(cx, view_id).room_screen(cx, ids!(room_screen)))
     }
 
     /// Goes back N `steps` in the nav history, if there are that many.

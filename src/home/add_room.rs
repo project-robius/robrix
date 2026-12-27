@@ -1,14 +1,14 @@
 //! A top-level view for adding (joining) or exploring new rooms and spaces, finding users, and creating new rooms.
 
 
-use std::cmp::Reverse;
+use std::{borrow::Cow, cmp::Reverse};
 
 use makepad_widgets::*;
 use matrix_sdk::RoomState;
 use ruma::{OwnedRoomOrAliasId, OwnedServerName, RoomId, ServerName, room::{JoinRuleSummary, RoomType}};
 use rustc_hash::FxHashSet;
 
-use crate::{app::AppStateAction, directory_search::{DirectorySearchAction, RoomKind, RoomSearchResult, SEARCH_PAGE_SIZE, Search, SearchQuery, UserSearchResult, get_room_directory_servers}, home::{create_room_modal::CreateRoomModalAction, invite_screen::{JoinRoomResultAction, LeaveRoomResultAction}, navigation_tab_bar::NavigationBarAction}, logout::logout_confirm_modal::LogoutAction, profile::{user_profile::{UserProfilePaneInfo, UserProfileSlidingPaneWidgetExt, UserProfileSlidingPaneWidgetRefExt}, user_profile_cache}, room::{FetchedRoomPreview, RoomPreviewAction}, settings::app_preferences::AppPreferencesAction, shared::{avatar::{AvatarWidgetRefExt, TextAvatarBgColor}, collapsible_header::{CollapsibleHeaderAction, CollapsibleHeaderWidgetExt}, collapsible_html::handle_link_clicked, list_rows::{LIST_ROW_HEIGHT, draw_flat_list_status_row, handle_row_actions}, page_header::PAGE_SIDE_PADDING, popup_list::{PopupKind, enqueue_popup_notification}, styles::set_view_bg_color}, sliding_sync::{MatrixRequest, RoomPreviewResponseMode, submit_async_request}, utils::{self, MatchQuality}};
+use crate::{app::AppStateAction, directory_search::{DirectorySearchAction, RoomKind, RoomSearchResult, SEARCH_PAGE_SIZE, Search, SearchQuery, UserSearchResult, get_room_directory_servers}, home::{create_room_modal::CreateRoomModalAction, invite_screen::{JoinRoomResultAction, LeaveRoomResultAction}, navigation_tab_bar::NavigationBarAction}, logout::logout_confirm_modal::LogoutAction, profile::{user_profile::{UserProfilePaneInfo, UserProfileSlidingPaneWidgetExt, UserProfileSlidingPaneWidgetRefExt}, user_profile_cache}, room::{FetchedRoomPreview, RoomPreviewAction}, settings::{app_preferences::AppPreferencesAction, settings_catalog::{SettingId, SettingsTarget}, settings_screen::SettingsScreenAction}, shared::{avatar::{AvatarWidgetRefExt, TextAvatarBgColor}, collapsible_header::{CollapsibleHeaderAction, CollapsibleHeaderWidgetExt}, collapsible_html::handle_link_clicked, list_rows::{LIST_ROW_HEIGHT, draw_flat_list_status_row, handle_row_actions}, page_header::PAGE_SIDE_PADDING, popup_list::{PopupKind, enqueue_popup_notification}, styles::set_view_bg_color}, sliding_sync::{MatrixRequest, RoomPreviewResponseMode, is_offline, submit_async_request}, utils::{self, MatchQuality}};
 
 /// The width of the Go buttons and the Edit button below the room search box, so they line up.
 const SEARCH_BUTTON_WIDTH: f64 = 72.0;
@@ -132,7 +132,7 @@ script_mod! {
                 body: "<ul>
                       <li> A room or space name like <code>Robrix</code>.</li>
                       <li> Keywords in a public room or space topic/description.</li>
-                      <li> An <i>alias</i>, starting with <code>#</code>, like <code>#robrix:matrix.org</code>.</li>
+                      <li> An <i>address</i>, starting with <code>#</code>, like <code>#robrix:matrix.org</code>.</li>
                       <li> An <i>ID</i>, starting with <code>!</code>, like <code>!room_id:matrix.org</code>.</li>
                       <li> A Matrix link, like <code>matrix:...</code> or <code>https://matrix.to/...</code>.</li>
                     </ul>
@@ -143,7 +143,7 @@ script_mod! {
         join_room_view := SearchInputRow {
             room_search_box := SearchInputBox {
                 room_alias_id_input := SearchInput {
-                    empty_text: "Enter a name, alias, ID, or Matrix link..."
+                    empty_text: "Enter a name, address, ID, or Matrix link..."
                 }
                 clear_room_search_button := SearchClearButton {}
             }
@@ -427,7 +427,10 @@ script_mod! {
             flow: Down
 
             page_header := PageHeader {
-                title_row +: { title +: { text: "Add Rooms, Spaces, and People" } }
+                title_row +: {
+                    padding: Inset{left: 5}
+                    title +: { text: "Add Rooms, Spaces, and People" }
+                }
             }
 
             content := AddRoomScreenContent {}
@@ -720,6 +723,7 @@ impl Widget for AddRoomScreen {
                 // The settings screen covers this button, so it never gets the hover-out event.
                 edit_room_directories_button.reset_hover(cx);
                 cx.action(NavigationBarAction::OpenSettings);
+                cx.action(SettingsScreenAction::Reveal(SettingsTarget::Setting(SettingId::RoomDirectories)));
             }
 
             let create_room_button = self.view.button(cx, ids!(create_room_button));
@@ -862,7 +866,8 @@ impl Widget for AddRoomScreen {
                         Some(RoomPreviewAction::Fetched { room_or_alias_id: fetched_id, result: Err(e) })
                             if fetched_id == room_or_alias_id =>
                         {
-                            let err_str = format!("Failed to fetch room info.\n\nError: {e}.");
+                            error!("Failed to fetch the preview of room {room_or_alias_id}: {e:?}");
+                            let err_str = format!("Failed to fetch room info: {}", stringify_room_preview_error(e));
                             enqueue_popup_notification(
                                 err_str.clone(),
                                 PopupKind::Error,
@@ -1134,10 +1139,10 @@ impl Widget for AddRoomScreen {
                 let show_alias = alias != Some(&*room_name);
                 fetched_room_summary.label(cx, ids!(subsection_alias_id)).set_text(
                     cx,
-                    &if show_alias { format!("Main {room_or_space_uc} Alias and ID") } else { format!("{room_or_space_uc} ID") },
+                    &if show_alias { format!("Main {room_or_space_uc} Address and ID") } else { format!("{room_or_space_uc} ID") },
                 );
                 let room_alias = fetched_room_summary.label(cx, ids!(room_alias));
-                room_alias.set_text(cx, &format!("Alias: {}", alias.unwrap_or("not set")));
+                room_alias.set_text(cx, &format!("Address: {}", alias.unwrap_or("not set")));
                 room_alias.set_visible(cx, show_alias);
                 fetched_room_summary.label(cx, ids!(room_id)).set_text(
                     cx,
@@ -1151,34 +1156,32 @@ impl Widget for AddRoomScreen {
                 room_topic.set_text(cx, topic.unwrap_or_default());
                 room_topic.set_visible(cx, topic.is_some());
 
-                let room_summary = fetched_room_summary.label(cx, ids!(room_summary));
                 let join_room_button = fetched_room_summary.button(cx, ids!(join_room_button));
                 // A restricted room lets us join right away if we're in any of the rooms that its join rule allows,
                 // just like a public room does.
                 let can_join_directly = frp.is_in_allowed_room || matches!(frp.join_rule, Some(JoinRuleSummary::Public));
-                let join_function = match (&frp.state, &frp.join_rule) {
-                    (Some(RoomState::Joined), _) => {
-                        room_summary.set_text(cx, &format!("You have already joined this {room_or_space_lc}."));
-                        join_room_button.set_text(cx, &format!("Go to {room_or_space_lc}"));
-                        JoinButtonFunction::NavigateOrJoin
-                    }
-                    (Some(RoomState::Banned), _) => {
-                        room_summary.set_text(cx, &format!("You have been banned from this {room_or_space_lc}."));
-                        join_room_button.set_text(cx, "Cannot join until un-banned");
-                        JoinButtonFunction::None
-                    }
-                    (Some(RoomState::Invited), _) => {
-                        room_summary.set_text(cx, &format!("You have already been invited to this {room_or_space_lc}."));
-                        join_room_button.set_text(cx, "Go to invitation");
-                        JoinButtonFunction::NavigateOrJoin
-                    }
-                    (Some(RoomState::Knocked), _) => {
-                        room_summary.set_text(cx, &format!("You have already knocked on this {room_or_space_lc}."));
-                        join_room_button.set_text(cx, "Knock again (be nice!)");
-                        JoinButtonFunction::Knock
-                    }
+                let (mut summary, mut join_room_text, join_function) = match (&frp.state, &frp.join_rule) {
+                    (Some(RoomState::Joined), _) => (
+                        format!("You have already joined this {room_or_space_lc}."),
+                        format!("Go to {room_or_space_lc}"),
+                        JoinButtonFunction::NavigateOrJoin,
+                    ),
+                    (Some(RoomState::Banned), _) => (
+                        format!("You have been banned from this {room_or_space_lc}."),
+                        String::from("Cannot join until un-banned"),
+                        JoinButtonFunction::None,
+                    ),
+                    (Some(RoomState::Invited), _) => (
+                        format!("You have already been invited to this {room_or_space_lc}."),
+                        String::from("Go to invitation"),
+                        JoinButtonFunction::NavigateOrJoin,
+                    ),
+                    (Some(RoomState::Knocked), _) => (
+                        format!("You have already knocked on this {room_or_space_lc}."),
+                        String::from("Knock again (be nice!)"),
+                        JoinButtonFunction::Knock,
+                    ),
                     (Some(RoomState::Left), join_rule) => {
-                        room_summary.set_text(cx, &format!("You previously left this {room_or_space_lc}."));
                         let (join_room_text, join_function) = match join_rule {
                             _ if can_join_directly => (
                                 format!("Re-join this {room_or_space_lc}"),
@@ -1201,20 +1204,19 @@ impl Widget for AddRoomScreen {
                                 JoinButtonFunction::None,
                             ),
                         };
-                        join_room_button.set_text(cx, &join_room_text);
-                        join_function
+                        (format!("You previously left this {room_or_space_lc}."), join_room_text, join_function)
                     }
                     // This room is not yet known to the user.
                     (None, join_rule) => {
                         let direct = if frp.is_direct == Some(true) { "direct" } else { "regular" }; 
-                        room_summary.set_text(cx, &format!(
+                        let summary = format!(
                             "This is a {direct} {room_or_space_lc} with {} {}.",
                             frp.num_joined_members,
                             match frp.num_joined_members {
                                 1 => "member",
                                 _ => "members",
                             },
-                        ));
+                        );
 
                         let (join_room_text, join_function) = match join_rule {
                             _ if can_join_directly => (
@@ -1238,8 +1240,7 @@ impl Widget for AddRoomScreen {
                                 JoinButtonFunction::None,
                             ),
                         };
-                        join_room_button.set_text(cx, &join_room_text);
-                        join_function
+                        (summary, join_room_text, join_function)
                     }
                 };
 
@@ -1249,25 +1250,27 @@ impl Widget for AddRoomScreen {
                         self.join_function = join_function;
                     }
                     AddRoomState::Knocked { .. } => {
-                        room_summary.set_text(cx, &format!("You have knocked on this {room_or_space_lc} and must now wait for someone to invite you in."));
-                        join_room_button.set_text(cx, "Successfully knocked!");
+                        summary = format!("You have knocked on this {room_or_space_lc} and must now wait for someone to invite you in.");
+                        join_room_text = String::from("Successfully knocked!");
                         join_room_button.set_enabled(cx, false);
                     }
                     AddRoomState::Joined { .. } => {
-                        room_summary.set_text(cx, &format!("You have joined this {room_or_space_lc}. It is now being loaded from the homeserver; please wait..."));
-                        join_room_button.set_text(cx, "Successfully joined!");
+                        summary = format!("You have joined this {room_or_space_lc}. It is now being loaded from the homeserver; please wait...");
+                        join_room_text = String::from("Successfully joined!");
                         join_room_button.set_enabled(cx, false);
                     }
                     AddRoomState::Loaded { is_invite, .. } => {
                         let verb = if *is_invite { "been invited to" } else { "fully joined" };
-                        room_summary.set_text(cx, &format!("You have {verb} this {room_or_space_lc}."));
+                        summary = format!("You have {verb} this {room_or_space_lc}.");
                         let adj = if *is_invite { "invited" } else { "joined" };
-                        join_room_button.set_text(cx, &format!("Go to {adj} {room_or_space_lc}"));
+                        join_room_text = format!("Go to {adj} {room_or_space_lc}");
                         join_room_button.set_enabled(cx, true);
                         self.join_function = JoinButtonFunction::NavigateOrJoin;
                     }
                     _ => {}
                 }
+                fetched_room_summary.label(cx, ids!(room_summary)).set_text(cx, &summary);
+                join_room_button.set_text(cx, &join_room_text);
             }
         }
 
@@ -1753,6 +1756,16 @@ impl AddRoomScreenRef {
         inner.search_for_room(cx, address);
     }
 
+    /// Fills in the people search with the given user ID or link, and opens that person's profile once they're found.
+    pub fn search_for_person(&self, cx: &mut Cx, query: &str) {
+        let Some(mut inner) = self.borrow_mut() else { return };
+        inner.view.text_input(cx, ids!(user_search_input)).set_text(cx, query);
+        inner.update_clear_button(cx, SearchBox::People);
+        inner.search_users(cx, query);
+        inner.pending_submit = Some(SearchBox::People);
+        inner.open_only_match(cx);
+    }
+
     /// Smoothly scrolls this screen back up to its top.
     pub fn scroll_to_top(&self, cx: &mut Cx) {
         let Some(inner) = self.borrow() else { return };
@@ -2162,6 +2175,16 @@ fn get_submitted_query(input: &TextInputRef, button: &ButtonRef, actions: &Actio
         .or_else(|| input.returned(actions).map(|(text, _)| text))
         .map(|text| text.trim().to_owned())
         .filter(|text| !text.is_empty())
+}
+
+/// Returns the latter half of an error message explaining why we couldn't fetch a room's preview.
+fn stringify_room_preview_error(error: &matrix_sdk::Error) -> Cow<'static, str> {
+    match error {
+        // The SDK returns this whenever it couldn't find out anything about the room, for whatever reason.
+        matrix_sdk::Error::InsufficientData if !is_offline() => "your homeserver couldn't find it, or won't let you preview it.".into(),
+        matrix_sdk::Error::InsufficientData => utils::NO_CONNECTION_TEXT.into(),
+        _ => utils::explain_matrix_error(error),
+    }
 }
 
 /// Returns the only item of the given iterator, if it has exactly one.

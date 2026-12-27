@@ -17,7 +17,8 @@ use crate::{
     },
     logout::logout_confirm_modal::LogoutAction,
     profile::user_profile::{UserProfileSlidingPaneRef, UserProfileSlidingPaneWidgetExt},
-    settings::app_preferences::AppPreferencesGlobal,
+    settings::{app_preferences::AppPreferencesGlobal, settings_screen::{SettingsScreenRef, SettingsScreenWidgetExt}},
+    utils::get_scroll_y,
 };
 
 /// How far the header's shadow reaches below it, which also has to slide out of view.
@@ -283,6 +284,9 @@ impl Widget for HideOnScrollView {
             None => None,
         };
         let position_before = scroller.as_ref().map(Scroller::position);
+        let settings_screen = (self.drawn_page == Some(Page::Settings))
+            .then(|| self.settings_page.as_ref().and_then(|refs| refs.settings_screen.clone()))
+            .flatten();
 
         // A press on the header or the bottom bars doesn't go to the content beneath them,
         // since the content would also start scrolling from that press.
@@ -390,8 +394,11 @@ impl Widget for HideOnScrollView {
                 let delta = clamp_to_top(position_before) - clamp_to_top(position_after);
                 if delta > 0.0 && rooms_list.is_some_and(|list| list.is_at_end()) { 0.0 } else { delta }
             };
-            // E.g., the rooms list scrolling to a room the user navigated to, or a page to what got key focus.
-            let is_scrolling_by_itself = is_focus_scrolling || rooms_list.is_some_and(|list| list.is_smooth_scrolling().is_some());
+            // E.g., the rooms list scrolling to a room the user navigated to, a page to what got key focus,
+            // or the settings to a category or setting that the user went to.
+            let is_scrolling_by_itself = is_focus_scrolling
+                || rooms_list.is_some_and(|list| list.is_smooth_scrolling().is_some())
+                || settings_screen.is_some_and(|screen| screen.is_scrolling_by_itself());
             // Only the rooms list's header has a filter bar, which keeps the bars shown while the user types into it
             // (on a phone without a hardware keyboard, that's only while the soft keyboard is up).
             let is_filtering = rooms_list.is_some() && filter_input.key_focus(cx)
@@ -609,8 +616,10 @@ impl Widget for HideOnScrollView {
             if let Some(mut page_header) = refs.header.borrow_mut() {
                 page_header.walk.margin.top = status_bar_height - page_header_offset;
             }
-            if let Some(mut space) = refs.header_space.borrow_mut() {
-                space.walk.height = Size::Fixed(page_header_offset);
+            for space in [Some(&refs.header_space), refs.sidebar_header_space.as_ref()].into_iter().flatten() {
+                if let Some(mut space) = space.borrow_mut() {
+                    space.walk.height = Size::Fixed(page_header_offset);
+                }
             }
             if let Some(mut space) = refs.bottom_bars_space.borrow_mut() {
                 space.walk.height = Size::Fixed(self.bottom_bars_height);
@@ -626,7 +635,7 @@ impl Widget for HideOnScrollView {
                 if let Some(mut page_header) = refs.header.borrow_mut() {
                     page_header.walk.margin.top = 0.0;
                 }
-                for space in [&refs.header_space, &refs.bottom_bars_space] {
+                for space in [Some(&refs.header_space), Some(&refs.bottom_bars_space), refs.sidebar_header_space.as_ref()].into_iter().flatten() {
                     if let Some(mut space) = space.borrow_mut() {
                         space.walk.height = Size::Fixed(0.0);
                     }
@@ -636,7 +645,7 @@ impl Widget for HideOnScrollView {
                 }
                 // A page that got too short to scroll just went back to its top without any event,
                 // so we ask for one, which shows its bars again.
-                if refs.scroll_view.scroll_extent().map_or(0.0, |extent| extent.pos.y) < 0.5 && (self.hidden_fraction > 0.0 || self.pill.state.is_shrunk) {
+                if get_scroll_y(&refs.scroll_view) < 0.5 && (self.hidden_fraction > 0.0 || self.pill.state.is_shrunk) {
                     cx.new_next_frame();
                 }
             }
@@ -692,8 +701,10 @@ impl HideOnScrollView {
                     header: self.view.view(cx, &[page_id, id!(page_header)]),
                     header_space: scroll_view.view(cx, ids!(header_space)),
                     bottom_bars_space: scroll_view.view(cx, ids!(bottom_bars_space)),
+                    sidebar_header_space: (page == Page::Settings).then(|| self.view.view(cx, &[page_id, id!(sidebar_header_space)])),
                     profile_pane: (page == Page::AddRoom)
                         .then(|| self.view.user_profile_sliding_pane(cx, &[page_id, id!(user_profile_sliding_pane)])),
+                    settings_screen: (page == Page::Settings).then(|| self.view.settings_screen(cx, &[page_id])),
                     scroll_view,
                 });
             }
@@ -732,8 +743,12 @@ struct PageRefs {
     scroll_view: ViewRef,
     header_space: ViewRef,
     bottom_bars_space: ViewRef,
+    /// The same as `header_space` for the Settings page's sidebar, which is beside or over its scroll view.
+    sidebar_header_space: Option<ViewRef>,
     /// The AddRoom page's profile pane, which covers the whole page.
     profile_pane: Option<UserProfileSlidingPaneRef>,
+    /// The Settings page itself, which scrolls by itself to a category or setting that the user went to.
+    settings_screen: Option<SettingsScreenRef>,
 }
 
 /// The scrolling content of the page we drew last, which the bars move along with.
@@ -749,8 +764,7 @@ impl Scroller {
     fn position(&self) -> (usize, f64) {
         match self {
             Scroller::RoomsList(list) => (list.first_id(), list.scroll_position()),
-            // We leave out a page's rubber-band stretch past either end.
-            Scroller::Page(scroll_view) => (0, -scroll_view.scroll_extent().map_or(0.0, |extent| extent.pos.y.clamp(0.0, extent.max().y))),
+            Scroller::Page(scroll_view) => (0, -get_scroll_y(scroll_view)),
         }
     }
 }

@@ -12,6 +12,17 @@ categories = ["gui"]
 repository = "https://github.com/project-robius/robrix"
 version = "1.0.0-beta.8"
 metadata.makepad-auto-version = "zqpv-Yj-K7WNVK2I8h5Okhho46Q="
+default-run = "robrix"
+
+## The app comes first, since cargo-makepad takes the first binary as the app.
+[[bin]]
+name = "robrix"
+path = "src/main.rs"
+
+## The notification service extension on Apple platforms, which shows pushed notifications.
+[[bin]]
+name = "robrix_nse"
+path = "src/bin/robrix_nse.rs"
 
 [dependencies]
 makepad-widgets = { git = "https://github.com/kevinaboos/makepad", branch = "upstream_work_robrix", default-features = false, features = ["dock", "rich_text", "pickers"] }
@@ -22,6 +33,7 @@ robius-directories = { git = "https://github.com/project-robius/robius" }
 robius-file-picker = { git = "https://github.com/project-robius/robius" }
 robius-haptics     = { git = "https://github.com/project-robius/robius" }
 robius-location    = { git = "https://github.com/project-robius/robius" }
+robius-media-metadata = { git = "https://github.com/project-robius/robius" }
 robius-open        = { git = "https://github.com/project-robius/robius" }
 robius-share       = { git = "https://github.com/project-robius/robius" }
 robius-speech      = { git = "https://github.com/project-robius/robius" }
@@ -29,6 +41,8 @@ robius-speech      = { git = "https://github.com/project-robius/robius" }
 robius-theme       = { git = "https://github.com/project-robius/robius" }
 ## `apple-communication` needs the entitlement from our provisioning profiles; builds without it get plain notifications.
 robius-notifications = { git = "https://github.com/project-robius/robius", features = ["log", "apple-communication"] }
+robius-push = { git = "https://github.com/project-robius/robius", features = ["log"] }
+robius-url-handler = { git = "https://github.com/project-robius/robius", features = ["log"] }
 robius-use-makepad = "0.1.1" ## auto-configures all `robius-*` crates to work with Makepad.
 
 
@@ -49,6 +63,7 @@ futures-util = "0.3"
 hashbrown = { version = "0.16", features = ["raw-entry"] }
 htmlize = { version = "1.1", features = ["unescape"] }
 indexmap = "2.6.0"
+jpeg-encoder = "0.7.1"
 mime = "0.3"
 mime_guess = "2.0"
 linkify = "0.10.0"
@@ -70,6 +85,7 @@ matrix-sdk-ui = { git = "https://github.com/matrix-org/matrix-rust-sdk", default
 ## Enable a few extra features:
 ## * "compat-optional" feature to allow missing body field in m.room.tombstone event.
 ## * "compat-unset-avatar" feature to allow deleting the user's avatar to work properly.
+## * "html" feature to read the HTML body of messages, e.g., for the text that notifications show.
 ## * "unstable-compat-lax-syncv5-deser" feature to tolerate deserialization failures, which we added.
 ## * Note: we need a feature like "compat-unset-display-name" to unset display names, but that doesn't exist yet.
 ##
@@ -77,9 +93,12 @@ matrix-sdk-ui = { git = "https://github.com/matrix-org/matrix-rust-sdk", default
 ruma = { version = "0.18.0", features = [
     "compat-optional",
     "compat-unset-avatar",
+    "html",
     "unstable-compat-lax-syncv5-deser",
 ] }
 num_cpus = "1.17.0"
+## The same Markdown parser that ruma makes the HTML body of messages with.
+pulldown-cmark = { version = "0.13.0", default-features = false }
 rand = "0.8.5"
 rangemap = "1.5.0"
 rustc-hash = "2.1.1"
@@ -191,12 +210,22 @@ ruma = { git = "https://github.com/project-robius/ruma.git", branch = "tsp" }
 
 ## Our PR <https://github.com/matrix-org/matrix-rust-sdk/pull/7198> plus more thread fixes, pagination completion fixes,
 ## support for replying to state events, latest event fixes for edited polls, unencrypted edits, and deleted messages,
-## MSC4306 thread subscriptions in push actions, and sending under a known transaction id.
+## MSC4306 thread subscriptions in push actions, sending under a known transaction id, lists of a room's unread mentions
+## (also in its threads) and of its unread messages that notify the user,
+## showing a message's most recent edit, hearing sooner that a deletion failed,
+## deleting a message that was cancelled too late, applying read receipts and tags before they're sent,
+## taking back reactions without a connection, keeping unsent changes when a timeline is reset,
+## editing, deleting, and reacting to messages that were dropped from a timeline, saying who deleted a message,
+## ignoring push rules that are only there to have encrypted messages pushed,
+## correct unread counts and room previews after ignoring a user, not losing messages when a timeline is cleared,
+## and fixes for room names, the names of people who left, member counts, unread counts, read receipts, the read marker,
+## date dividers on Android and Windows, rooms that the user left elsewhere, and joining a space's rooms again
+## (including <https://github.com/matrix-org/matrix-rust-sdk/pull/7651>).
 ## Remove this once they're all merged upstream.
 [patch."https://github.com/matrix-org/matrix-rust-sdk"]
-matrix-sdk = { git = "https://github.com/project-robius/matrix-rust-sdk", branch = "robrix_2026_12_10" }
-matrix-sdk-base = { git = "https://github.com/project-robius/matrix-rust-sdk", branch = "robrix_2026_12_10" }
-matrix-sdk-ui = { git = "https://github.com/project-robius/matrix-rust-sdk", branch = "robrix_2026_12_10" }
+matrix-sdk = { git = "https://github.com/project-robius/matrix-rust-sdk", branch = "robrix_app_badge" }
+matrix-sdk-base = { git = "https://github.com/project-robius/matrix-rust-sdk", branch = "robrix_app_badge" }
+matrix-sdk-ui = { git = "https://github.com/project-robius/matrix-rust-sdk", branch = "robrix_app_badge" }
 
 [build-dependencies]
 toml = "1"
@@ -247,19 +276,37 @@ debug-assertions = false
 [package.metadata.makepad.android]
 ## Specifying "auto" will set it to a format like 'YYYYMMDDHH'.
 version_code = "auto"
-## Draw with GLES on every Android phone, as we always have: some older Vulkan drivers fail on our shaders.
+## Some older Vulkan drivers fail on our shaders, so we draw with GLES on every Android phone.
 hal_backend = "gl"
+
+## The links that open in Robrix: Matrix links, Robrix's own links, the login redirect, and matrix.to links.
+## matrix.to doesn't verify Robrix, so on Android 12+ the user has to allow those in Robrix's "Open by default" settings.
+[package.metadata.android-manifest]
+deep-links = ["matrix:", "robrix:", "rs.robius.robrix:", "https://matrix.to"]
 
 
 ## Robrix has some plist keys that need to be merged into Makepad's generated iOS Info.plist.
 [package.metadata.makepad.ios]
 info_plist = "packaging/ios/Info.additions.plist"
+## Push notifications, the app group shared with the extension below, and communication notifications.
+entitlements = "packaging/ios/Robrix.entitlements"
+
+## The notification service extension, which shows pushed notifications the way Robrix would.
+[[package.metadata.makepad.ios.extensions]]
+bin = "robrix_nse"
+name = "RobrixNSE"
+bundle_id_suffix = "nse"
+extension_point = "com.apple.usernotifications.service"
+principal_class = "RobiusNotificationService"
+entitlements = "packaging/ios/RobrixNSE.entitlements"
 
 
 ## Configuration for `cargo packager`
 [package.metadata.packager]
 product_name = "Robrix"
 identifier = "rs.robius.robrix"
+## Only the app, since the notification service extension goes into its own bundle (see `packaging/build-macos-dmg.sh`).
+binaries = [{ path = "robrix", main = true }]
 category = "SocialNetworking"
 authors = [
     "Project Robius <contact@robius.rs>",
@@ -321,13 +368,12 @@ robius-packaging-commands before-each-package \
     --add-deb-dep geoclue-2.0
 """
 
-## This is not yet implemented, so remove it.
-# deep_link_protocols = [
-#     { schemes = [
-#         "robrix",
-#         "matrix",
-#     ], role = "viewer" }, ## `name` is left as default
-# ]
+## The URL schemes that open in Robrix: Matrix links (`matrix:u/alice:example.org`), Robrix's own links
+## (`robrix://settings/appearance`), and the login redirect.
+## This registers them in the Windows installer and the Linux desktop entry; on macOS, `packaging/macos/Info.plist` does.
+deep_link_protocols = [
+    { schemes = ["matrix", "robrix", "rs.robius.robrix"], role = "viewer" },
+]
 
 [package.metadata.packager.deb]
 depends = "./dist/depends_deb.txt"
@@ -379,14 +425,88 @@ appdata_paths = [
     "$APPDATA/$PUBLISHER/$PRODUCTNAME",
     "$LOCALAPPDATA/$PRODUCTNAME",
 ]
-## cargo-packager has no uninstall hook, but uninstaller sections run in order, so this one runs before
-## its `Section Uninstall` deletes robrix.exe. An upgrade runs the old uninstaller with /P, so we skip it then.
+## cargo-packager has no uninstall hook, but uninstaller sections run in order, so `un.UnregisterNotifications` runs
+## before its `Section Uninstall` deletes robrix.exe. An upgrade runs the old uninstaller with /P, so we skip it then.
 preinstall_section = '''
+; Without admin rights, uninstalling from a folder that needs them would remove the shortcuts and the Settings > Apps
+; entry but leave the files, so this runs first and stops before anything is removed.
+Section "un.CheckInstallFolder"
+  StrCpy $0 "$LOCALAPPDATA\${PRODUCTNAME}"
+  ${If} $INSTDIR != $0
+    ClearErrors
+    GetTempFileName $1 "$INSTDIR"
+    ${If} ${Errors}
+      ClearErrors
+      ${GetOptions} $CMDLINE "/P" $R0
+      ${If} ${Errors}
+        MessageBox MB_OK|MB_ICONEXCLAMATION "You don't have permission to uninstall ${PRODUCTNAME} from $INSTDIR.$\r$\r\
+          To uninstall it, right-click $INSTDIR\uninstall.exe and choose Run as administrator." \
+          /SD IDOK
+      ${Else}
+        MessageBox MB_OK|MB_ICONEXCLAMATION "You don't have permission to update ${PRODUCTNAME} in $INSTDIR.$\r$\r\
+          To update it, close the installer, then right-click the installer file and choose Run as administrator." \
+          /SD IDOK
+      ${EndIf}
+      Abort
+    ${Else}
+      Delete $1
+    ${EndIf}
+  ${EndIf}
+SectionEnd
+
 Section "un.UnregisterNotifications"
   ClearErrors
   ${GetOptions} $CMDLINE "/P" $R0
   ${If} ${Errors}
     ExecWait '"$INSTDIR\${MAINBINARYNAME}.exe" --unregister-notifications'
+  ${EndIf}
+SectionEnd
+
+; cargo-packager registers our `deep_link_protocols`, but its uninstaller never removes them, since it compares their
+; commands with a compile-time `!if`. So we remove each one that still opens this copy of Robrix.
+Section "un.UnregisterUrlSchemes"
+  ReadRegStr $R1 SHCTX "Software\Classes\matrix\shell\open\command" ""
+  ${If} $R1 == '"$INSTDIR\${MAINBINARYNAME}.exe" "%1"'
+    DeleteRegKey SHCTX "Software\Classes\matrix"
+  ${EndIf}
+  ReadRegStr $R1 SHCTX "Software\Classes\robrix\shell\open\command" ""
+  ${If} $R1 == '"$INSTDIR\${MAINBINARYNAME}.exe" "%1"'
+    DeleteRegKey SHCTX "Software\Classes\robrix"
+  ${EndIf}
+  ReadRegStr $R1 SHCTX "Software\Classes\rs.robius.robrix\shell\open\command" ""
+  ${If} $R1 == '"$INSTDIR\${MAINBINARYNAME}.exe" "%1"'
+    DeleteRegKey SHCTX "Software\Classes\rs.robius.robrix"
+  ${EndIf}
+SectionEnd
+
+; The installer never asks for admin rights, so if the chosen folder needs them, offer the default folder.
+; The message's line breaks are `\r` only, since cargo-packager replaces the `\n` escape with a real line break.
+; Only admins get the tip to run it as administrator: anyone else would need an admin's password, which installs it
+; into that admin's account. Unlike GetAccountType, GetOriginalAccountType also says "Admin" for unelevated admins.
+Section "CheckInstallFolder"
+  StrCpy $0 "$LOCALAPPDATA\${PRODUCTNAME}"
+  ${If} $INSTDIR != $0
+    CreateDirectory "$INSTDIR"
+    ClearErrors
+    GetTempFileName $1 "$INSTDIR"
+    ${If} ${Errors}
+      UserInfo::GetOriginalAccountType
+      Pop $2
+      ${If} $2 == "Admin"
+        StrCpy $2 "$\r$\rTo use the folder you chose, click No, then right-click the installer file and choose \
+          Run as administrator."
+      ${Else}
+        StrCpy $2 ""
+      ${EndIf}
+      MessageBox MB_YESNO|MB_ICONEXCLAMATION "You don't have permission to install ${PRODUCTNAME} in $INSTDIR.$\r$\r\
+        Would you like to install it in $0 instead?$2" \
+        /SD IDNO IDYES use_default
+      Abort
+      use_default:
+      StrCpy $INSTDIR $0
+    ${Else}
+      Delete $1
+    ${EndIf}
   ${EndIf}
 SectionEnd
 '''

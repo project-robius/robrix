@@ -30,6 +30,8 @@
 	<string>public.app-category.social-networking</string>
 	<key>LSMinimumSystemVersion</key>
 	<string>11.0</string>
+	<!-- Matrix links (`matrix:u/alice:example.org`), Robrix's own links (`robrix://settings/appearance`),
+	     and the login redirect from the browser. -->
 	<key>CFBundleURLTypes</key>
 	<array>
 		<dict>
@@ -37,6 +39,7 @@
 			<array>
 				<string>robrix</string>
 				<string>matrix</string>
+				<string>rs.robius.robrix</string>
 			</array>
 			<key>CFBundleURLName</key>
 			<string>rs.robius.robrix robrix</string>

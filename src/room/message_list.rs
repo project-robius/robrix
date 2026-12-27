@@ -256,6 +256,10 @@ impl RoomDataSubscription {
         subscription
     }
 
+    pub(super) fn room_id(&self) -> &OwnedRoomId {
+        &self.room_id
+    }
+
     /// Subscribes to the given room's data, or asks the worker to post it again if already subscribed.
     pub(super) fn subscribe(subscription: &mut Option<Self>, room_id: &OwnedRoomId, kind: RoomDataKind) {
         match subscription {

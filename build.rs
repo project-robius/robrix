@@ -11,23 +11,6 @@ fn main() {
     // when cross-compiling (e.g., building for Android on a Windows CI runner).
     let target_os = std::env::var("CARGO_CFG_TARGET_OS").unwrap_or_default();
 
-    // On macOS, we can run Robrix as an ad-hoc codesigned app,
-    // which allows certain system features to work (speech recognition, location, etc).
-    // See also the `.cargo/config.toml` file that overrides what `cargo run` does.
-    if target_os == "macos" {
-        let plist = std::path::Path::new(&std::env::var("CARGO_MANIFEST_DIR").unwrap())
-            .join("packaging/macos/Info.plist");
-        println!("cargo:rerun-if-changed=packaging/macos/Info.plist");
-        // Cargo can reuse these linker arguments across checkouts sharing a target
-        // directory. Keep the embedded plist there, so a removed checkout cannot
-        // leave incremental links pointing at a missing source file.
-        let embedded_plist = std::path::PathBuf::from(std::env::var_os("OUT_DIR").unwrap())
-            .join("Info.plist");
-        std::fs::copy(&plist, &embedded_plist)
-            .expect("Failed to copy macOS Info.plist into the build output directory");
-        println!("cargo:rustc-link-arg-bin=robrix=-Wl,-sectcreate,__TEXT,__info_plist,{}", embedded_plist.display());
-    }
-
     if target_os == "windows" {
         #[cfg(windows)]
         {
@@ -64,30 +47,25 @@ fn main() {
 
 /// Returns Robrix's own current git commit info as a commit hash and a permalink.
 fn read_robrix_git_info() -> (String, String) {
-    // Tell cargo to re-run when the git-tracked HEAD changes.
-    println!("cargo:rerun-if-changed=.git/HEAD");
-    if let Ok(head) = std::fs::read_to_string(".git/HEAD") {
-        if let Some(branch_ref) = head.trim().strip_prefix("ref: ") {
-            println!("cargo:rerun-if-changed=.git/{branch_ref}");
-        }
+    // Tell cargo to re-run when HEAD changes, which git logs in this file. We don't use `.git/HEAD`
+    // and the branch's file, because one of them often doesn't exist (e.g., in a git worktree),
+    // and then cargo would rebuild Robrix every time.
+    if let Some(head_log) = run_git(&["rev-parse", "--git-path", "logs/HEAD"]) {
+        println!("cargo:rerun-if-changed={head_log}");
     }
 
-    let Ok(output) = std::process::Command::new("git")
-        .args(["rev-parse", "HEAD"])
-        .output()
-    else {
+    let Some(full_sha) = run_git(&["rev-parse", "HEAD"]).filter(|sha| sha.len() >= 8) else {
         return (String::new(), String::new());
     };
-    if !output.status.success() {
-        return (String::new(), String::new());
-    }
-    let full_sha = String::from_utf8_lossy(&output.stdout).trim().to_string();
-    if full_sha.len() < 8 {
-        return (String::new(), String::new());
-    }
     let short_rev: String = full_sha.chars().take(8).collect();
     let url = format!("https://github.com/project-robius/robrix/tree/{full_sha}");
     (short_rev, url)
+}
+
+/// Runs git and returns what it printed, or `None` if it failed.
+fn run_git(args: &[&str]) -> Option<String> {
+    let output = std::process::Command::new("git").args(args).output().ok()?;
+    output.status.success().then(|| String::from_utf8_lossy(&output.stdout).trim().to_string())
 }
 
 /// Parses Cargo.lock to find the resolved version of `matrix-sdk`.

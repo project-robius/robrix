@@ -3,11 +3,10 @@
 //! Everything here runs on the background matrix worker task;
 //! see [`ModerationModal`](crate::moderation_modal::ModerationModal) for how the user confirms these.
 
-use anyhow::{Result, anyhow};
 use bitflags::bitflags;
 use makepad_widgets::{Cx, error};
 use matrix_sdk::{
-    Client, Room,
+    Client, Result, Room,
     deserialized_responses::TimelineEvent,
     room::{MessagesOptions, RoomMember},
     ruma::{
@@ -25,7 +24,7 @@ use matrix_sdk::{
 use rustc_hash::FxHashMap;
 use tokio::sync::oneshot;
 
-use crate::{event_preview::UNSUPPORTED_MESSAGE_PREVIEW, home::event_reaction_list::is_custom_emoji, remove_messages_modal::RemoveMessagesModalAction, shared::popup_list::{PopupKind, enqueue_popup_notification}, utils::{self, RoomNameId}};
+use crate::{event_preview::UNSUPPORTED_MESSAGE_PREVIEW, home::event_reaction_list::is_custom_emoji, remove_messages_modal::RemoveMessagesModalAction, shared::popup_list::{PopupKind, enqueue_popup_notification}, utils::{self, RoomNameId, explain_matrix_error, stringify_matrix_error}};
 
 /// How long to show the popup notification for a request that succeeded, in seconds.
 const SUCCESS_POPUP_DURATION: f64 = 4.0;
@@ -245,8 +244,13 @@ pub async fn moderate_member(client: Client, moderation: MemberModeration, reaso
         ),
         Err(e) => {
             error!("Failed to {verb} {user_id} in {room_id}: {e:?}");
+            let reason = match action {
+                // These change power levels, which servers explain in words that users don't know, like "ops level".
+                MemberAction::Mute | MemberAction::Unmute => stringify_matrix_error(&e).into(),
+                _ => explain_matrix_error(&e),
+            };
             enqueue_popup_notification(
-                format!("Failed to {verb} {user_name}: {e}"),
+                format!("Failed to {verb} {user_name}: {reason}"),
                 PopupKind::Error,
                 Some(FAILURE_POPUP_DURATION),
             );
@@ -286,7 +290,7 @@ pub async fn report(client: Client, target: ReportTarget, reason: Option<String>
         Err(e) => {
             error!("Failed to report {target:?}: {e:?}");
             enqueue_popup_notification(
-                format!("Failed to report {description}: {e}"),
+                format!("Failed to report {description}: {}", explain_matrix_error(&e)),
                 PopupKind::Error,
                 Some(FAILURE_POPUP_DURATION),
             );
@@ -308,7 +312,10 @@ pub async fn fetch_user_messages(
     ));
     let room = match get_room(&client, &room_id) {
         Ok(room) => room,
-        Err(e) => return post_update(Vec::new(), true, Some(e.to_string())),
+        Err(e) => {
+            error!("Failed to fetch the messages of {user_id} in {room_id}: {e:?}");
+            return post_update(Vec::new(), true, Some(explain_matrix_error(&e).into_owned()));
+        }
     };
     let mut edits = FxHashMap::default();
     let mut from = None;
@@ -324,7 +331,7 @@ pub async fn fetch_user_messages(
             Ok(page) => page,
             Err(e) => {
                 error!("Failed to fetch the messages of {user_id} in {room_id}: {e:?}");
-                return post_update(Vec::new(), true, Some(e.to_string()));
+                return post_update(Vec::new(), true, Some(explain_matrix_error(&e).into_owned()));
             }
         };
         let mut messages: Vec<_> = page.chunk.iter()
@@ -485,16 +492,12 @@ pub async fn remove_user_messages(
             match error {
                 None => num_removed += 1,
                 Some(error) => {
+                    let error = matrix_sdk::Error::from(error);
                     error!("Failed to redact {} in {room_id}: {error:?}", message.event_id);
                     num_failed += 1;
-                    let got_response = error.as_client_api_error().is_some();
-                    first_error.get_or_insert_with(|| if got_response {
-                        error.to_string()
-                    } else {
-                        String::from("couldn't reach your homeserver.")
-                    });
+                    first_error.get_or_insert_with(|| explain_matrix_error(&error).into_owned());
                     // Without a response from the server, the rest of the messages would fail too.
-                    if !got_response {
+                    if error.as_client_api_error().is_none() {
                         break;
                     }
                 }
@@ -504,8 +507,9 @@ pub async fn remove_user_messages(
             ));
         },
         Err(e) => {
+            error!("Failed to remove messages in {room_id}: {e:?}");
             num_failed = messages.len();
-            first_error = Some(e.to_string());
+            first_error = Some(explain_matrix_error(&e).into_owned());
         }
     }
     Cx::post_action(RemoveMessagesModalAction::Update(
@@ -514,7 +518,7 @@ pub async fn remove_user_messages(
 }
 
 fn get_room(client: &Client, room_id: &OwnedRoomId) -> Result<Room> {
-    client.get_room(room_id).ok_or_else(|| anyhow!("room {room_id} wasn't found"))
+    client.get_room(room_id).ok_or_else(|| matrix_sdk::Error::UnknownError(format!("room {room_id} wasn't found").into()))
 }
 
 /// Returns the type of event that the given room's messages are sent as.

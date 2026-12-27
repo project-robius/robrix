@@ -106,12 +106,17 @@ impl MessageShield {
     /// Shows the shield that the given message needs, or hides this widget if it needs none.
     pub fn show_for_message(&mut self, cx: &mut Cx, event_tl_item: &EventTimelineItem) {
         // A deleted message has no content left (nor any encryption info) to warn about.
-        self.shield = if event_tl_item.content().is_redacted() {
+        let shield = if event_tl_item.content().is_redacted() {
             TimelineEventShieldState::None
         } else {
             // Lax (non-strict) mode doesn't warn about users we just haven't verified.
             event_tl_item.get_shield(false)
         };
+        // A message that's still loading calls this on every draw, so an unchanged shield must not redraw it.
+        if shield == self.shield {
+            return;
+        }
+        self.shield = shield;
         self.visible = self.shield != TimelineEventShieldState::None;
         self.redraw(cx);
     }

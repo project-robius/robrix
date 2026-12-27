@@ -90,7 +90,7 @@ impl RestoreStatusViewRef {
     /// is still being loaded from the homeserver.
     ///
     /// The `room_name` parameter is used to fill in the room name in the error message.
-    /// Its `Display` implementation shows an `Unnamed Room/Space (ID: ...)` label for Empty names.
+    /// Its `Display` implementation shows an `Unnamed Room/Space` label for Empty names.
     pub fn set_content(
         &self,
         cx: &mut Cx,

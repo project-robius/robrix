@@ -16,7 +16,8 @@ script_mod! {
     mod.widgets.SendStatusIndicator = #(SendStatusIndicator::register_widget(vm)) {
         width: Fit,
         height: Fit{min: FitBound.Abs(15.0)},
-        margin: Inset{top: 5},
+        // The left margin keeps our label off the read receipts before it.
+        margin: Inset{top: 5, left: 6},
         flow: Right,
         align: Align{y: 0.0},
         spacing: 3,
@@ -44,20 +45,7 @@ script_mod! {
             icon_walk: Walk{width: 13.5, height: Fit}
         }
 
-        sent_icon: CircleView {
-            width: 15, height: 15,
-            align: Align{x: 0.5, y: 0.5}
-            show_bg: true,
-            draw_bg.color: (COLOR_BG_ACCEPT_GREEN_SOLID)
-
-            check := Icon {
-                draw_icon +: {
-                    svg: (ICON_CHECKMARK),
-                    color: (COLOR_TEXT_ON_ACCENT),
-                }
-                icon_walk: Walk{width: 8.5, height: Fit}
-            }
-        }
+        sent_icon: mod.widgets.SentCheckmark {}
 
         failed_icon: CircleView {
             width: 15, height: 15,
@@ -96,16 +84,7 @@ script_mod! {
             text: ""
         }
 
-        sent_label: Label {
-            padding: 0,
-            margin: 0,
-            flow: Flow.Right { wrap: false },
-            draw_text +: {
-                text_style: theme.font_regular { font_size: 9.5 },
-                color: (COLOR_FG_ACCEPT_GREEN),
-            }
-            text: "Sent"
-        }
+        sent_label: mod.widgets.SentLabel {}
 
         failed_label: Label {
             padding: 0,
@@ -166,10 +145,22 @@ enum SendStatusLabel {
 }
 
 
+/// What of a message the indicator is about.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum SendStatusSubject {
+    /// The message itself.
+    Message,
+    /// The user's edit of the message.
+    Edit,
+    /// The user's deletion of the message.
+    Deletion,
+}
+
 /// Everything the indicator needs to be displayed for a given message.
 #[derive(Clone)]
 struct SendStatusInfo {
     icon: SendStatusIcon,
+    subject: SendStatusSubject,
     upload_percent: Option<u8>,
     /// A queued attachment whose upload hasn't started, meaning it's still being encrypted.
     is_encrypting: bool,
@@ -183,6 +174,7 @@ struct SendStatusInfo {
 impl PartialEq for SendStatusInfo {
     fn eq(&self, other: &Self) -> bool {
         self.icon == other.icon
+            && self.subject == other.subject
             && self.upload_percent == other.upload_percent
             && self.is_encrypting == other.is_encrypting
             && self.is_blocked == other.is_blocked
@@ -207,8 +199,15 @@ impl SendStatusInfo {
     }
 
     /// Returns whether we show anything, since a sent message only shows that while it's our newest one nobody has read.
+    ///
+    /// An edit or a deletion that's still on its way only takes the place of that, since the message says so already:
+    /// an edited one next to its text, and a deleted one in it.
     fn is_shown(&self) -> bool {
-        self.icon != SendStatusIcon::Sent || self.is_newest_sent
+        match self.icon {
+            SendStatusIcon::Sent => self.is_newest_sent,
+            SendStatusIcon::Sending if self.subject != SendStatusSubject::Message => self.is_newest_sent || self.is_blocked,
+            _ => true,
+        }
     }
 }
 
@@ -318,10 +317,11 @@ impl Widget for SendStatusIndicator {
         let show_label = info.label().is_some();
         // We need to let the label wrap to the next line if the roomscreen is too narrow
         if show_label
-            && let Some(available) = cx.find_line_available_width()
             && let Some((_, label)) = &self.label_widget
             && let Some(mut label) = label.borrow_mut()
         {
+            // The read receipts can already be on this line.
+            let available = cx.turtle().unused_inner_width() - walk.margin.width();
             label.walk.width = Size::Fit {
                 min: None,
                 max: Some(FitBound::Abs((available - ICON_WITH_SPACING).max(0.0))),
@@ -361,36 +361,38 @@ impl SendStatusIndicator {
         is_blocked_by_failed_send: bool,
         is_room_encrypted: bool,
     ) {
-        let upload = match event_tl_item.send_state() {
+        // Whether an edit or a deletion got through matters more than whether the message itself did.
+        let (subject, send_state) = if let Some(state) = unsent_deletion_state(event_tl_item) {
+            (SendStatusSubject::Deletion, Some(state))
+        } else if let Some(state) = unsent_edit_state(event_tl_item) {
+            (SendStatusSubject::Edit, Some(state))
+        } else {
+            (SendStatusSubject::Message, event_tl_item.send_state())
+        };
+        let upload = match send_state {
             Some(EventSendState::NotSentYet { progress: Some(p) }) =>
                 Some((p.progress.current, p.progress.total)),
             _ => None,
         };
         let is_blocked = is_blocked_by_failed_send
-            && matches!(event_tl_item.send_state(), Some(EventSendState::NotSentYet { .. }));
+            && matches!(send_state, Some(EventSendState::NotSentYet { .. }));
         // The send queue will fully encrypt an attachment before starting to upload it,
         // so we want to display that status to the user too since it can take a while.
         let is_encrypting = is_room_encrypted
+            && subject == SendStatusSubject::Message
             && upload.is_none()
             && !is_blocked
-            && matches!(event_tl_item.send_state(), Some(EventSendState::NotSentYet { .. }))
+            && matches!(send_state, Some(EventSendState::NotSentYet { .. }))
             && event_tl_item.content().as_message().is_some_and(|msg| matches!(
                 msg.msgtype(),
                 MessageType::Image(_) | MessageType::Video(_) | MessageType::File(_) | MessageType::Audio(_),
             ));
 
-        let new_info = match event_tl_item.send_state() {
+        let new_info = match send_state {
             None if !event_tl_item.is_own() => None,
-            None => Some(SendStatusInfo {
+            None | Some(EventSendState::Sent { .. }) => Some(SendStatusInfo {
                 icon: SendStatusIcon::Sent,
-                upload_percent: None,
-                is_encrypting: false,
-                is_blocked: false,
-                error: None,
-                is_newest_sent,
-            }),
-            Some(EventSendState::Sent { .. }) => Some(SendStatusInfo {
-                icon: SendStatusIcon::Sent,
+                subject,
                 upload_percent: None,
                 is_encrypting: false,
                 is_blocked: false,
@@ -399,23 +401,27 @@ impl SendStatusIndicator {
             }),
             Some(EventSendState::NotSentYet { .. }) => Some(SendStatusInfo {
                 icon: if upload.is_none() && is_offline() && !is_blocked { SendStatusIcon::Queued } else { SendStatusIcon::Sending },
+                subject,
                 upload_percent: upload.map(|(current, total)| upload_percent(current, total)),
                 is_encrypting,
                 is_blocked,
                 error: None,
-                is_newest_sent: false,
+                is_newest_sent,
             }),
             Some(EventSendState::SendingFailed { error, is_recoverable }) => Some(SendStatusInfo {
                 icon: match (is_recoverable, is_offline()) {
                     (true, true) => SendStatusIcon::Queued,
                     (true, false) => SendStatusIcon::Retry,
+                    // A rejected edit or deletion is about to be cancelled, which brings back the message as it was.
+                    (false, _) if subject != SendStatusSubject::Message => SendStatusIcon::Sending,
                     (false, _) => SendStatusIcon::Failed,
                 },
+                subject,
                 upload_percent: None,
                 is_encrypting: false,
                 is_blocked: false,
                 error: Some(error.clone()),
-                is_newest_sent: false,
+                is_newest_sent,
             }),
         };
         if new_info == self.info { return }
@@ -434,11 +440,20 @@ impl SendStatusIndicator {
             (SendStatusIcon::Sending, _, _) if info.is_blocked => "Waiting for an earlier failed message to be retried or cancelled.".into(),
             (SendStatusIcon::Sending, Some((current, total)), _) => upload_progress_text(current, total),
             (SendStatusIcon::Sending, None, _) if info.is_encrypting => "Encrypting the file...".into(),
-            (SendStatusIcon::Sending, None, _) => "Sending...".into(),
+            (SendStatusIcon::Sending, None, _) => match subject {
+                SendStatusSubject::Message => "Sending...".into(),
+                SendStatusSubject::Edit => "Sending your edit...".into(),
+                SendStatusSubject::Deletion => "Deleting...".into(),
+            },
             (SendStatusIcon::Queued, _, None) => "Queued while offline.".into(),
             (SendStatusIcon::Queued, _, Some(e)) => format!("Queued: {e}"),
             (SendStatusIcon::Retry, _, e) => format!(
-                "Couldn't send: {} Retrying...",
+                "Couldn't {}: {} Retrying...",
+                match subject {
+                    SendStatusSubject::Message => "send",
+                    SendStatusSubject::Edit => "send your edit",
+                    SendStatusSubject::Deletion => "delete",
+                },
                 e.unwrap_or(UNKNOWN_ERROR_TEXT),
             ),
             (SendStatusIcon::Failed, _, e) => format!(
@@ -472,11 +487,20 @@ impl SendStatusIndicator {
                     Some(_) => label.set_text(cx, "Sending"),
                 },
                 SendStatusLabel::Failed => label.set_text(cx, match info.icon {
-                    SendStatusIcon::Retry => "Send failed, retrying...",
+                    SendStatusIcon::Retry => match subject {
+                        SendStatusSubject::Message => "Send failed, retrying...",
+                        SendStatusSubject::Edit => "Edit failed, retrying...",
+                        SendStatusSubject::Deletion => "Delete failed, retrying...",
+                    },
                     _ if info.error.as_deref().is_none_or(is_send_error_retryable) => "Send failed, tap to retry.",
                     _ => "Send failed, tap for options.",
                 }),
-                SendStatusLabel::Sent | SendStatusLabel::Queued | SendStatusLabel::Blocked => { }
+                SendStatusLabel::Queued => label.set_text(cx, match subject {
+                    SendStatusSubject::Message => "Will send when online.",
+                    SendStatusSubject::Edit => "Will send edit when online.",
+                    SendStatusSubject::Deletion => "Will delete when online.",
+                }),
+                SendStatusLabel::Sent | SendStatusLabel::Blocked => { }
             }
         }
         self.info = new_info;
@@ -509,6 +533,18 @@ impl SendStatusIndicatorRef {
         !inner.tooltip_text.is_empty()
             && Inset::rect_contains_with_inset(abs, &inner.area.clipped_rect(cx), &Some(HIT_MARGIN))
     }
+}
+
+/// Returns the send state of the user's edit of the given message, or `None` if there's none or the server has taken it.
+pub fn unsent_edit_state(event_tl_item: &EventTimelineItem) -> Option<&EventSendState> {
+    event_tl_item.edit_send_state()
+        // Someone could have deleted that message since, which leaves nothing to edit.
+        .filter(|state| !matches!(state, EventSendState::Sent { .. }) && !event_tl_item.content().is_redacted())
+}
+
+/// Returns the send state of the user's deletion of the given message, or `None` if there's none or the server has taken it.
+pub fn unsent_deletion_state(event_tl_item: &EventTimelineItem) -> Option<&EventSendState> {
+    event_tl_item.redaction_send_state().filter(|state| !matches!(state, EventSendState::Sent { .. }))
 }
 
 /// Returns how much of an upload is done, from 0 to 100 percent.
@@ -544,7 +580,6 @@ pub fn stringify_send_error(error: &matrix_sdk::Error) -> &'static str {
             ErrorKind::Forbidden => "you don't have permission to post.",
             ErrorKind::TooLarge => "it's too large to send.",
             ErrorKind::DuplicateAnnotation => "you already sent that reaction.",
-            ErrorKind::Unrecognized => "your homeserver doesn't support this.",
             ErrorKind::NotFound => "the server couldn't find it.",
             _ => stringify_matrix_error(error),
         }
@@ -576,15 +611,28 @@ pub fn stringify_send_error(error: &matrix_sdk::Error) -> &'static str {
     }
 }
 
-/// Returns a nice short description of why `Timeline::send()` couldn't queue something to be sent.
+/// Returns a nice short description of why a message couldn't be deleted.
+pub fn stringify_deletion_error(error: &matrix_sdk::Error) -> &'static str {
+    match error.client_api_error_kind() {
+        Some(ErrorKind::Forbidden) => "you don't have permission to delete it.",
+        _ => stringify_send_error(error),
+    }
+}
+
+/// Returns a nice short description of why the timeline couldn't queue something to be sent, like a message or an edit.
 pub fn stringify_timeline_send_error(error: &matrix_sdk_ui::timeline::Error) -> &'static str {
-    use matrix_sdk::send_queue::RoomSendQueueError;
-    use matrix_sdk_ui::timeline::Error as TimelineError;
+    use matrix_sdk::{room::edit::EditError as RoomEditError, send_queue::RoomSendQueueError};
+    use matrix_sdk_ui::timeline::{EditError, Error as TimelineError, RedactError};
     match error {
         TimelineError::SendQueueError(RoomSendQueueError::RoomNotJoined) => NOT_IN_ROOM_TEXT,
         TimelineError::SendQueueError(RoomSendQueueError::RoomDisappeared) => "this room isn't available right now.",
         TimelineError::SendQueueError(RoomSendQueueError::StorageError(_)) => "this device's storage had a problem.",
         TimelineError::Sdk(error) => stringify_send_error(error),
+        TimelineError::EditError(EditError::InvalidLocalEchoState) => "the message was just sent, so please try again.",
+        TimelineError::EditError(EditError::RoomError(RoomEditError::Fetch(error))) => stringify_matrix_error(error),
+        // The type of a message only changes if it's deleted.
+        TimelineError::EditError(EditError::RoomError(RoomEditError::IncompatibleEditType { .. })) => "the message was deleted.",
+        TimelineError::EventNotInTimeline(_) | TimelineError::RedactError(RedactError::ItemNotFound(_)) => "that message couldn't be found.",
         _ => UNKNOWN_ERROR_TEXT,
     }
 }

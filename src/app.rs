@@ -19,10 +19,10 @@ use crate::{
     moderation_modal::{ModerationModalAction, ModerationModalWidgetRefExt},
     remove_messages_modal::{RemoveMessagesModalAction, RemoveMessagesModalWidgetRefExt},
     avatar_cache::{self, clear_avatar_cache, process_avatar_updates}, room_preview_cache::{clear_room_preview_cache, process_room_preview_updates}, home::{
-        create_room_modal::{CreateRoomModalAction, CreateRoomModalWidgetRefExt}, poll_editor_modal::{PollEditorModalAction, PollEditorModalWidgetRefExt}, event_source_modal::{EventSourceModalAction, EventSourceModalWidgetRefExt}, home_screen::{MainViewVariantChangedAction, ScreenRestoredAction}, invite_modal::{InviteModalAction, InviteModalWidgetRefExt}, leave_space_modal::{LeaveSpaceModalAction, LeaveSpaceModalWidgetRefExt}, main_desktop_ui::MainDesktopUiAction, nav_history::{GoForwardAction, NavHistory, can_navigate_history}, nav_history_menu::{ShowNavHistoryMenuAction, show_nav_history_menu}, read_receipts_popup::{ShowReadReceiptsAction, show_read_receipts_popup}, navigation_tab_bar::{NavigationBarAction, SelectedTab}, new_message_context_menu::NewMessageContextMenuWidgetRefExt, room_context_menu::RoomContextMenuWidgetRefExt, room_screen::{DropDecodedImagesAction, InviteAction, MessageAction, clear_timeline_states, invalidate_single_timeline_state, drop_docked_pane_data}, rooms_list::{RoomsListAction, RoomsListRef, clear_all_invited_rooms}, rooms_list_header::{RoomsListHeaderAction, SyncStatusGlobal, get_last_synced_at}, space_lobby::clear_space_lobby_states, title_bar_buttons::enable_title_bar_buttons
+        create_room_modal::{CreateRoomModalAction, CreateRoomModalWidgetRefExt}, poll_editor_modal::{PollEditorModalAction, PollEditorModalWidgetRefExt}, event_source_modal::{EventSourceModalAction, EventSourceModalWidgetRefExt}, edit_history_modal::{EditHistoryModalAction, EditHistoryModalWidgetRefExt}, home_screen::{MainViewVariantChangedAction, ScreenRestoredAction}, invite_modal::{InviteModalAction, InviteModalWidgetRefExt}, leave_space_modal::{LeaveSpaceModalAction, LeaveSpaceModalWidgetRefExt}, main_desktop_ui::MainDesktopUiAction, nav_history::{GoForwardAction, NavHistory, can_navigate_history}, nav_history_menu::{ShowNavHistoryMenuAction, show_nav_history_menu}, read_receipts_popup::{ShowReadReceiptsAction, show_read_receipts_popup}, navigation_tab_bar::{NavigationBarAction, SelectedTab}, new_message_context_menu::NewMessageContextMenuWidgetRefExt, room_context_menu::RoomContextMenuWidgetRefExt, room_screen::{DropDecodedImagesAction, InviteAction, MessageAction, clear_timeline_states, invalidate_single_timeline_state, drop_docked_pane_data}, rooms_list::{RoomsListAction, RoomsListRef, clear_all_invited_rooms}, rooms_list_header::{RoomsListHeaderAction, SyncStatusGlobal, get_last_synced_at}, space_lobby::clear_space_lobby_states, title_bar_buttons::enable_title_bar_buttons
     }, join_leave_room_modal::{
         JoinLeaveRoomModalAction, JoinLeaveRoomModalWidgetRefExt
-    }, login::login_screen::LoginAction, logout::logout_confirm_modal::{LogoutAction, LogoutConfirmModalAction, LogoutConfirmModalWidgetRefExt}, persistence::{self, WindowGeomTracker}, profile::{user_devices::{UserDevicesAction, clear_user_devices_cache, handle_user_devices_action}, user_profile_cache::{clear_user_profile_cache, process_user_profile_updates}, user_verification_cache::{clear_user_verification_cache, process_user_verification_updates}}, room::{BasicRoomDetails, membership::{clear_room_membership_cache, process_room_membership_updates}, room_pane::{self, PaneLayout, RoomPaneKind}}, settings::{app_preferences::{AppPreferences, AppPreferencesGlobal, AppearanceGlobal, UiZoom, set_img_msg_fit_max_height}, encryption_settings::{EncryptionModalAction, EncryptionModalWidgetRefExt}, media_preview_config::{MediaPreviewConfigAction, handle_media_preview_config_action, save_unsaved_changes}, system_theme::{self, SystemThemeAction}, text_rendering::apply_simpler_text_rendering}, shared::{confirmation_modal::{ConfirmationModalContent, ConfirmationModalWidgetRefExt}, context_menu::{ContextMenuClosed, close_context_menus, get_keyboard_height, is_context_menu_shown, menu_position_margin}, downloaded_files::{AttachmentSavedAction, DownloadedFiles}, image_viewer::{ImageViewerAction, LoadState}, inline_image::{self, clear_inline_image_cache}, popup_list::{PopupKind, enqueue_popup_notification}, recent_emojis::{RecentEmojis, RecentEmojisAction, clear_recent_emojis, handle_recent_emojis_action, restore_recent_emojis, save_recent_emojis}, speech_text_input::cancel_all_dictation}, sliding_sync::{DirectMessageRoomAction, MatrixRequest, RecoveryAction, TimelineKind, current_user_id, submit_async_request}, utils::{self, RoomNameId}, verification::{UserVerificationRequestAction, VerificationAction}, verification_modal::{
+    }, login::login_screen::LoginAction, logout::{delete_account_modal::{DeleteAccountModalAction, DeleteAccountModalWidgetRefExt}, logout_confirm_modal::{LogoutAction, LogoutConfirmModalAction, LogoutConfirmModalWidgetRefExt}}, persistence::{self, WindowGeomTracker}, profile::{user_devices::{UserDevicesAction, clear_user_devices_cache, handle_user_devices_action}, user_profile_cache::{clear_user_profile_cache, process_user_profile_updates}, user_verification_cache::{clear_user_verification_cache, process_user_verification_updates}}, room::{BasicRoomDetails, membership::{clear_room_membership_cache, process_room_membership_updates}, room_pane::{self, PaneLayout, RoomPaneKind}}, settings::{app_preferences::{AppPreferences, AppPreferencesAction, AppearanceGlobal, UiZoom}, encryption_settings::{EncryptionModalAction, EncryptionModalWidgetRefExt}, media_preview_config::{MediaPreviewConfigAction, handle_media_preview_config_action, save_unsaved_changes}, system_theme::{self, SystemThemeAction}, text_rendering::apply_simpler_text_rendering}, shared::{confirmation_modal::{ConfirmationModalContent, ConfirmationModalWidgetRefExt}, context_menu::{ContextMenuClosed, close_context_menus, get_keyboard_height, is_context_menu_shown, menu_position_margin}, downloaded_files::{AttachmentSavedAction, DownloadedFiles}, image_viewer::{ImageViewerAction, LoadState}, inline_image::{self, clear_inline_image_cache}, popup_list::{PopupKind, enqueue_popup_notification}, recent_emojis::{RecentEmojis, RecentEmojisAction, clear_recent_emojis, handle_recent_emojis_action, restore_recent_emojis, save_recent_emojis}, speech_text_input::cancel_all_dictation}, sliding_sync::{DirectMessageRoomAction, MatrixRequest, RecoveryAction, TimelineKind, current_user_id, submit_async_request}, utils::{self, RoomNameId, explain_matrix_error}, verification::{UserVerificationRequestAction, VerificationAction}, verification_modal::{
         VerificationModalAction,
         VerificationModalWidgetRefExt,
         show_dm_room_creation_confirmation,
@@ -40,8 +40,6 @@ script_mod! {
                 window.inner_size: vec2(1280, 800)
                 window.title: "Robrix"
                 pass.clear_color: (COLOR_WINDOW_CLEAR)
-                // Ctrl+F10 would record the user's chats to a video file, so we turn those keys off.
-                screen_cap.hotkey_enabled: false
                 // A narrow window still shows as much of our title as fits, never a blank caption.
                 caption_title_min_letters: 0
                 // Our caption only holds desktop controls; without window chrome, the home screen shows them.
@@ -160,9 +158,20 @@ script_mod! {
                             content := LogoutConfirmModal {}
                         }
 
+                        // A modal to delete the user's account.
+                        delete_account_modal := Modal {
+                            can_dismiss: false,
+                            content := DeleteAccountModal {}
+                        }
+
                         // Show the event source modal (View Source for messages).
                         event_source_modal := Modal {
                             content := EventSourceModal {}
+                        }
+
+                        // Show a message's edit history, from clicking its "edited" indicator.
+                        edit_history_modal := Modal {
+                            content := EditHistoryModal {}
                         }
 
                         // Show incoming verification requests in front of the aforementioned UI elements.
@@ -207,6 +216,8 @@ script_mod! {
 
                         // A modal to preview and confirm file uploads.
                         file_upload_modal := Modal {
+                            // The preview shrinks to keep the buttons above the soft keyboard.
+                            keyboard_resize: true
                             content := FileUploadModal {}
                         }
 
@@ -228,14 +239,19 @@ script_mod! {
 }
 
 // This runs before App::script_mod, so even the first frame uses the saved appearance.
-// Our EMOJI_TEXT draws emoji with Noto everywhere, so we bundle it even where the OS would draw them.
-app_main!(App, font_assets: ["makepad_widgets/resources/NotoColorEmoji.ttf"], configure: |cx| {
+// We bundle the Chinese and emoji fonts even on iOS, since makepad can't read iOS's own emoji font.
+app_main!(App, font_set: International, configure: |cx| {
     cx.set_global(AppearanceGlobal(persistence::load_appearance()));
     system_theme::init(cx);
     apply_simpler_text_rendering(cx, persistence::load_simpler_text_rendering());
     // Android's native flings coast way too long, so we scroll the same way on every platform.
     makepad_widgets::scroll_motion::set_native_android_touch(false);
 });
+
+/// Runs the whole app, which must be done from the process's main function.
+pub fn run() {
+    main()
+}
 
 #[derive(Script)]
 pub struct App {
@@ -267,6 +283,8 @@ impl ScriptHook for App {
 
 impl MatchEvent for App {
     fn handle_startup(&mut self, cx: &mut Cx) {
+        cx.set_partial_repainting(true);
+        self.lifecycle.has_ui = true;
         let main_window = self.ui.window(cx, ids!(main_window));
         if let Err(e) = self.window_geom.restore(cx, main_window) {
             error!("Failed to load window state: {}", e);
@@ -278,8 +296,11 @@ impl MatchEvent for App {
         self.update_login_visibility(cx);
 
         crate::notifications::init(cx);
+        crate::deep_links::init();
         log!("App::Startup: starting matrix sdk loop");
         let _tokio_rt_handle = crate::sliding_sync::start_matrix_tokio().unwrap();
+        // No event says that the app starts out active.
+        crate::push::on_app_active_changed(cx.is_app_active());
 
         #[cfg(feature = "tsp")] {
             log!("App::Startup: initializing TSP (Trust Spanning Protocol) module.");
@@ -322,6 +343,12 @@ impl MatchEvent for App {
             if crate::notifications::handle_action(cx, action, &self.app_state, &self.ui) {
                 continue;
             }
+            if crate::deep_links::handle_action(cx, action, &self.app_state, &self.ui) {
+                continue;
+            }
+            if crate::push::handle_action(cx, action) {
+                continue;
+            }
 
             match action.downcast_ref() {
                 Some(LogoutConfirmModalAction::Open) => {
@@ -346,10 +373,24 @@ impl MatchEvent for App {
             }
 
             match action.downcast_ref() {
+                Some(DeleteAccountModalAction::Open) => {
+                    self.ui.delete_account_modal(cx, ids!(delete_account_modal.content)).start(cx);
+                    self.ui.modal(cx, ids!(delete_account_modal)).open(cx);
+                    continue;
+                }
+                Some(DeleteAccountModalAction::Close) => {
+                    self.ui.modal(cx, ids!(delete_account_modal)).close(cx);
+                    continue;
+                }
+                _ => {}
+            }
+
+            match action.downcast_ref() {
                 Some(LogoutAction::LogoutSuccess) => {
                     cancel_all_dictation();
                     self.app_state.logged_in = false;
                     self.ui.modal(cx, ids!(logout_confirm_modal)).close(cx);
+                    self.ui.modal(cx, ids!(delete_account_modal)).close(cx);
                     self.update_login_visibility(cx);
                     self.ui.redraw(cx);
                     continue;
@@ -361,6 +402,7 @@ impl MatchEvent for App {
                     self.ui.remove_messages_modal(cx, ids!(remove_messages_modal.content)).reset();
                     self.ui.modal(cx, ids!(remove_messages_modal)).close(cx);
                     self.app_state = Default::default();
+                    self.lifecycle.is_app_state_loaded = false;
                     // We also need to broadcast those default values out,
                     // such that all other widgets can be reset to their default state.
                     self.app_state.app_prefs.broadcast_all(cx);
@@ -580,7 +622,12 @@ impl MatchEvent for App {
                     crate::notifications::on_visible_screens_changed(cx, &self.app_state);
                     continue;
                 }
+                Some(AppStateAction::NoAppStateToRestore) => {
+                    self.lifecycle.is_app_state_loaded = true;
+                    continue;
+                }
                 Some(AppStateAction::RestoreAppStateFromPersistentState(app_state)) => {
+                    self.lifecycle.is_app_state_loaded = true;
                     let old_app_state = std::mem::replace(&mut self.app_state, (**app_state).clone());
                     // Ignore the `logged_in` state that was stored persistently.
                     self.app_state.logged_in = old_app_state.logged_in;
@@ -682,6 +729,8 @@ impl MatchEvent for App {
             //
             // Note: other verification actions are handled by the verification modal itself.
             if let Some(VerificationAction::RequestReceived(state)) = action.downcast_ref() {
+                // Without a UI, a request waits here until Robrix opens, and it can end before that.
+                if state.request.is_cancelled() || state.request.is_done() { continue }
                 self.ui.verification_modal(cx, ids!(verification_modal.content))
                     .initialize_with_data(cx, state.clone());
                 self.ui.modal(cx, ids!(verification_modal)).open(cx);
@@ -814,13 +863,13 @@ impl MatchEvent for App {
                 Some(PollEditorModalAction::Create(timeline_kind)) => {
                     // Opening a modal gives key focus to its content, so we show the form afterwards to focus its question input.
                     self.ui.modal(cx, ids!(poll_editor_modal)).open(cx);
-                    self.ui.poll_editor_modal(cx, ids!(poll_editor_modal.content)).show(cx, timeline_kind.clone(), None);
+                    self.ui.poll_editor_modal(cx, ids!(poll_editor_modal.content)).show(cx, timeline_kind.clone(), None, None);
                     continue;
                 }
-                Some(PollEditorModalAction::Edit { timeline_kind, timeline_event_item_id, poll }) => {
+                Some(PollEditorModalAction::Edit { timeline_kind, timeline_event_item_id, poll, rejected_edit }) => {
                     self.ui.modal(cx, ids!(poll_editor_modal)).open(cx);
                     self.ui.poll_editor_modal(cx, ids!(poll_editor_modal.content))
-                        .show(cx, timeline_kind.clone(), Some((timeline_event_item_id.clone(), poll.clone())));
+                        .show(cx, timeline_kind.clone(), Some((timeline_event_item_id.clone(), poll.clone())), rejected_edit.clone());
                     continue;
                 }
                 Some(PollEditorModalAction::EditResult { timeline_event_item_id, result }) => {
@@ -850,6 +899,20 @@ impl MatchEvent for App {
                 }
                 Some(EventSourceModalAction::Close) => {
                     self.ui.modal(cx, ids!(event_source_modal)).close(cx);
+                    continue;
+                }
+                _ => {}
+            }
+
+            // Handle EditHistoryModalAction to open/close the edit history modal.
+            match action.downcast_ref() {
+                Some(EditHistoryModalAction::Open(request)) => {
+                    self.ui.edit_history_modal(cx, ids!(edit_history_modal.content)).show(cx, request.clone());
+                    self.ui.modal(cx, ids!(edit_history_modal)).open(cx);
+                    continue;
+                }
+                Some(EditHistoryModalAction::Close) => {
+                    self.ui.modal(cx, ids!(edit_history_modal)).close(cx);
                     continue;
                 }
                 _ => {}
@@ -906,7 +969,7 @@ impl MatchEvent for App {
                 }
                 Some(DirectMessageRoomAction::FailedToCreate { user_profile, error }) => {
                     enqueue_popup_notification(
-                        format!("Failed to create a new DM room with {}.\n\nError: {error}", user_profile.displayable_name()),
+                        format!("Failed to create a new DM room with {}: {}", user_profile.displayable_name(), explain_matrix_error(error)),
                         PopupKind::Error,
                         None,
                     );
@@ -938,8 +1001,12 @@ fn clear_all_app_state(cx: &mut Cx) {
 struct AppLifecycle {
     is_foreground: bool,
     is_active: bool,
+    /// Whether we're done loading the logged-in user's saved app state, even if there was none.
+    is_app_state_loaded: bool,
     last_app_state_save: Option<AppStateSaveFingerprint>,
     shutdown_started: bool,
+    /// Whether this process started its UI, which a background launch, e.g., for a push, may never do.
+    has_ui: bool,
 }
 
 impl Default for AppLifecycle {
@@ -947,8 +1014,10 @@ impl Default for AppLifecycle {
         Self {
             is_foreground: true,
             is_active: true,
+            is_app_state_loaded: false,
             last_app_state_save: None,
             shutdown_started: false,
+            has_ui: false,
         }
     }
 }
@@ -984,18 +1053,41 @@ impl AppMain for App {
             .unwrap_or_else(|_| tracing_subscriber::EnvFilter::new(
                 "info,matrix_sdk::latest_events=warn,matrix_sdk_ui::timeline::tasks=error",
             ));
+        let logger = tracing_subscriber::fmt().with_env_filter(filter);
         // Color codes only help a terminal; logcat and log files would show them as junk.
-        let _ = tracing_subscriber::fmt()
-            .with_env_filter(filter)
-            .with_ansi(std::io::IsTerminal::is_terminal(&std::io::stdout()))
-            .try_init();
+        let _ = if std::io::IsTerminal::is_terminal(&std::io::stdout()) || std::env::var_os("CLICOLOR_FORCE").is_some() {
+            logger.try_init()
+        } else {
+            logger.with_ansi(false).try_init()
+        };
 
+        // Before the notifications' single instance, which would take a later launch without the links it opens.
+        crate::deep_links::init_process();
         crate::notifications::init_process();
 
         // Initialize the project directory here from the main UI thread
         // such that background threads/tasks will be able to can access it.
         let _app_data_dir = crate::app_data_dir();
         log!("App::init_process(): app_data_dir: {:?}", _app_data_dir);
+
+        // A push can start the Matrix core right away, which needs the app data dir above.
+        crate::push::init_process();
+    }
+
+    // The OS starts us for a notification's reply or a push alone, which needs no window.
+    fn background_launch() -> bool {
+        true
+    }
+
+    // The user's chats are ours to protect, so only an ask made at launch (`--remote` or `MAKEPAD_REMOTE=1`)
+    // lets another process in.
+    fn remote_endpoint() -> RemoteEndpoint {
+        RemoteEndpoint::AgentOnly
+    }
+
+    // We draw too little to keep a computer's discrete GPU awake all day.
+    fn gpu_preference() -> GpuPreference {
+        GpuPreference::SystemDefault
     }
 
     fn script_mod(vm: &mut ScriptVm) -> makepad_widgets::ScriptValue {
@@ -1011,6 +1103,8 @@ impl AppMain for App {
         makepad_widgets::widgets_mod(vm);
         makepad_code_editor::script_mod(vm);
         crate::shared::script_mod(vm, theme);
+        // The settings categories' shared widgets, which the TSP Wallet's settings also use.
+        crate::settings::settings_widgets::script_mod(vm);
 
         #[cfg(feature = "tsp")]
         crate::tsp::script_mod(vm);
@@ -1033,9 +1127,6 @@ impl AppMain for App {
         crate::verification_modal::script_mod(vm);
         crate::profile::script_mod(vm);
         crate::home::script_mod(vm);
-        // Re-running this script recreates `IMG_MSG_FIT` at its default size.
-        let thumbnail_max_height = vm.cx_mut().global::<AppPreferencesGlobal>().0.thumbnail_max_height;
-        set_img_msg_fit_max_height(vm, thumbnail_max_height);
         crate::login::script_mod(vm);
         crate::logout::script_mod(vm);
 
@@ -1060,8 +1151,8 @@ impl AppMain for App {
 
         // Sync up our UI zoom override with the OS's DPI factor when it changes.
         if let Event::WindowGeomChange(e) = event {
+            self.window_geom.observe(cx, e);
             self.app_state.app_prefs.refresh_ui_zoom_override(cx);
-            self.window_geom.observe(&e.new_geom);
         }
 
         // The soft keyboard moves everything under a shown tooltip, which would then point at the wrong spot.
@@ -1123,6 +1214,10 @@ impl App {
         if new_zoom != self.app_state.app_prefs.ui_zoom {
             self.app_state.app_prefs.ui_zoom = new_zoom;
             self.app_state.app_prefs.on_ui_zoom_changed(cx);
+        } else {
+            // The zoom box in the settings may still hold a value that the user typed but didn't apply,
+            // so this shows the current zoom there again.
+            cx.action(AppPreferencesAction::UiZoomChanged(new_zoom));
         }
     }
 
@@ -1234,6 +1329,7 @@ impl App {
                     log!("App entered background; persisting state and stopping Matrix sync.");
                     self.lifecycle.is_foreground = false;
                 }
+                crate::notifications::on_background(cx);
                 self.persist_runtime_state(cx, "background");
                 crate::sliding_sync::set_sync_service_desired_running(false, "app background");
             }
@@ -1247,9 +1343,13 @@ impl App {
                     log!("App entered foreground; starting Matrix sync.");
                     self.lifecycle.is_foreground = true;
                 }
+                crate::notifications::on_foreground(cx);
                 crate::sliding_sync::set_sync_service_desired_running(true, "app foreground");
             }
-            Event::AppActiveChanged(is_active) => crate::notifications::on_app_active_changed(cx, *is_active),
+            Event::AppActiveChanged(is_active) => {
+                crate::notifications::on_app_active_changed(cx, *is_active);
+                crate::push::on_app_active_changed(*is_active);
+            }
             Event::Shutdown => {
                 cancel_all_dictation();
                 self.handle_shutdown(cx);
@@ -1259,8 +1359,7 @@ impl App {
     }
 
     fn persist_runtime_state(&mut self, cx: &mut Cx, reason: &'static str) {
-        let window_ref = self.ui.window(cx, ids!(main_window));
-        if let Err(e) = self.window_geom.save(cx, window_ref) {
+        if let Err(e) = self.window_geom.save() {
             error!("Failed to save window state during {reason}. Error: {e}");
         }
         crate::notifications::save_state(cx);
@@ -1269,6 +1368,11 @@ impl App {
             log!("Skipping app state persistence during {reason}: no logged-in Matrix user.");
             return;
         };
+        // Until the saved app state is loaded, ours is only the defaults, which would overwrite it.
+        if !self.lifecycle.is_app_state_loaded {
+            log!("Skipping app state persistence during {reason}: the saved app state isn't loaded yet.");
+            return;
+        }
 
         self.app_state.room_pane_layout = room_pane::saved_layout();
         self.app_state.last_synced_at = get_last_synced_at(cx).or(self.app_state.last_synced_at);
@@ -1303,7 +1407,15 @@ impl App {
             return;
         }
         self.lifecycle.shutdown_started = true;
+        crate::deep_links::on_shutdown();
+        // A process without a UI, like one started for a push, takes a later launch's hand-off until this,
+        // which would be lost while it shuts down, so that launch starts on its own instead.
+        if !self.lifecycle.has_ui {
+            robius_notifications::on_app_exit();
+        }
         crate::notifications::on_shutdown(cx);
+        // On some platforms, only this UI goes away.
+        crate::push::on_app_active_changed(false);
 
         self.persist_runtime_state(cx, "shutdown");
 
@@ -1330,7 +1442,9 @@ impl App {
             }
         }
 
-        robius_notifications::on_app_exit();
+        if self.lifecycle.has_ui {
+            robius_notifications::on_app_exit();
+        }
     }
 
     fn update_login_visibility(&self, cx: &mut Cx) {
@@ -1540,6 +1654,16 @@ impl SelectedRoom {
         true
     }
 
+    /// Returns the timeline shown for this room or thread, or `None` if this is anything else.
+    pub fn timeline_kind(&self) -> Option<TimelineKind> {
+        let thread_root_event_id = match self {
+            SelectedRoom::JoinedRoom { .. } => None,
+            SelectedRoom::Thread { thread_root_event_id, .. } => Some(thread_root_event_id.clone()),
+            _ => return None,
+        };
+        Some(TimelineKind::new(self.room_id().clone(), thread_root_event_id))
+    }
+
     /// Returns the `LiveId` of the room tab corresponding to this `SelectedRoom`.
     pub fn tab_id(&self) -> LiveId {
         match self {
@@ -1667,6 +1791,8 @@ pub enum AppStateAction {
     /// The given app state was loaded from persistent storage
     /// and is ready to be restored.
     RestoreAppStateFromPersistentState(Box<AppState>),
+    /// There was no saved app state in persistent storage, or it couldn't be loaded.
+    NoAppStateToRestore,
     /// The given room was successfully loaded from the homeserver
     /// and is now known to our client.
     ///

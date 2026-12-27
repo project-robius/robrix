@@ -3,7 +3,8 @@
 use std::time::Duration;
 use makepad_widgets::*;
 use robius_notifications::{SettingsScope, UiHandlerGuard};
-use ruma::OwnedUserId;
+use ruma::{OwnedEventId, OwnedUserId};
+use rustc_hash::{FxHashMap, FxHashSet};
 use crate::{
     app::{AppState, AppStateAction, SelectedRoom},
     home::{
@@ -13,25 +14,41 @@ use crate::{
     },
     login::login_screen::LoginAction,
     logout::logout_confirm_modal::LogoutAction,
-    settings::{app_preferences::{AppPreferencesAction, AppPreferencesGlobal}, settings_screen::SettingsScreenAction},
+    settings::{
+        app_preferences::{AppPreferencesAction, AppPreferencesGlobal},
+        settings_catalog::{SettingsCategory, SettingsTarget},
+        settings_screen::open_settings,
+    },
     shared::popup_list::{PopupKind, enqueue_popup_notification},
     sliding_sync::{TimelineKind, block_on_async_with_timeout},
 };
 use super::{
     NotificationPrefs, NotificationsAction, NotificationsRequest, NotificationsRequestSender,
-    ParsedInteraction, ParsedInteractionKind, PermissionState, TappedTimelineShown, VisibleScreens, interaction,
+    ParsedInteraction, ParsedInteractionKind, PermissionState, RoomToOpen, TappedTimeline, TappedTimelineShown, VisibleScreens,
+    interaction,
+    pushed::AppMarker,
 };
 
 /// The notifications state of one UI, kept in a `cx.global`.
 #[derive(Default)]
 struct NotificationsUiState {
     session: Option<UiSession>,
+    /// Whether the app is in the background, where the OS may suspend it at any time.
+    is_in_background: bool,
+    /// Tells the notification service extension that the session shows new messages itself, while it does.
+    app_marker: Option<AppMarker>,
     /// Taps and settings links that came before a session started.
     parked_interactions: Vec<ParsedInteraction>,
     /// What we last told the session's task is on screen.
     last_visible_screens: VisibleScreens,
+    /// The timelines that were at the bottom when they were last drawn, even if they're not on screen anymore.
+    timelines_at_bottom: FxHashSet<TimelineKind>,
+    /// The messages that each timeline showed when it was last drawn whose edit or deletion hadn't been sent yet, if it showed any.
+    unsent_changes: FxHashMap<TimelineKind, Vec<OwnedEventId>>,
     /// The timeline a notification tap is opening, until it's on screen or something else gets opened.
-    tapped_timeline: Option<TimelineKind>,
+    tapped_timeline: Option<TappedTimeline>,
+    /// What opens as soon as its room is loaded, unless the user opens something else first.
+    awaited_room: Option<RoomToOpen>,
     permission: PermissionState,
     /// Dropping it makes the crate hold taps again until the next UI's Startup.
     _ui_handler: Option<UiHandlerGuard>,
@@ -50,7 +67,19 @@ impl NotificationsUiState {
             && session.requests.0.send(request).is_err()
         {
             self.session = None;
+            self.app_marker = None;
         }
+    }
+}
+
+/// Tells the notification service extension whether Robrix shows new messages itself now, which takes a session,
+/// and that the OS lets us run.
+fn update_app_marker(cx: &mut Cx) {
+    let state = cx.global::<NotificationsUiState>();
+    if state.session.is_none() || state.is_in_background {
+        state.app_marker = None;
+    } else if state.app_marker.is_none() {
+        state.app_marker = AppMarker::new();
     }
 }
 
@@ -72,14 +101,17 @@ pub fn handle_action(cx: &mut Cx, action: &Action, app_state: &AppState, ui: &Wi
                 let state = cx.global::<NotificationsUiState>();
                 state.session = Some(UiSession { user_id: user_id.clone(), requests: requests.clone() });
                 state.last_visible_screens = visible.clone();
-                state.send_request(NotificationsRequest::UiReady { is_app_active, visible });
+                let is_in_foreground = !state.is_in_background;
+                state.send_request(NotificationsRequest::UiReady { is_app_active, is_in_foreground, visible });
                 let parked_interactions = std::mem::take(&mut state.parked_interactions);
+                update_app_marker(cx);
                 for parsed in parked_interactions {
                     route_interaction(cx, parsed);
                 }
             }
             NotificationsAction::PermissionChanged(permission) => {
                 cx.global::<NotificationsUiState>().permission = *permission;
+                crate::push::on_notifications_allowed_changed(*permission == PermissionState::Granted);
             }
             NotificationsAction::Interaction(parsed) => {
                 if matches!(
@@ -93,18 +125,36 @@ pub fn handle_action(cx: &mut Cx, action: &Action, app_state: &AppState, ui: &Wi
                 }
                 route_interaction(cx, parsed.clone());
             }
-            NotificationsAction::OpenedFromTap(timeline_kind) => {
-                cx.global::<NotificationsUiState>().tapped_timeline = Some(timeline_kind.clone());
+            NotificationsAction::OpenedFromTap(tapped_timeline) => {
+                cx.global::<NotificationsUiState>().tapped_timeline = Some(tapped_timeline.clone());
                 // It may be on screen already.
                 on_visible_screens_changed(cx, app_state);
             }
+            NotificationsAction::OpenOnceLoaded(room) => cx.global::<NotificationsUiState>().awaited_room = Some(room.clone()),
         }
         return true;
     }
 
+    let state = cx.global::<NotificationsUiState>();
+    if let Some(AppStateAction::RoomLoadedSuccessfully { room_name_id, .. }) = action.downcast_ref()
+        && let Some(room) = state.awaited_room.take_if(|room| room.room_id == *room_name_id.room_id())
+    {
+        state.send_request(NotificationsRequest::OpenRoom(room));
+    }
+    if state.awaited_room.is_some() {
+        let is_opening_something_else = match action.downcast_ref() {
+            Some(AppStateAction::NavigateToRoom { .. } | AppStateAction::NavigateToSpace { .. }) => true,
+            _ => matches!(action.downcast_ref(), Some(NavigationBarAction::TabSelected(tab)) if !matches!(tab, SelectedTab::Home))
+                || matches!(action.as_widget_action().cast_ref(), RoomsListAction::Selected(_)),
+        };
+        if is_opening_something_else {
+            state.awaited_room = None;
+        }
+    }
+
     // A tap only counts for the timeline it opens, so opening anything else ends it.
     let state = cx.global::<NotificationsUiState>();
-    if let Some(tapped_timeline) = &state.tapped_timeline {
+    if let Some(TappedTimeline { timeline_kind: tapped_timeline, .. }) = &state.tapped_timeline {
         let is_opening_another_screen = match action.downcast_ref() {
             Some(AppStateAction::NavigateToRoom { destination_room, thread_root_event_id, .. }) => {
                 destination_room.room_id() != tapped_timeline.room_id()
@@ -141,10 +191,14 @@ pub fn handle_action(cx: &mut Cx, action: &Action, app_state: &AppState, ui: &Wi
             AppPreferencesAction::ShowSystemNotificationsChanged(_)
             | AppPreferencesAction::ShowNotificationContentChanged(_)
             | AppPreferencesAction::HideAvatarsChanged
+            | AppPreferencesAction::AutoShowMediaChanged(_)
             | AppPreferencesAction::ReadReceiptsPrivacyChanged(_)
         )
     ) {
-        let prefs = NotificationPrefs::from(&cx.global::<AppPreferencesGlobal>().0);
+        let prefs = NotificationPrefs {
+            is_auto_show_media_unsaved: app_state.unsaved_media_preview_config.media_previews.is_some(),
+            ..NotificationPrefs::from(&cx.global::<AppPreferencesGlobal>().0)
+        };
         cx.global::<NotificationsUiState>().send_request(NotificationsRequest::SetPrefs(prefs));
         return false;
     }
@@ -156,6 +210,8 @@ pub fn handle_action(cx: &mut Cx, action: &Action, app_state: &AppState, ui: &Wi
         state.session = None;
         state.parked_interactions.clear();
         state.tapped_timeline = None;
+        state.awaited_room = None;
+        update_app_marker(cx);
     }
     false
 }
@@ -167,14 +223,39 @@ pub fn on_visible_screens_changed(cx: &mut Cx, app_state: &AppState) {
     }
     let visible_screens = get_visible_screens(cx, app_state);
     let state = cx.global::<NotificationsUiState>();
-    let tapped_timeline = state.tapped_timeline.take_if(|timeline_kind| visible_screens.timelines.contains(timeline_kind));
+    let tapped_timeline = state.tapped_timeline.take_if(|tapped| visible_screens.timelines.contains(&tapped.timeline_kind));
     if state.last_visible_screens != visible_screens {
         state.last_visible_screens = visible_screens.clone();
         state.send_request(NotificationsRequest::SetVisibleScreens(visible_screens));
     }
-    if let Some(timeline_kind) = tapped_timeline {
-        cx.action(TappedTimelineShown { timeline_kind });
+    if let Some(tapped_timeline) = tapped_timeline {
+        cx.action(TappedTimelineShown(tapped_timeline));
     }
+}
+
+/// Records whether a timeline that was just drawn is at the bottom; cheap when nothing changed.
+pub fn set_timeline_at_bottom(cx: &mut Cx, app_state: &AppState, timeline: &TimelineKind, is_at_bottom: bool) {
+    let timelines_at_bottom = &mut cx.global::<NotificationsUiState>().timelines_at_bottom;
+    if timelines_at_bottom.contains(timeline) == is_at_bottom { return }
+    if is_at_bottom {
+        timelines_at_bottom.insert(timeline.clone());
+    } else {
+        timelines_at_bottom.remove(timeline);
+    }
+    on_visible_screens_changed(cx, app_state);
+}
+
+/// Records the messages that a timeline shows, now that it was drawn, whose edit or deletion hasn't been sent yet;
+/// cheap when nothing changed.
+pub fn set_shown_unsent_changes(cx: &mut Cx, app_state: &AppState, timeline: &TimelineKind, event_ids: Vec<OwnedEventId>) {
+    let unsent_changes = &mut cx.global::<NotificationsUiState>().unsent_changes;
+    if unsent_changes.get(timeline).map_or(&[][..], Vec::as_slice) == event_ids { return }
+    if event_ids.is_empty() {
+        unsent_changes.remove(timeline);
+    } else {
+        unsent_changes.insert(timeline.clone(), event_ids);
+    }
+    on_visible_screens_changed(cx, app_state);
 }
 
 /// Call where HomeScreen drops a navigation, so a tap it was opening can't count for a later open.
@@ -187,6 +268,30 @@ pub fn on_app_active_changed(cx: &mut Cx, is_app_active: bool) {
     cx.global::<NotificationsUiState>().send_request(NotificationsRequest::SetAppActive { is_app_active });
 }
 
+/// Call when the app goes to the background, where the OS may suspend it, so the notification service extension
+/// shows pushes from now on, and whatever hasn't been sent yet gets some more time.
+pub fn on_background(cx: &mut Cx) {
+    let state = cx.global::<NotificationsUiState>();
+    state.is_in_background = true;
+    state.awaited_room = None;
+    if state.session.is_some() {
+        // We ask for that time here, since the OS could suspend us before the session finds out what's left to send.
+        let hold = Some(robius_notifications::begin_work());
+        state.send_request(NotificationsRequest::SetInForeground { is_in_foreground: false, hold });
+    }
+    update_app_marker(cx);
+}
+
+/// Call when the app comes to the foreground, before sync starts again, so the running session
+/// takes over what the notification service extension showed in the meantime first.
+pub fn on_foreground(cx: &mut Cx) {
+    cx.global::<NotificationsUiState>().is_in_background = false;
+    update_app_marker(cx);
+    let state = cx.global::<NotificationsUiState>();
+    state.send_request(NotificationsRequest::SetInForeground { is_in_foreground: true, hold: None });
+    state.send_request(NotificationsRequest::ImportPushed);
+}
+
 /// Call from App's `persist_runtime_state`, so the running session saves what it changed.
 pub fn save_state(cx: &mut Cx) {
     cx.global::<NotificationsUiState>().send_request(NotificationsRequest::SaveState);
@@ -196,6 +301,7 @@ pub fn save_state(cx: &mut Cx) {
 pub fn on_shutdown(cx: &mut Cx) {
     let state = cx.global::<NotificationsUiState>();
     state._ui_handler = None;
+    state.app_marker = None;
     let Some(session) = state.session.take() else { return };
     if block_on_async_with_timeout(Some(Duration::from_secs(3)), session.requests.notify_ui_detached()).is_err() {
         error!("Timed out waiting for the notifications task to save its state before shutdown.");
@@ -227,6 +333,12 @@ pub fn open_system_settings() {
     }
 }
 
+/// Shows the test notification for a test push that the user asked for, which came through `provider_name`.
+pub fn show_test_notification(cx: &mut Cx, provider_name: &str) {
+    cx.global::<NotificationsUiState>()
+        .send_request(NotificationsRequest::ShowTestNotification { provider_name: provider_name.to_owned() });
+}
+
 /// Opens what a tap or the settings link asks for, or holds it until a session starts.
 fn route_interaction(cx: &mut Cx, parsed: ParsedInteraction) {
     let state = cx.global::<NotificationsUiState>();
@@ -242,21 +354,30 @@ fn route_interaction(cx: &mut Cx, parsed: ParsedInteraction) {
         return;
     };
     match parsed.kind {
-        ParsedInteractionKind::OpenRoom { room_id, thread_root_event_id } => {
+        ParsedInteractionKind::OpenRoom { room_id, thread_root_event_id, timeline_event_id } => {
             // A tap on another account's notification only raises the window.
             if parsed.user_id.as_ref() == Some(&session.user_id) {
-                state.send_request(NotificationsRequest::OpenRoom { room_id, thread_root_event_id, is_notification_tap: true });
+                state.send_request(NotificationsRequest::OpenRoom(RoomToOpen {
+                    room_id,
+                    thread_root_event_id,
+                    timeline_event_id,
+                    is_notification_tap: true,
+                }));
             }
         }
-        ParsedInteractionKind::OpenConversation { room_id } => {
+        ParsedInteractionKind::OpenConversation { room_id, thread_root_event_id } => {
             // A shortcut isn't a tap, even when it opens the timeline a tap was still opening.
             state.tapped_timeline = None;
-            state.send_request(NotificationsRequest::OpenRoom { room_id, thread_root_event_id: None, is_notification_tap: false });
+            state.send_request(NotificationsRequest::OpenRoom(RoomToOpen {
+                room_id,
+                thread_root_event_id,
+                timeline_event_id: None,
+                is_notification_tap: false,
+            }));
         }
         ParsedInteractionKind::OpenSettings => {
-            // Both go through the queue, so they land after LoginSuccess's GoToHome.
-            Cx::post_action(NavigationBarAction::OpenSettings);
-            Cx::post_action(SettingsScreenAction::RevealNotificationSettings);
+            // Both actions go through the queue, so they land after LoginSuccess's GoToHome.
+            open_settings(Some(SettingsTarget::Category(SettingsCategory::Notifications)));
         }
         // Raising the window was all that opening the app asked for.
         ParsedInteractionKind::OpenApp => {}
@@ -295,5 +416,15 @@ fn get_visible_screens(cx: &mut Cx, app_state: &AppState) -> VisibleScreens {
             SelectedRoom::Space { .. } | SelectedRoom::RoomPane { .. } => {}
         }
     }
+    let state = cx.global::<NotificationsUiState>();
+    visible_screens.timelines_at_bottom = visible_screens.timelines.iter()
+        .filter(|timeline| state.timelines_at_bottom.contains(timeline))
+        .cloned()
+        .collect();
+    visible_screens.unsent_changes = visible_screens.timelines.iter()
+        .filter_map(|timeline| state.unsent_changes.get(timeline))
+        .flatten()
+        .cloned()
+        .collect();
     visible_screens
 }

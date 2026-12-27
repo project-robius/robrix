@@ -19,7 +19,8 @@
 //!   with verification badge info), the widget emits no tooltip actions.
 //! * **Click actions.** Emits [`NavigationBarButtonAction::Clicked`] on primary
 //!   tap and [`NavigationBarButtonAction::SecondaryClicked`] on right-click /
-//!   long-press.
+//!   long-press. With `long_press_needs_tooltip`, a long press does nothing
+//!   (and plays no haptic feedback) unless there's a built-in tooltip to show.
 //!
 //! ## Selection model
 //! Selection is *not* enforced by this widget. The parent (e.g. `NavigationTabBar`)
@@ -134,6 +135,11 @@ pub struct NavigationBarButton {
     /// The text shown in a built-in tooltip when this button is hovered.
     /// If empty, no tooltip action is emitted (the parent may provide its own).
     #[live] tooltip_text: String,
+    /// Whether a long press only does something when there's a built-in tooltip to show.
+    ///
+    /// Otherwise, a long press always plays haptic feedback and emits `SecondaryClicked`
+    /// (e.g., for a space's menu) and `HoverIn` (e.g., for a wrapper's own tooltip).
+    #[live] long_press_needs_tooltip: bool,
 }
 
 impl Widget for NavigationBarButton {
@@ -212,6 +218,8 @@ impl Widget for NavigationBarButton {
                     emit_hover_out(self, cx);
                 }
             }
+            // There's nothing to show, so there's no haptic feedback either.
+            Hit::FingerLongPress(_) if self.long_press_needs_tooltip && self.tooltip_text.is_empty() => {}
             Hit::FingerLongPress(_) => {
                 self.animator_play(cx, ids!(hover.down));
                 // This shows a tooltip, or a menu (e.g., for a space).
@@ -267,6 +275,12 @@ impl NavigationBarButton {
         self.animator_toggle(cx, is_selected, Animate::No, ids!(active.on), ids!(active.off));
     }
 
+    /// Shows this button as neither hovered nor pressed,
+    /// for a button that moved away or was hidden without the pointer ever leaving it.
+    pub fn reset_hover(&mut self, cx: &mut Cx) {
+        self.animator_cut(cx, ids!(hover.off));
+    }
+
     /// Returns `true` if this button was clicked (primary tap) in the given actions.
     pub fn clicked(&self, actions: &Actions) -> bool {
         if let Some(item) = actions.find_widget_action(self.widget_uid()) {
@@ -290,6 +304,12 @@ impl NavigationBarButtonRef {
     pub fn set_selected(&self, cx: &mut Cx, is_selected: bool) {
         let Some(mut inner) = self.borrow_mut() else { return };
         inner.set_selected(cx, is_selected);
+    }
+
+    /// See [`NavigationBarButton::reset_hover`].
+    pub fn reset_hover(&self, cx: &mut Cx) {
+        let Some(mut inner) = self.borrow_mut() else { return };
+        inner.reset_hover(cx);
     }
 
     /// See [`NavigationBarButton::clicked`].

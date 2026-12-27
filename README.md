@@ -17,6 +17,16 @@ Scrolling through many rooms at once with millions of messages each is no proble
 Native sliding sync logs you in quickly, and your rooms list fully syncs without a long wait.
 We also went to great lengths to ensure that Robrix's room timeline view is consistent and predictable; it won't unexpectedly jump around while loading messages, images, or other room content. We've always found this to be annoying in other chat apps.
 
+<p align="center">
+  <img src="https://raw.githubusercontent.com/project-robius/files/d0568f947298ef0e4dae54f5bc6a839532a499ad/robrix_screenshots/beta8_desktop_quick_action_bar.png" alt="Robrix on macOS, with several rooms open side by side in dockable tabs, a room's member list in a side pane, and the quick action bar above a message" width="75%">
+</p>
+
+<p align="center">
+  <img src="https://raw.githubusercontent.com/project-robius/files/d0568f947298ef0e4dae54f5bc6a839532a499ad/robrix_screenshots/iphone_rooms_list_dark.webp" alt="Robrix on an iPhone in the dark theme, showing the rooms list with filters for unread rooms, mentions, and more" width="24%">
+  &nbsp;
+  <img src="https://raw.githubusercontent.com/project-robius/files/d0568f947298ef0e4dae54f5bc6a839532a499ad/robrix_screenshots/beta8_android_polls_gifs_side_panes_framed.webp" alt="Robrix on Android in the dark theme, showing a GIF, a poll, and the threads and pinned messages side panes" width="48.78%">
+</p>
+
 ## More about Robrix, Makepad, and Project Robius
 Robrix is the flagship app of [Project Robius](https://github.com/project-robius), a framework for multi-platform application development in Rust, and is written atop the [Makepad UI toolkit](https://github.com/makepad/makepad/), which we also contribute to significantly.
 
@@ -47,7 +57,6 @@ The following table shows which host systems can currently be used to build Robr
 | Windows         | Windows         | ✅      | ✅    |
 | Android         | *Any*           | ✅      | ✅    |
 | iOS             | macOS           | ✅      | ✅    |
-| OpenHarmony     | *Any*           | ✅      | 🚧    |
 
 
 ## Known issues
@@ -62,16 +71,16 @@ The following table shows which host systems can currently be used to build Robr
 2. Install required dependencies based on your dev system:
    * **macOS**: [install Homebrew](https://brew.sh/), then run `brew install cmake`
    * **Windows**: [install Chocolatey](https://chocolatey.org/install), then run `choco install cmake` (or just install `cmake` using Visual Studio)
-   * **Linux** or **WSL** on Windows: install the build tools and development libraries for OpenSSL, SQLite, X11/Wayland, and ALSA/PulseAudio using your distro's instructions below.
+   * **Linux** or **WSL** on Windows: install the build tools and development libraries for SQLite, X11/Wayland, and ALSA/PulseAudio using your distro's instructions below.
 
      <details open>
      <summary>Debian / Ubuntu / Linux Mint (<code>apt</code>)</summary>
 
      ```sh
      sudo apt-get update
-     sudo apt-get install build-essential git libssl-dev cmake llvm clang libclang-dev \
+     sudo apt-get install build-essential git cmake llvm clang libclang-dev \
        libsqlite3-dev pkg-config binfmt-support libxcursor-dev libx11-dev \
-       libasound2-dev libpulse-dev libwayland-dev libxkbcommon-dev
+       libasound2-dev libpulse-dev libwayland-dev libxkbcommon-dev libdrm-dev
      ```
 
      </details>
@@ -80,8 +89,8 @@ The following table shows which host systems can currently be used to build Robr
      <summary>Arch Linux / Manjaro / EndeavourOS (<code>pacman</code>)</summary>
 
      ```sh
-     sudo pacman -Syu --needed base-devel git openssl cmake llvm clang sqlite pkgconf \
-       libxcursor libx11 alsa-lib libpulse wayland libxkbcommon
+     sudo pacman -Syu --needed base-devel git cmake llvm clang sqlite pkgconf \
+       libxcursor libx11 alsa-lib libpulse wayland libxkbcommon libdrm
      ```
 
      </details>
@@ -91,8 +100,8 @@ The following table shows which host systems can currently be used to build Robr
 
      ```sh
      omarchy update
-     sudo pacman -S --needed base-devel git openssl cmake llvm clang sqlite pkgconf \
-       libxcursor libx11 alsa-lib libpulse wayland libxkbcommon
+     sudo pacman -S --needed base-devel git cmake llvm clang sqlite pkgconf \
+       libxcursor libx11 alsa-lib libpulse wayland libxkbcommon libdrm
      ```
 
      </details>
@@ -101,9 +110,10 @@ The following table shows which host systems can currently be used to build Robr
      <summary>Fedora / RHEL / Rocky Linux / AlmaLinux (<code>dnf</code>)</summary>
 
      ```sh
-     sudo dnf install --refresh gcc gcc-c++ make git openssl-devel cmake llvm clang \
+     sudo dnf install --refresh gcc gcc-c++ make git cmake llvm clang \
        clang-devel sqlite-devel pkgconf-pkg-config libXcursor-devel libX11-devel \
-       alsa-lib-devel pulseaudio-libs-devel wayland-devel libxkbcommon-devel
+       alsa-lib-devel pulseaudio-libs-devel wayland-devel libxkbcommon-devel \
+       libdrm-devel
      ```
 
      RHEL may require the CodeReady Linux Builder repository; Rocky Linux and AlmaLinux may require CRB (PowerTools on version 8) for development packages.
@@ -116,9 +126,9 @@ The following table shows which host systems can currently be used to build Robr
 
      ```sh
      sudo dnf install --refresh clang make git cmake pkgconf \
-       lib64openssl-devel lib64x11-devel lib64xcursor-devel \
-       lib64asound-devel lib64pulseaudio-devel lib64wayland-devel \
-       lib64xkbcommon-devel
+       lib64x11-devel lib64xcursor-devel lib64asound-devel \
+       lib64pulseaudio-devel lib64wayland-devel lib64xkbcommon-devel \
+       lib64drm-devel
      ```
 
      </details>
@@ -130,9 +140,9 @@ The following table shows which host systems can currently be used to build Robr
 
      ```sh
      sudo zypper refresh
-     sudo zypper install gcc gcc-c++ make git libopenssl-devel cmake llvm clang \
+     sudo zypper install gcc gcc-c++ make git cmake llvm clang \
        clang-devel sqlite3-devel pkgconf-pkg-config libXcursor-devel libX11-devel \
-       alsa-devel libpulse-devel wayland-devel libxkbcommon-devel
+       alsa-devel libpulse-devel wayland-devel libxkbcommon-devel libdrm-devel
      ```
 
      SUSE Linux Enterprise has different repository requirements: SLE 15 offers a Development Tools module, while SLE 16 requires a community repository for Clang/libclang.
@@ -145,9 +155,9 @@ The following table shows which host systems can currently be used to build Robr
 
      ```sh
      sudo xbps-install -Su
-     sudo xbps-install base-devel git openssl-devel cmake llvm clang libclang \
+     sudo xbps-install base-devel git cmake llvm clang libclang \
        sqlite-devel pkg-config libXcursor-devel libX11-devel alsa-lib-devel \
-       pulseaudio-devel wayland-devel libxkbcommon-devel
+       pulseaudio-devel wayland-devel libxkbcommon-devel libdrm-devel
      ```
 
      If the first command updates XBPS itself, run it again before installing the dependencies.
@@ -160,10 +170,10 @@ The following table shows which host systems can currently be used to build Robr
 
      ```sh
      sudo emerge --sync
-     sudo emerge --ask dev-vcs/git dev-libs/openssl dev-build/cmake llvm-core/llvm \
+     sudo emerge --ask dev-vcs/git dev-build/cmake llvm-core/llvm \
        llvm-core/clang dev-db/sqlite virtual/pkgconfig x11-libs/libXcursor \
        x11-libs/libX11 media-libs/alsa-lib media-libs/libpulse dev-libs/wayland \
-       x11-libs/libxkbcommon
+       x11-libs/libxkbcommon x11-libs/libdrm
      ```
 
      </details>
@@ -179,8 +189,9 @@ The following table shows which host systems can currently be used to build Robr
        let
          pkgs = import <nixpkgs> {};
          libraries = with pkgs; [
-           openssl sqlite libx11 libxcursor alsa-lib libpulseaudio
-           wayland libxkbcommon libglvnd dbus
+           sqlite libx11 libxcursor libxi libxrandr alsa-lib
+           libpulseaudio wayland libxkbcommon libdrm libglvnd vulkan-loader dbus
+           fontconfig
          ];
        in pkgs.mkShell {
          nativeBuildInputs = with pkgs; [
@@ -224,10 +235,13 @@ The following table shows which host systems can currently be used to build Robr
 
 1. Follow all steps in the previous section about desktop builds.
 
-2. Install the `cargo-makepad` build tool from the same Makepad version that Robrix depends on (the `makepad-widgets` line in `Cargo.toml`), since an app built with a different one won't start:
+2. Install the `cargo-makepad` build tool from the exact Makepad commit that Robrix uses:
    ```sh
-   cargo install --force --git https://github.com/kevinaboos/makepad.git --branch upstream_work_robrix cargo-makepad
+   eval "$(bash .github/actions/setup-cargo-makepad/scripts/resolve-makepad-rev.sh)"
+   cargo install --force --git "$repo" --rev "$rev" cargo-makepad
    ```
+    * On Windows, skip the first line, and replace `$repo` and `$rev` with the URL and commit hash of `makepad-widgets` in `Cargo.lock`.
+    * Run this again whenever Robrix updates Makepad, because the two must match.
 
 ### Android
 3. Use `cargo-makepad` to install the Android toolchain with the full NDK included:
@@ -251,7 +265,6 @@ The following table shows which host systems can currently be used to build Robr
 ### iOS / iPadOS
 3. Use `cargo-makepad` to install the iOS toolchain:
    ```sh
-   rustup toolchain install nightly
    cargo makepad apple ios install-toolchain
    ```
 
@@ -261,8 +274,8 @@ The following table shows which host systems can currently be used to build Robr
    2. Ensure your Apple Developer account is properly set up on your Mac.
    3. Create an empty "dummy" project in Xcode:
       * File → New → Project to create a new "App"
-      * Set the Product Name as **`robrix`**. (used in the `--org` argument later)
-      * Set the Organization Identifier to a value of your choice, e.g.,  **`rs.robius`**. (used in the `--app` argument later)
+      * Set the Product Name as **`robrix`**. (used in the `--app` argument later)
+      * Set the Organization Identifier to a value of your choice, e.g.,  **`rs.robius`**. (used in the `--org` argument later)
       * For Project Signing & Capabilities, select the proper Apple Developer team account.
    4. In Xcode, Build/Run this project once to install and run the app on the simulator (or device).
    5. Once the simulator or device has the empty "dummy" app installed and running properly, then you're ready to build the actual Robrix application below.
@@ -283,14 +296,19 @@ The following table shows which host systems can currently be used to build Robr
 
 
 #### Running on a real iOS device
-5. Run the following command to show all provisioning profiles, signing identities, and device identifiers on your Mac.
+5. Push notifications need [two provisioning profiles](packaging/push-notifications.md#apple-platforms) that only Project Robius's Apple Developer team can create.
+   If you're not on that team, build without push notifications by removing two things from Robrix's `Cargo.toml`:
+    * the `entitlements` line in the `[package.metadata.makepad.ios]` section
+    * the whole `[[package.metadata.makepad.ios.extensions]]` section
+
+6. Run the following command to show all provisioning profiles, signing identities, and device identifiers on your Mac.
    ```sh
    cargo makepad apple list
    ```
     * You must select which values you need to use for each of the 3 above items.
     * If you get an error from the above command, then please ensure you performed the full iOS setup instructions above, and that you have a valid Apple Developer account with certificates installed on your Mac.
 
-6. Run the following command, filling in the **unique starting characters** chosen above.
+7. Run the following command, filling in the **unique starting characters** chosen above.
    ```sh
    cargo makepad apple ios \
      --profile=<unique-starting-hex-string> \
@@ -298,7 +316,7 @@ The following table shows which host systems can currently be used to build Robr
      --device=<UNIQUE-STARTING-HEX-STRING> \
      --org=rs.robius \
      --app=robrix \
-     run-device -p robrix –release
+     run-device -p robrix --release
    ```
 
 # Feature status tracker
@@ -353,10 +371,10 @@ These are generally sorted in order of priority. If you're interested in helping
 - [ ] Room browser, search for public rooms
 - [x] Accept/reject room invites
 - [x] Join room by accepting invite
-- [x] Join room by searching for room alias, room ID, or via a Matrix link
+- [x] Join room by searching for room address, room ID, or via a Matrix link
 - [x] Knock on room (request to join)
 - [x] Leave joined and invited rooms
-- [ ] Room settings/info screen
+- [x] Room settings/info screen (https://github.com/project-robius/robrix/pull/1239)
 - [x] List of members within a room (https://github.com/project-robius/robrix/pull/1094)
 - [x] List of pinned messages within a room (https://github.com/project-robius/robrix/pull/1096)
 - [x] List of threads within a room (https://github.com/project-robius/robrix/pull/1101)
@@ -405,7 +423,7 @@ There are some additional considerations when packaging Robrix for macOS:
 > [!TIP]
 > macOS packages ship Robrix's Metal shaders precompiled, so its first launch doesn't spend seconds compiling them.
 > That needs `robius-packaging-commands` 0.5 or newer (rerun step 2 above to update it) and Xcode's Metal toolchain (`xcodebuild -downloadComponent MetalToolchain`).
-> Without either one, the package still builds, just without the precompiled shaders.
+> Without the toolchain, the package still builds, just without the precompiled shaders. With a `robius-packaging-commands` older than 0.4.2, the packaged app can't find its fonts and icons.
 
 > [!TIP]
 > If you receive the following error:

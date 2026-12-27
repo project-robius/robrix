@@ -11,7 +11,7 @@ script_mod! {
     use mod.prelude.widgets.*
     use mod.widgets.*
 
-    // The view containing all TSP-related settings.
+    // The TSP Wallet category of the settings screen.
     mod.widgets.TspSettingsScreen = #(TspSettingsScreen::register_widget(vm)) {
         width: Fill, height: Fit
         flow: Down
@@ -19,131 +19,123 @@ script_mod! {
         identity_color_active: (COLOR_FG_ACCEPT_GREEN)
         identity_color_missing: (COLOR_TEXT_WARNING_NOT_FOUND)
 
-        LineH { width: 425, padding: 10, margin: Inset{top: 20, bottom: 5} }
+        mod.widgets.SettingsGroupTitle { text: "Identity" }
+        mod.widgets.SettingsCard {
+            tsp_identity_setting := mod.widgets.SettingsItem {
+                padding: Inset{left: 16.5, right: 16.5, top: 4, bottom: 11.5}
+                mod.widgets.SettingsItemLabel {
+                    margin: Inset{top: 8, bottom: 6}
+                    text: "Your active identity:"
+                }
 
-        TitleLabel {
-            text: "TSP Wallet Settings"
-        }
+                View {
+                    width: Fill, height: Fit
+                    flow: Right,
+                    spacing: 10
 
-        SubsectionLabel {
-            text: "Your active identity:"
-        }
+                    copy_identity_button := RobrixNeutralIconButton {
+                        padding: 12,
+                        spacing: 0,
+                        draw_icon.svg: (ICON_COPY)
+                        icon_walk: Walk{width: 16, height: 16, margin: Inset{right: -2} }
+                    }
 
-        View {
-            width: Fill, height: Fit
-            flow: Right,
-            spacing: 10
+                    current_identity_label := Label {
+                        width: Fill, height: Fit
+                        flow: Flow.Right{wrap: true},
+                        margin: Inset{top: 8}
+                        draw_text +: {
+                            text_style: MESSAGE_TEXT_STYLE { font_size: 11 },
+                        }
+                    }
+                }
 
-            copy_identity_button := RobrixNeutralIconButton {
-                margin: Inset{left: 5}
-                padding: 12,
-                spacing: 0,
-                draw_icon.svg: (ICON_COPY)
-                icon_walk: Walk{width: 16, height: 16, margin: Inset{right: -2} }
-            }
-
-            current_identity_label := Label {
-                width: Fill, height: Fit
-                flow: Flow.Right{wrap: true},
-                margin: Inset{top: 8}
-                draw_text +: {
-                    text_style: MESSAGE_TEXT_STYLE { font_size: 11 },
+                republish_identity_button := RobrixIconButton {
+                    width: Fit,
+                    height: mod.widgets.SETTINGS_BUTTON_HEIGHT,
+                    padding: 10,
+                    margin: Inset{top: 8, bottom: 5},
+                    draw_icon.svg: (ICON_UPLOAD)
+                    icon_walk: Walk{width: 16, height: 16}
+                    text: #(REPUBLISH_IDENTITY_BUTTON_TEXT)
                 }
             }
         }
 
-        republish_identity_button := RobrixIconButton {
-            width: Fit,
-            height: mod.widgets.SETTINGS_BUTTON_HEIGHT,
-            padding: 10,
-            margin: Inset{top: 8, bottom: 10, left: 5},
-            draw_icon.svg: (ICON_UPLOAD)
-            icon_walk: Walk{width: 16, height: 16}
-            text: #(REPUBLISH_IDENTITY_BUTTON_TEXT)
-        }
-
-
-        SubsectionLabel {
-            text: "Your Wallets:"
-        }
-
-        no_wallets_label := View {
-            width: Fill, height: Fit
-            Label {
-                width: Fill, height: Fit
-                margin: Inset{top: 10, bottom: 8, left: 13, right: 10},
-                flow: Flow.Right{wrap: true},
-                draw_text +: {
-                    color: (COLOR_TEXT_WARNING_NOT_FOUND),
-                    text_style: MESSAGE_TEXT_STYLE { font_size: 11 },
+        mod.widgets.SettingsGroupTitle { text: "Wallets" }
+        mod.widgets.SettingsCard {
+            tsp_wallets_setting := mod.widgets.SettingsItem {
+                padding: Inset{left: 16.5, right: 16.5, top: 4, bottom: 11.5}
+                no_wallets_label := View {
+                    width: Fill, height: Fit
+                    Label {
+                        width: Fill, height: Fit
+                        margin: Inset{top: 10, bottom: 8, left: 13, right: 10},
+                        flow: Flow.Right{wrap: true},
+                        draw_text +: {
+                            color: (COLOR_TEXT_WARNING_NOT_FOUND),
+                            text_style: MESSAGE_TEXT_STYLE { font_size: 11 },
+                        }
+                        text: "No wallets found. Create or import a wallet."
+                    }
                 }
-                text: "No wallets found. Create or import a wallet."
-            }
-        }
 
-        RoundedView {
-            width: Fill, height: Fit
-            margin: 5,
+                mod.widgets.SettingsListBox {
+                    wallet_list := FlatList {
+                        width: Fill,
+                        height: Fit,
+                        spacing: 0.0
+                        flow: Down,
 
-            show_bg: true,
-            draw_bg +: {
-                color: (COLOR_SETTINGS_LIST_BG)
-                border_radius: 4.0
-            }
+                        grab_key_focus: true,
+                        drag_scrolling: true,
+                        scroll_bars: ScrollBars { show_scroll_x: false, show_scroll_y: false },
 
-            wallet_list := FlatList {
-                width: Fill,
-                height: Fit,
-                spacing: 0.0
-                flow: Down,
-
-                grab_key_focus: true,
-                drag_scrolling: true,
-                scroll_bars: { show_scroll_x: false, show_scroll_y: false },
-
-                wallet_entry := WalletEntry { }
-            }
-        }
-
-        View {
-            margin: Inset{top: 5},
-            width: Fill, height: Fit
-            flow: Flow.Right{wrap: true},
-            align: Align{y: 0.5},
-            spacing: 10,
-            wrap_spacing: 2
-
-            create_did_button := RobrixPositiveIconButton {
-                width: Fit,
-                height: mod.widgets.SETTINGS_BUTTON_HEIGHT,
-                padding: 10,
-                margin: Inset{left: 5, top: 5, bottom: 5},
-                draw_icon.svg: (ICON_ADD_USER)
-                icon_walk: Walk{width: 19, height: Fit, margin: 0}
-                text: "Create New Identity (DID)"
-            }
-
-            create_wallet_button := RobrixPositiveIconButton {
-                width: Fit,
-                height: mod.widgets.SETTINGS_BUTTON_HEIGHT,
-                padding: 10,
-                margin: Inset{left: 5, top: 5, bottom: 5},
-                draw_icon.svg: (ICON_ADD_WALLET)
-                icon_walk: Walk{width: 21, height: Fit, margin: 0}
-                text: "Create New Wallet"
-            }
-
-            import_wallet_button := RobrixIconButton {
-                width: Fit,
-                height: mod.widgets.SETTINGS_BUTTON_HEIGHT,
-                padding: Inset{top: 10, bottom: 10, left: 12, right: 15}
-                margin: Inset{left: 5, top: 5, bottom: 5}
-                text: "Import Existing Wallet"
-                draw_icon +: {
-                    svg: (ICON_IMPORT)
-                    color: (COLOR_TEXT_ON_ACCENT)
+                        wallet_entry := WalletEntry { }
+                    }
                 }
-                icon_walk: Walk{width: 16, height: 16}
+
+                View {
+                    margin: Inset{top: 5},
+                    width: Fill, height: Fit
+                    flow: Flow.Right{wrap: true},
+                    align: Align{y: 0.5},
+                    spacing: 15,
+                    wrap_spacing: 2
+
+                    create_did_button := RobrixPositiveIconButton {
+                        width: Fit,
+                        height: mod.widgets.SETTINGS_BUTTON_HEIGHT,
+                        padding: 10,
+                        margin: Inset{top: 5, bottom: 5},
+                        draw_icon.svg: (ICON_ADD_USER)
+                        icon_walk: Walk{width: 19, height: Fit, margin: 0}
+                        text: "Create New Identity (DID)"
+                    }
+
+                    create_wallet_button := RobrixPositiveIconButton {
+                        width: Fit,
+                        height: mod.widgets.SETTINGS_BUTTON_HEIGHT,
+                        padding: 10,
+                        margin: Inset{top: 5, bottom: 5},
+                        draw_icon.svg: (ICON_ADD_WALLET)
+                        icon_walk: Walk{width: 21, height: Fit, margin: 0}
+                        text: "Create New Wallet"
+                    }
+
+                    import_wallet_button := RobrixIconButton {
+                        width: Fit,
+                        height: mod.widgets.SETTINGS_BUTTON_HEIGHT,
+                        padding: Inset{top: 10, bottom: 10, left: 12, right: 15}
+                        margin: Inset{top: 5, bottom: 5}
+                        text: "Import Existing Wallet"
+                        draw_icon +: {
+                            svg: (ICON_IMPORT)
+                            color: (COLOR_TEXT_ON_ACCENT)
+                        }
+                        icon_walk: Walk{width: 16, height: 16}
+                    }
+                }
             }
         }
     }

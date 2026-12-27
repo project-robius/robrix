@@ -32,15 +32,10 @@ script_mod! {
             }
         }
 
-        reply_preview_username := Label {
-            width: Fill,
-            flow: Flow.Right { wrap: false },
-            margin: Inset{ left: 5.0, top: 2 }
-            max_lines: 1
-            text_overflow: Ellipsis
+        reply_preview_username := UsernameLabel {
+            margin: Inset{ left: 8.0, top: 5.0, right: 3.0, bottom: 3.0 }
             draw_text +: {
                 text_style: USERNAME_TEXT_STYLE { font_size: 10 },
-                color: (USERNAME_TEXT_COLOR)
             }
             text: "<Username not available>"
         }
@@ -194,8 +189,6 @@ script_mod! {
                     width: Fit
                     reply_preview_username +: {
                         width: Fit{max: FitBound.Rel{base: Base.Line, factor: 1.0}}
-                        // A Label's padding counts twice, which would push a full-width name past its max width.
-                        padding: 0
                         margin: Inset{ left: 4.0 }
                     }
                 }

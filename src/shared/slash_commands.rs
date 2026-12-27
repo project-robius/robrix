@@ -1,12 +1,12 @@
 //! Slash commands for the message input, triggered by typing `/` at the start of a message.
 //!
-//! A command either produces the message content to send (based on what the user typed)
+//! A command either produces a message to send (based on what the user typed)
 //! (e.g., `/me`, `/spoiler`), or a [`SlashCommandAction`] for the message input to run
 //! within the current room (e.g., `/invite`, `/leave`).
 
 use std::fmt::Write;
 use unicode_segmentation::UnicodeSegmentation;
-use ruma::{events::room::message::RoomMessageEventContent, matrix_uri::MatrixId, OwnedUserId, UserId};
+use ruma::{events::{Mentions, room::message::{MessageType, RoomMessageEventContent}}, matrix_uri::MatrixId, OwnedUserId, UserId};
 
 use crate::{moderation::MemberAction, sliding_sync::UserPowerLevels, utils};
 
@@ -183,14 +183,81 @@ pub static SLASH_COMMANDS: &[SlashCommand] = &[
 
 /// What the message input should do with the text that the user entered.
 #[derive(Debug, Clone)]
-#[allow(clippy::large_enum_variant)]
 pub enum SlashCommandOutcome {
     /// Send this message.
-    Message(RoomMessageEventContent),
+    Message(NewMessage),
     /// Run this action within the current room instead of sending a message.
     Action(SlashCommandAction),
     /// Show an error to the user, don't send or do anything.
     Error(String),
+}
+
+/// A message that the user entered, before it's built into the content to send.
+///
+/// Building that content means parsing Markdown or HTML, so the background task
+/// that sends the message builds it with [`NewMessage::to_content()`], not the UI thread.
+#[derive(Debug, Clone)]
+pub struct NewMessage {
+    /// The text that the user entered, to put back in the message input if sending fails.
+    pub entered_text: String,
+    /// The text that the content is built from, e.g., the entered text without its command.
+    text: String,
+    format: TextFormat,
+    mentions: Option<Mentions>,
+}
+
+/// How the content of a [`NewMessage`] is built from its text.
+#[derive(Debug, Clone, Copy)]
+enum TextFormat {
+    Markdown,
+    MarkdownEmote,
+    MarkdownNotice,
+    Plain,
+    Html,
+    Spoiler,
+    Rainbow,
+    RainbowEmote,
+}
+
+impl NewMessage {
+    fn new(entered_text: &str, format: TextFormat, text: impl Into<String>) -> Self {
+        Self { entered_text: entered_text.to_owned(), text: text.into(), format, mentions: None }
+    }
+
+    /// Returns this message with the given mentions, replacing any that it had.
+    pub fn with_mentions(mut self, mentions: Mentions) -> Self {
+        self.mentions = Some(mentions);
+        self
+    }
+
+    /// The users and rooms that this message mentions, if they were given.
+    pub fn mentions(&self) -> Option<&Mentions> {
+        self.mentions.as_ref()
+    }
+
+    /// Builds the content to send for this message.
+    ///
+    /// This parses Markdown or HTML, so don't call it on the UI thread.
+    pub fn to_content(&self) -> RoomMessageEventContent {
+        let text = self.text.as_str();
+        let content = match self.format {
+            TextFormat::Markdown => markdown_message(MessageType::text_markdown(text)),
+            TextFormat::MarkdownEmote => markdown_message(MessageType::emote_markdown(text)),
+            TextFormat::MarkdownNotice => markdown_message(MessageType::notice_markdown(text)),
+            TextFormat::Plain => RoomMessageEventContent::text_plain(text),
+            TextFormat::Html => RoomMessageEventContent::text_html(utils::plain_body_from_html(text), text),
+            TextFormat::Spoiler => RoomMessageEventContent::text_html(
+                text,
+                format!("<span data-mx-spoiler>{}</span>", htmlize::escape_text(text)),
+            ),
+            TextFormat::Rainbow => RoomMessageEventContent::text_html(text, rainbow_html(text)),
+            TextFormat::RainbowEmote => RoomMessageEventContent::emote_html(text, rainbow_html(text)),
+        };
+        match &self.mentions {
+            Some(mentions) => content.add_mentions(mentions.clone()),
+            None => content,
+        }
+    }
 }
 
 /// Actions that a slash command can ask the current room to do.
@@ -244,10 +311,10 @@ pub fn matching_commands(query: &str) -> impl Iterator<Item = &'static SlashComm
 pub fn parse_input(text: &str, user_power_levels: UserPowerLevels) -> SlashCommandOutcome {
     // A doubled slash escapes the command, so "//foo" sends the literal text "/foo".
     if text.starts_with("//") {
-        return SlashCommandOutcome::Message(RoomMessageEventContent::text_markdown(&text[1..]));
+        return SlashCommandOutcome::Message(NewMessage::new(text, TextFormat::Markdown, &text[1..]));
     }
     let Some((name, arg)) = split_command(text) else {
-        return SlashCommandOutcome::Message(RoomMessageEventContent::text_markdown(text));
+        return SlashCommandOutcome::Message(NewMessage::new(text, TextFormat::Markdown, text));
     };
     let Some(command) = find_command(name) else {
         return SlashCommandOutcome::Error(format!(
@@ -296,22 +363,19 @@ pub fn parse_input(text: &str, user_power_levels: UserPowerLevels) -> SlashComma
         });
     }
 
-    let content = match command.name {
-        "me" => RoomMessageEventContent::emote_markdown(arg),
-        "notice" => RoomMessageEventContent::notice_markdown(arg),
-        "plain" => RoomMessageEventContent::text_plain(arg),
-        "html" => RoomMessageEventContent::text_html(html_to_plaintext(arg), arg),
-        "spoiler" => RoomMessageEventContent::text_html(
-            arg,
-            format!("<span data-mx-spoiler>{}</span>", htmlize::escape_text(arg)),
-        ),
+    let message = match command.name {
+        "me" => NewMessage::new(text, TextFormat::MarkdownEmote, arg),
+        "notice" => NewMessage::new(text, TextFormat::MarkdownNotice, arg),
+        "plain" => NewMessage::new(text, TextFormat::Plain, arg),
+        "html" => NewMessage::new(text, TextFormat::Html, arg),
+        "spoiler" => NewMessage::new(text, TextFormat::Spoiler, arg),
         "rainbow" | "rainbowme" if arg.chars().count() > RAINBOW_MAX_CHARS => {
             return SlashCommandOutcome::Error(format!(
                 "Your message is too long to rainbow; the limit is {RAINBOW_MAX_CHARS} characters."
             ));
         }
-        "rainbow" => RoomMessageEventContent::text_html(arg, rainbow_html(arg)),
-        "rainbowme" => RoomMessageEventContent::emote_html(arg, rainbow_html(arg)),
+        "rainbow" => NewMessage::new(text, TextFormat::Rainbow, arg),
+        "rainbowme" => NewMessage::new(text, TextFormat::RainbowEmote, arg),
         "shrug" | "tableflip" | "unflip" | "lenny" => {
             let emoticon = match command.name {
                 "shrug" => r"¯\_(ツ)_/¯",
@@ -319,7 +383,7 @@ pub fn parse_input(text: &str, user_power_levels: UserPowerLevels) -> SlashComma
                 "unflip" => "┬──┬ ノ( ゜-゜ノ)",
                 _ => "( ͡° ͜ʖ ͡°)",
             };
-            RoomMessageEventContent::text_plain(match arg.is_empty() {
+            NewMessage::new(text, TextFormat::Plain, match arg.is_empty() {
                 true => emoticon.to_owned(),
                 false => format!("{emoticon} {arg}"),
             })
@@ -328,7 +392,12 @@ pub fn parse_input(text: &str, user_power_levels: UserPowerLevels) -> SlashComma
         "leave" => return SlashCommandOutcome::Action(SlashCommandAction::LeaveRoom),
         _ => return SlashCommandOutcome::Error(format!("Usage: {}", command.usage)),
     };
-    SlashCommandOutcome::Message(content)
+    SlashCommandOutcome::Message(message)
+}
+
+/// Returns a message with the given content, which ruma made from Markdown, and the plain-text body that the spec asks for.
+fn markdown_message(msgtype: MessageType) -> RoomMessageEventContent {
+    RoomMessageEventContent::new(utils::with_plain_body(msgtype))
 }
 
 /// Returns the command that `name` invokes, matching aliases and ignoring case.
@@ -376,111 +445,6 @@ fn split_command(text: &str) -> Option<(&str, &str)> {
         Some((name, arg)) => (name, arg),
         None => (rest, ""),
     })
-}
-
-/// Builds a plaintext fallback from HTML for non-HTML clients: drops tags and
-/// decodes entities (so `&amp;` shows as `&`).
-///
-/// This is what notifications and room previews show, so tags that break a line
-/// become newlines, and markup that becomes nothing just uses the raw HTML as fallback.
-fn html_to_plaintext(html: &str) -> String {
-    /// Tags we turn into a line break, so "a<br/>b" doesn't come out as "ab".
-    const BREAKING_TAGS: &[&str] = &["br", "p", "li", "div", "tr", "blockquote", "h1", "h2", "h3"];
-
-    /// Advances the iterator through the corresponding closing tag.
-    fn skip_raw_text(chars: &mut impl Iterator<Item = char>, tag_name: &str) {
-        let close: Vec<char> = format!("</{tag_name}").chars().collect();
-        let mut matched = 0;
-        for ch in chars.by_ref() {
-            let ch = ch.to_ascii_lowercase();
-            if ch == close[matched] {
-                matched += 1;
-                if matched == close.len() {
-                    break;
-                }
-            } else {
-                matched = usize::from(ch == close[0]);
-            }
-        }
-        for ch in chars {
-            if ch == '>' {
-                break;
-            }
-        }
-    }
-
-    let mut out = String::with_capacity(html.len());
-    let mut tag_name = String::new();
-    let mut in_tag = false;
-    let mut in_name = false;
-    let mut is_close_tag = false;
-    // Set once the name reads as `<!--`, since a bare '>' doesn't end a comment.
-    let mut in_comment = false;
-    let mut removed_hidden_content = false;
-    let mut prev = ['\0', '\0'];
-    // Set while we're inside a quoted attribute value, where a '>' doesn't end the tag.
-    let mut quote: Option<char> = None;
-    let mut chars = html.chars().peekable();
-
-    while let Some(c) = chars.next() {
-        if !in_tag {
-            // Only start a tag if a tag name follows, so "i <3 you" keeps its bracket.
-            let starts_tag = c == '<' && chars.peek()
-                .is_some_and(|&n| n.is_ascii_alphabetic() || matches!(n, '/' | '!' | '?'));
-            if starts_tag {
-                in_tag = true;
-                in_name = true;
-                is_close_tag = chars.peek() == Some(&'/');
-                in_comment = false;
-                prev = ['\0', '\0'];
-                tag_name.clear();
-            } else {
-                out.push(c);
-            }
-            continue;
-        }
-        // A comment runs all the way to "-->".
-        if in_comment {
-            if c == '>' && prev == ['-', '-'] {
-                in_tag = false;
-            }
-            prev = [prev[1], c];
-            continue;
-        }
-        match c {
-            '"' | '\'' if quote.is_none() => quote = Some(c),
-            _ if quote == Some(c) => quote = None,
-            '>' if quote.is_none() => {
-                in_tag = false;
-                if BREAKING_TAGS.contains(&tag_name.as_str()) && !out.ends_with('\n') {
-                    out.push('\n');
-                }
-                // Exclude javascript or CSS content, which is code, not text
-                if !is_close_tag && matches!(tag_name.as_str(), "script" | "style") {
-                    removed_hidden_content = true;
-                    skip_raw_text(&mut chars, &tag_name);
-                }
-            }
-            // The name runs from just after the '<' (or '</') up to the first space.
-            _ if quote.is_none() && in_name => {
-                if c.is_whitespace() {
-                    in_name = false;
-                } else if c != '/' {
-                    tag_name.push(c.to_ascii_lowercase());
-                    in_comment = tag_name == "!--";
-                    removed_hidden_content |= in_comment;
-                }
-            }
-            _ => {}
-        }
-    }
-
-    let text = htmlize::unescape(out.trim()).into_owned();
-    // All markup and no text (e.g. a lone <img>) would leave nothing at all to show.
-    match (text.is_empty(), removed_hidden_content) {
-        (true, false) => html.to_owned(),
-        _ => text,
-    }
 }
 
 /// A worst-case JSON-escaped character costs 51 bytes across the plain and formatted bodies.
@@ -538,7 +502,7 @@ mod tests_slash_commands {
 
     fn message(text: &str) -> RoomMessageEventContent {
         match parse_input(text, UserPowerLevels::all()) {
-            SlashCommandOutcome::Message(content) => content,
+            SlashCommandOutcome::Message(message) => message.to_content(),
             other => panic!("expected a message for {text:?}, got {other:?}"),
         }
     }
@@ -867,7 +831,7 @@ mod tests_slash_commands {
         // Line-breaking tags become newlines instead of running words together.
         assert_eq!(message("/html a<br/>b").body(), "a\nb");
         assert_eq!(message("/html <p>one</p><p>two</p>").body(), "one\ntwo");
-        // Markup with no text at all falls back to the raw HTML, never an empty body.
+        // Markup with no text at all falls back to the HTML, never an empty body.
         assert_eq!(
             message(r#"/html <img src="mxc://s/i">"#).body(),
             r#"<img src="mxc://s/i">"#,

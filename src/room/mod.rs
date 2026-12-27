@@ -8,6 +8,8 @@ use crate::shared::avatar::{AvatarImage, AvatarKind};
 use crate::utils::{RoomNameId, get_name_or_alias};
 
 pub mod attachment_buttons;
+pub mod input_bar_glow;
+pub mod leave_warning;
 pub mod membership;
 pub mod message_list;
 pub mod pane_dock;
@@ -15,6 +17,7 @@ pub mod pinned_messages_list;
 pub mod reply_preview;
 pub mod room_action_bar;
 pub mod room_info;
+pub mod room_info_strip;
 pub mod room_members_list;
 pub mod room_membership_footer;
 pub mod room_pane;
@@ -33,6 +36,9 @@ pub fn script_mod(vm: &mut ScriptVm) {
     attachment_buttons::script_mod(vm);
     room_membership_footer::script_mod(vm);
     room_input_bar::script_mod(vm);
+    input_bar_glow::script_mod(vm);
+    leave_warning::script_mod(vm);
+    room_info_strip::script_mod(vm);
     typing_notice::script_mod(vm);
     room_members_list::script_mod(vm);
     message_list::script_mod(vm);

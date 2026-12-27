@@ -4,7 +4,7 @@ use makepad_widgets::*;
 use matrix_sdk::{encryption::verification::Verification, ruma::{events::key::verification::cancel::CancelCode, UserId}};
 use tokio::sync::mpsc::UnboundedSender;
 
-use crate::{app::PositiveConfirmationModalAction, profile::user_profile_cache, shared::confirmation_modal::ConfirmationModalContent, verification::{VerificationAction, VerificationRequestActionState, VerificationUserResponse}};
+use crate::{app::PositiveConfirmationModalAction, profile::user_profile_cache, shared::confirmation_modal::ConfirmationModalContent, utils::explain_matrix_error, verification::{VerificationAction, VerificationRequestActionState, VerificationUserResponse}};
 
 script_mod! {
     use mod.prelude.widgets.*
@@ -212,7 +212,7 @@ impl WidgetMatchEvent for VerificationModal {
                             &format!(
                                 "Error accepting verification request: {}\n\n\
                                 Please try the verification process again.",
-                                error,
+                                explain_matrix_error(error),
                             ),
                         );
                         self.transition_to_final_state(cx, &accept_button, &cancel_button);
@@ -221,7 +221,7 @@ impl WidgetMatchEvent for VerificationModal {
                     VerificationAction::RequestCancelError(error) => {
                         self.label(cx, ids!(body)).set_text(
                             cx,
-                            &format!("Error cancelling verification request: {}.", error)
+                            &format!("Error cancelling verification request: {}", explain_matrix_error(error))
                         );
                         self.transition_to_final_state(cx, &accept_button, &cancel_button);
                     }
@@ -304,7 +304,7 @@ impl WidgetMatchEvent for VerificationModal {
                     VerificationAction::SasConfirmationError(error) => {
                         self.label(cx, ids!(body)).set_text(
                             cx,
-                            &format!("Error confirming keys: {}\n\nPlease retry the verification process.", error)
+                            &format!("Error confirming keys: {}\n\nPlease retry the verification process.", explain_matrix_error(error))
                         );
                         self.transition_to_final_state(cx, &accept_button, &cancel_button);
                     }

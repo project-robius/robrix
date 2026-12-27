@@ -7,7 +7,7 @@ use std::{net::{Ipv4Addr, Ipv6Addr}, ops::Not};
 use makepad_widgets::*;
 use robius_theme::Theme;
 use crate::{
-    settings::{app_preferences::{Appearance, set_appearance}, system_theme},
+    settings::{about_settings::{PRIVACY_POLICY_URL, TERMS_OF_USE_URL}, app_preferences::{Appearance, set_appearance}, system_theme},
     shared::password_input::PasswordTextInputWidgetExt,
     sliding_sync::{homeserver_of_user_id, submit_async_request, username_to_full_user_id, BrowserLoginKind, LoginByPassword, LoginMethods, LoginRequest, MatrixRequest},
     utils,
@@ -60,6 +60,25 @@ script_mod! {
         draw_text +: {
             color: (COLOR_TEXT_HINT)
             text_style: REGULAR_TEXT {font_size: 9.5}
+        }
+    }
+
+    // A small link that matches the text of a `LoginHint`.
+    mod.widgets.LoginLink = LinkLabel {
+        margin: 0
+        draw_text +: {
+            color: (COLOR_LINK)
+            color_hover: (COLOR_LINK_HOVER)
+            color_down: (COLOR_LINK_HOVER)
+            color_focus: (COLOR_LINK)
+            text_style: REGULAR_TEXT {font_size: 9.5}
+        }
+        // This draws the link's underline.
+        draw_bg +: {
+            color: (COLOR_LINK)
+            color_hover: (COLOR_LINK_HOVER)
+            color_down: (COLOR_LINK_HOVER)
+            color_focus: (COLOR_LINK)
         }
     }
 
@@ -288,6 +307,26 @@ script_mod! {
                             text: "Sign up here"
                         }
                     }
+
+                    // App stores require users to agree to these before they can post anything.
+                    View {
+                        width: Fill {max: 275}, height: Fit
+                        flow: Down
+                        spacing: 3
+                        align: Align{x: 0.5}
+                        margin: Inset{top: 10}
+
+                        mod.widgets.LoginHint { text: "By continuing, you agree to Robrix's" }
+                        View {
+                            width: Fit, height: Fit
+                            flow: Right
+                            spacing: 4
+
+                            terms_of_use_link := mod.widgets.LoginLink { text: "Terms of Use" }
+                            mod.widgets.LoginHint { width: Fit, text: "and" }
+                            privacy_policy_link := mod.widgets.LoginLink { text: "Privacy Policy" }
+                        }
+                    }
                 }
             }
         }
@@ -434,6 +473,14 @@ impl MatchEvent for LoginScreen {
 
         if self.view.button(cx, ids!(signup_button)).clicked(actions) {
             utils::open_url(MATRIX_SIGN_UP_URL);
+        }
+
+        if self.view.link_label(cx, ids!(terms_of_use_link)).clicked(actions) {
+            utils::open_url(TERMS_OF_USE_URL);
+        }
+
+        if self.view.link_label(cx, ids!(privacy_policy_link)).clicked(actions) {
+            utils::open_url(PRIVACY_POLICY_URL);
         }
 
         if self.view.button(cx, ids!(appearance_button)).clicked(actions) {

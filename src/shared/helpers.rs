@@ -13,8 +13,9 @@ script_mod! {
     mod.widgets.ScrollBar.mouse_drags_from_widgets = false
     // A touch on a faded bar's strip goes to the content underneath, like a tap at a list's edge.
     mod.widgets.ScrollBar.pass_touches_when_faded = true
-    // A list follows a drag from the move that takes it, so the content doesn't jump to catch up.
+    // Content follows a drag from the move that takes it, so it doesn't jump to catch up.
     mod.widgets.PortalList.drag_catches_up = false
+    mod.widgets.ScrollBar.drag_catches_up = false
 
     // Every toggle, checkbox, and radio button uses this styling.
     mod.widgets.ToggleFlat.draw_bg.color = (COLOR_TOGGLE_BG)
@@ -259,6 +260,34 @@ script_mod! {
     }
 
 
+    // A green circle with a white checkmark, which says that something was sent, like the newest message that the user sent.
+    mod.widgets.SentCheckmark = CircleView {
+        width: 15, height: 15,
+        align: Align{x: 0.5, y: 0.5}
+        show_bg: true,
+        draw_bg.color: (COLOR_BG_ACCEPT_GREEN_SOLID)
+
+        check := Icon {
+            draw_icon +: {
+                svg: (ICON_CHECKMARK),
+                color: (COLOR_TEXT_ON_ACCENT),
+            }
+            icon_walk: Walk{width: 8.5, height: Fit}
+        }
+    }
+
+    // The "Sent" that goes after a `SentCheckmark`.
+    mod.widgets.SentLabel = Label {
+        padding: 0,
+        margin: 0,
+        flow: Flow.Right { wrap: false },
+        draw_text +: {
+            text_style: theme.font_regular { font_size: 9.5 },
+            color: (COLOR_FG_ACCEPT_GREEN),
+        }
+        text: "Sent"
+    }
+
     // The margin around every modal, which also keeps it out of the device's unsafe areas.
     mod.widgets.MODAL_MARGIN = Inset {
         top: max(30, mod.widgets.SAFE_INSET_PAD_TOP),
@@ -328,6 +357,24 @@ script_mod! {
         visible: false
         margin: Inset{top: 8}
         draw_text +: { color: (COLOR_TEXT_WARNING_NOT_FOUND) }
+    }
+
+    // A checkbox within a modal, whose label wraps beside its box.
+    mod.widgets.ModalCheckBox = CheckBoxFlat {
+        width: Fill, height: Fit
+        flow: Flow.Right{wrap: true}
+        // The box is taller than a line of text, so its edges get cut off without this.
+        padding: Inset{top: 2, bottom: 2}
+        label_walk +: { margin: Inset{left: 30} }
+        draw_bg +: { size: 20.0 }
+        draw_text +: {
+            color: (COLOR_TEXT_BODY)
+            color_hover: (COLOR_TEXT_BODY)
+            color_down: (COLOR_TEXT_BODY)
+            color_focus: (COLOR_TEXT_BODY)
+            color_active: (COLOR_TEXT_BODY)
+            text_style: REGULAR_TEXT {font_size: 11}
+        }
     }
 
     // A modal buttons row that fills the width, is right-aligned,

@@ -18,6 +18,7 @@ script_mod! {
             freq: uniform(0.9),  // Animation frequency
             phase_offset: uniform(5.0), // Phase difference
             dot_radius: uniform(1.5), // Dot radius
+            opacity: instance(1.0),
             pixel: fn() {
                 let sdf = Sdf2d.viewport(self.pos * self.rect_size);
                 let amplitude = self.rect_size.y * 0.21;
@@ -43,7 +44,7 @@ script_mod! {
                     self.dot_radius
                 );
                 sdf.fill(self.color);
-                return sdf.result;
+                return sdf.result * self.opacity;
             }
         }
     }

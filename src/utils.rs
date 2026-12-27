@@ -1,14 +1,15 @@
-use std::{borrow::Cow, ops::{Deref, DerefMut}, sync::{Arc, atomic::{AtomicU8, Ordering}}};
+use std::{borrow::Cow, iter, mem, ops::{Deref, DerefMut, Range}, sync::{Arc, atomic::{AtomicU8, Ordering}}};
 use serde::{Deserialize, Serialize};
 use url::Url;
 
 use unicode_segmentation::UnicodeSegmentation;
 use chrono::{DateTime, Duration, Local, TimeZone};
-use makepad_widgets::{error, log, Align, Cx, DrawText, Event, ImageRef, image_cache::{looks_like_svg, ImageError}};
-use matrix_sdk::{media::{MediaFormat, MediaThumbnailSettings}, ruma::{api::client::media::get_content_thumbnail::v3::Method, matrix_uri::MatrixId, MatrixToUri, MatrixUri, MilliSecondsSinceUnixEpoch, OwnedRoomAliasId, OwnedRoomId, OwnedServerName, RoomAliasId, RoomId}, RoomDisplayName};
+use makepad_widgets::{error, log, Align, Cx, DrawText, Event, ImageRef, Rect, ViewRef, image_cache::{looks_like_svg, ImageError}};
+use matrix_sdk::{HttpError, RefreshTokenError, authentication::oauth::error::{OAuthAuthorizationCodeError, OAuthClientRegistrationError, OAuthDiscoveryError, OAuthError, OAuthTokenRevocationError, RequestTokenError}, media::{MediaFormat, MediaThumbnailSettings}, reqwest::StatusCode, ruma::{api::{client::media::get_content_thumbnail::v3::Method, error::{ErrorBody, ErrorKind}}, events::room::message::{MessageFormat, MessageType}, html::{ElementData, Html, NodeRef, SanitizerConfig}, matrix_uri::MatrixId, MatrixToUri, MatrixUri, MilliSecondsSinceUnixEpoch, OwnedRoomAliasId, OwnedRoomId, OwnedServerName, RoomAliasId, RoomId}, RoomDisplayName};
 use matrix_sdk_ui::{spaces::SpaceRoom, timeline::{EventTimelineItem, PaginationError, TimelineDetails}};
 
 use crate::{
+    settings::{settings_catalog::parse_settings_link, settings_screen::open_settings},
     shared::popup_list::{enqueue_popup_notification, PopupKind},
     sliding_sync::{submit_async_request, MatrixRequest, TimelineKind},
     space_service_sync::SpaceRoomExt,
@@ -19,6 +20,11 @@ pub const GEO_URI_SCHEME: &str = "geo:";
 
 /// Opens the given URL or shows an error popup.
 pub fn open_url(url: &str) {
+    // Links to the settings screen, like `robrix://settings/appearance/theme`, open it right here.
+    if let Some(target) = parse_settings_link(url) {
+        open_settings(target);
+        return;
+    }
     log!("Opening URL \"{}\"", url);
     let on_late_failure = {
         let url = url.to_owned();
@@ -80,6 +86,330 @@ pub fn parse_matrix_link(url: &str) -> Option<(MatrixId, Vec<OwnedServerName>)> 
         .ok()
 }
 
+/// Returns whether the given link is a mention, i.e., a link to a user or a room rather than to an event.
+fn is_mention_link(url: &str) -> bool {
+    parse_matrix_link(url).is_some_and(|(id, _)| matches!(id, MatrixId::User(_) | MatrixId::Room(_) | MatrixId::RoomAlias(_)))
+}
+
+/// The Markdown options that ruma makes a message's HTML body with.
+const MARKDOWN_OPTIONS: pulldown_cmark::Options = pulldown_cmark::Options::ENABLE_TABLES
+    .union(pulldown_cmark::Options::ENABLE_STRIKETHROUGH);
+
+/// Returns the plain-text body of a message written in the given Markdown.
+///
+/// That's the Markdown with each mention's link replaced by the link's text,
+/// since the spec asks for only a mention's name in a message's body.
+pub fn plain_body_from_markdown(markdown: &str) -> String {
+    use pulldown_cmark::{Event, Parser, Tag, TagEnd};
+
+    let mut body = String::with_capacity(markdown.len());
+    let mut copied_until = 0;
+    // The mention link we're in, along with the part of it that its text spans so far.
+    let mut mention: Option<(Range<usize>, Option<Range<usize>>)> = None;
+    for (event, range) in Parser::new_ext(markdown, MARKDOWN_OPTIONS).into_offset_iter() {
+        match mention.take() {
+            Some((link, text)) => match event {
+                Event::End(TagEnd::Link) => {
+                    body.push_str(&markdown[copied_until..link.start]);
+                    body.push_str(text.map_or("", |text| &markdown[text]));
+                    copied_until = link.end;
+                }
+                _ => {
+                    let text = text.map_or(range.clone(), |text| text.start.min(range.start)..text.end.max(range.end));
+                    mention = Some((link, Some(text)));
+                }
+            },
+            None => if let Event::Start(Tag::Link { dest_url, .. }) = &event && is_mention_link(dest_url) {
+                mention = Some((range, None));
+            },
+        }
+    }
+    body.push_str(&markdown[copied_until..]);
+    body
+}
+
+/// Returns the given message, which ruma made from Markdown, with the plain-text body that the spec asks for.
+///
+/// See [`plain_body_from_markdown()`].
+pub fn with_plain_body(mut msgtype: MessageType) -> MessageType {
+    match &mut msgtype {
+        MessageType::Text(content) => content.body = plain_body_from_markdown(&content.body),
+        MessageType::Emote(content) => content.body = plain_body_from_markdown(&content.body),
+        MessageType::Notice(content) => content.body = plain_body_from_markdown(&content.body),
+        _ => {}
+    }
+    msgtype
+}
+
+/// Returns the Markdown to edit or resend the given message with.
+///
+/// That's its plain-text body with a Markdown link put back around each mention that its HTML body has,
+/// since a body has only a mention's name (see [`plain_body_from_markdown()`]).
+pub fn markdown_from_message(msgtype: &MessageType) -> String {
+    use pulldown_cmark::{Event, Parser, Tag, TagEnd};
+
+    let (body, formatted) = match msgtype {
+        MessageType::Text(content) => (&content.body, &content.formatted),
+        MessageType::Emote(content) => (&content.body, &content.formatted),
+        MessageType::Notice(content) => (&content.body, &content.formatted),
+        MessageType::Image(content) => (&content.body, &content.formatted),
+        MessageType::Audio(content) => (&content.body, &content.formatted),
+        MessageType::File(content) => (&content.body, &content.formatted),
+        MessageType::Video(content) => (&content.body, &content.formatted),
+        other => return other.body().to_owned(),
+    };
+    let mut markdown = body.clone();
+    let Some(formatted) = formatted.as_ref().filter(|formatted| formatted.format == MessageFormat::Html) else {
+        return markdown;
+    };
+    let html = Html::parse(&formatted.body);
+    html.sanitize();
+    let mut pieces = Vec::new();
+    for node in html.children() {
+        collect_html_text(&node, &mut pieces);
+    }
+
+    // A mention's name is in the body's text, outside of links and code.
+    let mut text_runs: Vec<Range<usize>> = Vec::new();
+    let mut link_or_code_depth = 0;
+    for (event, range) in Parser::new_ext(&markdown, MARKDOWN_OPTIONS).into_offset_iter() {
+        match event {
+            // Robrix used to send the Markdown as the body, so a body with a mention's link needs nothing put back.
+            Event::Start(Tag::Link { dest_url, .. }) if is_mention_link(&dest_url) => return markdown,
+            Event::Start(Tag::Link { .. } | Tag::CodeBlock(_)) => link_or_code_depth += 1,
+            Event::End(TagEnd::Link | TagEnd::CodeBlock) => link_or_code_depth -= 1,
+            Event::Text(_) if link_or_code_depth == 0 => match text_runs.last_mut() {
+                Some(run) if run.end == range.start => run.end = range.end,
+                _ => text_runs.push(range),
+            },
+            _ => {}
+        }
+    }
+    // Each mention's link goes around the same match of its name in the body as in the HTML,
+    // e.g., the second one in "Alice, meet Alice" if only that one is a mention.
+    let mut links = Vec::new();
+    for (i, piece) in pieces.iter().enumerate() {
+        let HtmlText::Mention { text: name, href } = piece else { continue };
+        if name.is_empty() {
+            continue;
+        }
+        let matches_before: usize = pieces[..i].iter()
+            .map(|piece| match piece {
+                HtmlText::Plain(text) | HtmlText::Mention { text, .. } => text.matches(name.as_str()).count(),
+            })
+            .sum();
+        let start = text_runs.iter()
+            .flat_map(|run| markdown[run.clone()].match_indices(name.as_str()).map(|(i, _)| run.start + i))
+            .nth(matches_before);
+        if let Some(start) = start {
+            links.push((start..start + name.len(), format!("[{name}]({href})")));
+        }
+    }
+    links.sort_by_key(|(range, _)| range.start);
+    let mut next_start = markdown.len();
+    for (range, link) in links.into_iter().rev() {
+        if range.end <= next_start {
+            next_start = range.start;
+            markdown.replace_range(range, &link);
+        }
+    }
+    markdown
+}
+
+/// A piece of the text of a message's HTML body.
+enum HtmlText {
+    /// Text outside of code and links.
+    Plain(String),
+    /// The text and link of a mention.
+    Mention { text: String, href: String },
+}
+
+/// Adds the text of the given HTML to `pieces`, without code or links that aren't mentions,
+/// which the body doesn't have as text either.
+fn collect_html_text(node: &NodeRef, pieces: &mut Vec<HtmlText>) {
+    if let Some(text) = node.as_text() {
+        pieces.push(HtmlText::Plain(text.borrow().to_string()));
+        return;
+    }
+    if let Some(element) = node.as_element() {
+        match &*element.name.local {
+            "code" | "pre" => return,
+            "a" => {
+                if let Some(href) = get_attribute(element, "href") {
+                    if is_mention_link(&href) {
+                        let mut text = String::new();
+                        collect_text(node, &mut text);
+                        pieces.push(HtmlText::Mention { text, href });
+                    }
+                    return;
+                }
+            }
+            _ => {}
+        }
+    }
+    for child in node.children() {
+        collect_html_text(&child, pieces);
+    }
+}
+
+/// Adds all of the text in the given HTML to `text`.
+fn collect_text(node: &NodeRef, text: &mut String) {
+    if let Some(node_text) = node.as_text() {
+        text.push_str(&node_text.borrow());
+    }
+    for child in node.children() {
+        collect_text(&child, text);
+    }
+}
+
+/// Returns the plain-text body of a message with the given HTML body.
+///
+/// That's the text that the HTML shows, with each mention as just its name like in [`plain_body_from_markdown()`],
+/// or else the HTML itself if it shows no text, like a lone image, so that the body isn't empty.
+pub fn plain_body_from_html(html: &str) -> String {
+    let html = parse_html_body(html);
+    let text = get_text(&html, false);
+    if text.trim().is_empty() { html.to_string() } else { text }
+}
+
+/// Returns the text that the given HTML body of a message shows, without its formatting.
+///
+/// A link shows only its text, and with `marks_mentions`, a user mention shows `@` and a name.
+pub fn get_html_text(html: &str, marks_mentions: bool) -> String {
+    get_text(&parse_html_body(html), marks_mentions)
+}
+
+/// Parses the given HTML body of a message without what isn't shown as text.
+///
+/// Like the timeline, that leaves out a reply fallback and deeply nested elements,
+/// along with scripts and styles, since those hold code.
+fn parse_html_body(html: &str) -> Html {
+    let html = Html::parse(html);
+    html.sanitize_with(&SanitizerConfig::compat().remove_reply_fallback().remove_elements(["script", "style"]));
+    html
+}
+
+fn get_text(html: &Html, marks_mentions: bool) -> String {
+    let mut text = HtmlTextBuilder { marks_mentions, ..Default::default() };
+    for node in html.children() {
+        text.push_node(&node, false);
+    }
+    text.text
+}
+
+/// Builds the plain text of some HTML, on the lines that the HTML shows it on.
+#[derive(Default)]
+struct HtmlTextBuilder {
+    text: String,
+    /// Whether a user mention gets an `@` before its name.
+    marks_mentions: bool,
+    /// What goes between the text so far and the next text.
+    separator: Separator,
+    /// The marker of the list item whose text comes next.
+    list_marker: Option<String>,
+    /// Whether the next text is a user mention's, which gets an `@` before it unless it has one.
+    is_mention_next: bool,
+}
+
+#[derive(Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord)]
+enum Separator {
+    #[default]
+    None,
+    Space,
+    LineBreak,
+}
+
+impl HtmlTextBuilder {
+    /// Adds the text that the given node shows, keeping its whitespace if it's `preformatted`.
+    fn push_node(&mut self, node: &NodeRef, is_preformatted: bool) {
+        if let Some(text) = node.as_text() {
+            let text = text.borrow();
+            if is_preformatted {
+                for (i, line) in text.split('\n').enumerate() {
+                    if i > 0 { self.separate(Separator::LineBreak) }
+                    self.push_str(line);
+                }
+            } else {
+                // HTML shows each run of whitespace as one space.
+                for (i, word) in text.split(|c: char| c.is_ascii_whitespace()).enumerate() {
+                    if i > 0 { self.separate(Separator::Space) }
+                    self.push_str(word);
+                }
+            }
+            return;
+        }
+        let Some(element) = node.as_element() else { return };
+        let name = &*element.name.local;
+        match name {
+            "br" => return self.separate(Separator::LineBreak),
+            // A custom emoji is an image whose alt text is its shortcode.
+            "img" => return self.push_str(&get_attribute(element, "alt").unwrap_or_default()),
+            _ => {}
+        }
+        let is_block = matches!(name,
+            "p" | "div" | "pre" | "blockquote" | "h1" | "h2" | "h3" | "h4" | "h5" | "h6" | "ul" | "ol" | "li"
+            | "hr" | "table" | "caption" | "tr" | "details" | "summary"
+        );
+        let is_mention = self.marks_mentions && name == "a" && get_attribute(element, "href")
+            .and_then(|href| parse_matrix_link(&href))
+            .is_some_and(|(id, _)| matches!(id, MatrixId::User(_)));
+        if is_block { self.separate(Separator::LineBreak) }
+        if name == "li" { self.list_marker = Some(get_list_marker(node)) }
+        if is_mention { self.is_mention_next = true }
+        for child in node.children() {
+            self.push_node(&child, is_preformatted || name == "pre");
+        }
+        if name == "li" { self.list_marker = None }
+        if is_mention { self.is_mention_next = false }
+        if is_block {
+            self.separate(Separator::LineBreak);
+        } else if matches!(name, "td" | "th") {
+            self.separate(Separator::Space);
+        }
+    }
+
+    /// Puts at least the given separator before the next text.
+    fn separate(&mut self, separator: Separator) {
+        self.separator = self.separator.max(separator);
+    }
+
+    fn push_str(&mut self, s: &str) {
+        if s.is_empty() { return }
+        match mem::take(&mut self.separator) {
+            _ if self.text.is_empty() => {}
+            Separator::None => {}
+            Separator::Space => self.text.push(' '),
+            Separator::LineBreak => self.text.push('\n'),
+        }
+        if let Some(marker) = self.list_marker.take() {
+            self.text.push_str(&marker);
+        }
+        if mem::take(&mut self.is_mention_next) && !s.starts_with('@') {
+            self.text.push('@');
+        }
+        self.text.push_str(s);
+    }
+}
+
+/// Returns what goes before a list item's text: its number in an ordered list, or else a bullet.
+fn get_list_marker(item: &NodeRef) -> String {
+    let parent = item.parent();
+    let Some(list) = parent.as_ref().and_then(NodeRef::as_element).filter(|list| &*list.name.local == "ol") else {
+        return "• ".to_owned();
+    };
+    let start = get_attribute(list, "start").and_then(|start| start.trim().parse::<i64>().ok()).unwrap_or(1);
+    let num_items_before = iter::successors(item.prev_sibling(), NodeRef::prev_sibling)
+        .filter(|node| node.as_element().is_some_and(|element| &*element.name.local == "li"))
+        .count();
+    format!("{}. ", start.saturating_add(num_items_before as i64))
+}
+
+fn get_attribute(element: &ElementData, name: &str) -> Option<String> {
+    element.attrs.borrow().iter()
+        .find(|attribute| &*attribute.name.local == name)
+        .map(|attribute| attribute.value.to_string())
+}
+
 
 /// Formats a byte count using decimal units with user-facing byte suffixes, e.g. KB/MB/GB.
 pub fn format_decimal_file_size(bytes: u64) -> String {
@@ -87,6 +417,18 @@ pub fn format_decimal_file_size(bytes: u64) -> String {
     // SI suffixes are always ASCII
     size.make_ascii_uppercase();
     size
+}
+
+/// Formats the length of a video or audio file, e.g., `0:05`, `3:20`, or `1:02:45`.
+pub fn format_media_length(length: std::time::Duration) -> String {
+    // Something that plays for less than half a second still isn't empty.
+    let seconds = (length.as_secs_f64().round() as u64).max(1);
+    let (hours, minutes, seconds) = (seconds / 3600, seconds / 60 % 60, seconds % 60);
+    if hours > 0 {
+        format!("{hours}:{minutes:02}:{seconds:02}")
+    } else {
+        format!("{minutes}:{seconds:02}")
+    }
 }
 
 pub fn deserialize_or_default<'de, D, T>(deserializer: D) -> Result<T, D::Error>
@@ -215,6 +557,9 @@ pub fn load_image_with_cache_key(
     cache_key: &std::path::Path,
     data: std::sync::Arc<[u8]>,
 ) -> Result<(), ImageError> {
+    if data.is_empty() {
+        return Err(ImageError::EmptyData);
+    }
     if looks_like_svg(&data) {
         return img.load_svg_from_shared_data(cx, data);
     }
@@ -635,8 +980,16 @@ pub fn stringify_join_leave_error(
             (false, false) => "leave",
         },
         room_name_id,
-        error
+        explain_matrix_error(error),
     ))
+}
+
+/// Returns the latter half of an error message explaining why we couldn't leave a space.
+pub fn stringify_leave_space_error(error: &matrix_sdk_ui::spaces::Error) -> &'static str {
+    match error {
+        matrix_sdk_ui::spaces::Error::LeaveSpace(error) => stringify_matrix_error(error),
+        _ => UNKNOWN_ERROR_TEXT,
+    }
 }
 
 /// Describes a failed Matrix request as the latter half of an error message,
@@ -644,88 +997,159 @@ pub fn stringify_join_leave_error(
 ///
 /// This only covers account- and server-wide errors that mean the same thing everywhere.
 pub fn stringify_matrix_error(error: &matrix_sdk::Error) -> &'static str {
-    use matrix_sdk::{HttpError, ruma::api::error::ErrorKind};
-
-    // Only set when the server answered with a real Matrix error code.
-    if let Some(kind) = error.client_api_error_kind() {
-        return match kind {
-            ErrorKind::LimitExceeded { .. } => RATE_LIMITED_TEXT,
-            ErrorKind::UnknownToken { .. } | ErrorKind::MissingToken => "your session has expired.",
-            ErrorKind::UserDeactivated => "your account is deactivated.",
-            ErrorKind::UserLocked => "your account is locked.",
-            ErrorKind::UserSuspended => "your account is suspended.",
-            ErrorKind::ResourceLimitExceeded { .. } => "your homeserver has reached a limit.",
-            ErrorKind::Unknown => SERVER_PROBLEM_TEXT,
-            _ => SERVER_REJECTED_TEXT,
-        };
-    }
     match error {
+        matrix_sdk::Error::Http(error) => stringify_http_error(error),
+        matrix_sdk::Error::OAuth(error) => stringify_oauth_error(error),
         matrix_sdk::Error::AuthenticationRequired => "you've been logged out.",
         matrix_sdk::Error::Timeout => SERVER_SLOW_TEXT,
-        matrix_sdk::Error::Http(http) => {
-            // An error that we encounter while offline will be wrapped, sometimes more than once.
-            let mut http = &**http;
-            while let HttpError::Cached(cached) = http {
-                http = cached;
-            }
-            match http {
-                HttpError::RefreshToken(_) => "your session has expired.",
-                HttpError::Reqwest(e) if e.is_timeout() => SERVER_SLOW_TEXT,
-                HttpError::Reqwest(_) => "no connection to the server.",
-                other => match other.as_client_api_error().map(|e| e.status_code.as_u16()) {
-                    Some(429) => RATE_LIMITED_TEXT,
-                    Some(code) if code >= 500 => SERVER_PROBLEM_TEXT,
-                    Some(_) => SERVER_REJECTED_TEXT,
-                    None => "the server sent a bad response.",
-                },
-            }
-        }
+        matrix_sdk::Error::StateStore(_)
+        | matrix_sdk::Error::CryptoStoreError(_)
+        | matrix_sdk::Error::EventCacheStore(_)
+        | matrix_sdk::Error::MediaStore(_) => STORAGE_PROBLEM_TEXT,
+        _ => UNKNOWN_ERROR_TEXT,
+    }
+}
+
+/// Like [`stringify_matrix_error()`], but for an error that came straight from a request to the server.
+pub fn stringify_http_error(mut error: &HttpError) -> &'static str {
+    // An error that we encounter while offline will be wrapped, sometimes more than once.
+    while let HttpError::Cached(cached) = error {
+        error = cached;
+    }
+    let Some(api_error) = error.as_client_api_error() else {
+        return match error {
+            // We couldn't ask the server for a new token, which doesn't mean that it won't give us one.
+            HttpError::RefreshToken(RefreshTokenError::OAuth(e)) if stringify_oauth_error(e) == NO_CONNECTION_TEXT => NO_CONNECTION_TEXT,
+            HttpError::RefreshToken(_) => "your session has expired.",
+            HttpError::Reqwest(e) if e.is_timeout() => SERVER_SLOW_TEXT,
+            HttpError::Reqwest(_) => NO_CONNECTION_TEXT,
+            _ => BAD_RESPONSE_TEXT,
+        };
+    };
+    match api_error.error_kind() {
+        Some(ErrorKind::LimitExceeded { .. }) => RATE_LIMITED_TEXT,
+        Some(ErrorKind::UnknownToken { .. } | ErrorKind::MissingToken) => "your session has expired.",
+        Some(ErrorKind::UserDeactivated) => "your account is deactivated.",
+        Some(ErrorKind::UserLocked) => "your account is locked.",
+        Some(ErrorKind::UserSuspended) => "your account is suspended.",
+        Some(ErrorKind::ResourceLimitExceeded { .. }) => "your homeserver has reached a limit.",
+        Some(ErrorKind::Unrecognized) => "your homeserver doesn't support this.",
+        Some(ErrorKind::Forbidden) => NO_PERMISSION_TEXT,
+        _ if api_error.status_code == StatusCode::TOO_MANY_REQUESTS => RATE_LIMITED_TEXT,
+        _ if api_error.status_code.is_server_error() => SERVER_PROBLEM_TEXT,
+        _ => SERVER_REJECTED_TEXT,
+    }
+}
+
+/// Like [`stringify_matrix_error()`], but for an error that came from an OAuth homeserver's login service.
+fn stringify_oauth_error(error: &OAuthError) -> &'static str {
+    match error {
+        OAuthError::Discovery(OAuthDiscoveryError::Http(error)) => stringify_http_error(error),
+        OAuthError::Discovery(OAuthDiscoveryError::Oidc(RequestTokenError::Request(_)))
+        | OAuthError::ClientRegistration(OAuthClientRegistrationError::OAuth(RequestTokenError::Request(_)))
+        | OAuthError::AuthorizationCode(OAuthAuthorizationCodeError::RequestToken(RequestTokenError::Request(_)))
+        | OAuthError::RefreshToken(RequestTokenError::Request(_))
+        | OAuthError::Logout(OAuthTokenRevocationError::Revoke(RequestTokenError::Request(_))) => NO_CONNECTION_TEXT,
+        OAuthError::AuthorizationCode(OAuthAuthorizationCodeError::Cancelled) => "it was cancelled.",
+        OAuthError::Discovery(_) => BAD_RESPONSE_TEXT,
+        OAuthError::ClientRegistration(_)
+        | OAuthError::AuthorizationCode(_)
+        | OAuthError::RefreshToken(_)
+        | OAuthError::Logout(_) => SERVER_REJECTED_TEXT,
         _ => UNKNOWN_ERROR_TEXT,
     }
 }
 
 pub const RATE_LIMITED_TEXT: &str = "you have been rate-limited by the server.";
 pub const SERVER_REJECTED_TEXT: &str = "the server rejected it.";
+pub const NO_PERMISSION_TEXT: &str = "you don't have permission to do that.";
 pub const SERVER_PROBLEM_TEXT: &str = "the server encountered a problem.";
 pub const SERVER_SLOW_TEXT: &str = "the server took too long.";
+pub const NO_CONNECTION_TEXT: &str = "no connection to the server.";
+pub const BAD_RESPONSE_TEXT: &str = "the server sent a bad response.";
+pub const STORAGE_PROBLEM_TEXT: &str = "this device's storage had a problem.";
 /// Shown when we can't tell what went wrong, or when there's no error to describe.
 pub const UNKNOWN_ERROR_TEXT: &str = "something went wrong.";
 
 
-/// Returns a string error message for pagination errors,
-/// handling special cases related to common pagination errors, e.g., timeouts.
-pub fn stringify_pagination_error(
-    error: &matrix_sdk_ui::timeline::Error,
-    room_name: &str,
-) -> String {
-    use matrix_sdk::{paginators::PaginatorError, event_cache::EventCacheError};
-    use matrix_sdk_ui::timeline::Error as TimelineError;
-
-    // Transport and server failures have special full-sentence descriptions.
-    let match_sdk_error = |sdk_error: &matrix_sdk::Error| {
-        matches!(sdk_error, matrix_sdk::Error::Http(_) | matrix_sdk::Error::Timeout).then(
-            || format!(
-                "Failed to load earlier messages in \"{room_name}\": {}",
-                stringify_matrix_error(sdk_error),
-            )
-        )
-    };
-
-    match error {
-        TimelineError::PaginationError(PaginationError::NotSupported) => {
-            return format!("Failed to load earlier messages in \"{room_name}\": \
-                pagination is not supported in this timeline focus mode.");
-        }
-        TimelineError::PaginationError(PaginationError::Pagination(PaginatorError::SdkError(sdk_error)))
-        | TimelineError::EventCacheError(EventCacheError::PaginationError(sdk_error)) =>
-        {
-            if let Some(message) = match_sdk_error(sdk_error) {
-                return message; 
-            }
-        }
-        _ => {}
+/// Like [`stringify_matrix_error()`], but if the server rejected the request and said why,
+/// this returns the server's own words, e.g., "You don't have permission to invite users."
+pub fn explain_matrix_error(error: &matrix_sdk::Error) -> Cow<'static, str> {
+    match stringify_matrix_error(error) {
+        text @ (SERVER_REJECTED_TEXT | NO_PERMISSION_TEXT) => get_rejection_reason(error).map_or(text.into(), Cow::Owned),
+        text => text.into(),
     }
-    format!("Failed to load earlier messages in \"{room_name}\": {error}")
+}
+
+/// Returns why the server rejected a request, in its own words.
+///
+/// Returns `None` if it didn't say why, or if users can't make sense of it, e.g., because it has a room ID or URL in it.
+fn get_rejection_reason(error: &matrix_sdk::Error) -> Option<String> {
+    let ErrorBody::Standard(body) = &error.as_client_api_error()?.body else { return None };
+    // Some servers put the error code in front of it, e.g., "M_FORBIDDEN: You can't do this".
+    let reason = match body.message.split_once(": ") {
+        Some((code, reason)) if code.starts_with("M_") => reason.trim(),
+        _ => body.message.trim(),
+    };
+    let is_technical = |word: &str| {
+        let word = word.trim_start_matches(['"', '\'', '`', '(', '[']);
+        word.contains("://")
+            || word.strip_prefix(['!', '$', '/']).is_some_and(|rest| !rest.is_empty())
+            // A name from the server's code, like "user_level", but not "@some_user:matrix.org".
+            || (word.contains('_') && !word.contains(['@', '#']))
+    };
+    if reason.is_empty() || reason.split_whitespace().any(is_technical) {
+        return None;
+    }
+    let period = if reason.ends_with(['.', '!', '?']) { "" } else { "." };
+    Some(format!("{reason}{period}"))
+}
+
+/// Returns the latter half of an error message explaining why the event cache failed.
+pub fn stringify_event_cache_error(error: &matrix_sdk::event_cache::EventCacheError) -> &'static str {
+    use matrix_sdk::{event_cache::EventCacheError, paginators::PaginatorError};
+    match error {
+        EventCacheError::PaginationError(error) => stringify_matrix_error(error),
+        EventCacheError::InitialPaginationError(PaginatorError::SdkError(error)) => stringify_matrix_error(error),
+        EventCacheError::Storage(_) | EventCacheError::LockingStorage(_) => STORAGE_PROBLEM_TEXT,
+        _ => UNKNOWN_ERROR_TEXT,
+    }
+}
+
+/// Returns the latter half of an error message explaining why we couldn't load a timeline's messages.
+pub fn stringify_timeline_load_error(error: &matrix_sdk_ui::timeline::Error) -> &'static str {
+    use matrix_sdk::paginators::PaginatorError;
+    use matrix_sdk_ui::timeline::Error as TimelineError;
+    match error {
+        TimelineError::Sdk(error) => stringify_matrix_error(error),
+        TimelineError::PaginationError(PaginationError::Pagination(PaginatorError::SdkError(error))) => stringify_matrix_error(error),
+        TimelineError::EventCacheError(error) => stringify_event_cache_error(error),
+        _ => UNKNOWN_ERROR_TEXT,
+    }
+}
+
+/// Returns the latter half of an error message explaining why we couldn't read or write a file.
+pub fn stringify_io_error(error: &std::io::Error) -> &'static str {
+    use std::io::ErrorKind;
+    match error.kind() {
+        ErrorKind::NotFound => "it couldn't be found.",
+        ErrorKind::PermissionDenied => "Robrix isn't allowed to access it.",
+        ErrorKind::StorageFull | ErrorKind::QuotaExceeded => "there isn't enough free space.",
+        ErrorKind::ReadOnlyFilesystem => "that location is read-only.",
+        _ => UNKNOWN_ERROR_TEXT,
+    }
+}
+
+/// Returns the latter half of an error message explaining why the user couldn't pick or save a file.
+pub fn stringify_file_picker_error(error: &robius_file_picker::Error) -> &'static str {
+    use robius_file_picker::Error;
+    match error {
+        Error::Io(error) => stringify_io_error(error),
+        Error::InvalidFileName => "that file name isn't allowed.",
+        Error::AlreadyOpen => "another file picker is already open.",
+        Error::Unsupported => "this device doesn't support it.",
+        _ => UNKNOWN_ERROR_TEXT,
+    }
 }
 
 
@@ -928,6 +1352,11 @@ pub fn escape_text_and_line_breaks(text: &str) -> Cow<'_, str> {
     } else {
         escaped
     }
+}
+
+/// Returns whether the given `text` has a link that [`linkify_get_urls()`] would find.
+pub fn has_link(text: &str) -> bool {
+    linkify::LinkFinder::new().links(text).next().is_some()
 }
 
 /// Looks for bare links in the given `text` and converts them into proper HTML links.
@@ -1281,7 +1710,7 @@ pub fn safe_replace_by_byte_indices(text: &str, start_byte: usize, end_byte: usi
 /// the name string is ignored for purposes of equality testing.
 ///
 /// This type combines `RoomDisplayName` with `OwnedRoomId` to provide:
-/// * Automatic fallback to an `Unnamed Room (ID: ...)` or `Unnamed Space (ID: ...)` label when displaying empty/unknown room names.
+/// * Automatic fallback to an `Unnamed Room` or `Unnamed Space` label when displaying empty/unknown room names.
 /// * Type-safe room name handling throughout the codebase.
 /// * Simplified `Display` implementation that doesn't require passing room_id separately.
 #[derive(Clone, Serialize, Deserialize)]
@@ -1346,11 +1775,7 @@ impl RoomNameId {
             RoomDisplayName::Named(n)
             | RoomDisplayName::Aliased(n)
             | RoomDisplayName::Calculated(n) => Cow::Borrowed(n),
-            RoomDisplayName::Empty => Cow::Owned(format!(
-                "Unnamed {} (ID: {})",
-                if self.is_space { "Space" } else { "Room" },
-                self.room_id,
-            )),
+            RoomDisplayName::Empty => Cow::Borrowed(if self.is_space { "Unnamed Space" } else { "Unnamed Room" }),
             RoomDisplayName::EmptyWas(name) => Cow::Owned(format!("Empty Room (was \"{name}\")")),
         }
     }
@@ -1386,7 +1811,7 @@ impl RoomNameId {
     /// Returns `None` for `RoomDisplayName::Empty` (no name to use for avatar).
     /// For `EmptyWas`, returns the previous name (preserving the old name for avatar).
     /// For other variants, returns the string representation.
-    /// Unlike `Display::to_string()`, this does NOT fall back to the `Unnamed Room/Space (ID: ...)` label for Empty names.
+    /// Unlike `Display::to_string()`, this does NOT fall back to the `Unnamed Room/Space` label for Empty names.
     pub fn name_for_avatar(&self) -> Option<&str> {
         match &self.display_name {
             RoomDisplayName::Empty => None,
@@ -1491,6 +1916,19 @@ pub fn room_name_first_letter(room_name: &str) -> Option<&str> {
 /// Returns whether a soft keyboard is the only keyboard, so focusing a text input brings it up.
 pub fn has_only_soft_keyboard(cx: &Cx) -> bool {
     cfg!(any(target_os = "ios", target_os = "android")) && !cx.keyboard.has_physical_keyboard()
+}
+
+/// Returns how far the given rect reaches into the screen's bottom safe area, e.g., under iOS's home indicator.
+pub fn bottom_safe_area_overlap(cx: &Cx, rect: Rect) -> f64 {
+    let display_context = &cx.display_context;
+    let safe_area_height = display_context.safe_area_insets.bottom;
+    let safe_area_top = display_context.screen_size.y - safe_area_height;
+    (rect.pos.y + rect.size.y - safe_area_top).max(0.0).min(safe_area_height)
+}
+
+/// Returns how far down the given view is scrolled, without its rubber-band stretch past either end.
+pub fn get_scroll_y(view: &ViewRef) -> f64 {
+    view.scroll_extent().map_or(0.0, |extent| extent.pos.y.clamp(0.0, extent.max().y))
 }
 
 /// Plays the haptic feedback for a long press that just did something, like showing a tooltip or opening a menu.

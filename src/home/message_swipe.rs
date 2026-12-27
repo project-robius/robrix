@@ -207,8 +207,7 @@ impl MessageSwipe {
             };
         }
         // A press that's taken from us (e.g., by the timeline, once it's a scroll) ends with a canceled FingerUp.
-        // When we take the press for a swipe, it's canceled for whatever in the message held it, like the message itself,
-        // which lets go of its highlight then, so the message must highlight itself again.
+        // One that we took for a swipe makes the message let go of its highlight, so it must highlight itself again.
         if let Event::FingerCancel(cancel) = event {
             return match event.hits(cx, self.area) {
                 Hit::FingerUp(fe) => self.handle_finger_up(cx, &fe),
@@ -274,9 +273,8 @@ impl MessageSwipe {
                     self.state = SwipeState::Idle;
                     return SwipeUpdate::None;
                 }
-                // Like a scroll, a swipe takes the press from everything else that holds it: whatever in the message has it
-                // (e.g., a link) then doesn't take it as a tap, and the timeline doesn't scroll along with it,
-                // even when it started out a bit diagonally. It's not a swipe if something else already took the press.
+                // A swipe takes the press from everything else that holds it, so a link doesn't count it as a tap
+                // and the timeline doesn't scroll along. It's not a swipe if something else already took the press.
                 if !cx.claim_finger_gesture(fe.digit_id, self.area) {
                     self.state = SwipeState::Idle;
                     return SwipeUpdate::None;

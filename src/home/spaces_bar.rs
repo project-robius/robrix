@@ -16,7 +16,7 @@ use ruma::{OwnedRoomAliasId, OwnedRoomId, room::JoinRuleSummary};
 use rustc_hash::FxBuildHasher;
 
 use crate::{
-    app::AppStateAction, home::{navigation_tab_bar::{NavigationBarAction, SelectedTab}, rooms_list::get_invited_rooms}, logout::logout_confirm_modal::LogoutAction, room::{RoomAvatar, room_display_filter::{RoomDisplayFilter, RoomDisplayFilterBuilder, RoomFilterCriteria, SortFn}}, settings::app_preferences::{AppPreferencesAction, ViewModeOverride}, shared::{avatar::AvatarWidgetExt, navigation_bar_button::NavigationBarButton, room_filter_input_bar::MainFilterAction, unread_badge::UnreadBadgeWidgetExt as _}, utils::RoomNameId
+    app::AppStateAction, home::{navigation_tab_bar::{NavigationBarAction, SelectedTab}, rooms_list::get_invited_rooms}, logout::logout_confirm_modal::LogoutAction, room::{RoomAvatar, room_display_filter::{FilterableRoom, RoomDisplayFilter, RoomDisplayFilterBuilder, RoomFilterCriteria, SortFn}}, settings::app_preferences::{AppPreferencesAction, ViewModeOverride}, shared::{avatar::AvatarWidgetExt, navigation_bar_button::NavigationBarButton, room_filter_input_bar::MainFilterAction, unread_badge::UnreadBadgeWidgetExt as _}, utils::RoomNameId
 };
 
 script_mod! {
@@ -761,6 +761,7 @@ impl SpacesBar {
         let invited_rooms = invited_rooms.borrow();
         self.displayed_invited_spaces = invited_rooms.values()
             .filter(|invite| invite.is_space
+                && !invite.is_invite_from_blocked_user()
                 && !self.all_joined_spaces.contains_key(invite.room_name_id.room_id())
                 && (self.display_filter)(*invite)
             )

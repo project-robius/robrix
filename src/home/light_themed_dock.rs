@@ -157,6 +157,8 @@ script_mod! {
     mod.widgets.RobrixTab = Tab {
         width: Fit{max: FitBound.Abs(275)}
         height: Fill
+        // The Tab key goes to the next text field or button, not through every open room.
+        nav_stop: false
 
         align: Align{x: 0.0, y: 0.5}
         // This padding accounts for the close button on the left of the tab

@@ -13,17 +13,28 @@ script_mod! {
     mod.widgets.PageHeader = View {
         width: Fill, height: Fit
         flow: Down
-        padding: Inset{top: 5, left: #(PAGE_SIDE_PADDING)}
+        padding: Inset{top: 10, left: #(PAGE_SIDE_PADDING), right: #(PAGE_SIDE_PADDING)}
 
         title_row := View {
             flow: Right,
             width: Fill, height: Fit
-            margin: Inset{top: 5, left: 5, right: #(5.0 + PAGE_SIDE_PADDING)}
-            spacing: 10,
+            align: Align{y: 0.5}
+            spacing: 12,
+
+            // An optional button before the title, like one that shows a sidebar.
+            leading_button := RobrixNeutralIconButton {
+                visible: false
+                width: Fit,
+                height: Fit,
+                spacing: 0,
+                margin: 0,
+                padding: 12,
+                icon_walk: Walk{width: 20, height: 20}
+            }
 
             title := TitleLabel {
                 padding: 0,
-                margin: Inset{ left: 1, top: 11 },
+                margin: 0,
                 draw_text +: {
                     text_style: theme.font_regular {font_size: 18},
                 }
@@ -41,7 +52,6 @@ script_mod! {
             }
         }
 
-        // Make sure the dividing line is aligned with the close_button
-        LineH { padding: 10, margin: Inset{top: 10, right: #(2.0 + PAGE_SIDE_PADDING)} }
+        LineH { margin: Inset{top: 10} }
     }
 }
