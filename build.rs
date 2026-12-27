@@ -1,8 +1,10 @@
 fn main() {
-    // Detect `cargo packager` builds using the `CARGO_PACKAGER_FORMAT` env var.
+    // Detect packaging builds: `cargo packager` sets the `CARGO_PACKAGER_FORMAT` env var.
+    // Our Android release builds use `cargo makepad` instead, so they set `ROBRIX_PACKAGING_BUILD`.
     println!("cargo::rustc-check-cfg=cfg(packaging_build)");
     println!("cargo:rerun-if-env-changed=CARGO_PACKAGER_FORMAT");
-    if std::env::var_os("CARGO_PACKAGER_FORMAT").is_some() {
+    println!("cargo:rerun-if-env-changed=ROBRIX_PACKAGING_BUILD");
+    if std::env::var_os("CARGO_PACKAGER_FORMAT").is_some() || std::env::var_os("ROBRIX_PACKAGING_BUILD").is_some() {
         println!("cargo:rustc-cfg=packaging_build");
     }
 
