@@ -227,7 +227,7 @@ script_mod! {
             mod.widgets.SettingsGroupTitle {
                 width: Fit
                 margin: 0
-                text: "Account default rules"
+                text: "Default rules for your account"
             }
             // Shown while we're saving our changes to the account's notification rules.
             account_rules_spinner := LoadingSpinner {
@@ -237,7 +237,7 @@ script_mod! {
             }
         }
         mod.widgets.SettingsGroupDescription {
-            body: "Room-specific notification settings will override these."
+            body: "Account-wide rules: synced to all devices, but overridden by room-specific choices."
         }
 
         // Disabled until we know the account's notification rules.

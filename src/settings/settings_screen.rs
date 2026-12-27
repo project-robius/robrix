@@ -160,7 +160,7 @@ script_mod! {
                                 tsp_settings_screen := TspSettingsScreen {}
                             }
                             about_category := SettingsCategoryView {
-                                category_title := mod.widgets.SettingsCategoryTitle { icon +: { draw_icon +: { svg: (ICON_INFO) } } title +: { text: "About Robrix" } }
+                                category_title := mod.widgets.SettingsCategoryTitle { icon +: { draw_icon +: { svg: (ICON_INFO) } } title +: { text: "Help & About Robrix" } }
                                 about_settings := AboutSettings {}
                             }
                         }
@@ -265,7 +265,7 @@ script_mod! {
                                 }
                                 about_button := mod.widgets.SettingsCategoryButton {
                                     icon +: { draw_icon +: { svg: (ICON_INFO) } }
-                                    label +: { text: "About" }
+                                    label +: { text: "Help & About" }
                                 }
                             }
 
