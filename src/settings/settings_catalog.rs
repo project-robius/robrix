@@ -62,7 +62,7 @@ impl SettingsCategory {
             Self::Rooms => "Rooms",
             Self::Encryption => "Encryption",
             Self::Wallet => "TSP Wallet",
-            Self::About => "About",
+            Self::About => "Help & About",
         }
     }
 
@@ -226,15 +226,15 @@ define_settings! {
     ShowNotifications => Notifications, show_notifications_setting, "show-notifications", "Show notifications", "This device", "notifications alerts system banners desktop push new messages";
     NotificationContent => Notifications, notification_content_setting, "notification-content", "Show message content in notifications", "This device", "notifications preview text privacy";
     PushNotifications => Notifications, push_notifications_setting, "push", "Push notifications", "This device", "push service provider background closed quit test unifiedpush ntfy firebase fcm apns";
-    DirectMessages => Notifications, direct_messages_setting, "direct-messages", "Direct messages", "Account default rules", "dms people one-to-one chats notify notifications sound silent off";
-    RoomMessages => Notifications, room_messages_setting, "room-messages", "Room messages", "Account default rules", "all messages rooms group chats notify notifications sound silent off";
-    BotMessages => Notifications, bot_messages_setting, "bot-messages", "Bot messages", "Account default rules", "bots notices notify notifications off";
-    Mentions => Notifications, mentions_setting, "mentions", "Mentions", "Account default rules", "mention replies reply name notify notifications sound silent off";
-    RoomMentions => Notifications, room_mentions_setting, "room-mentions", "@room mentions", "Account default rules", "room everyone mention notify notifications sound silent off";
-    InviteNotifications => Notifications, invites_setting, "invites", "Invites", "Account default rules", "invitations invite notify notifications sound silent off";
-    Calls => Notifications, calls_setting, "calls", "Calls", "Account default rules", "call ring video voice notify notifications sound silent off";
-    RoomUpgrades => Notifications, room_upgrades_setting, "room-upgrades", "Room upgrades", "Account default rules", "upgraded replaced tombstone new room version notify notifications sound silent off";
-    Keywords => Notifications, keywords_setting, "keywords", "Keywords", "Account default rules", "keyword words highlight custom mention notify notifications sound silent off";
+    DirectMessages => Notifications, direct_messages_setting, "direct-messages", "Direct messages", "Default rules for your account", "dms people one-to-one chats notify notifications sound silent off";
+    RoomMessages => Notifications, room_messages_setting, "room-messages", "Room messages", "Default rules for your account", "all messages rooms group chats notify notifications sound silent off";
+    BotMessages => Notifications, bot_messages_setting, "bot-messages", "Bot messages", "Default rules for your account", "bots notices notify notifications off";
+    Mentions => Notifications, mentions_setting, "mentions", "Mentions", "Default rules for your account", "mention replies reply name notify notifications sound silent off";
+    RoomMentions => Notifications, room_mentions_setting, "room-mentions", "@room mentions", "Default rules for your account", "room everyone mention notify notifications sound silent off";
+    InviteNotifications => Notifications, invites_setting, "invites", "Invites", "Default rules for your account", "invitations invite notify notifications sound silent off";
+    Calls => Notifications, calls_setting, "calls", "Calls", "Default rules for your account", "call ring video voice notify notifications sound silent off";
+    RoomUpgrades => Notifications, room_upgrades_setting, "room-upgrades", "Room upgrades", "Default rules for your account", "upgraded replaced tombstone new room version notify notifications sound silent off";
+    Keywords => Notifications, keywords_setting, "keywords", "Keywords", "Default rules for your account", "keyword words highlight custom mention notify notifications sound silent off";
 
     ReadReceiptsPrivacy => Privacy, read_receipts_privacy_setting, "read-receipts", "Send read receipts", "Your activity", "read receipts seen private who can see";
     SendTypingNotices => Privacy, send_typing_notices_setting, "send-typing", "Let others see when you're typing", "Your activity", "typing indicator notices send";
