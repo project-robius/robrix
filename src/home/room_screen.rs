@@ -42,7 +42,7 @@ use crate::{
 use crate::home::event_reaction_list::ReactionListWidgetRefExt;
 use crate::home::poll::{ChosenPollVote, PollData, PollViewAction, PollViewRef, PollViewWidgetExt, PollViewWidgetRefExt, PollVoteStatus, is_editable};
 use crate::home::poll_editor_modal::{EditablePoll, PollEditorModalAction};
-use crate::home::keyword_highlights::{KeywordRules, get_keywords_to_highlight, highlight_keywords, highlight_keywords_in_plaintext};
+use crate::home::keyword_highlights::{KeywordRules, get_keywords_to_highlight, highlight_keywords};
 use crate::home::edit_history_modal::{EditHistoryModalAction, EditHistoryRequest};
 use crate::home::backwards_pagination::BackwardsPaginationState;
 use crate::home::kept_place::{KeptPlace, PAGE_SIZE, goes_back_to_place, without_blocked_users};
@@ -7107,7 +7107,7 @@ fn message_in_list_item(cx: &Cx, template: LiveId, list_item: &WidgetRef) -> Wid
     }
 }
 
-/// Draws the Html or plaintext body of the given Text or Notice message into the `message_content_widget`.
+/// Draws the Html or plaintext body of the given Text or Notice message, or an image's caption, into the `message_content_widget`.
 /// Also populates link previews if a link_preview_ref is provided.
 ///
 /// Any images in its Html and its link previews are hidden unless `should_show_media` is true,
@@ -7199,23 +7199,41 @@ fn populate_media_caption(
     keywords: Option<&KeywordRules>,
     should_show_media: bool,
 ) {
-    let caption_view = item.view(cx, ids!(content.message.caption_view));
-    let caption_ref = item.html_or_plaintext(cx, ids!(content.message.caption_view.caption));
-    let should_show = if let Some(fb) = formatted_caption
-        .filter(|fb| fb.format == MessageFormat::Html && !fb.body.trim().is_empty())
-    {
-        caption_ref.show_message_html(cx, &highlight_keywords(Cow::Borrowed(&fb.body), keywords), should_show_media);
-        true
-    } else if let Some(text) = backup_caption.filter(|c| !c.trim().is_empty()) {
-        match highlight_keywords_in_plaintext(text, keywords) {
-            Some(html) => caption_ref.show_html(cx, html),
-            None => caption_ref.show_plaintext(cx, text),
-        }
-        true
-    } else {
-        false
+    let formatted_caption = formatted_caption
+        .filter(|fb| fb.format == MessageFormat::Html && !fb.body.trim().is_empty());
+    let backup_caption = backup_caption.filter(|c| !c.trim().is_empty());
+    let should_show = formatted_caption.is_some() || backup_caption.is_some();
+    if should_show {
+        populate_text_message_content(
+            cx,
+            &item.html_or_plaintext(cx, ids!(content.message.caption_view.caption)),
+            backup_caption.unwrap_or_default(),
+            formatted_caption,
+            None,
+            keywords,
+            None,
+            None,
+            None,
+            should_show_media,
+        );
+    }
+    item.view(cx, ids!(content.message.caption_view)).set_visible(cx, should_show);
+}
+
+/// Returns the HTML of a file's caption and a line break after it, or nothing if it has no caption.
+///
+/// Any of the given `keywords` in the caption are highlighted.
+fn get_file_caption_html(
+    formatted_caption: Option<&FormattedBody>,
+    backup_caption: Option<&str>,
+    keywords: Option<&KeywordRules>,
+) -> String {
+    let caption = match (formatted_caption.filter(|fb| fb.format == MessageFormat::Html), backup_caption) {
+        (Some(fb), _) => utils::linkify(&fb.body, true),
+        (None, Some(text)) => utils::linkify_plaintext(text).into(),
+        (None, None) => return String::new(),
     };
-    caption_view.set_visible(cx, should_show);
+    format!("{}<br>", highlight_keywords(caption, keywords))
 }
 
 /// Like `populate_image_message_content`, but if `should_show_media` is false,
@@ -7463,12 +7481,7 @@ fn populate_file_message_content(
         .and_then(|info| info.size)
         .map(|bytes| format!("  ({})", utils::format_decimal_file_size(bytes.into())))
         .unwrap_or_default();
-    let caption = file_content.formatted_caption()
-        .filter(|fb| fb.format == MessageFormat::Html)
-        .map(|fb| format!("{}<br>", fb.body))
-        .or_else(|| file_content.caption().map(|c| format!("{}<br>", utils::escape_text_and_line_breaks(c))))
-        .unwrap_or_default();
-    let caption = highlight_keywords(Cow::Owned(caption), keywords);
+    let caption = get_file_caption_html(file_content.formatted_caption(), file_content.caption(), keywords);
 
     message_content_widget.show_message_html(
         cx,
@@ -7505,12 +7518,7 @@ fn populate_audio_message_content(
                 .unwrap_or_default(),
         ))
         .unwrap_or_default();
-    let caption = audio.formatted_caption()
-        .filter(|fb| fb.format == MessageFormat::Html)
-        .map(|fb| format!("{}<br>", fb.body))
-        .or_else(|| audio.caption().map(|c| format!("{}<br>", utils::escape_text_and_line_breaks(c))))
-        .unwrap_or_default();
-    let caption = highlight_keywords(Cow::Owned(caption), keywords);
+    let caption = get_file_caption_html(audio.formatted_caption(), audio.caption(), keywords);
 
     // TODO: add an audio to play the audio file
 
@@ -7553,12 +7561,7 @@ fn populate_video_message_content(
             ).unwrap_or_default(),
         ))
         .unwrap_or_default();
-    let caption = video.formatted_caption()
-        .filter(|fb| fb.format == MessageFormat::Html)
-        .map(|fb| format!("{}<br>", fb.body))
-        .or_else(|| video.caption().map(|c| format!("{}<br>", utils::escape_text_and_line_breaks(c))))
-        .unwrap_or_default();
-    let caption = highlight_keywords(Cow::Owned(caption), keywords);
+    let caption = get_file_caption_html(video.formatted_caption(), video.caption(), keywords);
 
     // TODO: populate a video widget here, once makepad supports that
 

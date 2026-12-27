@@ -277,10 +277,7 @@ pub fn text_preview_of_message(
                         utils::linkify(filtered_and_trimmed, true).to_string()
                     })
                 )
-                .unwrap_or_else(|| match utils::linkify(&text.body, false) {
-                    Cow::Borrowed(plaintext) => utils::escape_text_and_line_breaks(plaintext).into_owned(),
-                    Cow::Owned(linkified) => linkified.replace('\n', "<br>"),
-                })
+                .unwrap_or_else(|| utils::linkify_plaintext(&text.body))
         }
         MessageType::VerificationRequest(verification) => format!(
             "[Verification Request] <i>to user {}</i>",

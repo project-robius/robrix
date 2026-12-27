@@ -1,5 +1,5 @@
 //! A `CollapsibleHtml` shows only the first few lines of a long text (e.g., a room's topic),
-//! with its URLs shown as links, and "Show more" and "Show less" buttons to expand and collapse it.
+//! with its URLs and rooms shown as links, and "Show more" and "Show less" buttons to expand and collapse it.
 //!
 //! While collapsed, line breaks become spaces, so those few lines hold as much text as they can.
 //! Once expanded, it shows the full text as written.
@@ -147,18 +147,14 @@ impl Widget for CollapsibleHtml {
 }
 
 impl CollapsibleHtml {
-    /// Shows our text as HTML with links for its URLs, which keeps its line breaks only while expanded.
+    /// Shows our text as HTML with links for its URLs and rooms, which keeps its line breaks only while expanded.
     fn show_text_as_html(&mut self, cx: &mut Cx) {
         let text = if self.is_expanded {
             Cow::Borrowed(self.text.as_str())
         } else {
             utils::replace_linebreaks_separators(&self.text, false)
         };
-        let html = match utils::linkify(&text, false) {
-            Cow::Borrowed(plaintext) => utils::escape_text_and_line_breaks(plaintext).into_owned(),
-            Cow::Owned(linkified) => linkified.replace('\n', "<br>"),
-        };
-        self.view.html(cx, ids!(html)).set_text(cx, &html);
+        self.view.html(cx, ids!(html)).set_text(cx, &utils::linkify_plaintext(&text));
     }
 }
 
