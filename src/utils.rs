@@ -984,6 +984,15 @@ pub fn stringify_join_leave_error(
     ))
 }
 
+/// Returns the text of the popup that tells the user whether their knock on a room or space was sent.
+pub fn stringify_knock_result(room_name_id: &RoomNameId, error: Option<&matrix_sdk::Error>) -> String {
+    let room_or_space = if room_name_id.is_space() { "space" } else { "room" };
+    match error {
+        None => format!("Successfully knocked on {room_or_space} \"{room_name_id}\"."),
+        Some(error) => format!("Failed to knock on {room_or_space} \"{room_name_id}\": {}", explain_matrix_error(error)),
+    }
+}
+
 /// Returns the latter half of an error message explaining why we couldn't leave a space.
 pub fn stringify_leave_space_error(error: &matrix_sdk_ui::spaces::Error) -> &'static str {
     match error {
