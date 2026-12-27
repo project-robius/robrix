@@ -284,6 +284,7 @@ impl ScriptHook for App {
 impl MatchEvent for App {
     fn handle_startup(&mut self, cx: &mut Cx) {
         cx.set_partial_repainting(true);
+        cx.exit_on_second_back("Press back again to exit Robrix");
         self.lifecycle.has_ui = true;
         let main_window = self.ui.window(cx, ids!(main_window));
         if let Err(e) = self.window_geom.restore(cx, main_window) {

@@ -85,6 +85,8 @@ script_mod! {
         padding: 10,
         // An empty input stays one line tall, ending its empty text in "…" if it doesn't fit.
         wrap_empty_text: false
+        // The cursor blinks for as long as the input has focus.
+        blink_timeout: 0.0
         scroll_bar_inset: (mod.widgets.TEXT_INPUT_SCROLL_BAR_INSET)
 
         draw_bg +: {
@@ -139,8 +141,9 @@ script_mod! {
 
     // A read-only CodeView with our light-theme syntax highlighting colors.
     mod.widgets.LightCodeView = mod.widgets.CodeView {
-        // Our code previews are read-only snippets, so they don't need a Find button over their text.
-        find_open +: { visible: false }
+        // Our code previews are read-only snippets, so they don't need to be searched.
+        with_find: false
+        with_goto: false
         editor +: {
             word_wrap: true
             scroll_bars +: {
