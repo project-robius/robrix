@@ -38,7 +38,7 @@ use crate::{
     },
     shared::{
         collapsible_html::handle_link_clicked,
-        html_or_plaintext::{HtmlOrPlaintextRef, HtmlOrPlaintextWidgetRefExt},
+        html_or_plaintext::{HtmlOrPlaintextRef, HtmlOrPlaintextWidgetRefExt, RobrixHtmlLinkAction},
         popup_list::{PopupKind, enqueue_popup_notification},
     },
     sliding_sync::{MatrixRequest, submit_async_request},
@@ -381,6 +381,10 @@ impl Widget for EditHistoryModal {
     fn handle_event(&mut self, cx: &mut Cx, event: &Event, scope: &mut Scope) {
         // We open the links that were clicked within this modal, since nothing else will.
         let mut inner_actions = cx.capture_actions(|cx| self.view.handle_event(cx, event, scope));
+        // A Matrix link opens in Robrix, behind this modal.
+        if inner_actions.iter().any(|action| matches!(action.as_widget_action().cast(), RobrixHtmlLinkAction::ClickedMatrixLink { .. })) {
+            cx.action(EditHistoryModalAction::Close);
+        }
         inner_actions.retain(|action| !handle_link_clicked(action));
         cx.extend_actions(inner_actions);
 
