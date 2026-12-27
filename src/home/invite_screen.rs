@@ -193,6 +193,7 @@ script_mod! {
                     align: Align{x: 0.5, y: 0.5}
                     font_size: 12
                     font_color: (COLOR_INVITE_SCREEN_TOPIC_TEXT)
+                    a +: { matrix_link_view +: { matrix_link +: { is_invite: true } } }
                 }
             }
         }

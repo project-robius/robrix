@@ -264,7 +264,7 @@ pub fn text_preview_of_message(
     TextPreview::from((text, BeforeText::UsernameWithColon))
 }
 
-/// Returns the HTML of a message or caption, with its URLs and rooms shown as links.
+/// Returns the HTML of a message or caption, with its URLs, rooms, and users shown as links.
 fn get_linkified_html(body: &str, formatted: Option<&FormattedBody>) -> String {
     match formatted.filter(|fb| fb.format == MessageFormat::Html) {
         Some(fb) => {

@@ -6496,6 +6496,7 @@ fn populate_message_view(
                         new_drawn_status.content_drawn = populate_text_message_content(
                             cx,
                             &html_or_plaintext_ref,
+                            None,
                             body,
                             formatted.as_ref(),
                             room_mention_room_id,
@@ -6532,6 +6533,7 @@ fn populate_message_view(
                         new_drawn_status.content_drawn = populate_text_message_content(
                             cx,
                             &html_or_plaintext_ref,
+                            None,
                             &sn.body,
                             Some(&FormattedBody {
                                 format: MessageFormat::Html,
@@ -6570,18 +6572,6 @@ fn populate_message_view(
                             true,
                         );
 
-                        // Prepend a "* <username> " to the emote body, as suggested by the Matrix spec.
-                        let (body, formatted) = if let Some(fb) = formatted.as_ref() {
-                            (
-                                Cow::from(&fb.body),
-                                Some(FormattedBody {
-                                    format: fb.format.clone(),
-                                    body: format!("* {} {}", htmlize::escape_text(&sender_name.name), fb.body),
-                                })
-                            )
-                        } else {
-                            (Cow::from(format!("* {} {}", sender_name.name, body)), None)
-                        };
                         let html_or_plaintext_ref =
                             item.html_or_plaintext(cx, ids!(content.message));
                         let mut link_preview_ref =
@@ -6589,7 +6579,8 @@ fn populate_message_view(
                         let link_previews_drawn = populate_text_message_content(
                             cx,
                             &html_or_plaintext_ref,
-                            &body,
+                            Some(&sender_name.name),
+                            body,
                             formatted.as_ref(),
                             room_mention_room_id,
                             get_keywords(),
@@ -6776,6 +6767,7 @@ fn populate_message_view(
                         new_drawn_status.content_drawn = populate_text_message_content(
                             cx,
                             &html_or_plaintext_ref,
+                            None,
                             &verification.body,
                             Some(&formatted),
                             room_mention_room_id,
@@ -7107,8 +7099,10 @@ fn message_in_list_item(cx: &Cx, template: LiveId, list_item: &WidgetRef) -> Wid
     }
 }
 
-/// Draws the Html or plaintext body of the given Text or Notice message, or an image's caption, into the `message_content_widget`.
+/// Draws the Html or plaintext body of the given Text, Notice, or Emote message, or an image's caption, into the `message_content_widget`.
 /// Also populates link previews if a link_preview_ref is provided.
+///
+/// If this is an emote, i.e., a `/me` message, the name of its `emote_sender` is shown in front of it.
 ///
 /// Any images in its Html and its link previews are hidden unless `should_show_media` is true,
 /// and any of the given `keywords` in its text are highlighted.
@@ -7117,6 +7111,7 @@ fn message_in_list_item(cx: &Cx, template: LiveId, list_item: &WidgetRef) -> Wid
 pub fn populate_text_message_content(
     cx: &mut Cx,
     message_content_widget: &HtmlOrPlaintextRef,
+    emote_sender: Option<&str>,
     body: &str,
     formatted_body: Option<&FormattedBody>,
     room_mention_room_id: Option<&OwnedRoomId>,
@@ -7129,17 +7124,28 @@ pub fn populate_text_message_content(
     /// If this is a room mention, replace `@room` text in `html` with a pill
     /// link to the room so it renders as a red room pill with the room's avatar.
     fn apply_room_mention<'a>(html: Cow<'a, str>, room_id: Option<&OwnedRoomId>) -> Cow<'a, str> {
-        if let Some(room_id) = room_id {
-            // Only replace @room if it's NOT already inside an <a> tag
-            // (some clients pre-link @room in the formatted_body).
-            if html.contains("@room") && !html.contains("\">@room</a>") {
-                return Cow::Owned(html.replace(
-                    "@room",
-                    &format!("<a href=\"https://matrix.to/#/{room_id}\">@room</a>"),
-                ));
-            }
+        const ROOM_MENTION: [char; 5] = ['@', 'r', 'o', 'o', 'm'];
+        let Some(room_id) = room_id else { return html };
+        // Some clients already link @room in the formatted_body, and it can be part of
+        // another link too, e.g., one to `@roombot:matrix.org`.
+        let html_with_pills = utils::wrap_html_text(&html, &["a"], "</a>", |_, text| {
+            text.windows(ROOM_MENTION.len()).enumerate()
+                .filter(|(_, chars)| *chars == ROOM_MENTION)
+                .map(|(i, chars)| (i..i + chars.len(), format!("<a href=\"https://matrix.to/#/{room_id}\">").into()))
+                .collect()
+        });
+        html_with_pills.map_or(html, Cow::Owned)
+    }
+
+    /// Puts an emote's "* <username> " in front of it, as suggested by the Matrix spec.
+    ///
+    /// The name isn't part of the message, so this has to come last, to keep an ID or keyword in it as it is.
+    fn add_emote_sender<'a>(text: Cow<'a, str>, emote_sender: Option<&str>, is_html: bool) -> Cow<'a, str> {
+        match emote_sender {
+            Some(name) if is_html => format!("* {} {text}", htmlize::escape_text(name)).into(),
+            Some(name) => format!("* {name} {text}").into(),
+            None => text,
         }
-        html
     }
 
     // The message was HTML-formatted rich text.
@@ -7153,7 +7159,7 @@ pub fn populate_text_message_content(
             Some(&mut links),
         );
         let html = highlight_keywords(apply_room_mention(linkified_html, room_mention_room_id), keywords);
-        message_content_widget.show_message_html(cx, &html, should_show_media);
+        message_content_widget.show_message_html(cx, &add_emote_sender(html, emote_sender, true), should_show_media);
     }
     // The message was non-HTML plaintext.
     else {
@@ -7162,9 +7168,13 @@ pub fn populate_text_message_content(
             Cow::Borrowed(plaintext) if room_mention_room_id.is_some() || keywords.is_some() => htmlize::escape_text(plaintext),
             linkified_html => linkified_html,
         };
-        match highlight_keywords(apply_room_mention(html, room_mention_room_id), keywords) {
-            Cow::Owned(html) => message_content_widget.show_html(cx, html.replace('\n', "<br>")),
-            Cow::Borrowed(plaintext) => message_content_widget.show_plaintext(cx, plaintext),
+        let html = highlight_keywords(apply_room_mention(html, room_mention_room_id), keywords);
+        let is_html = matches!(html, Cow::Owned(_));
+        let text = add_emote_sender(html, emote_sender, is_html);
+        if is_html {
+            message_content_widget.show_html(cx, text.replace('\n', "<br>"));
+        } else {
+            message_content_widget.show_plaintext(cx, text);
         }
     };
 
@@ -7207,6 +7217,7 @@ fn populate_media_caption(
         populate_text_message_content(
             cx,
             &item.html_or_plaintext(cx, ids!(content.message.caption_view.caption)),
+            None,
             backup_caption.unwrap_or_default(),
             formatted_caption,
             None,
@@ -7908,7 +7919,7 @@ pub fn populate_preview_of_timeline_item(
         match m.msgtype() {
             MessageType::Text(TextMessageEventContent { body, formatted, .. })
             | MessageType::Notice(NoticeMessageEventContent { body, formatted, .. }) => {
-                let _ = populate_text_message_content(cx, widget_out, body, formatted.as_ref(), None, None, None, None, None, should_show_media);
+                let _ = populate_text_message_content(cx, widget_out, None, body, formatted.as_ref(), None, None, None, None, None, should_show_media);
                 return;
             }
             _ => { } // fall through to the general case for all timeline items below.
