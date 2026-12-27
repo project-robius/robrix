@@ -1,19 +1,20 @@
 //! How a candidate event becomes a shown message, and how reads, dismissals and replies change notifications.
 
 use std::{collections::BTreeSet, mem};
+use futures_util::future::join_all;
 use matrix_sdk::{
     Client, Room, RoomRecencyStamp, RoomState, check_validity_of_replacement_events,
     deserialized_responses::{RawAnySyncOrStrippedTimelineEvent, TimelineEvent},
-    event_cache::{DecryptionRetryRequest, RedecryptorReport},
+    event_cache::{DecryptionRetryRequest, RedecryptorReport, RoomEventCache},
     notification_settings::RoomNotificationMode,
-    serde_helpers::{extract_relation, extract_thread_root},
+    serde_helpers::{extract_relation, extract_thread_root, extract_timestamp},
 };
 use matrix_sdk_base::RoomInfoNotableUpdateReasons;
 use robius_notifications::MAX_CONVERSATION_MESSAGES;
 use ruma::{
     EventId, MilliSecondsSinceUnixEpoch, OwnedEventId, OwnedRoomId, OwnedUserId, RoomId,
     events::{
-        AnyStrippedStateEvent, AnySyncMessageLikeEvent, AnySyncTimelineEvent, SyncMessageLikeEvent,
+        AnyStrippedStateEvent, AnySyncMessageLikeEvent, AnySyncStateEvent, AnySyncTimelineEvent, SyncMessageLikeEvent, SyncStateEvent,
         media_preview_config::MediaPreviewConfigEventContent,
         relation::RelationType,
         room::{encrypted::EncryptedEventScheme, message::{MessageType, Relation}},
@@ -22,23 +23,33 @@ use ruma::{
     serde::Raw,
 };
 use rustc_hash::{FxHashMap, FxHashSet};
+use tokio::time::{Instant, timeout_at};
 use crate::{
+    persistence::{HandledEvent, SavedMessage},
     settings::{app_preferences::AutoShowMedia, media_preview_config::get_room_media_rules},
-    sliding_sync::{TimelineKind, get_room_event_cache, is_listed_joined_room, is_outdated_room},
+    sliding_sync::{TimelineKind, get_room_event_cache, has_unread_notifying_messages, is_listed_joined_room, is_outdated_room},
 };
 use super::{
     NotificationKey, NotificationPrefs, OwnReceipt, PendingAction, VisibleScreens, get_conversation_id,
     images::{MessageImage, get_strictness},
-    read_state::{ReadCheck, get_read_events},
-    render::{MessageBody, ShownMessage, get_message_content, get_message_type_text, get_sender_profile, get_tap_event_id},
+    levels::{are_room_upgrades_off, makes_sound},
+    push_work::ROOM_KEY_TIMEOUT,
+    read_state::{ReadCheck, ThreadChange, get_read_events, is_unavailable},
+    render::{MessageBody, ShownMessage, get_invite_details, get_message_content, get_message_type_text, get_sender_profile, get_tap_event_id},
     task::{NotificationKind, NotificationsTaskState, TimelineNotification},
     unsent_messages::is_message_deleted,
 };
 
-/// An event that may notify, once its room's event cache holds it.
+/// An event that may notify.
 pub(crate) enum Candidate {
     /// An event whose push rules say to notify.
-    Notified { room: Room, event: RawAnySyncOrStrippedTimelineEvent, actions: Vec<Action> },
+    Notified {
+        room: Room,
+        event: RawAnySyncOrStrippedTimelineEvent,
+        actions: Vec<Action>,
+        /// Whether we already had it, but couldn't decrypt it until now.
+        is_newly_decrypted: bool,
+    },
     /// An event the SDK couldn't decrypt yet, which may notify once its room key arrives.
     Undecrypted { room: Room, event_id: OwnedEventId, session_id: String, thread_root_event_id: Option<OwnedEventId> },
 }
@@ -58,6 +69,23 @@ impl Candidate {
             Self::Undecrypted { event_id, .. } => Some(event_id.clone()),
         }
     }
+
+    /// Returns the root of the thread that its event is in.
+    fn thread_root_event_id(&self) -> Option<OwnedEventId> {
+        match self {
+            Self::Notified { event: RawAnySyncOrStrippedTimelineEvent::Sync(event), .. } => extract_thread_root(event),
+            Self::Notified { .. } => None,
+            Self::Undecrypted { thread_root_event_id, .. } => thread_root_event_id.clone(),
+        }
+    }
+
+    /// Returns when its event was sent, if we know that.
+    fn sent_at(&self) -> Option<MilliSecondsSinceUnixEpoch> {
+        match self {
+            Self::Notified { event: RawAnySyncOrStrippedTimelineEvent::Sync(event), .. } => extract_timestamp(event, MilliSecondsSinceUnixEpoch::now()),
+            _ => None,
+        }
+    }
 }
 
 /// An event we couldn't decrypt yet, kept until its room key arrives.
@@ -72,7 +100,11 @@ pub(crate) struct UndecryptedEvent {
 pub(crate) struct Invites {
     /// The ones pending before we started come first, then the rest in the order they arrived.
     pub pending: Vec<PendingInvite>,
+    /// The ones from users the user ignores, which stay hidden until the user stops ignoring them.
+    ignored: Vec<PendingInvite>,
     pub needs_render: bool,
+    /// Whether the next render shows the notification again even if it isn't showing.
+    pub needs_repost: bool,
     pub has_unsaved_changes: bool,
     /// The invites an earlier run saved, along with whether the user had seen each one.
     saved: Vec<(OwnedRoomId, bool)>,
@@ -84,6 +116,8 @@ pub(crate) struct Invites {
 pub(crate) struct PendingInvite {
     pub room_id: OwnedRoomId,
     pub is_seen: bool,
+    /// Whether it makes a sound when the invites notification alerts for it.
+    pub has_sound: bool,
     /// Whether the next post of the invites notification alerts for it.
     pub is_new: bool,
 }
@@ -95,25 +129,45 @@ impl Invites {
 
     /// Adds the invites that were already pending when this task started, which never alert,
     /// in the order an earlier run saved them and seen if the user had seen them.
-    pub(crate) fn add_known_invites(&mut self, client: &Client) {
+    pub(crate) async fn add_known_invites(&mut self, client: &Client) {
         let invited_room_ids: Vec<OwnedRoomId> = client.invited_rooms().iter().map(|room| room.room_id().to_owned()).collect();
         let still_pending = self.saved.iter().filter(|(room_id, _)| invited_room_ids.contains(room_id)).cloned();
         let known_invites: Vec<_> = still_pending.chain(invited_room_ids.iter().map(|room_id| (room_id.clone(), false))).collect();
         for (room_id, is_seen) in known_invites {
             if !self.contains(&room_id) {
-                self.pending.push(PendingInvite { room_id, is_seen, is_new: false });
+                self.pending.push(PendingInvite { room_id, is_seen, has_sound: false, is_new: false });
             }
         }
+        self.update_ignored_invites(client).await;
         self.has_unsaved_changes |= self.pending.iter()
             .map(|invite| (&invite.room_id, invite.is_seen))
             .ne(self.saved.iter().map(|(room_id, is_seen)| (room_id, *is_seen)));
         self.known_recency_stamp = client.rooms().iter().filter_map(|room| room.recency_stamp()).max();
     }
 
+    /// Hides the invites from users the user ignores, and brings back the ones from users they don't ignore anymore.
+    async fn update_ignored_invites(&mut self, client: &Client) {
+        let mut invites = mem::take(&mut self.ignored);
+        // We don't keep track of what happened to these.
+        invites.retain(|invite| client.get_room(&invite.room_id).is_some_and(|room| room.state() == RoomState::Invited));
+        invites.append(&mut self.pending);
+        for invite in invites {
+            let is_ignored = match client.get_room(&invite.room_id) {
+                Some(room) => get_invite_details(&room).await.is_none(),
+                None => false,
+            };
+            if is_ignored {
+                self.ignored.push(PendingInvite { is_new: false, ..invite });
+            } else if !self.contains(&invite.room_id) {
+                self.pending.push(invite);
+            }
+        }
+    }
+
     /// Adds an invite that the notification service extension showed, which doesn't alert again.
     pub(crate) fn add_pushed_invite(&mut self, room_id: &RoomId) {
         if self.contains(room_id) { return }
-        self.pending.push(PendingInvite { room_id: room_id.to_owned(), is_seen: false, is_new: false });
+        self.pending.push(PendingInvite { room_id: room_id.to_owned(), is_seen: false, has_sound: false, is_new: false });
         self.has_unsaved_changes = true;
     }
 
@@ -142,7 +196,7 @@ impl Invites {
         }
     }
 
-    fn remove_invite(&mut self, room_id: &RoomId) {
+    pub(crate) fn remove_invite(&mut self, room_id: &RoomId) {
         let Some(index) = self.pending.iter().position(|invite| invite.room_id == room_id) else { return };
         if !self.pending.remove(index).is_seen {
             self.needs_render = true;
@@ -152,14 +206,14 @@ impl Invites {
 }
 
 impl NotificationsTaskState {
-    /// Judges an event that may notify, once its room's event cache holds it.
+    /// Judges an event that may notify, or has it wait until candidates in its room can be judged.
     pub(crate) async fn judge_candidate(&mut self, candidate: Candidate) {
         let room_id = candidate.room().room_id().to_owned();
         self.waiting.entry(room_id.clone()).or_default().push(candidate);
         self.judge_waiting_candidates_in_room(&room_id).await;
     }
 
-    /// Judges every waiting candidate whose event reached its room's event cache.
+    /// Judges every waiting candidate.
     ///
     /// Call it once candidates can be judged again: after a UI attaches, after a fresh login's first sync,
     /// or after we take over what an earlier run left showing.
@@ -184,12 +238,13 @@ impl NotificationsTaskState {
     pub(crate) async fn on_room_info_updated(&mut self, room_id: &RoomId, reasons: RoomInfoNotableUpdateReasons) {
         let room = self.client.get_room(room_id);
         let is_membership_changed = reasons.contains(RoomInfoNotableUpdateReasons::MEMBERSHIP);
+        let state = room.as_ref().map(|room| room.state());
+        // Accepting, declining or losing an invite is the only thing that removes it. If a push showed one that the user accepted
+        // on another device before we got its room, that's no change to us.
+        if state == Some(RoomState::Joined) || is_membership_changed && state != Some(RoomState::Invited) {
+            self.invites.remove_invite(room_id);
+        }
         if is_membership_changed {
-            let state = room.as_ref().map(|room| room.state());
-            // Accepting, declining or losing an invite is the only thing that removes it.
-            if state != Some(RoomState::Invited) {
-                self.invites.remove_invite(room_id);
-            }
             // The user left the room, or was kicked or banned from it.
             if !matches!(state, Some(RoomState::Joined | RoomState::Invited | RoomState::Knocked)) {
                 // Its threads that we know of are conversations of their own.
@@ -203,6 +258,7 @@ impl NotificationsTaskState {
                 self.waiting.remove(room_id);
                 self.undecrypted.remove(room_id);
                 self.handled.remove_room(room_id);
+                self.gaps.remove_room(room_id);
                 self.handle_crate_result(robius_notifications::remove_conversation(room_id.as_str()));
                 for conversation_id in thread_conversation_ids {
                     self.handle_crate_result(robius_notifications::remove_conversation(&conversation_id));
@@ -235,6 +291,24 @@ impl NotificationsTaskState {
     pub(crate) async fn on_own_receipt_received(&mut self, room_id: &RoomId) {
         let Some(room) = self.client.get_room(room_id) else { return };
         self.remove_read_messages(&room).await;
+        self.thread_watchers.start_receipt_checks(room_id);
+        self.update_thread_watchers(room_id);
+    }
+
+    /// Removes the shown messages of a thread that the user read, here or on another device.
+    pub(crate) async fn on_watched_thread_changed(&mut self, change: ThreadChange) {
+        match change {
+            ThreadChange::Receipts { room_id } => {
+                if let Some(room) = self.client.get_room(&room_id) {
+                    self.remove_read_messages(&room).await;
+                }
+            }
+            ThreadChange::ReadUntil { room_id, thread_root_event_id, time } => {
+                self.remove_shown_messages(&room_id, |message| {
+                    message.thread_root_event_id.as_ref() == Some(&thread_root_event_id) && message.timestamp <= time
+                });
+            }
+        }
     }
 
     /// Checks every room again, after an update stream lagged and may have dropped updates.
@@ -269,21 +343,24 @@ impl NotificationsTaskState {
                         // It didn't notify as ciphertext, so now it's a new candidate.
                         if actions.iter().any(Action::should_notify) {
                             let event = RawAnySyncOrStrippedTimelineEvent::Sync(event.into_raw());
-                            self.judge_candidate(Candidate::Notified { room: room.clone(), event, actions }).await;
+                            self.judge_candidate(Candidate::Notified { room: room.clone(), event, actions, is_newly_decrypted: true }).await;
                         }
                         continue;
                     }
                     // Its text and image replace "Encrypted message" quietly, or it goes if it turns out not to notify.
                     let decrypted = match event.raw().deserialize() {
-                        Ok(AnySyncTimelineEvent::MessageLike(decrypted))
+                        Ok(decrypted @ AnySyncTimelineEvent::MessageLike(_))
                             if actions.iter().any(Action::should_notify)
                             && !matches!(extract_relation(event.raw()), Some((RelationType::Replacement, _))) => Some(decrypted),
                         _ => None,
                     };
                     let edit = get_newest_edit(&event, &edits);
-                    let tap_event_id = match &decrypted {
-                        Some(decrypted) => get_tap_event_id(&room, decrypted).await,
-                        None => None,
+                    let (tap_event_id, has_sound) = match &decrypted {
+                        Some(decrypted) => (
+                            get_tap_event_id(&room, decrypted).await,
+                            makes_sound(&room, decrypted, event.raw(), &actions).await,
+                        ),
+                        None => (None, false),
                     };
                     let timeline = self.find_shown_message(&room_id, &event_id);
                     let is_updated = timeline.as_ref()
@@ -293,6 +370,7 @@ impl NotificationsTaskState {
                             (message.body, message.image) = get_message_content(decrypted.as_ref()?, edit.as_ref(), &message.sender_name)?;
                             message.tap_event_id = tap_event_id;
                             message.is_mention = actions.iter().any(Action::is_highlight);
+                            message.has_sound = has_sound;
                             Some(())
                         })
                         .is_some();
@@ -316,15 +394,14 @@ impl NotificationsTaskState {
     }
 
     /// Removes the shown messages of users the user now ignores, and hides their invites.
-    pub(crate) fn on_ignored_users_changed(&mut self, ignored_user_ids: &[OwnedUserId]) {
+    pub(crate) async fn on_ignored_users_changed(&mut self, ignored_user_ids: &[OwnedUserId]) {
         let room_ids: FxHashSet<OwnedRoomId> = self.timelines.keys().map(|timeline| timeline.room_id().clone()).collect();
         for room_id in room_ids {
             self.remove_shown_messages(&room_id, |message| ignored_user_ids.contains(&message.sender_id));
         }
-        // Rendering leaves out invites from ignored users.
-        if self.invites.get_unseen_invites().next().is_some() {
-            self.invites.needs_render = true;
-        }
+        self.invites.update_ignored_invites(&self.client).await;
+        self.invites.needs_render = true;
+        self.invites.has_unsaved_changes = true;
     }
 
     /// Records what's on screen now, and clears what the user just opened that doesn't need to stay up.
@@ -475,8 +552,8 @@ impl NotificationsTaskState {
         }
     }
 
-    /// Removes what one of the user's own receipts covers as soon as the server takes it, before sync brings it back.
-    pub(crate) async fn on_own_receipt_sent(&mut self, receipt: OwnReceipt) {
+    /// Removes what one of the user's own receipts covers right away, before sync brings it back.
+    pub(crate) async fn on_own_receipt_added(&mut self, receipt: OwnReceipt) {
         match receipt {
             OwnReceipt::Timeline { timeline, event_id } => {
                 self.take_over_room_notifications(timeline.room_id()).await;
@@ -572,7 +649,7 @@ impl NotificationsTaskState {
     /// We only know the newest event it showed in each timeline, and without those the room's count decides.
     pub(crate) async fn is_legacy_notification_unread(&self, room: &Room, timeline: &TimelineKind) -> bool {
         let Some(posted_events) = self.posted_events.get(timeline) else {
-            return room.num_unread_notifications() > 0;
+            return has_unread_notifying_messages(room);
         };
         let posted = posted_events.iter().map(|(event_id, thread_root_event_id)| (event_id, thread_root_event_id, None));
         let read_events = get_read_events(room, posted, ReadCheck::ShownMessage).await;
@@ -584,20 +661,31 @@ impl NotificationsTaskState {
     /// A room's notification from before threads had their own also showed its threads' messages,
     /// which go back into their threads' notifications, and those show again.
     ///
+    /// Until the `fetch_deadline`, it fetches the ones that aren't in the event cache anymore.
     /// Returns `false` without changing anything if none were saved or an unread one can't be loaded.
-    pub(crate) async fn restore_timeline_notification(&mut self, room: &Room, timeline: &TimelineKind) -> bool {
+    pub(crate) async fn restore_timeline_notification(&mut self, room: &Room, timeline: &TimelineKind, fetch_deadline: Option<Instant>) -> bool {
         let room_id = room.room_id();
         let Some(saved_messages) = self.posted_messages.get(timeline).cloned() else { return false };
+        let Some((event_cache, _drop_handles)) = get_room_event_cache(&self.client, room_id).await else { return false };
+        let mut fetched_events = match fetch_deadline {
+            Some(deadline) => fetch_uncached_events(room, &event_cache, &saved_messages, deadline).await,
+            None => FxHashMap::default(),
+        };
         let saved_events = saved_messages.iter().map(|saved| {
-            (&*saved.event_id, saved.thread_root_event_id.as_deref(), saved.content.as_ref().map(|content| content.timestamp))
+            let timestamp = saved.content.as_ref().map(|content| content.timestamp)
+                .or_else(|| fetched_events.get(&saved.event_id)?.as_ref()?.0.timestamp());
+            (&*saved.event_id, saved.thread_root_event_id.as_deref(), timestamp)
         });
         let read_events = get_read_events(room, saved_events, ReadCheck::ShownMessage).await;
-        let Some((event_cache, _drop_handles)) = get_room_event_cache(&self.client, room_id).await else { return false };
         let mut messages = Vec::new();
         let mut undecrypted_events = FxHashMap::default();
         for saved in saved_messages {
             if read_events.contains(&saved.event_id) { continue }
-            let found = event_cache.find_event_with_relations(&saved.event_id, Some(vec![RelationType::Replacement])).await;
+            let found = match fetched_events.remove(&saved.event_id) {
+                Some(None) => continue,
+                Some(fetched) => Ok(fetched),
+                None => event_cache.find_event_with_relations(&saved.event_id, Some(vec![RelationType::Replacement])).await,
+            };
             let Ok(Some((event, edits))) = found else {
                 // What the notification service extension showed may not be in our event cache yet, but it's saved.
                 let Some((message, session_id)) = ShownMessage::from_saved(saved) else { return false };
@@ -609,7 +697,7 @@ impl NotificationsTaskState {
                 messages.push(message);
                 continue;
             };
-            let Ok(AnySyncTimelineEvent::MessageLike(message)) = event.raw().deserialize() else { return false };
+            let Ok(message) = event.raw().deserialize() else { return false };
             if self.client.is_user_ignored(message.sender()).await { continue }
             let (sender_name, sender_avatar_uri) = get_sender_profile(room, message.sender()).await;
             // One that was redacted since stays gone.
@@ -626,18 +714,21 @@ impl NotificationsTaskState {
                 sender_id: message.sender().to_owned(),
                 sender_name,
                 sender_avatar_uri,
+                is_mention: body != MessageBody::RoomUpgraded
+                    && actions.map_or(saved.is_mention, |actions| actions.iter().any(Action::is_highlight)),
                 body,
                 image,
                 timestamp: message.origin_server_ts().min(MilliSecondsSinceUnixEpoch::now()),
-                is_mention: actions.map_or(saved.is_mention, |actions| actions.iter().any(Action::is_highlight)),
+                has_sound: false,
                 is_new: false,
             });
         }
         if !undecrypted_events.is_empty() {
             self.undecrypted.entry(room_id.to_owned()).or_default().extend(undecrypted_events);
         }
-        // Each message goes back into the notification of its own timeline,
-        // which shows again unless it's the notification that showed it.
+        // Each message goes back into the notification of its own timeline, which shows again
+        // unless it's the notification that showed it and we know that the OS got that.
+        let is_unconfirmed = self.unconfirmed_posts.remove(&NotificationKey::for_timeline(&self.own_user_id, timeline)).is_some();
         let mut restored = FxHashMap::default();
         restored.insert(timeline.clone(), Vec::new());
         for message in messages {
@@ -645,7 +736,7 @@ impl NotificationsTaskState {
             restored.entry(message_timeline).or_insert_with(Vec::new).push(message);
         }
         for (restored_timeline, messages) in restored {
-            let needs_repost = restored_timeline != *timeline;
+            let needs_repost = is_unconfirmed || restored_timeline != *timeline;
             let notification = self.timelines.entry(restored_timeline)
                 .or_insert_with(|| TimelineNotification::new(NotificationKind::Live));
             // A thread's own notification may be up already, with newer messages.
@@ -661,6 +752,8 @@ impl NotificationsTaskState {
             notification.needs_render = true;
             notification.needs_repost |= needs_repost;
         }
+        // The user may have read them since that run.
+        self.thread_watchers.start_receipt_checks(room_id);
         self.update_thread_watchers(room_id);
         true
     }
@@ -676,54 +769,53 @@ impl NotificationsTaskState {
         for timeline in timelines {
             // Restoring a room's notification from before threads had their own can bring back a thread's.
             if !self.timelines.contains_key(&timeline) {
-                self.restore_timeline_notification(&room, &timeline).await;
+                self.restore_timeline_notification(&room, &timeline, None).await;
             }
         }
     }
 
     /// Returns whether an earlier run's notification in this room still waits to be taken over.
-    fn has_unrestored_notifications(&self, room_id: &RoomId) -> bool {
+    pub(crate) fn has_unrestored_notifications(&self, room_id: &RoomId) -> bool {
         self.posted_messages.keys().any(|timeline| timeline.room_id() == room_id && !self.timelines.contains_key(timeline))
     }
 
+    /// Returns whether we can judge candidates now: not without a UI or a push we're handling,
+    /// nor before a fresh login's first sync, since we don't know what's history until then.
+    pub(crate) fn can_judge(&self) -> bool {
+        (self.is_ui_attached || self.has_push_work()) && !self.handled.is_waiting_for_first_sync()
+    }
+
     async fn judge_waiting_candidates_in_room(&mut self, room_id: &RoomId) {
-        // Nothing is judged without a UI or a push we're handling,
-        // and a fresh login doesn't know what's history before its first sync.
-        if !(self.is_ui_attached || self.has_push_work()) || self.handled.is_waiting_for_first_sync() { return }
+        if !self.can_judge() { return }
         // A room an earlier run showed waits until we take its notifications over, so its new messages join the old ones.
         if self.has_unrestored_notifications(room_id) { return }
         let Some(candidates) = self.waiting.remove(room_id) else { return };
-        let mut still_waiting = Vec::new();
         for candidate in candidates {
-            still_waiting.extend(self.judge_candidate_if_cached(candidate).await);
-        }
-        if !still_waiting.is_empty() {
-            self.waiting.insert(room_id.to_owned(), still_waiting);
+            self.judge_candidate_now(candidate).await;
         }
     }
 
-    /// Judges a candidate if its room's event cache has its event, else hands it back to keep waiting.
-    async fn judge_candidate_if_cached(&mut self, candidate: Candidate) -> Option<Candidate> {
-        let event_id = match &candidate {
-            // Invites don't have an event cache to wait for.
-            Candidate::Notified { room, event: RawAnySyncOrStrippedTimelineEvent::Stripped(event), .. } => {
-                self.judge_invite(room, event).await;
-                return None;
-            }
-            Candidate::Notified { event: RawAnySyncOrStrippedTimelineEvent::Sync(event), .. } => {
-                let Ok(Some(event_id)) = event.get_field::<OwnedEventId>("event_id") else { return None };
-                event_id
-            }
-            Candidate::Undecrypted { event_id, .. } => event_id.clone(),
-        };
+    /// Judges a candidate as its room's event cache has it, or as it came if it's not there.
+    async fn judge_candidate_now(&mut self, candidate: Candidate) {
+        // Invites aren't in an event cache.
+        if let Candidate::Notified { room, event: RawAnySyncOrStrippedTimelineEvent::Stripped(event), actions, .. } = &candidate {
+            self.judge_invite(room, event, actions).await;
+            return;
+        }
+        let Some(event_id) = candidate.event_id() else { return };
         let room = candidate.room().clone();
+        if self.handled.is_handled(room.room_id(), &event_id) { return }
+        if self.is_older_than_dismissed_message(&candidate, &event_id).await {
+            let event = HandledEvent { event_id, sent_at: candidate.sent_at(), was_shown: false };
+            self.mark_event_as_handled(room.room_id(), event).await;
+            return;
+        }
         // The event cache's copy is the freshest one, since it's decrypted or redacted in place.
+        // It gets a sync's events before we get their candidates, so there's no use in waiting for a missing one:
+        // someone was blocked meanwhile, which empties the event cache.
         let cached_event = match get_room_event_cache(&self.client, room.room_id()).await {
-            Some((event_cache, _drop_handles)) => match event_cache.find_event_with_relations(&event_id, Some(vec![RelationType::Replacement])).await {
-                Ok(Some(event_and_edits)) => Some(event_and_edits),
-                _ => return Some(candidate),
-            },
-            // Without an event cache there's nothing to wait for, so we judge the event as it came.
+            Some((event_cache, _drop_handles)) =>
+                event_cache.find_event_with_relations(&event_id, Some(vec![RelationType::Replacement])).await.ok().flatten(),
             None => None,
         };
         match candidate {
@@ -731,7 +823,7 @@ impl NotificationsTaskState {
                 let (event, actions, edit) = match cached_event {
                     // We judge a reference like a poll response by its real push rules, so only once it's decrypted.
                     Some((cached_event, _)) if cached_event.kind.is_utd()
-                        && matches!(extract_relation(cached_event.raw()), Some((RelationType::Reference, _))) => return None,
+                        && matches!(extract_relation(cached_event.raw()), Some((RelationType::Reference, _))) => return,
                     Some((cached_event, edits)) => {
                         let actions = cached_event.push_actions().map_or(actions, <[Action]>::to_vec);
                         let edit = get_newest_edit(&cached_event, &edits);
@@ -742,7 +834,7 @@ impl NotificationsTaskState {
                 self.judge_timeline_event(&room, &event_id, &event, &actions, edit).await;
             }
             Candidate::Undecrypted { session_id, thread_root_event_id, .. } => {
-                let (cached_event, edits) = cached_event?;
+                let Some((cached_event, edits)) = cached_event else { return };
                 if !cached_event.kind.is_utd() {
                     // It was decrypted before we got to it, so it's judged like any other event.
                     let actions = cached_event.push_actions().map(<[Action]>::to_vec).unwrap_or_default();
@@ -750,24 +842,51 @@ impl NotificationsTaskState {
                         let edit = get_newest_edit(&cached_event, &edits);
                         self.judge_timeline_event(&room, &event_id, cached_event.raw(), &actions, edit).await;
                     }
-                    return None;
+                    return;
+                }
+                let room_id = room.room_id();
+                let sent_at = extract_timestamp(cached_event.raw(), MilliSecondsSinceUnixEpoch::now());
+                if sent_at.is_none_or(|sent_at| self.handled.is_history(sent_at)) {
+                    self.mark_event_as_handled(room_id, HandledEvent { event_id, sent_at, was_shown: false }).await;
+                    return;
                 }
                 // We keep it in case it notifies once its room key arrives, which never happens in a muted room.
-                let room_id = room.room_id();
                 let is_new = !self.undecrypted.get(room_id).is_some_and(|events| events.contains_key(&event_id))
-                    && !self.handled.is_handled(room_id, &event_id)
-                    && cached_event.sender().is_some_and(|sender| sender != room.own_user_id())
-                    && cached_event.timestamp().is_some_and(|timestamp|
-                        !self.handled.is_history(room_id, timestamp.min(MilliSecondsSinceUnixEpoch::now()))
-                    );
+                    && cached_event.sender().is_some_and(|sender| sender != room.own_user_id());
                 if is_new && room.user_defined_notification_mode().await != Some(RoomNotificationMode::Mute) {
                     let undecrypted = UndecryptedEvent { session_id, thread_root_event_id, is_shown: false };
                     self.undecrypted.entry(room_id.to_owned()).or_default().insert(event_id, undecrypted);
+                    self.room_key_deadline = Some(Instant::now() + ROOM_KEY_TIMEOUT);
                 }
             }
             Candidate::Notified { .. } => {}
         }
-        None
+    }
+
+    /// Returns whether the event came before a message in its timeline that we already showed, and that the user then
+    /// dismissed or read, so it doesn't show anymore either.
+    ///
+    /// We get such an event late if a sync skipped it, or if the notification service extension left it out.
+    async fn is_older_than_dismissed_message(&self, candidate: &Candidate, event_id: &EventId) -> bool {
+        // Whether this one notifies wasn't clear before.
+        if matches!(candidate, Candidate::Notified { is_newly_decrypted: true, .. }) { return false }
+        let room_id = candidate.room().room_id();
+        let thread_root_event_id = candidate.thread_root_event_id();
+        // It joins what's still showing. A notification without messages goes with the next render, unless an earlier run
+        // or a quick reply left it.
+        let timeline = TimelineKind::new(room_id.to_owned(), thread_root_event_id.clone());
+        if self.timelines.get(&timeline).is_some_and(|shown| shown.kind != NotificationKind::Live || !shown.messages.is_empty()) { return false }
+        let Some((event_cache, _drop_handles)) = get_room_event_cache(&self.client, room_id).await else { return false };
+        let was_newer_one_shown = event_cache.rfind_map_event_in_memory_by(|event| {
+            let cached_event_id = event.event_id()?;
+            if cached_event_id == event_id { return Some(false) }
+            let was_shown = self.handled.was_shown(room_id, cached_event_id)
+                && extract_thread_root(event.raw()) == thread_root_event_id
+                // One that got deleted since doesn't count.
+                && get_notifying_event(event.raw()).is_some();
+            was_shown.then_some(true)
+        }).await;
+        matches!(was_newer_one_shown, Ok(Some(true)))
     }
 
     /// Judges a timeline event whose push rules say to notify, adding it to its timeline's notification if it should show.
@@ -780,12 +899,22 @@ impl NotificationsTaskState {
         edit: Option<MessageType>,
     ) {
         let room_id = room.room_id();
-        if self.find_shown_message(room_id, event_id).is_some() || self.handled.is_handled(room_id, event_id) { return }
+        if self.find_shown_message(room_id, event_id).is_some() { return }
         let message = self.get_message_to_show(room, event, actions, edit.as_ref()).await;
-        self.handled.mark_event_as_handled(room_id, event_id);
+        let sent_at = extract_timestamp(event, MilliSecondsSinceUnixEpoch::now());
+        self.mark_event_as_handled(room_id, HandledEvent { event_id: event_id.to_owned(), sent_at, was_shown: message.is_some() }).await;
         match message {
             Some((message, session_id)) => self.add_shown_message(room_id, message, session_id).await,
             None => { remove_undecrypted_event(&mut self.undecrypted, room_id, event_id); }
+        }
+    }
+
+    /// Remembers that we handled an event, at its place among the others that we handled in the room.
+    pub(crate) async fn mark_event_as_handled(&mut self, room_id: &RoomId, event: HandledEvent) {
+        match self.count_newer_events(room_id, &event.event_id, |id| self.handled.is_handled(room_id, id)).await {
+            (num_newer_events, true) => self.handled.mark_event_as_handled(room_id, event, num_newer_events),
+            // The SDK may have unloaded it, and then only the timestamps can tell.
+            (_, false) => self.handled.mark_events_as_handled(room_id, [event]),
         }
     }
 
@@ -799,14 +928,15 @@ impl NotificationsTaskState {
         actions: &[Action],
         edit: Option<&MessageType>,
     ) -> Option<(ShownMessage, Option<String>)> {
-        let event = get_notifying_message(raw_event)?;
+        let event = get_notifying_event(raw_event)?;
         if !is_listed_joined_room(room) { return None }
         let timestamp = event.origin_server_ts().min(MilliSecondsSinceUnixEpoch::now());
-        if self.handled.is_history(room.room_id(), timestamp)
+        if self.handled.is_history(timestamp)
             || self.prefs.as_ref().is_some_and(|prefs| !prefs.is_enabled)
             || !self.is_available
             || !actions.iter().any(Action::should_notify)
             || self.client.is_user_ignored(event.sender()).await
+            || (matches!(event, AnySyncTimelineEvent::State(_)) && are_room_upgrades_off(&self.client).await)
         {
             return None;
         }
@@ -818,11 +948,12 @@ impl NotificationsTaskState {
         let timeline = TimelineKind::new(room.room_id().to_owned(), thread_root_event_id.clone());
         if self.is_app_active && self.visible.timelines.contains(&timeline) { return None }
 
-        build_shown_message(room, &event, thread_root_event_id, actions, edit).await
+        let has_sound = makes_sound(room, &event, raw_event, actions).await;
+        build_shown_message(room, &event, thread_root_event_id, actions, has_sound, edit).await
     }
 
     /// Adds a new invite to the invites notification.
-    async fn judge_invite(&mut self, room: &Room, event: &Raw<AnyStrippedStateEvent>) {
+    async fn judge_invite(&mut self, room: &Room, event: &Raw<AnyStrippedStateEvent>, actions: &[Action]) {
         let room_id = room.room_id();
         if room.state() != RoomState::Invited || self.invites.contains(room_id) { return }
         if let Ok(Some(inviter_id)) = event.get_field::<OwnedUserId>("sender")
@@ -836,7 +967,7 @@ impl NotificationsTaskState {
             && self.invites.known_recency_stamp.is_some_and(|known_recency_stamp| recency_stamp <= known_recency_stamp)
         {
             let is_seen = self.invites.saved.iter().any(|(saved_room_id, is_seen)| saved_room_id == room_id && *is_seen);
-            self.invites.pending.insert(0, PendingInvite { room_id: room_id.to_owned(), is_seen, is_new: false });
+            self.invites.pending.insert(0, PendingInvite { room_id: room_id.to_owned(), is_seen, has_sound: false, is_new: false });
             return;
         }
         // With notifications off it counts as seen, so turning them on doesn't show it.
@@ -844,6 +975,7 @@ impl NotificationsTaskState {
         self.invites.pending.push(PendingInvite {
             room_id: room_id.to_owned(),
             is_seen,
+            has_sound: actions.iter().any(|action| action.sound().is_some()),
             is_new: !is_seen,
         });
         if !is_seen {
@@ -856,8 +988,12 @@ impl NotificationsTaskState {
     /// It alerts if it's the newest, while an older one the server sent late only alerts if it's the first mention.
     async fn add_shown_message(&mut self, room_id: &RoomId, mut message: ShownMessage, session_id: Option<String>) {
         let timeline = TimelineKind::new(room_id.to_owned(), message.thread_root_event_id.clone());
-        let (num_newer_messages, _) = self.count_newer_messages(&timeline, &message.event_id).await;
+        let (mut num_newer_messages, is_in_memory) = self.count_newer_messages(&timeline, &message.event_id).await;
         let state = self.timelines.entry(timeline).or_insert_with(|| TimelineNotification::new(NotificationKind::Live));
+        // The SDK may have unloaded it, and then only the timestamps can tell.
+        if !is_in_memory {
+            num_newer_messages = state.messages.iter().filter(|shown| shown.timestamp > message.timestamp).count();
+        }
         let index = state.messages.len().saturating_sub(num_newer_messages);
         // It would be the first message the cap drops.
         if index == 0 && state.messages.len() >= MAX_CONVERSATION_MESSAGES {
@@ -873,6 +1009,7 @@ impl NotificationsTaskState {
                 is_shown: true,
             };
             self.undecrypted.entry(room_id.to_owned()).or_default().insert(message.event_id.clone(), undecrypted);
+            self.room_key_deadline = Some(Instant::now() + ROOM_KEY_TIMEOUT);
         }
         // A new message replaces what a quick reply or an earlier run left.
         state.kind = NotificationKind::Live;
@@ -891,18 +1028,24 @@ impl NotificationsTaskState {
     /// A shown message that isn't in memory is older than any that is, so it doesn't count.
     async fn count_newer_messages(&self, timeline: &TimelineKind, event_id: &EventId) -> (usize, bool) {
         let Some(state) = self.timelines.get(timeline).filter(|state| !state.messages.is_empty()) else { return (0, false) };
-        let Some((event_cache, _drop_handles)) = get_room_event_cache(&self.client, timeline.room_id()).await else { return (0, false) };
         let shown_event_ids: FxHashSet<&EventId> = state.messages.iter().map(|shown| &*shown.event_id).collect();
-        let mut num_newer_messages = 0;
+        self.count_newer_events(timeline.room_id(), event_id, |id| shown_event_ids.contains(id)).await
+    }
+
+    /// Returns how many of the events that `should_count` picks come after `event_id` in the room's event cache,
+    /// and whether `event_id` is in memory at all.
+    pub(crate) async fn count_newer_events(&self, room_id: &RoomId, event_id: &EventId, should_count: impl Fn(&EventId) -> bool) -> (usize, bool) {
+        let Some((event_cache, _drop_handles)) = get_room_event_cache(&self.client, room_id).await else { return (0, false) };
+        let mut num_newer_events = 0;
         let found = event_cache.rfind_map_event_in_memory_by(|event| {
             let cached_event_id = event.event_id()?;
             if cached_event_id == event_id { return Some(()) }
-            if shown_event_ids.contains(cached_event_id) {
-                num_newer_messages += 1;
+            if should_count(cached_event_id) {
+                num_newer_events += 1;
             }
             None
         }).await;
-        (num_newer_messages, matches!(found, Ok(Some(()))))
+        (num_newer_events, matches!(found, Ok(Some(()))))
     }
 
     /// Returns the timeline whose notification shows the room's message `event_id`, if one does.
@@ -1126,28 +1269,29 @@ impl NotificationsTaskState {
     }
 }
 
-/// Returns a timeline event as a message that can notify, or `None` for an event that never does.
-pub(crate) fn get_notifying_message(raw_event: &Raw<AnySyncTimelineEvent>) -> Option<AnySyncMessageLikeEvent> {
-    // State events never notify, tombstones included.
-    let Ok(AnySyncTimelineEvent::MessageLike(event)) = raw_event.deserialize() else { return None };
-    // An edit updates the message it replaces instead, and reactions never notify.
-    if event.is_redacted()
-        || matches!(extract_relation(raw_event), Some((RelationType::Replacement | RelationType::Annotation, _)))
-    {
-        return None;
+/// Returns a timeline event if it can notify, which only messages and room upgrades do.
+pub(crate) fn get_notifying_event(raw_event: &Raw<AnySyncTimelineEvent>) -> Option<AnySyncTimelineEvent> {
+    let event = raw_event.deserialize().ok()?;
+    match &event {
+        // An edit updates the message it replaces instead, and reactions never notify.
+        AnySyncTimelineEvent::MessageLike(message) if !message.is_redacted()
+            && !matches!(extract_relation(raw_event), Some((RelationType::Replacement | RelationType::Annotation, _))) => Some(event),
+        AnySyncTimelineEvent::State(AnySyncStateEvent::RoomTombstone(SyncStateEvent::Original(_))) => Some(event),
+        _ => None,
     }
-    Some(event)
 }
 
 /// Returns the message a notification shows for `event`, along with its session while we can't decrypt it,
-/// or `None` if it was redacted.
+/// or `None` if it was redacted or is neither a message nor a room upgrade.
 ///
-/// The `actions` are its push actions, and the `edit` is the new content of its newest valid edit, if it has one.
+/// The `actions` are its push actions, `has_sound` is whether it [`makes_sound`],
+/// and the `edit` is the new content of its newest valid edit, if it has one.
 pub(crate) async fn build_shown_message(
     room: &Room,
-    event: &AnySyncMessageLikeEvent,
+    event: &AnySyncTimelineEvent,
     thread_root_event_id: Option<OwnedEventId>,
     actions: &[Action],
+    has_sound: bool,
     edit: Option<&MessageType>,
 ) -> Option<(ShownMessage, Option<String>)> {
     let (sender_name, sender_avatar_uri) = get_sender_profile(room, event.sender()).await;
@@ -1159,17 +1303,41 @@ pub(crate) async fn build_shown_message(
         sender_id: event.sender().to_owned(),
         sender_name,
         sender_avatar_uri,
+        // By default, the push rule for room upgrades highlights them the way that mentions are.
+        is_mention: body != MessageBody::RoomUpgraded && actions.iter().any(Action::is_highlight),
         body,
         image,
         timestamp: event.origin_server_ts().min(MilliSecondsSinceUnixEpoch::now()),
-        is_mention: actions.iter().any(Action::is_highlight),
+        has_sound,
         is_new: true,
     };
     Some((message, get_session_id(event)))
 }
 
+/// Fetches the events of saved messages that aren't in the event cache anymore, along with their edits.
+/// Blocking someone empties it, for example.
+///
+/// An event is `None` if the homeserver doesn't return it, and it's left out if we couldn't fetch it before the deadline.
+async fn fetch_uncached_events(
+    room: &Room,
+    event_cache: &RoomEventCache,
+    saved_messages: &[SavedMessage],
+    deadline: Instant,
+) -> FxHashMap<OwnedEventId, Option<(TimelineEvent, Vec<TimelineEvent>)>> {
+    join_all(saved_messages.iter().map(async |saved| {
+        // One can show again without its event if what it says was saved.
+        if saved.content.is_some() || event_cache.find_event(&saved.event_id).await.is_ok_and(|event| event.is_some()) { return None }
+        let fetch = room.load_or_fetch_event_with_relations(&saved.event_id, Some(vec![RelationType::Replacement]), None);
+        match timeout_at(deadline, fetch).await.ok()? {
+            Ok(event_and_edits) => Some((saved.event_id.clone(), Some(event_and_edits))),
+            Err(e) if is_unavailable(&e) => Some((saved.event_id.clone(), None)),
+            Err(_) => None,
+        }
+    })).await.into_iter().flatten().collect()
+}
+
 /// Returns the new content of the newest valid edit among `edits` of `event`, if it has one.
-fn get_newest_edit(event: &TimelineEvent, edits: &[TimelineEvent]) -> Option<MessageType> {
+pub(crate) fn get_newest_edit(event: &TimelineEvent, edits: &[TimelineEvent]) -> Option<MessageType> {
     edits.iter().rev()
         .filter(|edit| check_validity_of_replacement_events(
             event.raw(),
@@ -1189,12 +1357,14 @@ fn get_newest_edit(event: &TimelineEvent, edits: &[TimelineEvent]) -> Option<Mes
 }
 
 /// Returns the session of an event we couldn't decrypt yet, or `None` for any other event.
-fn get_session_id(event: &AnySyncMessageLikeEvent) -> Option<String> {
+fn get_session_id(event: &AnySyncTimelineEvent) -> Option<String> {
     match event {
-        AnySyncMessageLikeEvent::RoomEncrypted(SyncMessageLikeEvent::Original(encrypted)) => match &encrypted.content.scheme {
-            EncryptedEventScheme::MegolmV1AesSha2(content) => Some(content.session_id.clone()),
-            _ => None,
-        },
+        AnySyncTimelineEvent::MessageLike(AnySyncMessageLikeEvent::RoomEncrypted(SyncMessageLikeEvent::Original(encrypted))) => {
+            match &encrypted.content.scheme {
+                EncryptedEventScheme::MegolmV1AesSha2(content) => Some(content.session_id.clone()),
+                _ => None,
+            }
+        }
         _ => None,
     }
 }

@@ -1,15 +1,17 @@
 //! Polls (MSC3381): the card that shows a poll in a room timeline,
 //! where the user can vote, see the results, and end the poll.
 
-use std::{collections::HashSet, time::Instant};
+use std::collections::HashSet;
 
 use makepad_widgets::{animator::Ease, *};
-use matrix_sdk::ruma::{OwnedUserId, UserId, events::poll::start::PollKind};
+use matrix_sdk::ruma::{MilliSecondsSinceUnixEpoch, OwnedUserId, UserId, events::poll::start::PollKind};
 use matrix_sdk_ui::timeline::{EventTimelineItem, PollState, TimelineEventItemId};
+use serde::{Deserialize, Serialize};
 
 use crate::{
     LivePtr, widget_ref_from_live_ptr,
     shared::popup_list::{PopupKind, enqueue_popup_notification},
+    sliding_sync::is_offline,
 };
 
 /// How long the result bars take to grow or shrink to their new length.
@@ -365,8 +367,8 @@ pub struct PollData {
     pub lacks_vote_permission: bool,
     /// Whether the current user can end the poll right now.
     pub can_end: bool,
-    /// Whether the user's latest vote is still being sent, or hasn't reached the timeline yet.
-    pub is_vote_pending: bool,
+    /// How the user's latest vote is going, if the timeline doesn't show it yet.
+    pub vote_status: Option<PollVoteStatus>,
 }
 
 /// One of the answers that a poll's voters can choose.
@@ -430,7 +432,7 @@ impl PollData {
             can_vote: is_sent && !has_ended && can_vote_in_room,
             lacks_vote_permission: !can_vote_in_room,
             can_end: is_sent && !has_ended && can_end,
-            is_vote_pending: false,
+            vote_status: None,
         }
     }
 
@@ -446,7 +448,7 @@ impl PollData {
         for answer in &mut self.answers {
             answer.is_own_vote = vote.answers.contains(&answer.id);
         }
-        self.is_vote_pending = true;
+        self.vote_status = Some(vote.status);
     }
 
     pub fn is_multiple_choice(&self) -> bool {
@@ -555,9 +557,18 @@ impl PollData {
 
     /// Returns the poll's status, shown at the bottom of the poll.
     fn status_text(&self) -> String {
-        if self.is_vote_pending {
-            // A vote for no answers takes back the user's earlier vote.
-            return if self.has_voted() { "Sending your vote…" } else { "Taking back your vote…" }.into();
+        // A vote for no answers takes back the user's earlier vote.
+        let vote_text = match (self.vote_status, self.has_voted()) {
+            (Some(PollVoteStatus::Sending), true) => Some("Sending your vote…"),
+            (Some(PollVoteStatus::Sending), false) => Some("Taking back your vote…"),
+            (Some(PollVoteStatus::Waiting), true) => Some("Will send your vote when online."),
+            (Some(PollVoteStatus::Waiting), false) => Some("Will take back your vote when online."),
+            (Some(PollVoteStatus::Retrying), true) => Some("Couldn't send your vote, retrying…"),
+            (Some(PollVoteStatus::Retrying), false) => Some("Couldn't take back your vote, retrying…"),
+            (Some(PollVoteStatus::Sent | PollVoteStatus::Dropped) | None, _) => None,
+        };
+        if let Some(vote_text) = vote_text {
+            return vote_text.into();
         }
         let total = self.total_voters();
         if self.has_ended {
@@ -629,27 +640,40 @@ pub fn poll_end_fallback_text(poll: &PollState) -> String {
 /// The answers that the user chose last in a poll, which the poll shows as their vote
 /// until it has been sent and the timeline shows it too.
 ///
-/// Until then, the timeline may show one of their earlier votes instead, since the SDK ranks
-/// each sent vote by when it finished sending, which puts it ahead of the newer votes still waiting.
+/// Until then, the timeline shows one of their earlier votes instead, if there are any.
 /// Every timeline of the poll's room keeps these (see `TimelineUpdate::PollVote`),
 /// so the poll shows them even when its widget is redrawn from scratch.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ChosenPollVote {
+    /// The IDs of these answers, or none if the user took back their vote.
     pub answers: Vec<String>,
     /// When the user chose these answers, which tells this vote apart from (and orders it among) their others.
-    pub chosen_at: Instant,
+    pub chosen_at: MilliSecondsSinceUnixEpoch,
+    #[serde(skip)]
     pub status: PollVoteStatus,
 }
 
 /// How far along the user's vote in a poll is.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum PollVoteStatus {
-    /// It's waiting to be sent, or being sent.
+    /// It's being sent, or it's next.
     Sending,
+    /// It'll be sent once we have a connection.
+    #[default]
+    Waiting,
+    /// It couldn't be sent yet, so we keep trying.
+    Retrying,
     /// It has been sent, but the timeline may not show it yet.
     Sent,
-    /// It couldn't be sent, which the user has been told about.
-    Failed,
+    /// It won't be sent, so the poll goes back to the vote that the timeline shows.
+    Dropped,
+}
+
+impl PollVoteStatus {
+    /// Returns the status of a vote that the user has just chosen.
+    pub fn of_new_vote() -> Self {
+        if is_offline() { Self::Waiting } else { Self::Sending }
+    }
 }
 
 impl ChosenPollVote {
@@ -857,7 +881,7 @@ impl PollView {
             VoteChange::Changed(mut new_poll) => {
                 let answer_ids = new_poll.own_answer_ids();
                 // We show the user's vote right away, before it's sent.
-                new_poll.is_vote_pending = true;
+                new_poll.vote_status = Some(PollVoteStatus::of_new_vote());
                 let old_poll = self.poll.replace(new_poll);
                 self.show_poll(cx, old_poll.as_ref());
                 cx.widget_action(self.widget_uid(), PollViewAction::Vote(answer_ids));
@@ -965,7 +989,8 @@ impl PollView {
             }
         }
 
-        self.view.widget(cx, ids!(footer.sending_spinner)).set_visible(cx, poll.is_vote_pending);
+        let is_sending_vote = matches!(poll.vote_status, Some(PollVoteStatus::Sending | PollVoteStatus::Retrying));
+        self.view.widget(cx, ids!(footer.sending_spinner)).set_visible(cx, is_sending_vote);
         self.view.label(cx, ids!(footer.status)).set_text(cx, &poll.status_text());
         let end_poll_button = self.view.button(cx, ids!(footer.end_poll_button));
         if end_poll_button.visible() != poll.can_end {

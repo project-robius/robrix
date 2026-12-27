@@ -62,13 +62,14 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 use tokio::sync::{Mutex, Notify};
 use anyhow::{anyhow, Result};
-use makepad_widgets::{Cx, log, warning};
-use matrix_sdk::{Client, ruma::api::{client::uiaa::AuthData, error::ErrorBody}};
+use makepad_widgets::{Cx, error, log, warning};
+use matrix_sdk::{Client, ruma::api::client::uiaa::AuthData};
 
 use crate::home::navigation_tab_bar::NavigationBarAction;
 use crate::persistence::{delete_account_data, delete_latest_user_id};
 use crate::shared::popup_list::{PopupKind, enqueue_popup_notification};
 use crate::sliding_sync::{ApprovalMethod, clear_app_state};
+use crate::utils::explain_matrix_error;
 use crate::{
     home::main_desktop_ui::MainDesktopUiAction,
     sliding_sync::{get_client, get_sync_service},
@@ -322,8 +323,7 @@ impl LogoutStateMachine {
                 }
             }
             Err(e) => {
-                // Check if it's an M_UNKNOWN_TOKEN error
-                if matches!(&e, LogoutError::Recoverable(RecoverableError::ServerLogoutFailed(msg)) if msg.contains("M_UNKNOWN_TOKEN")) {
+                if matches!(&e, LogoutError::Recoverable(RecoverableError::TokenAlreadyInvalid)) {
                     log!("Token already invalidated, continuing with logout");
                     self.point_of_no_return.store(true, Ordering::Release);
                     set_logout_point_of_no_return(true);
@@ -477,7 +477,14 @@ impl LogoutStateMachine {
             client.logout()
         ).await {
             Ok(Ok(_)) => Ok(()),
-            Ok(Err(e)) => Err(LogoutError::Recoverable(RecoverableError::ServerLogoutFailed(e.to_string()))),
+            Ok(Err(e)) => {
+                error!("The server failed to log us out: {e:?}");
+                Err(LogoutError::Recoverable(if e.to_string().contains("M_UNKNOWN_TOKEN") {
+                    RecoverableError::TokenAlreadyInvalid
+                } else {
+                    RecoverableError::ServerLogoutFailed(explain_matrix_error(&e))
+                }))
+            }
             Err(_) => Err(LogoutError::Recoverable(RecoverableError::Timeout("Server logout timed out".to_string()))),
         }
     }
@@ -493,10 +500,10 @@ impl LogoutStateMachine {
         };
         warning!("The homeserver didn't delete the account: {error:?}");
         let Some(info) = error.as_uiaa_response() else {
-            return Err(AccountNotDeleted::Failed(match error.as_client_api_error().map(|error| &error.body) {
-                Some(ErrorBody::Standard(body)) => format!("Your homeserver refused to do this: {}", body.message),
-                Some(_) => error.to_string(),
-                None => String::from(HOMESERVER_UNREACHABLE_TEXT),
+            return Err(AccountNotDeleted::Failed(if error.as_client_api_error().is_some() {
+                format!("Your homeserver refused to do this: {}", explain_matrix_error(&error))
+            } else {
+                String::from(HOMESERVER_UNREACHABLE_TEXT)
             }).into());
         };
         let Some(method) = ApprovalMethod::from_uiaa_info(client, info) else {

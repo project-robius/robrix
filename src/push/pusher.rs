@@ -17,8 +17,11 @@ use url::Url;
 use crate::{
     notifications::APP_ID,
     persistence::{get_or_create_push_account_key, persistent_state_dir, write_file_atomically},
+    utils::explain_matrix_error,
 };
 
+/// The app name of every pusher that Robrix sets, on all of the account's devices and in all builds.
+pub(super) const PUSHER_APP_NAME: &str = "Robrix";
 const PUSHER_FILE_NAME: &str = "pusher.json";
 /// The Matrix push gateway that UnifiedPush runs for any Web Push endpoint, for push servers without their own.
 const UNIFIEDPUSH_MATRIX_GATEWAY: &str = "https://matrix.gateway.unifiedpush.org/_matrix/push/v1/notify";
@@ -26,7 +29,7 @@ const UNIFIEDPUSH_MATRIX_GATEWAY: &str = "https://matrix.gateway.unifiedpush.org
 const PUSH_GATEWAY_PATH: &str = "/_matrix/push/v1/notify";
 /// The push gateway that builds without `ROBRIX_PUSH_GATEWAY` use: robius-push-gateway as GOSIM deploys it
 /// (see `packaging/push-notifications.md`).
-const DEFAULT_PUSH_GATEWAY: Option<&str> = Some("https://robius-push-gateway.gosim-foundation.workers.dev/_matrix/push/v1/notify");
+const DEFAULT_PUSH_GATEWAY: Option<&str> = Some("https://push.robius.rs/_matrix/push/v1/notify");
 /// The Matrix push gateway that sends this build's pushes to APNs and to Google Play services, set at build time.
 /// An empty value, like an unset GitHub variable gives, means the default.
 const PUSH_GATEWAY: Option<&str> = match option_env!("ROBRIX_PUSH_GATEWAY") {
@@ -101,14 +104,7 @@ pub(super) fn get_register_options(user_id: &UserId) -> RegisterOptions {
 }
 
 /// Sets the account's pusher for `endpoint`, replacing the one we set for an older endpoint.
-///
-/// With `is_every_push_urgent`, it asks our gateway to also send low-priority pushes right away.
-pub(super) async fn set_pusher(
-    client: &Client,
-    user_id: &UserId,
-    endpoint: &Endpoint,
-    is_every_push_urgent: bool,
-) -> Result<SavedPusher, PusherError> {
+pub(super) async fn set_pusher(client: &Client, user_id: &UserId, endpoint: &Endpoint) -> Result<SavedPusher, PusherError> {
     let pusher = get_pusher_for_endpoint(client, user_id, endpoint).await?;
     // A pusher for an older endpoint would keep pushing to it.
     if let Some(old_pusher) = load_saved_pusher(user_id).await
@@ -124,10 +120,6 @@ pub(super) async fn set_pusher(
     // The notifications task gets the message from sync, so the push only needs to say which one it's about.
     data.format = Some(PushFormat::EventIdOnly);
     data.data = pusher.data.clone();
-    // The saved pusher doesn't have this, since turning it on or off doesn't call for another test of whether pushes come.
-    if is_every_push_urgent {
-        data.data.insert("prio".into(), "high".into());
-    }
     let device_display_name = match client.encryption().get_own_device().await {
         Ok(Some(device)) => device.display_name().map(ToOwned::to_owned),
         _ => None,
@@ -135,7 +127,7 @@ pub(super) async fn set_pusher(
     let init = PusherInit {
         ids: pusher.ids(),
         kind: PusherKind::Http(data),
-        app_display_name: "Robrix".into(),
+        app_display_name: PUSHER_APP_NAME.into(),
         device_display_name: device_display_name.unwrap_or_else(|| "Robrix".into()),
         profile_tag: None,
         lang: "en".into(),
@@ -216,8 +208,17 @@ async fn get_pusher_for_endpoint(client: &Client, user_id: &UserId, endpoint: &E
                 Ok(key) => default_payload["robrix_account"] = key.into(),
                 Err(e) => error!("Failed to save the key that tells which account a push is for: {e}"),
             }
+            // The homeserver also says when the number of rooms with unread messages changes, like when the user reads some
+            // on another device. With this, the gateway passes that on, so the extension takes down their notifications.
+            let mut badge_payload = default_payload.clone();
+            badge_payload["aps"]["alert"]["body"] = "You read messages on another device.".into();
+            badge_payload["aps"]["interruption-level"] = "passive".into();
             let mut data = JsonObject::new();
             data.insert("default_payload".into(), default_payload);
+            data.insert("badge_payload".into(), badge_payload);
+            // It also comes if the device was offline, even though it can take the place of the push for the newest message,
+            // since the extension then gets that message itself.
+            data.insert("keep_badge_updates".into(), true.into());
             Ok(SavedPusher { pushkey, app_id, gateway: gateway.to_owned(), data })
         }
         Endpoint::Wns { .. } => Err(PusherError::Unavailable("Windows isn't supported yet".into())),
@@ -265,17 +266,20 @@ fn get_apns_pushkey(token: &str) -> Option<String> {
     Some(pushkey)
 }
 
-fn to_pusher_error(error: &matrix_sdk::Error) -> PusherError {
+pub(super) fn to_pusher_error(error: &matrix_sdk::Error) -> PusherError {
     match error.as_client_api_error() {
-        Some(api_error) => PusherError::Failed {
-            message: format!("your homeserver refused it ({api_error})"),
-            is_retryable: api_error.status_code.is_server_error() || api_error.status_code.as_u16() == 429,
-        },
+        Some(api_error) => {
+            error!("The homeserver refused a request about our pusher: {error:?}");
+            PusherError::Failed {
+                message: format!("your homeserver refused it: {}", explain_matrix_error(error).trim_end_matches('.')),
+                is_retryable: api_error.status_code.is_server_error() || api_error.status_code.as_u16() == 429,
+            }
+        }
         None => homeserver_unreachable(),
     }
 }
 
-fn homeserver_unreachable() -> PusherError {
+pub(super) fn homeserver_unreachable() -> PusherError {
     PusherError::Failed { message: "couldn't reach your homeserver".into(), is_retryable: true }
 }
 

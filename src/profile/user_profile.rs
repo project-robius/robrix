@@ -1067,7 +1067,9 @@ impl UserProfileSlidingPaneRef {
         inner.info = None;
         inner.view.user_devices_section(cx, ids!(devices_section)).reset(cx);
         inner.view(cx, ids!(bg_view)).set_visible(cx, false);
-        if cx.has_key_focus(inner.view.area()) {
+        // If this pane was never drawn, its area is empty, just like the key focus when nothing has it.
+        let area = inner.view.area();
+        if !area.is_empty() && cx.has_key_focus(area) {
             cx.revert_key_focus();
         }
         inner.redraw(cx);

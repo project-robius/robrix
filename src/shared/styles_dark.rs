@@ -253,7 +253,6 @@ script_mod! {
     mod.widgets.COLOR_MESSAGE_CODE_BG = #xFFFFFF12
     mod.widgets.COLOR_MESSAGE_QUOTE_BG = #xFFFFFF12
     mod.widgets.COLOR_FAILED_SEND_BANNER_BORDER = #xE34B4F
-    mod.widgets.COLOR_IMAGE_PLACEHOLDER_BG = #x313131
     mod.widgets.COLOR_LINK_PILL_TEXT = #xFFFFFF
     mod.widgets.COLOR_LINK_PILL_AVATAR_BG = #xFFFFFF
 
@@ -311,6 +310,12 @@ script_mod! {
     mod.widgets.COLOR_DOCK_TAB_BAR_BG_DRAG = #xE3E3E3
     mod.widgets.COLOR_DOCK_DROP_PREVIEW_MIX = #xFFFFFF00
     mod.widgets.COLOR_PANE_GRAB_HANDLE_DOTS = #xFFFFFFA6
+
+    mod.widgets.COLOR_IMAGE_PREVIEW_OVERLAY_BG = #x00000099
+    mod.widgets.COLOR_IMAGE_PREVIEW_FG = #xFFFFFF
+    mod.widgets.COLOR_IMAGE_PREVIEW_FG_MUTED = #xE8E8E8
+    mod.widgets.COLOR_IMAGE_PREVIEW_FG_GREEN = #x7FE08E
+    mod.widgets.COLOR_IMAGE_PREVIEW_FG_RED = #xFFB0AA
 
     mod.widgets.COLOR_IMAGE_VIEWER_FG = #xFFFFFF
     mod.widgets.COLOR_IMAGE_VIEWER_FG_MUTED = #xFFFFFFBF

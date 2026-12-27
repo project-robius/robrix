@@ -147,8 +147,9 @@ pub struct ReactionList {
     #[redraw] #[rust] area: Area,
     #[live] item: Option<LivePtr>,
     #[rust] children: Vec<(ViewRef, ReactionData)>,
-    /// The custom emoji in our buttons, which need our events so they can load and animate.
-    #[rust] custom_emoji_images: Vec<InlineImageRef>,
+    /// The custom emoji in our buttons, which need our events so they can load and animate,
+    /// and the label that shows each one's name if we can't show its image.
+    #[rust] custom_emoji_images: Vec<(InlineImageRef, LabelRef)>,
     #[layout] layout: Layout,
     #[walk] walk: Walk,
 
@@ -176,6 +177,10 @@ impl Widget for ReactionList {
             self.area = Area::Empty;
             return DrawStep::done();
         }
+        for (custom_emoji, name_label) in &self.custom_emoji_images {
+            let can_show_image = custom_emoji.load_image(cx);
+            name_label.set_visible(cx, !can_show_image);
+        }
         cx.begin_turtle(walk, self.layout);
         for (button, _) in self.children.iter_mut() {
             let _ = button.draw(cx, scope);
@@ -185,7 +190,7 @@ impl Widget for ReactionList {
     }
 
     fn handle_event(&mut self, cx: &mut Cx, event: &Event, scope: &mut Scope) {
-        for custom_emoji in &self.custom_emoji_images {
+        for (custom_emoji, _) in &self.custom_emoji_images {
             custom_emoji.handle_event(cx, event, scope);
         }
         for (button_ref, reaction_data) in self.children.iter() {
@@ -236,6 +241,9 @@ impl Widget for ReactionList {
                         // update the reaction button before the timeline is updated
                         let mut reaction_button = button_ref.clone();
                         apply_reaction_button_colors(cx, &mut reaction_button, !reaction_data.includes_user);
+                        // If that fails before the next draw, the reactions are the same as before,
+                        // and `set_list()` still has to give this button its old colors back.
+                        self.last_reaction_counts = None;
                         self.do_hover_out(cx, scope, button_ref);
                     }
                     // Touch never sends a hover-out, so clear the highlight the long press set.
@@ -376,13 +384,11 @@ impl ReactionListRef {
             let mut button = widget_ref_from_live_ptr(cx, inner.item).as_view();
             let reaction_label = button.label(cx, ids!(reaction));
             if is_custom_emoji(reaction_text) {
+                reaction_label.set_text(cx, &reaction_data.format_with_shortcodes());
                 if includes_user || should_show_others_media {
                     let custom_emoji = button.inline_image(cx, ids!(custom_emoji));
                     custom_emoji.set_mxc_uri(reaction_text.as_str().into());
-                    reaction_label.set_visible(cx, false);
-                    inner.custom_emoji_images.push(custom_emoji);
-                } else {
-                    reaction_label.set_text(cx, &reaction_data.format_with_shortcodes());
+                    inner.custom_emoji_images.push((custom_emoji, reaction_label));
                 }
             } else {
                 reaction_label.set_text(cx, &reaction_data.reaction);
@@ -469,6 +475,11 @@ fn apply_reaction_button_colors(cx: &mut Cx, button: &mut ViewRef, includes_user
 /// Returns whether the given reaction is a custom emoji, which is the `mxc://` URI of its image.
 pub fn is_custom_emoji(reaction: &str) -> bool {
     <&MxcUri>::from(reaction).is_valid()
+}
+
+/// Returns what to call the given reaction in a sentence, as in "Couldn't send your 👍 reaction".
+pub fn get_reaction_name(reaction: &str) -> &str {
+    if is_custom_emoji(reaction) { "custom emoji" } else { reaction }
 }
 
 /// Returns the reaction that the user typed, or `None` if it's blank.

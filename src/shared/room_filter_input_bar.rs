@@ -2,7 +2,7 @@
 //! with a search icon, a microphone button for dictation, and a button to clear the input.
 
 use makepad_widgets::*;
-use crate::shared::speech_text_input::SpeechTextInputWidgetExt;
+use crate::shared::speech_text_input::{SpeechTextInputWidgetExt, remove_punctuation};
 
 script_mod! {
     use mod.prelude.widgets.*
@@ -81,7 +81,7 @@ script_mod! {
             extra_buttons_width: 32
             are_extra_buttons_in_corner: true
             mic_tooltip: "Filter by voice"
-            drop_trailing_punctuation: true
+            drop_punctuation: true
 
             text_input +: {
                 height: Fill
@@ -152,6 +152,14 @@ impl ScriptHook for RoomFilterInputBar {
         let input = self.speech_text_input(cx, ids!(input));
         input.show_extra_buttons(cx, !input.text().is_empty());
     }
+}
+
+/// Returns whether the given text contains the given lowercase `keywords` from a filter bar.
+///
+/// This also looks for them in the text without its punctuation, since voice input leaves that out.
+pub fn contains_keywords(text: &str, keywords: &str) -> bool {
+    let text = text.to_lowercase();
+    text.contains(keywords) || remove_punctuation(&text).contains(keywords)
 }
 
 /// Actions emitted by the `RoomFilterInputBar` based on user interaction with it.

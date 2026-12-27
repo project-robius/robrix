@@ -1,8 +1,8 @@
 //! Download a Matrix media attachment and save it to storage.
 
-use std::{path::{Path, PathBuf}, sync::Arc, time::Duration};
-use makepad_widgets::SignalToUI;
-use matrix_sdk::ruma::{MxcUri, OwnedMxcUri, events::room::MediaSource};
+use std::{borrow::Cow, path::{Path, PathBuf}, sync::Arc, time::Duration};
+use makepad_widgets::{SignalToUI, error};
+use matrix_sdk::ruma::{MxcUri, OwnedMxcUri, api::error::ErrorKind, events::room::MediaSource};
 use robius_share::ShareSheet;
 use crate::{
     home::room_screen::TimelineUpdate,
@@ -12,6 +12,7 @@ use crate::{
     },
     sliding_sync::{MatrixRequest, submit_async_request},
     temp_storage::get_temp_dir_path,
+    utils::{UNKNOWN_ERROR_TEXT, explain_matrix_error, stringify_file_picker_error, stringify_io_error},
 };
 
 pub type TimelineUpdateSenderOption = Option<crossbeam_channel::Sender<TimelineUpdate>>;
@@ -19,8 +20,18 @@ pub type TimelineUpdateSenderOption = Option<crossbeam_channel::Sender<TimelineU
 /// The result of a download request.
 pub enum MediaDownloadResult {
     Downloaded(Vec<u8>),
-    Failed(String),
+    /// Holds the latter half of an error message, see [`stringify_download_error()`].
+    Failed(Cow<'static, str>),
     Cancelled,
+}
+
+/// Returns the latter half of an error message explaining why an attachment couldn't be downloaded.
+pub fn stringify_download_error(error: &matrix_sdk::Error) -> Cow<'static, str> {
+    match error {
+        matrix_sdk::Error::DecryptorError(_) | matrix_sdk::Error::Io(_) => "it couldn't be decrypted.".into(),
+        e if matches!(e.client_api_error_kind(), Some(ErrorKind::NotFound)) => "the server couldn't find it.".into(),
+        e => explain_matrix_error(e),
+    }
 }
 
 pub fn enqueue_already_downloading_notification() {
@@ -290,8 +301,16 @@ pub fn share_attachment_file(
 
 /// Shows an error for an attachment that couldn't be shared.
 pub fn enqueue_share_failed_notification(filename: &str, error: &robius_share::Error) {
+    error!("Failed to share {filename:?}: {error:?}");
+    let reason = match error {
+        robius_share::Error::Io(e) => stringify_io_error(e),
+        robius_share::Error::NoHandler => "none of your apps can receive it.",
+        robius_share::Error::AlreadyOpen => "another share sheet is already open.",
+        robius_share::Error::UnsupportedItem | robius_share::Error::Unsupported => "this device doesn't support sharing it.",
+        _ => UNKNOWN_ERROR_TEXT,
+    };
     enqueue_popup_notification(
-        format!("Couldn't open the share sheet for \"{filename}\": {error}"),
+        format!("Couldn't open the share sheet for \"{filename}\": {reason}"),
         PopupKind::Error,
         None,
     );
@@ -304,8 +323,9 @@ pub fn enqueue_share_failed_notification(filename: &str, error: &robius_share::E
 fn share_bytes(filename: &str, mxc: &MxcUri, kind: DownloadKind, bytes: &[u8]) -> bool {
     let path = share_file_path(filename, mxc);
     if let Err(e) = write_share_file(&path, bytes) {
+        error!("Failed to write the share file {path:?}: {e:?}");
         enqueue_popup_notification(
-            format!("Failed to prepare \"{filename}\" for sharing: {e}"),
+            format!("Failed to prepare \"{filename}\" for sharing: {}", stringify_io_error(&e)),
             PopupKind::Error,
             None,
         );
@@ -406,8 +426,12 @@ fn save_to_downloads(
                 finish_download_indicator(&update_sender, mxc.as_ref(), DownloadOutcome::Cancelled);
             }
             Err(e) => {
+                error!("Failed to save {file_name:?} to the Downloads folder: {e:?}");
                 enqueue_popup_notification(
-                    format!("Couldn't save \"{file_name}\" to your Downloads folder, so please choose where to save it.\n\nError: {e}"),
+                    format!(
+                        "Couldn't save \"{file_name}\" to your Downloads folder: {}\n\nPlease choose where to save it.",
+                        stringify_file_picker_error(&e),
+                    ),
                     PopupKind::Warning,
                     Some(10.0),
                 );
@@ -417,8 +441,9 @@ fn save_to_downloads(
     };
 
     if let Err(e) = dialog.save_data_to_downloads(data, on_done) {
+        error!("Failed to save {file_name2:?}: {e:?}");
         enqueue_popup_notification(
-            format!("Failed to save \"{file_name2}\": {e}"),
+            format!("Failed to save \"{file_name2}\": {}", stringify_file_picker_error(&e)),
             PopupKind::Error,
             None,
         );
@@ -471,8 +496,9 @@ fn show_save_dialog<D: AsRef<[u8]> + Send + 'static>(
                 finish_download_indicator(&update_sender, mxc.as_ref(), DownloadOutcome::Cancelled);
             }
             Err(e) => {
+                error!("Failed to save {filename2:?}: {e:?}");
                 enqueue_popup_notification(
-                    format!("Failed to save \"{filename2}\": {e}"),
+                    format!("Failed to save \"{filename2}\": {}", stringify_file_picker_error(&e)),
                     PopupKind::Error,
                     None,
                 );
@@ -486,8 +512,9 @@ fn show_save_dialog<D: AsRef<[u8]> + Send + 'static>(
         .set_start_location(StartLocation::Downloads)
         .save_data(data, on_done);
     if let Err(e) = res {
+        error!("Failed to open the save dialog for {filename:?}: {e:?}");
         enqueue_popup_notification(
-            format!("Failed to open save dialog: {e}"),
+            format!("Failed to open save dialog: {}", stringify_file_picker_error(&e)),
             PopupKind::Error,
             None,
         );

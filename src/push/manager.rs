@@ -16,7 +16,7 @@ use ruma::OwnedUserId;
 use tokio::{
     sync::{mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel}, oneshot, watch},
     task::{JoinError, JoinHandle, JoinSet, spawn_blocking},
-    time::{Instant, sleep_until, timeout},
+    time::{Instant, sleep_until, timeout, timeout_at},
 };
 use crate::{
     notifications::{SessionEnd, SessionState},
@@ -25,8 +25,9 @@ use crate::{
     sliding_sync::{BackgroundSyncRequest, MatrixRequest, submit_async_request},
 };
 use super::{
-    init_push, parse_push_payload,
-    processing::{ReceivedPush, process_push},
+    encrypted_messages::{EncryptedMessagesRule, update_rule_before_logout},
+    init_push,
+    processing::{PushSubject, ReceivedPush, process_push},
     pusher::{
         HOMESERVER_TIMEOUT, PusherError, SavedPusher, delete_pusher, delete_saved_pusher, forget_saved_pusher,
         get_register_options, get_unusable_reason, set_pusher,
@@ -69,6 +70,8 @@ pub enum PushRequest {
     /// since pushes only bring notifications, and on Apple platforms the notification service extension,
     /// which sees test pushes there, only runs for pushes that the OS may show.
     SetNotificationsAllowed(bool),
+    /// The user wants mentions in encrypted rooms to be pushed rather than emails about the messages they missed.
+    TurnOffEmails,
     /// The user is logging out, so the pusher goes while the session can still delete it.
     /// `ack` gets an answer once it's gone or we gave up.
     Logout { ack: oneshot::Sender<()> },
@@ -83,18 +86,11 @@ pub struct PushPrefs {
     pub is_enabled: bool,
     /// The ID of the push service the user picked, or `None` for the device's default.
     pub provider_id: Option<String>,
-    /// Whether every message makes a sound, so even the pushes that the homeserver calls low priority can't wait
-    /// until a sleeping device wakes up. It calls them that if the message's push rule has no sound.
-    pub is_every_push_urgent: bool,
 }
 
 impl From<&AppPreferences> for PushPrefs {
     fn from(prefs: &AppPreferences) -> Self {
-        Self {
-            is_enabled: prefs.show_system_notifications,
-            provider_id: prefs.push_provider.clone(),
-            is_every_push_urgent: prefs.play_sound_for_all_new_messages,
-        }
+        Self { is_enabled: prefs.show_system_notifications, provider_id: prefs.push_provider.clone() }
     }
 }
 
@@ -137,6 +133,7 @@ pub(crate) fn spawn_pusher_manager(
         is_session_open: true,
         background_syncs,
         current: None,
+        encrypted_messages_rule: None,
         status: PushStatus::default(),
         endpoint: None,
         pusher: None,
@@ -236,6 +233,8 @@ struct PusherManager {
     is_session_open: bool,
     background_syncs: UnboundedSender<BackgroundSyncRequest>,
     current: Option<Session>,
+    /// Has the homeserver push every encrypted message while the current account needs that.
+    encrypted_messages_rule: Option<EncryptedMessagesRule>,
     /// What we last posted to the UI.
     status: PushStatus,
     /// The endpoint the push service gave the current account, until it drops it.
@@ -346,11 +345,6 @@ impl PusherManager {
                 self.holds.push(hold);
                 self.on_unregistered(&instance).await;
             }
-            // The push handler sends pushes as `Received`, so this just keeps them in one place.
-            PushRequest::Event(PushEvent::Message(message), _) => {
-                let (room_id, event_id) = parse_push_payload(message.data());
-                self.on_push_received(ReceivedPush { room_id, event_id, message, process_hold: None }).await;
-            }
             PushRequest::Event(event, _) => log!("Ignoring an unknown push event: {event:?}"),
             PushRequest::Received(push) => self.on_push_received(push).await,
             PushRequest::SetPrefs(prefs) => {
@@ -367,9 +361,6 @@ impl PusherManager {
                         self.forget_failures(Some(provider_id)).await;
                     }
                     self.register().await;
-                } else {
-                    // The pusher tells the gateway whether every push is urgent.
-                    self.start_job(Job::Set);
                 }
             }
             PushRequest::RefreshStatus => {
@@ -380,6 +371,9 @@ impl PusherManager {
                     self.status.providers = get_usable_providers(&providers);
                 }
                 Cx::post_action(PushAction::StatusChanged(self.status.clone()));
+                if let Some(rule) = &self.encrypted_messages_rule {
+                    rule.on_settings_shown();
+                }
             }
             PushRequest::Test => {
                 if !self.can_register() { return }
@@ -408,18 +402,31 @@ impl PusherManager {
                     self.on_app_active().await;
                 }
             }
+            PushRequest::TurnOffEmails => {
+                if let Some(rule) = &self.encrypted_messages_rule {
+                    rule.turn_off_emails();
+                }
+            }
             PushRequest::Logout { ack } => {
                 self.is_logging_out = true;
                 self.stop_pusher_work();
-                if let Some(Session { client, user_id, .. }) = &self.current
-                    && let Err(failure) = delete_saved_pusher(client, user_id, LOGOUT_PUSHER_TIMEOUT).await
-                {
-                    warning!("Couldn't delete the pusher before logging out: {:?}", failure.1);
+                self.encrypted_messages_rule = None;
+                if let Some(Session { client, user_id, .. }) = &self.current {
+                    let deadline = Instant::now() + LOGOUT_PUSHER_TIMEOUT;
+                    match delete_saved_pusher(client, user_id, LOGOUT_PUSHER_TIMEOUT).await {
+                        Ok(()) => match timeout_at(deadline, update_rule_before_logout(client)).await {
+                            Ok(Ok(())) => {}
+                            Ok(Err(e)) => warning!("Couldn't update the push rule for encrypted messages before logging out: {e}"),
+                            Err(_) => warning!("Timed out updating the push rule for encrypted messages before logging out."),
+                        }
+                        Err(failure) => warning!("Couldn't delete the pusher before logging out: {:?}", failure.1),
+                    }
                 }
                 let _ = ack.send(());
             }
             PushRequest::LogoutFailed => {
                 self.is_logging_out = false;
+                self.keep_encrypted_messages_rule_updated();
                 if self.can_register() {
                     self.register().await;
                 }
@@ -441,6 +448,7 @@ impl PusherManager {
                 let is_enabled = prefs.is_enabled;
                 self.checks = PushChecks::load(&user_id).await;
                 self.current = Some(Session { client, user_id, prefs });
+                self.keep_encrypted_messages_rule_updated();
                 self.status = PushStatus::default();
                 // Push services can change endpoints while we're not running, so we register on every start.
                 if is_enabled {
@@ -451,6 +459,7 @@ impl PusherManager {
             }
             SessionState::SignedOut { ended } => {
                 self.stop_pusher_work();
+                self.encrypted_messages_rule = None;
                 self.is_logging_out = false;
                 self.checks = PushChecks::default();
                 if let Some(session) = self.current.take()
@@ -467,6 +476,11 @@ impl PusherManager {
             }
             SessionState::Restoring => {}
         }
+    }
+
+    /// From now on, has the homeserver push every encrypted message whenever the current account needs that.
+    fn keep_encrypted_messages_rule_updated(&mut self) {
+        self.encrypted_messages_rule = self.current.as_ref().map(|session| EncryptedMessagesRule::keep_updated(session.client.clone()));
     }
 
     /// Sets push up from the top: registers the current account with the push service the user picked,
@@ -699,7 +713,7 @@ impl PusherManager {
 
     async fn on_push_received(&mut self, push: ReceivedPush) {
         // A test push only says that it came.
-        if let (Some(room_id), Some(event_id)) = (&push.room_id, &push.event_id)
+        if let PushSubject::Event { room_id, event_id } = &push.subject
             && is_test_push(room_id.as_str(), event_id.as_str())
         {
             match &mut self.test {
@@ -710,7 +724,7 @@ impl PusherManager {
         }
         // A push for another account comes from a registration that a logout couldn't remove.
         if let Some(session) = &self.current
-            && let Some(instance) = push.message.instance()
+            && let Some(instance) = &push.instance
             && instance != session.user_id.as_str()
         {
             log!("Unregistering the pushes of an account that isn't logged in anymore.");
@@ -724,17 +738,15 @@ impl PusherManager {
     /// Starts setting the pusher for our endpoint, or deleting one, replacing the job that's running
     /// and any job we were going to retry.
     fn start_job(&mut self, job: Job) {
-        let Some(Session { client, user_id, prefs }) = &self.current else { return };
-        let (client, user_id, is_every_push_urgent) = (client.clone(), user_id.clone(), prefs.is_every_push_urgent);
+        let Some(Session { client, user_id, .. }) = &self.current else { return };
+        let (client, user_id) = (client.clone(), user_id.clone());
         let is_set = matches!(job, Job::Set);
         let task = match job {
             Job::Set => {
                 // Without an endpoint there's nothing to set, so whatever runs goes on.
                 let Some(endpoint) = self.endpoint.clone() else { return };
                 let provider = self.status.provider.clone();
-                tokio::spawn(async move {
-                    JobOutcome::Set(provider, set_pusher(&client, &user_id, &endpoint, is_every_push_urgent).await)
-                })
+                tokio::spawn(async move { JobOutcome::Set(provider, set_pusher(&client, &user_id, &endpoint).await) })
             }
             Job::Delete(None) => tokio::spawn(async move {
                 JobOutcome::Deleted(delete_saved_pusher(&client, &user_id, HOMESERVER_TIMEOUT).await)
@@ -757,6 +769,9 @@ impl PusherManager {
                 log!("Set the pusher for pushes through {} via {}.", get_name(provider.as_ref()), pusher.gateway);
                 self.retry_delay = FIRST_RETRY_DELAY;
                 self.pusher = Some(pusher.clone());
+                if let Some(rule) = &self.encrypted_messages_rule {
+                    rule.on_pusher_set();
+                }
                 let failure = provider.as_ref()
                     .and_then(|provider| self.checks.get_failure(&provider.id, self.is_app_active))
                     .cloned();
@@ -799,7 +814,12 @@ impl PusherManager {
                 }
                 self.set_state(PushState::Failed(message));
             }
-            JobOutcome::Deleted(Ok(())) => self.retry_delay = FIRST_RETRY_DELAY,
+            JobOutcome::Deleted(Ok(())) => {
+                self.retry_delay = FIRST_RETRY_DELAY;
+                if let Some(rule) = &self.encrypted_messages_rule {
+                    rule.on_pusher_deleted();
+                }
+            }
             JobOutcome::Deleted(Err(failure)) => {
                 let (pusher, error) = *failure;
                 error!("Deleting the pusher failed: {error:?}");
@@ -819,11 +839,18 @@ impl PusherManager {
                 || (self.checks.get_failure(&provider.id, self.is_app_active).is_none() && !self.checks.has_passed(pusher)))
     }
 
+    /// Returns whether we register with the same push service again if a test push doesn't come through it, which we do
+    /// once if there's no other push service.
+    fn should_register_again(&self) -> bool {
+        !self.setup.has_registered_again && !self.has_other_provider()
+    }
+
     /// Sends a test push to `provider`'s `pusher`.
     fn start_test(&mut self, provider: PushProvider, pusher: SavedPusher) {
         let Some(session) = &self.current else { return };
         log!("Sending a test push through {}.", provider.name);
-        self.test = Some(RunningTest::start(&session.client, provider, pusher, self.is_test_requested));
+        let resends_if_refused = !self.should_register_again();
+        self.test = Some(RunningTest::start(&session.client, provider, pusher, self.is_test_requested, resends_if_refused));
         self.set_status(PushStatus { state: PushState::On, test: PushTest::Running, ..self.status.clone() });
     }
 
@@ -863,10 +890,7 @@ impl PusherManager {
         };
         // It may have dropped the endpoint it gave us, like macOS does with its first one after it first connects to APNs.
         // Registering again gets a working one, which is worth a try before push fails for lack of another push service.
-        if matches!(outcome, TestOutcome::NotArrived | TestOutcome::Rejected)
-            && !self.setup.has_registered_again
-            && !self.has_other_provider()
-        {
+        if matches!(outcome, TestOutcome::NotArrived | TestOutcome::Rejected) && self.should_register_again() {
             warning!("A test push didn't come through {}, so we register with it again.", provider.name);
             self.setup.has_registered_again = true;
             self.setup.tried.retain(|tried| *tried != provider.id);
@@ -886,6 +910,9 @@ impl PusherManager {
                     self.checks.save(&session.user_id).await;
                 }
                 self.set_test(PushTest::Passed);
+                // The homeserver deletes the pusher if the push service refuses one of its pushes, as Google's may
+                // for a new endpoint, so we set it again soon, once that's over.
+                self.schedule_job_retry(Job::Set);
                 return;
             }
             TestOutcome::Inconclusive(reason) => {

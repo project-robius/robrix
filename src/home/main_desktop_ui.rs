@@ -5,8 +5,8 @@ use tokio::sync::Notify;
 use std::{collections::{HashMap, HashSet}, sync::Arc};
 
 use crate::{app::{AppState, AppStateAction, SavedDockState, SelectedRoom}, home::{home_screen::ScreenRestoredAction, nav_history::{GoBackAction, GoForwardAction, NavHistory, can_show}, navigation_tab_bar::{NavigationBarAction, SelectedTab}, rooms_list::RoomsListRef, space_lobby::SpaceLobbyScreenWidgetRefExt}, shared::speech_text_input::cancel_all_dictation, sliding_sync::TimelineKind, space_service_sync::SpaceRoomListAction, utils::RoomNameId};
-use super::{invite_screen::InviteScreenWidgetRefExt, room_pane_screen::{RoomPaneScreenAction, RoomPaneScreenWidgetRefExt}, room_screen::{NavigateToLinkAction, RoomScreenRef, RoomScreenWidgetRefExt}, rooms_list::{AcceptedInviteKind, RoomsListAction}, rooms_sidebar_toggle::{CollapsibleRoomsSideBar, ToggleRoomsSideBarAction}, spaces_bar::SpacesBarAction};
-use crate::{logout::logout_confirm_modal::LogoutAction, room::{pinned_messages_list::PinnedMessagesListAction, room_action_bar::RoomActionBarWidgetRefExt, room_pane, room_tabs::RoomTabs}};
+use super::{invite_modal::InviteModalAction, invite_screen::InviteScreenWidgetRefExt, room_pane_screen::{RoomPaneScreenAction, RoomPaneScreenWidgetRefExt}, room_screen::{NavigateToLinkAction, RoomScreenRef, RoomScreenWidgetRefExt}, rooms_list::{AcceptedInviteKind, RoomsListAction}, rooms_sidebar_toggle::{CollapsibleRoomsSideBar, ToggleRoomsSideBarAction}, spaces_bar::SpacesBarAction};
+use crate::{logout::logout_confirm_modal::LogoutAction, room::{pinned_messages_list::PinnedMessagesListAction, room_action_bar::{RoomActionBarAction, RoomActionBarWidgetRefExt}, room_pane, room_tab_hover_card::RoomTabHoverCardWidgetExt, room_tabs::RoomTabs}};
 
 script_mod! {
     use mod.prelude.widgets.*
@@ -194,10 +194,12 @@ impl MainDesktopUI {
         let dock = self.view.dock(cx, ids!(dock));
         let current_tab_id = self.most_recently_selected_room.as_ref()
             .map_or(id!(home_tab), SelectedRoom::tab_id);
-        if room.as_ref().map_or(id!(home_tab), SelectedRoom::tab_id) != current_tab_id {
+        let new_tab_id = room.as_ref().map_or(id!(home_tab), SelectedRoom::tab_id);
+        if new_tab_id != current_tab_id {
             self.previously_selected_tab = Some(current_tab_id);
             cancel_all_dictation();
             dock.item(current_tab_id).as_room_screen().cancel_pending_actions();
+            dock.item(new_tab_id).as_room_screen().mark_as_opened(cx);
         }
         if let Some(room) = room {
             dock.select_tab(cx, room.tab_id());
@@ -222,12 +224,13 @@ impl MainDesktopUI {
 
     /// Focuses on a room if it is already open, otherwise creates a new tab for the room.
     fn focus_or_create_tab(&mut self, cx: &mut Cx, room: SelectedRoom) {
-        // Do nothing if the room to select is already created and focused.
+        // If the room to select is already created and focused, we only need to clear its unread flag.
         if self.most_recently_selected_room.as_ref().is_some_and(|sr| sr == &room) {
             if matches!(room, SelectedRoom::RoomPane { .. }) {
                 // A pane that was popped out into a focused dock tab needs to be initialized.
                 self.init_tab_if_needed(cx, room.tab_id());
             }
+            self.view.dock(cx, ids!(dock)).item(room.tab_id()).as_room_screen().mark_as_opened(cx);
             return;
         }
 
@@ -770,6 +773,27 @@ impl WidgetMatchEvent for MainDesktopUI {
             self.redraw(cx);
             should_save_dock_action = true;
         }
+        let hover_card = self.view.room_tab_hover_card(cx, ids!(room_tab_hover));
+        if let Some((tab_id, bar_action)) = hover_card.button_clicked(cx, actions)
+            && let Some(room) = self.open_rooms.get(&tab_id).cloned()
+        {
+            if let RoomActionBarAction::Invite = bar_action {
+                hover_card.hide(cx);
+                cx.action(InviteModalAction::Open(room.room_name().clone()));
+            } else {
+                let was_selected = self.most_recently_selected_room.as_ref() == Some(&room);
+                let app_state = scope.data.get_mut::<AppState>().unwrap();
+                self.navigate_to_screen(cx, &mut app_state.nav_history, room);
+                let room_screen = self.view.dock(cx, ids!(dock)).item(tab_id).as_room_screen();
+                room_screen.handle_room_action_bar_action(cx, bar_action);
+                // Like when clicking on the tab itself, the key focus moves to the newly-selected room's input bar.
+                // That room might still be loading, so until then, nothing typed can go to the previous room.
+                if !was_selected {
+                    cx.set_key_focus(Area::Empty);
+                    room_screen.focus_input_bar_when_shown(cx);
+                }
+            }
+        }
         for action in actions {
             let widget_action = action.as_widget_action();
 
@@ -878,9 +902,14 @@ impl WidgetMatchEvent for MainDesktopUI {
                     self.init_tab_if_needed(cx, tab_id);
                     should_save_dock_action = true;
                 }
-                // Clicking (not tapping) on a tab focuses its room's input bar.
-                DockAction::TabWasClicked { tab_id, device } if !device.is_touch() => {
-                    self.view.dock(cx, ids!(dock)).item(tab_id).as_room_screen().focus_input_bar_when_shown(cx);
+                DockAction::TabWasClicked { tab_id, device } => {
+                    let room_screen = self.view.dock(cx, ids!(dock)).item(tab_id).as_room_screen();
+                    // Clicking on the tab that's already selected clears its room's unread flag too.
+                    room_screen.mark_as_opened(cx);
+                    // Clicking (not tapping) on a tab focuses its room's input bar.
+                    if !device.is_touch() {
+                        room_screen.focus_input_bar_when_shown(cx);
+                    }
                 }
                 DockAction::TabCloseWasPressed(tab_id) => {
                     let current_screen = self.most_recently_selected_room.clone();

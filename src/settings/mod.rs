@@ -5,6 +5,7 @@ use crate::{app::AppState, home::navigation_tab_bar::SelectedTab, settings::sett
 pub mod settings_screen;
 pub mod settings_catalog;
 pub mod settings_widgets;
+pub mod segmented_control;
 pub mod account_settings;
 pub mod appearance_settings;
 pub mod message_settings;
@@ -26,6 +27,7 @@ pub fn script_mod(vm: &mut ScriptVm) {
     appearance_settings::script_mod(vm);
     message_settings::script_mod(vm);
     media_settings::script_mod(vm);
+    segmented_control::script_mod(vm);
     notification_settings::script_mod(vm);
     encryption_settings::script_mod(vm);
     privacy_settings::script_mod(vm);

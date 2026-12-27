@@ -146,9 +146,9 @@ pub struct SpeechTextInput {
     #[live] are_extra_buttons_in_corner: bool,
     /// The microphone button's tooltip while no session is running.
     #[live] mic_tooltip: String,
-    /// Whether to drop the sentence punctuation that recognizers end each transcript with,
+    /// Whether to drop the punctuation that recognizers add to sentences,
     /// e.g., for search filters that match names.
-    #[live] drop_trailing_punctuation: bool,
+    #[live] drop_punctuation: bool,
     /// The microphone level meter, drawn over the microphone button while recording.
     #[live] draw_meter: DrawQuad,
 
@@ -548,15 +548,11 @@ impl SpeechTextInput {
         for event in events {
             match event {
                 NativeSpeechEvent::Transcript { text, is_final } => {
-                    let text = if self.drop_trailing_punctuation {
-                        text.trim_end().trim_end_matches(['.', '!', '?', '。', '！', '？'])
-                    } else {
-                        &text
-                    };
+                    let text = if self.drop_punctuation { remove_punctuation(&text) } else { text };
                     // Returns nothing while held: the keystroke hasn't reached the text
                     // input yet, so writing now would drag the caret out from under it.
                     let Some(speech) = self.speech.as_mut() else { break };
-                    if let Some(replacement) = speech.dictation.transcript(text, is_final) {
+                    if let Some(replacement) = speech.dictation.transcript(&text, is_final) {
                         self.apply_replacement(cx, replacement);
                     }
                 }
@@ -685,6 +681,19 @@ impl SpeechTextInputRef {
         }
     }
 
+}
+
+/// Removes the punctuation that recognizers add at the end of a sentence, and often after a pause.
+pub(super) fn remove_punctuation(text: &str) -> String {
+    const MARKS: [char; 4] = ['.', ',', '!', '?'];
+    // Chinese and Japanese don't put a space after their marks.
+    let text = text.replace(['。', '，', '、', '！', '？'], "");
+    let words = text.split_whitespace()
+        // A period after a few letters usually belongs to an abbreviation, as in "St. Louis".
+        .map(|word| if word.ends_with('.') && word.len() <= 4 { word } else { word.trim_end_matches(MARKS) })
+        .filter(|word| !word.is_empty())
+        .collect::<Vec<_>>();
+    words.join(" ").trim_end_matches(MARKS).to_owned()
 }
 
 /// Returns how tall one line of the given text input's text is.

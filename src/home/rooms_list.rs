@@ -223,11 +223,6 @@ pub enum RoomsListUpdate {
         unread_messages: UnreadMessageCount,
         unread_mentions: u64,
     },
-    /// Update only the mark-as-unread flag without affecting unread counts.
-    UpdateMarkedUnread {
-        room_id: OwnedRoomId,
-        is_marked_unread: bool,
-    },
     /// Update the displayable name for the given room.
     UpdateRoomName {
         new_room_name: RoomNameId,
@@ -713,6 +708,7 @@ impl ScriptHook for RoomsList {
 macro_rules! should_display_room {
     ($self:expr, $room_id:expr, $room:expr) => {
         !$self.hidden_rooms.contains($room_id)
+            && !$room.is_invite_from_blocked_user()
             && ($self.display_filter)($room)
             && ($self.bubble_selection.is_empty() || $self.bubble_selection.matches($room, $self.show_invites_in_unread_filters))
             && ($self.selected_space.is_none()
@@ -898,6 +894,10 @@ impl RoomsList {
                 RoomsListUpdate::UpdateInviterInfo { room_id, inviter_info } => {
                     if let Some(room) = self.invited_rooms.borrow_mut().get_mut(&room_id) {
                         room.inviter_info = Some(inviter_info.clone());
+                        // The user may have blocked this inviter.
+                        did_invited_rooms_change = true;
+                        let should_display = should_display_room!(self, &room_id, room);
+                        add_or_remove_displayed_invited_room(&mut self.displayed_invited_rooms, &room_id, should_display);
                     } else {
                         warning!("Warning: couldn't find invited room {room_id} to update its inviter info");
                         continue;
@@ -928,14 +928,6 @@ impl RoomsList {
                         warning!("Warning: couldn't find room {} to update unread messages count", room_id);
                     }
                 }
-                RoomsListUpdate::UpdateMarkedUnread { room_id, is_marked_unread } => {
-                    if let Some(room) = self.all_joined_rooms.get_mut(&room_id) {
-                        room.is_marked_unread = is_marked_unread;
-                        self.add_or_remove_displayed_joined_room(&room_id);
-                    } else {
-                        warning!("Warning: couldn't find room {} to update marked-unread flag", room_id);
-                    }
-                }
                 RoomsListUpdate::UpdateRoomName { new_room_name } => {
                     searchable_metadata_changed = true;
                     // Broadcast this room name change to the rest of Robrix's UI elements.
@@ -956,7 +948,7 @@ impl RoomsList {
                             let should_display = should_display_room!(self, &room_id, invited_room);
                             add_or_remove_displayed_invited_room(&mut self.displayed_invited_rooms, &room_id, should_display);
                         } else {
-                            warning!("Warning: couldn't find room {new_room_name} to update its name.");
+                            warning!("Warning: couldn't find room {new_room_name:?} to update its name.");
                         }
                     }
                     self.update_status();
@@ -1232,8 +1224,7 @@ impl RoomsList {
             self.update_status();
         }
         if did_invited_rooms_change {
-            enqueue_spaces_list_update(SpacesListUpdate::InvitedSpacesChanged);
-            cx.action(RoomFilterBubblesAction::HasInvites(!self.invited_rooms.borrow().is_empty()));
+            self.update_other_invite_widgets(cx);
         }
         // Rooms loaded in bulk (which ends with an Append or a Reset) don't have their power levels yet,
         // so we fetch those now if the initial sync is done or the Mod/Admin bubble needs them.
@@ -1246,6 +1237,13 @@ impl RoomsList {
         if num_updates > 0 {
             self.redraw(cx);
         }
+    }
+
+    /// Tells the spaces bar and the Invites bubble that the user's invites changed, or who they've blocked.
+    fn update_other_invite_widgets(&self, cx: &mut Cx) {
+        enqueue_spaces_list_update(SpacesListUpdate::InvitedSpacesChanged);
+        let has_invites = self.invited_rooms.borrow().values().any(|invite| !invite.is_invite_from_blocked_user());
+        cx.action(RoomFilterBubblesAction::HasInvites(has_invites));
     }
 
     /// Starts fetching the power levels of every loaded joined room that doesn't have them yet,
@@ -1547,7 +1545,7 @@ impl RoomsList {
                 Err(e) => {
                     error!("Failed to leave space {space_name_id:?}: {e:?}");
                     enqueue_popup_notification(
-                        format!("Failed to leave space \"{space_name_id}\".\n\nError: {e}"),
+                        format!("Failed to leave space \"{space_name_id}\": {}", utils::stringify_leave_space_error(e)),
                         PopupKind::Error,
                         None,
                     );
@@ -1568,8 +1566,9 @@ impl RoomsList {
             // Details-related space actions are handled by SpaceLobbyScreen, not RoomsList.
             SpaceRoomListAction::DetailedChildren { .. }
             | SpaceRoomListAction::SpaceDetails(_) => { }
-            // The LeaveSpaceModal asks for this and handles it.
-            SpaceRoomListAction::JoinedRoomsInSpace { .. } => { }
+            // The LeaveSpaceModal asks for these and handles them.
+            SpaceRoomListAction::JoinedRoomsInSpace { .. }
+            | SpaceRoomListAction::LeaveImpacts { .. } => { }
         }
     }
 
@@ -1608,19 +1607,19 @@ impl RoomsList {
             space_name_id: space_name_id.clone(),
             parent_chain: parent_chain.clone(),
         }).is_err() {
-            error!("BUG: RoomsList: failed to send SubscribeToSpaceRoomList request for space {space_name_id}.");
+            error!("BUG: RoomsList: failed to send SubscribeToSpaceRoomList request for space {space_name_id:?}.");
         }
         if sender.send(SpaceRequest::PaginateSpaceRoomList {
             space_id: space_name_id.room_id().clone(),
             parent_chain: parent_chain.clone(),
         }).is_err() {
-            error!("BUG: RoomsList: failed to send PaginateSpaceRoomList request for space {space_name_id}.");
+            error!("BUG: RoomsList: failed to send PaginateSpaceRoomList request for space {space_name_id:?}.");
         }
         if sender.send(SpaceRequest::GetChildren {
             space_id: space_name_id.room_id().clone(),
             parent_chain,
         }).is_err() {
-            error!("BUG: RoomsList: failed to send GetRooms request for space {space_name_id}.");
+            error!("BUG: RoomsList: failed to send GetRooms request for space {space_name_id:?}.");
         }
     }
 
@@ -1770,14 +1769,15 @@ impl Widget for RoomsList {
                     continue;
                 }
 
-                // If we just blocked a user, we don't want to show any message previews from them.
+                // If we just blocked a user, we don't want to show any message previews or invites from them.
                 if let Some(BlockedUsersUpdated(blocked_users)) = action.downcast_ref() {
                     for room in self.all_joined_rooms.values_mut() {
                         if room.latest.as_ref().is_some_and(|l| l.was_sent_by_any(blocked_users)) {
                             room.latest = None;
                         }
                     }
-                    self.redraw(cx);
+                    self.update_other_invite_widgets(cx);
+                    self.update_displayed_rooms(cx, false);
                     continue;
                 }
 

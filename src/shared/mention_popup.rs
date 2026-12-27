@@ -80,7 +80,7 @@ script_mod! {
                         emit_scroll_actions: false
                         row := mod.widgets.AvatarListRow {}
                         command_row := mod.widgets.AvatarListRow {
-                            avatar := View { width: 0, height: 0 }
+                            avatar_box := View { width: 0, height: 0 }
                         }
                         emoji_row := mod.widgets.AvatarListRow {
                             avatar_box +: {

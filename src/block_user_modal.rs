@@ -16,14 +16,6 @@ script_mod! {
 
         body := ModalBody {}
 
-        ModalBody {
-            margin: Inset{top: 15}
-            draw_text +: {
-                color: (COLOR_FG_DANGER_RED)
-            }
-            text: "Changing your blocked users will reload all room timelines from scratch. You may lose your viewing position in each room."
-        }
-
         buttons_view := ModalButtonsRow {
             cancel_button := RobrixNeutralIconButton {
                 width: Fit{min: FitBound.Abs(120.0)},

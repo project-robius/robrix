@@ -10,8 +10,8 @@ use matrix_sdk_ui::timeline::{EventTimelineItem, MsgLikeKind, TimelineEventItemI
 
 use crate::shared::mentionable_text_input::{contains_room_mention, MentionableTextInputWidgetExt, MentionableTextInputWidgetRefExt, MentionableTextInputState};
 use crate::{
+    home::send_status_indicator::stringify_timeline_send_error,
     notifications::RejectedEdit,
-    settings::app_preferences::{AppPreferencesGlobal, AppPreferencesAction},
     shared::popup_list::{enqueue_popup_notification, PopupKind},
     sliding_sync::{submit_async_request, MatrixRequest, TimelineKind},
     utils::{self, has_only_soft_keyboard},
@@ -130,6 +130,8 @@ script_mod! {
 /// Action emitted by the EditingPane widget.
 #[derive(Clone, Default, Debug)]
 pub enum EditingPaneAction {
+    /// The user has just saved or canceled their edit, so the editing pane is about to close.
+    Finished,
     /// The editing pane has been fully closed/hidden.
     Hidden,
     #[default]
@@ -152,7 +154,7 @@ struct EditingPaneInfo {
 }
 
 /// A view that slides in from the bottom of the screen to allow editing a message.
-#[derive(Script, Widget, Animator)]
+#[derive(Script, ScriptHook, Widget, Animator)]
 pub struct EditingPane {
     #[source] source: ScriptObjectRef,
     #[deref] view: View,
@@ -171,17 +173,6 @@ pub struct EditingPane {
     #[rust] next_frame: NextFrame,
 }
 
-impl ScriptHook for EditingPane {
-    fn on_after_new(&mut self, vm: &mut ScriptVm) {
-        vm.with_cx_mut(|cx| {
-            let send_on_enter = cx.global::<AppPreferencesGlobal>().0.send_on_enter;
-            self.mentionable_text_input(cx, ids!(editing_content.edit_text_input))
-                .text_input_ref()
-                .set_submit_on_enter(send_on_enter);
-        });
-    }
-}
-
 impl Widget for EditingPane {
     fn handle_event(&mut self, cx: &mut Cx, event: &Event, scope: &mut Scope) {
         // Handle the next-frame event scheduled after hide animation completes.
@@ -191,16 +182,6 @@ impl Widget for EditingPane {
         }
 
         self.view.handle_event(cx, event, scope);
-
-        if let Event::Actions(actions) = event {
-            for action in actions {
-                if let Some(AppPreferencesAction::SendOnEnterChanged(v)) = action.downcast_ref() {
-                    self.mentionable_text_input(cx, ids!(editing_content.edit_text_input))
-                        .text_input_ref()
-                        .set_submit_on_enter(*v);
-                }
-            }
-        }
 
         if !self.visible { return; }
 
@@ -224,7 +205,7 @@ impl Widget for EditingPane {
                 self.is_animating_out = false;
                 self.info = None;
                 cx.widget_action(self.widget_uid(), EditingPaneAction::Hidden);
-                cx.revert_key_focus();
+                self.release_key_focus(cx);
                 self.redraw(cx);
                 self.next_frame = cx.new_next_frame();
                 return;
@@ -245,6 +226,7 @@ impl Widget for EditingPane {
                 || edit_text_input.escaped(actions)
             {
                 self.hide(cx);
+                cx.widget_action(self.widget_uid(), EditingPaneAction::Finished);
                 return;
             }
 
@@ -325,6 +307,7 @@ impl Widget for EditingPane {
                     edit,
                 });
                 mentionable_input.clear_mentions();
+                cx.widget_action(self.widget_uid(), EditingPaneAction::Finished);
 
                 // TODO: show a loading spinner within the accept button.
             }
@@ -400,7 +383,21 @@ impl EditingPane {
         self.is_input_focus_pending = false;
         self.is_animating_out = true;
         self.animator_play(cx, ids!(panel.hide));
+        self.release_key_focus(cx);
         self.redraw(cx);
+    }
+
+    /// Takes the key focus away from this pane, which can't use it once it's hidden.
+    fn release_key_focus(&self, cx: &mut Cx) {
+        // Without this check, a pane that was never drawn would seem to have the key focus if nothing else does.
+        if cx.key_focus().is_empty() { return }
+        let edit_text_input = self.mentionable_text_input(cx, ids!(editing_content.edit_text_input)).text_input_ref();
+        if edit_text_input.key_focus(cx)
+            || self.button(cx, ids!(accept_button)).key_focus(cx)
+            || self.button(cx, ids!(cancel_button)).key_focus(cx)
+        {
+            cx.set_key_focus(Area::Empty);
+        }
     }
 
     /// Drops the rejected edit that this pane was shown with, if any, now that the user has sent it again or given up on it.
@@ -466,7 +463,7 @@ impl EditingPane {
             },
             Err(e) => {
                 enqueue_popup_notification(
-                    format!("Failed to edit message: {}", e),
+                    format!("Couldn't send your edit: {}", stringify_timeline_send_error(&e)),
                     PopupKind::Error,
                     None,
                 );
@@ -608,6 +605,14 @@ impl EditingPaneRef {
         inner.handle_edit_result(cx, timeline_event_item_id, edit_result);
     }
 
+    /// Returns whether the user has just saved or canceled their edit in this `EditingPane`.
+    pub fn was_finished(&self, actions: &Actions) -> bool {
+        matches!(
+            actions.find_widget_action(self.widget_uid()).cast_ref(),
+            EditingPaneAction::Finished,
+        )
+    }
+
     /// Returns whether this `EditingPane` was hidden by the given actions, i.e.,
     /// `true` if `actions` contains an [`EditingPaneAction::Hidden`] for this widget.
     pub fn was_hidden(&self, actions: &Actions) -> bool {
@@ -685,9 +690,7 @@ impl EditingPaneRef {
             .cancel_dictation(cx);
         inner.mentionable_text_input(cx, ids!(editing_content.edit_text_input))
             .hide_popup(cx);
-        if inner.visible {
-            cx.revert_key_focus();
-        }
+        inner.release_key_focus(cx);
         inner.visible = false;
         inner.animator_cut(cx, ids!(panel.hide));
         inner.is_animating_out = false;

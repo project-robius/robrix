@@ -465,7 +465,7 @@ impl Avatar {
                 Some(timeline_kind.room_id()),
                 true,
                 |profile, rooms| {
-                    rooms.get(timeline_kind.room_id()).and_then(|entry| entry.loaded()).map(|rm| {
+                    rooms.get(timeline_kind.room_id()).and_then(|entry| entry.loaded_with_profile()).map(|rm| {
                         (
                             rm.display_name().map(|n| n.to_owned()),
                             rm.name_ambiguous(),

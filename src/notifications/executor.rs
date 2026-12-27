@@ -17,14 +17,18 @@ use tokio::{
 use uuid::Uuid;
 use crate::{persistence, sliding_sync::{SEND_QUEUE_RETRY_DELAY, get_send_retry_delay}};
 use super::{
-    ExecutorRequest, ExecutorSender, NotificationKey, NotificationPrefs, NotificationsRequest, NotificationsRequestSender,
+    ExecutorRequest, ExecutorSender, NotificationPrefs, NotificationsRequest, NotificationsRequestSender,
     PendingAction, SessionEnd, SessionState, ThreadReadTarget,
     actions::{build_quick_reply, send_notification_receipts},
     journal::{self, JournalEntry},
-    pushed::{PushedBadge, get_active_notification_ids, load_posted_read_targets, load_pushed_events},
+    pushed::{
+        PushedBadge, PushedEvent, PushedShown, get_active_notification_ids, get_counted_messages, get_shown_timelines,
+        load_posted_read_targets, load_pushed_events, save_pushed_event,
+    },
     render::get_room_name,
     status::{ReplyFailure, ReplyOutcome, ReplyStatus},
     unsent_messages::{UnsentMessages, is_rejected_message},
+    unsent_room_actions::UnsentRoomActions,
 };
 
 pub(crate) fn spawn_executor(session: watch::Receiver<SessionState>) -> ExecutorSender {
@@ -32,6 +36,7 @@ pub(crate) fn spawn_executor(session: watch::Receiver<SessionState>) -> Executor
     let link = watch::Sender::new(TaskLink::default());
     let executor = Executor {
         unsent_messages: UnsentMessages::new(session.clone(), link.subscribe(), sender.clone()),
+        unsent_room_actions: UnsentRoomActions::new(session.clone(), link.subscribe()),
         session,
         sender: sender.clone(),
         link,
@@ -63,7 +68,7 @@ struct Executor {
     entries: FxHashMap<Uuid, OwnedUserId>,
     /// Entries that finished in this process, so a replay that loaded one just before can't rerun it.
     finished: FxHashSet<Uuid>,
-    /// Completions for resumed work, held until nothing needs the OS's time anymore.
+    /// The time that the OS gave us, held until nothing needs it anymore.
     held: Vec<Completion>,
     /// How many replays are still loading what the journal holds, which can need that time too.
     num_loading_replays: usize,
@@ -78,6 +83,8 @@ struct Executor {
     saved_badge_lock: Arc<Mutex<()>>,
     /// The messages that the user sent in Robrix itself, which can need the OS's time as well.
     unsent_messages: UnsentMessages,
+    /// What else the user did in their rooms, like reading them, which can need that time too.
+    unsent_room_actions: UnsentRoomActions,
 }
 
 /// The session's notifications task while one runs, and the prefs it forwarded to us.
@@ -109,7 +116,9 @@ impl Executor {
         persistence::remove_leftover_temp_files(&journal::get_journal_dir()).await;
         let mut is_session_open = true;
         loop {
-            let unsent_deadline = self.unsent_messages.get_deadline();
+            let unsent_deadline = self.unsent_messages.get_deadline().into_iter()
+                .chain(self.unsent_room_actions.get_deadline())
+                .min();
             tokio::select! {
                 Some(request) = requests.recv() => {
                     // It could be about the session that just started.
@@ -125,11 +134,17 @@ impl Executor {
                     Err(_) => is_session_open = false,
                 },
                 update = self.unsent_messages.next_update() => self.unsent_messages.handle_update(update).await,
+                update = self.unsent_room_actions.next_update() => self.unsent_room_actions.handle_update(update).await,
                 _ = async { if let Some(deadline) = unsent_deadline { sleep_until(deadline).await } }, if unsent_deadline.is_some() => {}
             }
             self.unsent_messages.do_due_work().await;
+            self.unsent_room_actions.do_due_work().await;
             self.report_pending_work();
-            if self.in_flight.is_empty() && self.num_loading_replays == 0 && !self.unsent_messages.needs_background_time() {
+            let needs_background_time = !self.in_flight.is_empty()
+                || self.num_loading_replays > 0
+                || self.unsent_messages.needs_background_time()
+                || self.unsent_room_actions.needs_background_time();
+            if !needs_background_time {
                 self.held.clear();
             }
         }
@@ -167,6 +182,10 @@ impl Executor {
             ExecutorRequest::ReplayLoaded { entries } => {
                 self.num_loading_replays -= 1;
                 self.spawn_loaded_entries(entries);
+                // The OS starts us for these once there's a connection.
+                if !self.held.is_empty() {
+                    self.unsent_room_actions.send_all().await;
+                }
             }
             ExecutorRequest::Finished { entry_id, keep_entry } => {
                 self.in_flight.remove(&entry_id);
@@ -183,9 +202,11 @@ impl Executor {
                     let _ = task.0.send(NotificationsRequest::Dismissed { key, completion });
                 }
             }
-            ExecutorRequest::OwnReceiptSent { user_id, receipt } => {
+            ExecutorRequest::RoomActions { user_id, room_id, actions } => self.unsent_room_actions.add(&user_id, room_id, actions).await,
+            ExecutorRequest::Synced => self.unsent_room_actions.send_all().await,
+            ExecutorRequest::OwnReceiptAdded { user_id, receipt } => {
                 if let Some(task) = self.link.borrow().get_task() {
-                    let _ = task.0.send(NotificationsRequest::OwnReceiptSent { user_id, receipt });
+                    let _ = task.0.send(NotificationsRequest::OwnReceiptAdded { user_id, receipt });
                 }
             }
             ExecutorRequest::SetNotificationsTask(Some(requests)) => self.link.send_modify(|link| link.requests = Some(requests)),
@@ -195,14 +216,30 @@ impl Executor {
             }
             ExecutorRequest::SetPrefs(prefs) => self.link.send_modify(|link| link.prefs = Some(prefs)),
             ExecutorRequest::SetInForeground { is_in_foreground, hold } => {
-                self.unsent_messages.set_in_foreground(is_in_foreground, hold).await;
+                self.held.extend(hold);
+                self.unsent_room_actions.set_in_foreground(is_in_foreground).await;
+                self.unsent_messages.set_in_foreground(is_in_foreground).await;
             }
-            ExecutorRequest::SetAppActive { is_app_active } => self.unsent_messages.set_app_active(is_app_active),
+            ExecutorRequest::SetAppActive { is_app_active } => {
+                self.unsent_room_actions.set_app_active(is_app_active);
+                self.unsent_messages.set_app_active(is_app_active);
+            }
             ExecutorRequest::ShowRejectionPopup { room_id, popup } => self.unsent_messages.show_rejection_popup(room_id, popup).await,
             ExecutorRequest::ShowWaitingPopups => self.unsent_messages.show_waiting_popups(),
-            ExecutorRequest::GetRejectedEdits { timeline_kind } => self.unsent_messages.return_rejected_edits_to(&timeline_kind).await,
+            ExecutorRequest::GetUnsentChanges { timeline_kind } => {
+                self.unsent_messages.return_rejected_edits_to(&timeline_kind).await;
+                self.unsent_room_actions.show_votes(timeline_kind.room_id());
+            }
+            ExecutorRequest::TakeUnsentVote { room_id, poll_start_event_id, reply } => {
+                let _ = reply.send(self.unsent_room_actions.take_vote(&room_id, &poll_start_event_id).await);
+            }
             ExecutorRequest::ForgetRejectedEdit { transaction_id } => self.unsent_messages.forget_rejected_edit(&transaction_id).await,
-            ExecutorRequest::UiDetached { ack } => self.unsent_messages.prepare_to_quit(ack).await,
+            ExecutorRequest::UiDetached { ack } => {
+                // The last of these to drop its half lets the UI go on.
+                let ack = Arc::new(ack);
+                self.unsent_room_actions.prepare_to_quit(ack.clone());
+                self.unsent_messages.prepare_to_quit(ack).await;
+            }
         }
     }
 
@@ -293,6 +330,7 @@ impl Executor {
     /// Logging out drops that account's journal, and any session change can change our pending work.
     async fn handle_session_change(&mut self) {
         self.unsent_messages.handle_session_change().await;
+        self.unsent_room_actions.handle_session_change().await;
         let logged_out_user_id = match &*self.session.borrow() {
             SessionState::Ready(client) => {
                 self.signed_in_user_id = client.user_id().map(ToOwned::to_owned);
@@ -324,6 +362,7 @@ impl Executor {
             SessionState::Ready(client) => {
                 !self.in_flight.is_empty()
                     || self.unsent_messages.has_pending_work()
+                    || self.unsent_room_actions.has_pending_work()
                     || client.user_id().is_some_and(|user_id| self.entries.values().any(|entry_user_id| **entry_user_id == *user_id))
             }
             SessionState::SignedOut { .. } => false,
@@ -605,7 +644,7 @@ async fn run_mark_as_read(
             warning!("Couldn't remove notification {notification_id}: {e}");
         }
     }
-    loop {
+    let room = loop {
         let room = match get_joined_room(session, user_id, room_id).await {
             Ok(room) => room,
             // The same account sends them after signing in again.
@@ -614,25 +653,11 @@ async fn run_mark_as_read(
         };
         let receipt_type = get_prefs(link, user_id).await.receipt_type;
         let error = match send_notification_receipts(&room, read_targets, receipt_type).await {
-            Ok(()) => break,
+            Ok(()) => break room,
             Err(error) => error,
         };
-        // Network trouble, busy servers and token refreshes pass, so those are worth another try.
         // A token that's really rejected ends the session, which then keeps this entry for after sign-in.
-        let is_transient = match &error {
-            matrix_sdk::Error::Timeout => true,
-            matrix_sdk::Error::Http(http) => {
-                let mut http = &**http;
-                while let HttpError::Cached(cached) = http {
-                    http = cached;
-                }
-                matches!(http, HttpError::Reqwest(_) | HttpError::RefreshToken(_))
-                    || matches!(http.client_api_error_kind(), Some(ErrorKind::UnknownToken { .. }))
-                    || http.as_client_api_error().is_some_and(|e| e.status_code.as_u16() == 429 || e.status_code.is_server_error())
-            }
-            _ => false,
-        };
-        if !is_transient {
+        if !is_transient_error(&error) {
             error!("Failed to mark room {room_id} as read from a notification: {error}");
             return false;
         }
@@ -641,36 +666,64 @@ async fn run_mark_as_read(
             _ = sleep(get_send_retry_delay(&error)) => {}
             Ok(()) = session.changed() => {}
         }
-    }
+    };
     // Once its newest message is read, the room leaves the saved badge, unless a notifications task keeps the badge
     // or another of the room's notifications still shows, like one of its threads'.
     let has_task = link.borrow().get_task().is_some();
     if has_task || !is_from_newest_message { return false }
     let timeline = entry.action.timeline();
-    let is_other_notification_shown = get_active_notification_ids().await.iter()
-        .filter_map(|id| NotificationKey::from_notification_id(id))
-        .filter(|key| key.user_id() == user_id)
-        .filter_map(|key| key.timeline())
-        .any(|shown| shown.room_id() == room_id && shown != timeline);
-    if is_other_notification_shown { return false }
+    let shown_timelines = get_shown_timelines(&get_active_notification_ids().await, user_id);
+    if shown_timelines.iter().any(|shown| shown.room_id() == room_id && *shown != timeline) { return false }
     let _saved_badge_guard = saved_badge_lock.lock().await;
     // The rooms and invites the notification service extension showed since we saved the badge count too.
-    let pushed_events: Vec<_> = load_pushed_events(user_id).await.into_iter().filter_map(|(_, pushed)| pushed).collect();
+    let mut pushed_events: Vec<_> = load_pushed_events(user_id).await.into_iter().filter_map(|(_, pushed)| pushed).collect();
+    // The receipt covers the whole room, unless it's only for a thread.
+    if timeline.thread_root_event_id().is_some() {
+        let state = persistence::load_notifications_state(user_id).await.unwrap_or_default();
+        let has_other_unread = get_counted_messages(&state, &pushed_events, Some(&room.read_receipts()), room_id, false)
+            .is_none_or(|messages| messages.iter().any(|message| message.thread_root_event_id.as_ref() != timeline.thread_root_event_id()));
+        if has_other_unread { return false }
+    }
+    let was_pushed = pushed_events.iter().any(|pushed| pushed.room_id == *room_id);
     let state = match persistence::remove_room_from_saved_badge(user_id, room_id).await {
         Some(state) => state,
-        None if pushed_events.iter().any(|pushed| pushed.room_id == *room_id) => {
-            persistence::load_notifications_state(user_id).await.unwrap_or_default()
-        }
+        None if was_pushed => persistence::load_notifications_state(user_id).await.unwrap_or_default(),
         None => return false,
     };
+    if was_pushed {
+        // The extension goes by this once the next push comes.
+        let read = PushedEvent::new_uncounted(room_id, PushedShown::ReadElsewhere);
+        if let Err(e) = save_pushed_event(user_id, &read) {
+            warning!("Couldn't save that room {room_id} was marked as read: {e:#}");
+        }
+        pushed_events.push(read);
+    }
     let is_enabled = get_prefs(link, user_id).await.is_enabled;
     let mut badge = PushedBadge::new(&state, &pushed_events);
-    badge.rooms.remove(room_id);
+    badge.rooms.extend(shown_timelines.iter().map(|shown| shown.room_id().clone()).filter(|shown_room_id| shown_room_id != room_id));
     let count = if is_enabled { badge.get_count() } else { 0 };
     if let Err(e) = robius_notifications::set_app_badge(count) {
         warning!("Couldn't set the app badge: {e}");
     }
     false
+}
+
+/// Returns whether a request that failed like this is worth another try, since network trouble, busy servers
+/// and token refreshes pass.
+pub(super) fn is_transient_error(error: &matrix_sdk::Error) -> bool {
+    match error {
+        matrix_sdk::Error::Timeout => true,
+        matrix_sdk::Error::Http(http) => {
+            let mut http = &**http;
+            while let HttpError::Cached(cached) = http {
+                http = cached;
+            }
+            matches!(http, HttpError::Reqwest(_) | HttpError::RefreshToken(_))
+                || matches!(http.client_api_error_kind(), Some(ErrorKind::UnknownToken { .. }))
+                || http.as_client_api_error().is_some_and(|e| e.status_code.as_u16() == 429 || e.status_code.is_server_error())
+        }
+        _ => false,
+    }
 }
 
 /// Shows a reply's last status; returns whether to keep its journal entry.

@@ -28,7 +28,7 @@ use matrix_sdk::room::reply::{EnforceThread, Reply};
 use ruma::events::room::message::AddMentions;
 use matrix_sdk_ui::timeline::{EmbeddedEvent, EventTimelineItem, TimelineEventItemId};
 use ruma::{events::room::message::ReplyWithinThread, OwnedEventId, OwnedRoomId, OwnedTransactionId, TransactionId, UserId};
-use crate::{block_user_modal::{BlockUserModalAction, BlockUserRequest}, home::{editing_pane::{EditingPaneRef, EditingPaneState, EditingPaneWidgetExt, EditingPaneWidgetRefExt}, location_preview::{LocationPreviewWidgetExt, LocationPreviewWidgetRefExt}, room_screen::{MessageAction, display_name_or_user_id, populate_preview_of_timeline_item}, rooms_list::RoomsListRef, tombstone_footer::{SuccessorRoomDetails, TombstoneFooterWidgetExt}, upload_progress::{UploadProgressViewWidgetRefExt, UploadState}}, join_leave_room_modal::{JoinLeaveModalKind, JoinLeaveRoomModalAction}, location::init_location_subscriber, moderation::MemberModeration, moderation_modal::{ModerationModalAction, ModerationRequest}, notifications::RejectedEdit, profile::user_profile::{ShowUserProfileAction, UserProfile, UserProfileAndRoomId}, room::{BasicRoomDetails, attachment_buttons::{AttachmentButtonsRef, AttachmentButtonsWidgetExt}}, settings::{app_preferences::{AppPreferencesAction, AppPreferencesGlobal}, media_preview_config::RoomMediaRules}, shared::{avatar::{AvatarState, AvatarWidgetRefExt}, file_upload_modal::{AttachmentUpload, FileUploadAttemptId, PendingUpload, handle_picked_file, handle_picker_launch_errors}, html_or_plaintext::HtmlOrPlaintextWidgetRefExt, mentionable_text_input::{MentionableTextInputRef, MentionableTextInputWidgetExt, MentionableTextInputWidgetRefExt, MentionableTextInputState}, popup_list::{PopupKind, enqueue_popup_notification}, room_input_popup_menu::RoomInputPopupMenuAction, slash_commands::{SlashCommandAction, SlashCommandOutcome}, styles::{apply_positive_button_style, apply_primary_button_style}, username_label::UsernameLabelWidgetRefExt}, sliding_sync::{MatrixRequest, MessageToSend, TimelineKind, UserPowerLevels, submit_async_request}, utils};
+use crate::{block_user_modal::{BlockUserModalAction, BlockUserRequest}, home::{editing_pane::{EditingPaneRef, EditingPaneState, EditingPaneWidgetExt, EditingPaneWidgetRefExt}, location_preview::{LocationPreviewWidgetExt, LocationPreviewWidgetRefExt}, room_screen::{MessageAction, display_name_or_user_id, populate_preview_of_timeline_item}, rooms_list::RoomsListRef, tombstone_footer::{SuccessorRoomDetails, TombstoneFooterWidgetExt}, upload_progress::{UploadProgressViewWidgetRefExt, UploadState}}, location::init_location_subscriber, moderation::MemberModeration, moderation_modal::{ModerationModalAction, ModerationRequest}, notifications::RejectedEdit, profile::user_profile::{ShowUserProfileAction, UserProfile, UserProfileAndRoomId}, room::{BasicRoomDetails, attachment_buttons::{AttachmentButtonsRef, AttachmentButtonsWidgetExt}}, settings::{app_preferences::{AppPreferencesAction, AppPreferencesGlobal}, media_preview_config::RoomMediaRules}, shared::{avatar::{AvatarState, AvatarWidgetRefExt}, file_upload_modal::{AttachmentUpload, FileUploadAttemptId, PendingUpload, handle_picked_file, handle_picker_launch_errors}, html_or_plaintext::HtmlOrPlaintextWidgetRefExt, mentionable_text_input::{MentionableTextInputRef, MentionableTextInputWidgetExt, MentionableTextInputWidgetRefExt, MentionableTextInputState}, popup_list::{PopupKind, enqueue_popup_notification}, room_input_popup_menu::RoomInputPopupMenuAction, slash_commands::{SlashCommandAction, SlashCommandOutcome}, styles::{apply_positive_button_style, apply_primary_button_style}, username_label::UsernameLabelWidgetRefExt}, sliding_sync::{MatrixRequest, MessageToSend, TimelineKind, UserPowerLevels, submit_async_request}, utils};
 use crate::room::{membership::RoomMembership, room_membership_footer::RoomMembershipFooterWidgetExt};
 use crate::room::reply_preview::CollapsiblePreviewWidgetRefExt;
 
@@ -265,9 +265,7 @@ struct ChildRefs {
 impl ScriptHook for RoomInputBar {
     fn on_after_new(&mut self, vm: &mut ScriptVm) {
         vm.with_cx_mut(|cx| {
-            let send_on_enter = cx.global::<AppPreferencesGlobal>().0.send_on_enter;
             let mentionable_text_input = self.mentionable_text_input(cx, ids!(mentionable_text_input));
-            mentionable_text_input.text_input_ref().set_submit_on_enter(send_on_enter);
             self.attachment_buttons(cx, ids!(attachment_buttons)).set_input(mentionable_text_input.speech_text_input_ref());
         });
     }
@@ -329,12 +327,7 @@ impl Widget for RoomInputBar {
         } = self.child_refs(cx).clone();
         // Where we reach into the screen's bottom safe area (e.g., under iOS's home indicator),
         // our bottom-most view extends into it, so that its own color fills that area.
-        let safe_area_overlap = {
-            let parent = cx.turtle().rect();
-            let insets = cx.display_context.safe_area_insets;
-            let safe_area_top = cx.display_context.screen_size.y - insets.bottom;
-            (parent.pos.y + parent.size.y - safe_area_top).max(0.0).min(insets.bottom)
-        };
+        let safe_area_overlap = utils::bottom_safe_area_overlap(cx, cx.turtle().rect());
         let is_notice_shown = !input_bar.visible();
         let is_notice_at_bottom = is_notice_shown && !editing_pane.is_currently_shown(cx);
         if let Some(mut inner) = notices.borrow_mut() {
@@ -480,11 +473,6 @@ impl RoomInputBar {
         let attachment_action = attachment_buttons.handle_actions(cx, actions);
 
         for action in actions {
-            // Handle changes to the `send_on_enter` preference.
-            if let Some(AppPreferencesAction::SendOnEnterChanged(v)) = action.downcast_ref() {
-                text_input.set_submit_on_enter(*v);
-                continue;
-            }
             // If the user opts out of sending typing notices, immediately stop sending them.
             if let Some(AppPreferencesAction::SendTypingNoticesChanged(false)) = action.downcast_ref()
                 && let Some(timeline_kind) = self.timeline_kind.as_ref()
@@ -666,6 +654,12 @@ impl RoomInputBar {
             }
         }
 
+        // Once the user is done with an edit, let them go on typing in the message box right away.
+        // Without a physical keyboard, we leave it unfocused, since focusing it would pop up the on-screen keyboard.
+        if editing_pane.was_finished(actions) && input_bar.visible() && !utils::has_only_soft_keyboard(cx) {
+            mentionable_text_input.set_key_focus(cx);
+        }
+
         // When the hide animation fully completes, restore the replying preview.
         if editing_pane.was_hidden(actions) {
             self.on_editing_pane_hidden(cx);
@@ -738,14 +732,11 @@ impl RoomInputBar {
         };
         match action {
             SlashCommandAction::LeaveRoom => {
-                let room_details = match cx.get_global::<RoomsListRef>().get_room_name(room_id) {
+                let details = match cx.get_global::<RoomsListRef>().get_room_name(room_id) {
                     Some(room_name_id) => BasicRoomDetails::Name(room_name_id),
                     None => BasicRoomDetails::RoomId(utils::RoomNameId::empty(room_id.clone())),
                 };
-                cx.action(JoinLeaveRoomModalAction::Open {
-                    kind: JoinLeaveModalKind::LeaveRoom(room_details),
-                    show_tip: false,
-                });
+                submit_async_request(MatrixRequest::ConfirmLeavingRoom { details });
             }
             SlashCommandAction::InviteUser(user_id) => {
                 submit_async_request(MatrixRequest::InviteUser {
@@ -1300,8 +1291,13 @@ impl RoomInputBarRef {
         edit_result: Result<(), matrix_sdk_ui::timeline::Error>,
     ) {
         let Some(inner) = self.borrow_mut() else { return };
-        inner.editing_pane(cx, ids!(editing_pane))
-            .handle_edit_result(cx, timeline_event_item_id, edit_result);
+        let has_failed = edit_result.is_err();
+        let editing_pane = inner.editing_pane(cx, ids!(editing_pane));
+        editing_pane.handle_edit_result(cx, timeline_event_item_id, edit_result);
+        // A failed edit stays open, so bring the user back to it from the message box, which is hidden behind it.
+        if has_failed && editing_pane.is_editing() && inner.key_focus(cx) {
+            inner.mentionable_text_input(cx, ids!(editing_pane.editing_content.edit_text_input)).set_key_focus(cx);
+        }
     }
 
     /// Tells this RoomInputBar which room or thread it is being shown beneath.

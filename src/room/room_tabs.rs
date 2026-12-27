@@ -5,12 +5,12 @@ use makepad_widgets::makepad_platform::event::{ScrollPhase, finger::TAP_COUNT_DI
 use rustc_hash::{FxHashMap, FxHashSet};
 use crate::{
     app::SelectedRoom,
-    home::rooms_list::{RoomTombstoned, RoomsListRef},
+    home::{room_screen::RoomScreenWidgetRefExt, rooms_list::{RoomTombstoned, RoomsListRef}},
     profile::user_verification_cache::{UserVerificationState, UserVerificationStatesUpdated, get_or_fetch_dm_user_verification_state},
     shared::verification_badge::UserVerificationBadgeWidgetRefExt,
     utils,
 };
-use super::{room_action_bar::{RoomActionBarRef, RoomActionBarWidgetRefExt, RoomActionTooltip}, room_tab_hover_card::RoomTabHoverCardWidgetExt};
+use super::{membership::RoomMembershipChanged, room_action_bar::{RoomActionBarRef, RoomActionBarWidgetRefExt, RoomActionTooltip}, room_tab_hover_card::RoomTabHoverCardWidgetExt};
 
 script_mod! {
     use mod.prelude.widgets.*
@@ -35,6 +35,8 @@ pub struct RoomTabs {
     /// The key is a tab's ID, and the value is the verification state of that room's other user.
     #[rust] dm_badge_states: FxHashMap<LiveId, UserVerificationState>,
     #[rust] tombstoned_tabs: FxHashSet<LiveId>,
+    /// The tabs that have an expand/collapse button, i.e., those in which room panes can be opened.
+    #[rust] expandable_tabs: FxHashSet<LiveId>,
     #[rust] tombstone_tooltip: RoomActionTooltip,
     /// The set of each tab's buttons, so we don't recreate them on every draw,
     /// and whether they were last drawn for an active tab and for the focused tab (`None` if not yet drawn).
@@ -86,7 +88,8 @@ impl RoomTabs {
         }
         if let Event::Actions(actions) = event
             && actions.iter().any(|a| a.downcast_ref::<UserVerificationStatesUpdated>().is_some()
-                || a.downcast_ref::<RoomTombstoned>().is_some())
+                || a.downcast_ref::<RoomTombstoned>().is_some()
+                || a.downcast_ref::<RoomMembershipChanged>().is_some())
         {
             view.redraw(cx);
         }
@@ -128,13 +131,25 @@ impl RoomTabs {
 
     /// Draws the dock first and then places the tab buttons over the dock's drawn tabs. 
     pub fn draw_walk(&mut self, cx: &mut Cx2d, scope: &mut Scope, walk: Walk, view: &mut View, rooms: &FxHashMap<LiveId, SelectedRoom>) -> DrawStep {
+        let dock = view.dock(cx, ids!(dock));
         self.dm_badge_states.clear();
+        self.expandable_tabs.clear();
         for (tab_id, room) in rooms {
-            if matches!(room, SelectedRoom::JoinedRoom { .. } | SelectedRoom::Thread { .. })
-                && let Some(state) = get_or_fetch_dm_user_verification_state(cx, room.room_id())
+            if !matches!(room, SelectedRoom::JoinedRoom { .. } | SelectedRoom::Thread { .. }) {
+                continue;
+            }
+            if let Some(state) = get_or_fetch_dm_user_verification_state(cx, room.room_id())
                 && state != UserVerificationState::Unverified
             {
                 self.dm_badge_states.insert(*tab_id, state);
+            }
+            if dock.item(*tab_id).as_room_screen().can_open_panes(cx, room.room_id()) {
+                self.expandable_tabs.insert(*tab_id);
+            } else if let Some((_, action_bar)) = self.controls.get(tab_id).and_then(|controls| controls.action_bar.as_ref())
+                && action_bar.is_expanded()
+            {
+                // It was expanded before we knew that we aren't in this room anymore.
+                action_bar.set_expanded(cx, false, false);
             }
         }
         self.tombstoned_tabs.clear();
@@ -147,7 +162,6 @@ impl RoomTabs {
                 .map(|(tab_id, _)| *tab_id)
             );
         }
-        let dock = view.dock(cx, ids!(dock));
         let tab_sizes_changed = self.update_room_tab_sizes(cx, &dock, rooms);
         let step = view.draw_walk(cx, scope, walk);
         if step.is_done() {
@@ -187,7 +201,7 @@ impl RoomTabs {
                 let right = if self.dm_badge_states.contains_key(tab_id) {
                     // A direct room's verification badge goes between its name and the expansion control.
                     37.0 + DM_BADGE_GAP + DM_BADGE_SIZE
-                } else if matches!(room, SelectedRoom::JoinedRoom { .. } | SelectedRoom::Thread { .. }) {
+                } else if self.expandable_tabs.contains(tab_id) {
                     // Include a 4px gap before the expansion control.
                     37.0
                 } else {
@@ -215,7 +229,7 @@ impl RoomTabs {
         changed
     }
 
-    /// Draws the expand/collapse button, plus a direct room's verification badge,
+    /// Draws the expand/collapse button (if the tab is expandable), plus a direct room's verification badge,
     /// on each visible joined room or thread tab.
     ///
     /// Call this after the dock is drawn (when each tab's position is known),
@@ -267,8 +281,9 @@ impl RoomTabs {
             if controls.action_bar.as_ref().is_none_or(|(uid, _)| *uid != body_uid) {
                 controls.action_bar = Some((body_uid, body.room_action_bar(cx, ids!(room_actions))));
             }
+            let expandable = self.expandable_tabs.contains(tab_id);
             let expanded = controls.action_bar.as_ref().is_some_and(|(_, action_bar)| action_bar.is_expanded());
-            for (button, visible) in [(&controls.expand_button, !expanded), (&controls.collapse_button, expanded)] {
+            for (button, visible) in [(&controls.expand_button, expandable && !expanded), (&controls.collapse_button, expandable && expanded)] {
                 // A hidden button never gets its hover-out, so we clear its hover as we hide it.
                 if !visible && button.visible() {
                     button.reset_hover(cx);

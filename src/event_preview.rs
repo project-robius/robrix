@@ -173,7 +173,7 @@ pub fn plaintext_body_of_timeline_item(
                 MsgLikeKind::Redacted => {
                     let sender_username = utils::get_or_fetch_event_sender(event_tl_item, None);
                     text_preview_of_redacted_message(
-                        event_tl_item.latest_json(),
+                        event_tl_item.redacted_by().map(|redactor| (redactor, event_tl_item.redaction_reason())),
                         event_tl_item.sender(),
                         &sender_username,
                     ).format_with(&sender_username, false)
@@ -203,12 +203,8 @@ pub fn plaintext_body_of_timeline_item(
             text_preview_of_other_state(other_state, event_tl_item.sender(), |_| None, false)
                 .format_with(&utils::get_or_fetch_event_sender(event_tl_item, None), false)
         }
-        TimelineItemContent::FailedToParseMessageLike { event_type, error } => {
-            format!("Failed to parse {} message. Error: {}", event_type, error)
-        }
-        TimelineItemContent::FailedToParseState { event_type, error, state_key } => {
-            format!("Failed to parse {} state; key: {}. Error: {}", event_type, state_key, error)
-        }
+        TimelineItemContent::FailedToParseMessageLike { event_type, .. } => format!("[Failed to parse {event_type} message]"),
+        TimelineItemContent::FailedToParseState { event_type, .. } => format!("[Failed to parse {event_type} state]"),
         TimelineItemContent::CallInvite => String::from("[Call Invitation]"),
         TimelineItemContent::RtcNotification { .. } => String::from("[RTC Call Notification]"),
     }
@@ -359,7 +355,7 @@ pub fn text_preview_of_raw_timeline_event(
         ) => {
             let sender_user_id = raw_event.get_field::<OwnedUserId>("sender").ok().flatten()?;
             Some(text_preview_of_redacted_message(
-                Some(raw_event),
+                redactor_and_reason(raw_event).as_ref().map(|(redactor, reason)| (&**redactor, reason.as_deref())),
                 sender_user_id.as_ref(),
                 sender_username,
             ))
@@ -380,13 +376,15 @@ pub fn text_preview_of_raw_timeline_event(
 /// instead of an `EventTimelineItem` itself, in order to also accommodate
 /// being invoked with the content/details of an [`EmbeddedEvent`].
 ///
+/// The `redactor_and_reason` are who deleted the message and the reason they gave, if known.
+///
 /// [`EmbeddedEvent`]: matrix_sdk_ui::timeline::EmbeddedEvent
 pub fn text_preview_of_redacted_message(
-    latest_json: Option<&Raw<AnySyncTimelineEvent>>,
+    redactor_and_reason: Option<(&UserId, Option<&str>)>,
     sender_user_id: &UserId,
     original_sender_username: &str,
 ) -> TextPreview {
-    let text = match latest_json.and_then(redactor_and_reason) {
+    let text = match redactor_and_reason {
         Some((redactor, Some(reason))) => {
             if redactor == sender_user_id {
                 format!("{} deleted their own message: \"{}\".", original_sender_username, reason)
@@ -409,7 +407,7 @@ pub fn text_preview_of_redacted_message(
 }
 
 /// Returns who deleted the given redacted message and the reason they gave, if its JSON says.
-pub fn redactor_and_reason(redacted_msg: &Raw<AnySyncTimelineEvent>) -> Option<(OwnedUserId, Option<String>)> {
+fn redactor_and_reason(redacted_msg: &Raw<AnySyncTimelineEvent>) -> Option<(OwnedUserId, Option<String>)> {
     let Ok(AnySyncTimelineEvent::MessageLike(
         AnySyncMessageLikeEvent::RoomMessage(SyncMessageLikeEvent::Redacted(redaction))
     )) = redacted_msg.deserialize() else {
@@ -638,8 +636,8 @@ pub fn text_preview_of_other_state(
         AnyOtherStateEventContentChange::RoomThirdPartyInvite(StateEventContentChange::Redacted(_)) => {
             String::from("updated an email invitation.")
         }
-        AnyOtherStateEventContentChange::RoomTombstone(StateEventContentChange::Original { content, .. }) => {
-            format!("closed this room and upgraded it to {}.", content.replacement_room.matrix_to_uri())
+        AnyOtherStateEventContentChange::RoomTombstone(StateEventContentChange::Original { .. }) => {
+            String::from("closed this room and upgraded it to a new one.")
         }
         AnyOtherStateEventContentChange::RoomTombstone(StateEventContentChange::Redacted(_)) => {
             String::from("closed this room.")

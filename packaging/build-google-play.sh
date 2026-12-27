@@ -39,9 +39,11 @@ VERSION_CODE_ARG=()
 if [[ -n "${ANDROID_VERSION_CODE:-}" ]]; then
     VERSION_CODE_ARG=("--version-code=$ANDROID_VERSION_CODE")
 fi
+# This keeps the function names, for readable crash reports in the Play Console. cargo-makepad moves
+# them from the app into the bundle's metadata, so users don't download them.
 AWS_LC_SYS_CMAKE_BUILDER=1 \
 CARGO_PROFILE_RELEASE_DEBUG=false \
-CARGO_PROFILE_RELEASE_STRIP=symbols \
+CARGO_PROFILE_RELEASE_STRIP=debuginfo \
 CARGO_PROFILE_RELEASE_CODEGEN_UNITS=1 \
 CARGO_PROFILE_RELEASE_LTO=fat \
 MAKEPAD_KEYSTORE_PASS="$ANDROID_UPLOAD_KEYSTORE_PASSWORD" \

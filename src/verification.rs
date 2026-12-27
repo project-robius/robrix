@@ -7,7 +7,7 @@ use makepad_widgets::{error, log, warning, Cx, SignalToUI};
 use matrix_sdk_base::crypto::{AcceptedProtocols, CancelInfo, EmojiShortAuthString, IdentityState};
 use matrix_sdk::{
     encryption::{
-        identities::UserIdentity, verification::{SasState, SasVerification, Verification, VerificationRequest, VerificationRequestState}, VerificationState}, ruma::{
+        identities::{RequestVerificationError, UserIdentity}, verification::{SasState, SasVerification, Verification, VerificationRequest, VerificationRequestState}, VerificationState}, ruma::{
         events::{
             key::verification::{request::ToDeviceKeyVerificationRequestEvent, VerificationMethod},
             room::message::{MessageType, OriginalSyncRoomMessageEvent},
@@ -25,6 +25,7 @@ use crate::{
     },
     shared::popup_list::{enqueue_popup_notification, PopupKind},
     sliding_sync::refresh_encryption_info_of_messages,
+    utils::explain_matrix_error,
 };
 
 /// Whether a verification flow is currently in progress. See [`VerificationInProgress`].
@@ -474,6 +475,7 @@ async fn request_verification_handler(client: Client, request: VerificationReque
                             }
                         }
                         Err(e) => {
+                            error!("Failed to start SAS verification: {e:?}");
                             Cx::post_action(VerificationAction::RequestAcceptError(Arc::new(e)));
                             return;
                         }
@@ -484,6 +486,7 @@ async fn request_verification_handler(client: Client, request: VerificationReque
                 Some(VerificationUserResponse::Cancel | VerificationUserResponse::Mismatch) | None => {
                     log!("User cancelled the verification request.");
                     if let Err(e) = request.cancel().await {
+                        error!("Failed to cancel the verification request: {e:?}");
                         Cx::post_action(VerificationAction::RequestCancelError(Arc::new(e)));
                     }
                     return;
@@ -550,7 +553,7 @@ pub async fn request_self_verification_handler(client: Client) {
         }
         Err(e) => {
             error!("Failed to get own user identity for self-verification: {e:?}");
-            enqueue_popup_notification(format!("Couldn't start verification: {e}"), PopupKind::Error, Some(6.0));
+            enqueue_popup_notification(format!("Couldn't start verification: {}", explain_matrix_error(&e)), PopupKind::Error, Some(6.0));
             return;
         }
     };
@@ -618,7 +621,7 @@ pub async fn request_user_verification_handler(client: Client, user_id: OwnedUse
         }
         Err(e) => {
             error!("Failed to get the identity of {user_id} for verification: {e:?}");
-            enqueue_popup_notification(format!("Couldn't start verification: {e}"), PopupKind::Error, Some(6.0));
+            enqueue_popup_notification(format!("Couldn't start verification: {}", explain_matrix_error(&e)), PopupKind::Error, Some(6.0));
             return;
         }
     };
@@ -656,7 +659,11 @@ async fn outgoing_verification_request_handler(
         Ok(request) => request,
         Err(e) => {
             error!("Failed to send verification request to {}: {e:?}", identity.user_id());
-            enqueue_popup_notification(format!("Couldn't send verification request: {e}"), PopupKind::Error, Some(6.0));
+            let reason = match &e {
+                RequestVerificationError::Sdk(e) => explain_matrix_error(e),
+                RequestVerificationError::RoomCreation(_) => "a DM room with them couldn't be created.".into(),
+            };
+            enqueue_popup_notification(format!("Couldn't send verification request: {reason}"), PopupKind::Error, Some(6.0));
             return;
         }
     };
@@ -695,6 +702,7 @@ async fn outgoing_verification_request_handler(
                         // If the other side already started SAS, handle it in the `Transitioned` state below.
                         Ok(None) => { }
                         Err(e) => {
+                            error!("Failed to start SAS verification: {e:?}");
                             Cx::post_action(VerificationAction::RequestAcceptError(Arc::new(e)));
                             return;
                         }

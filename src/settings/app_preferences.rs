@@ -108,10 +108,6 @@ pub struct AppPreferences {
     /// Whether system notifications show what each message says, not just who sent it.
     #[serde(default = "default_true", deserialize_with = "deserialize_or_true")]
     pub show_notification_content: bool,
-    /// Whether every new message that notifies the user makes a sound, or only DMs, mentions, keywords,
-    /// and those in rooms that the user set to "All messages".
-    #[serde(default, deserialize_with = "crate::utils::deserialize_or_default")]
-    pub play_sound_for_all_new_messages: bool,
     /// The ID of the push service the user picked to bring new messages while Robrix isn't running,
     /// or `None` for the device's default one. Another one takes over while it fails.
     #[serde(default, deserialize_with = "crate::utils::deserialize_or_default")]
@@ -155,7 +151,6 @@ impl Default for AppPreferences {
             show_invites_in_unread_filters: false,
             show_system_notifications: true,
             show_notification_content: true,
-            play_sound_for_all_new_messages: false,
             push_provider: None,
             paused_room_info: None,
         }
@@ -167,7 +162,6 @@ impl From<&AppPreferences> for NotificationPrefs {
         Self {
             is_enabled: prefs.show_system_notifications,
             is_content_shown: prefs.show_notification_content,
-            are_all_messages_noisy: prefs.play_sound_for_all_new_messages,
             are_user_avatars_hidden: prefs.hide_user_avatars,
             are_room_avatars_hidden: prefs.hide_room_avatars,
             auto_show_media: prefs.auto_show_media,
@@ -193,12 +187,11 @@ impl AppPreferences {
         cx.action(AppPreferencesAction::ViewModeChanged(self.view_mode));
     }
 
-    /// Broadcasts the current `send_on_enter` value to listening widgets.
-    ///
-    /// Call this whenever `send_on_enter` has just changed.
+    /// Applies the current `send_on_enter` value.
     pub fn on_send_on_enter_changed(&self, cx: &mut Cx) {
         cx.global::<AppPreferencesGlobal>().0.send_on_enter = self.send_on_enter;
-        cx.action(AppPreferencesAction::SendOnEnterChanged(self.send_on_enter));
+        // Message inputs check this pref at draw time, so redraw everything.
+        cx.redraw_all();
     }
 
     /// Applies the current `double_tap_action` value.
@@ -275,29 +268,10 @@ impl AppPreferences {
         cx.redraw_all();
     }
 
-    /// Broadcasts the current `thumbnail_max_height` to listening widgets.
-    ///
-    /// Approach: `mod.widgets.IMG_MSG_FIT` is a single shared
-    /// `Size::Fit{max: ...}` heap object referenced by every Image widget
-    /// inside an `ImageMessage` / `CondensedImageMessage` via
-    /// `height: (mod.widgets.IMG_MSG_FIT)`. Because DSL field assignment
-    /// stores the object *reference* (a 64-bit `ScriptValue` holding the
-    /// heap index), every widget's `walk.height` points to the same slot.
-    /// Mutating `IMG_MSG_FIT.max` in place is therefore observed by every
-    /// holder on the next re-apply — no chain-walking, no per-derivative
-    /// copies.
-    ///
-    /// `cx.request_script_reapply()` then fires `Event::ScriptReapply`,
-    /// which walks the widget tree with `Apply::ScriptReapply`. Each Image's
-    /// `Size::script_apply` re-reads `max` from the shared `IMG_MSG_FIT`
-    /// object and updates the widget's `walk.height`.
+    /// Applies the current `thumbnail_max_height` value.
     pub fn on_thumbnail_max_height_changed(&self, cx: &mut Cx) {
         cx.global::<AppPreferencesGlobal>().0.thumbnail_max_height = self.thumbnail_max_height;
-        cx.with_vm(|vm| set_img_msg_fit_max_height(vm, self.thumbnail_max_height));
-
-        // Now that we've updated the `IMG_MSG_FIT.max` object in place,
-        // we need to instruct every widget that uses this object to re-read
-        // the new value and update their whole widget tree accordingly.
+        // This makes every timeline re-populate its messages, which resizes their images.
         cx.request_script_reapply();
     }
 
@@ -406,12 +380,6 @@ impl AppPreferences {
         cx.action(AppPreferencesAction::ShowNotificationContentChanged(self.show_notification_content));
     }
 
-    /// Applies the current `play_sound_for_all_new_messages` value.
-    pub fn on_play_sound_for_all_new_messages_changed(&self, cx: &mut Cx) {
-        cx.global::<AppPreferencesGlobal>().0.play_sound_for_all_new_messages = self.play_sound_for_all_new_messages;
-        cx.action(AppPreferencesAction::PlaySoundForAllNewMessagesChanged(self.play_sound_for_all_new_messages));
-    }
-
     /// Applies the current `push_provider` value.
     pub fn on_push_provider_changed(&self, cx: &mut Cx) {
         cx.global::<AppPreferencesGlobal>().0.push_provider = self.push_provider.clone();
@@ -458,7 +426,6 @@ impl AppPreferences {
         self.on_show_invites_in_unread_filters_changed(cx);
         self.on_show_system_notifications_changed(cx);
         self.on_show_notification_content_changed(cx);
-        self.on_play_sound_for_all_new_messages_changed(cx);
         self.on_push_provider_changed(cx);
         self.on_paused_room_info_changed(cx);
     }
@@ -643,18 +610,6 @@ impl LinkPreviewStyle {
     }
 }
 
-/// Sets the max height of the shared `mod.widgets.IMG_MSG_FIT` object,
-/// which sizes the thumbnail of every image message.
-pub fn set_img_msg_fit_max_height(vm: &mut ScriptVm, max_height: ThumbnailMaxHeight) {
-    let px = max_height.to_pixels() as f64;
-    // The `use mod.prelude.widgets.*` is required so `FitBound`
-    // resolves in runtime script scope.
-    script_eval!(vm, {
-        use mod.prelude.widgets.*
-        mod.widgets.IMG_MSG_FIT.max = FitBound.Abs(#(px))
-    });
-}
-
 /// Whether the read receipts we send are visible to other users.
 #[derive(Clone, Copy, Default, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum ReadReceiptsPrivacy {
@@ -791,14 +746,11 @@ impl Default for UiZoom {
 /// Actions emitted when an app-wide preference changes so other parts of the
 /// app can react.
 ///
-/// Note: the thumbnail max-height preference is *not* an action — it mutates
-/// the shared `mod.widgets.IMG_MSG_FIT` heap object in place and relies on
-/// `cx.request_script_reapply()` to propagate the change to every Image
-/// widget via `Apply::Reload`.
+/// Note: the thumbnail max-height preference is *not* an action — it relies on
+/// `cx.request_script_reapply()` to make every timeline re-populate its messages.
 #[derive(Debug, Clone)]
 pub enum AppPreferencesAction {
     ViewModeChanged(ViewModeOverride),
-    SendOnEnterChanged(bool),
     AutoShowMediaChanged(AutoShowMedia),
     /// See [`AppPreferencesGlobal`] for which avatars are hidden now.
     HideAvatarsChanged,
@@ -811,7 +763,6 @@ pub enum AppPreferencesAction {
     ReadReceiptsPrivacyChanged(ReadReceiptsPrivacy),
     ShowSystemNotificationsChanged(bool),
     ShowNotificationContentChanged(bool),
-    PlaySoundForAllNewMessagesChanged(bool),
     PushProviderChanged(Option<String>),
 }
 

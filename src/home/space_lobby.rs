@@ -42,7 +42,7 @@ use crate::{
     shared::{
         avatar::{AvatarWidgetExt, AvatarWidgetRefExt},
         collapsible_html::handle_link_clicked,
-        room_filter_input_bar::RoomFilterInputBarWidgetExt,
+        room_filter_input_bar::{RoomFilterInputBarWidgetExt, contains_keywords},
         styles::apply_lavender_button_style,
     },
     sliding_sync::{MatrixRequest, UserPowerLevelsUpdated, get_client, is_in_allowed_room, submit_async_request},
@@ -1163,11 +1163,8 @@ impl Widget for SpaceLobbyScreen {
                         if *is_space {
                             cx.action(LeaveSpaceModalAction::Open(self.known_space_name_id(room_id)));
                         } else {
-                            cx.action(JoinLeaveRoomModalAction::Open {
-                                kind: JoinLeaveModalKind::LeaveRoom(
-                                    self.basic_room_details_for(room_id)
-                                ),
-                                show_tip: false,
+                            submit_async_request(MatrixRequest::ConfirmLeavingRoom {
+                                details: self.basic_room_details_for(room_id),
                             });
                         }
                     }
@@ -1537,12 +1534,12 @@ impl SpaceLobbyScreen {
 
     /// Returns whether the given [`SpaceRoomInfo`] matches the filter keywords.
     fn matches_filter(info: &SpaceRoomInfo, keywords: &str) -> bool {
-        info.room_name_id.display().to_lowercase().contains(keywords)
+        contains_keywords(&info.room_name_id.display(), keywords)
             || info.room_name_id.room_id().as_str().to_lowercase().contains(keywords)
             || info.canonical_alias.as_ref()
                 .is_some_and(|a| a.as_str().to_lowercase().contains(keywords))
             || info.topic.as_ref()
-                .is_some_and(|t| t.to_lowercase().contains(keywords))
+                .is_some_and(|t| contains_keywords(t, keywords))
     }
 
     /// Saves the current UI state to the cache. Call this when the screen is being hidden.
@@ -1599,13 +1596,17 @@ impl SpaceLobbyScreen {
     /// Shows the given details of our space in the header, e.g., its avatar, member count, and topic.
     fn show_space_details(&mut self, cx: &mut Cx, sr: &SpaceRoom) {
         self.view.label(cx, ids!(header.parent_space_row.parent_space_title.parent_space_info.space_info_label)).set_text(cx, &format!(
-            "{}  ·  {} {}",
+            "{}{}",
             match sr.join_rule {
                 Some(JoinRuleSummary::Public) => "🌐  Public space",
                 _ => "🔒  Private space",
             },
-            sr.num_joined_members,
-            if sr.num_joined_members == 1 { "member" } else { "members" }
+            match sr.num_joined_members {
+                // Right after joining a space, we might not know its members yet.
+                0 => String::new(),
+                1 => String::from("  ·  1 member"),
+                n => format!("  ·  {n} members"),
+            },
         ));
         self.set_space_topic(cx, sr.topic.as_deref());
         self.space_details = Some(sr.clone());

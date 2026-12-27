@@ -1,13 +1,22 @@
-//! A `TextOrImage` view displays either a text label or an image.
+//! A `TextOrImage` view displays either an image, or a text that says why it can't be shown.
 //!
-//! This is useful to display a loading message while waiting for an image to be fetched,
-//! or to display an error message if the image fails to load, etc.
-//!
-//! It can also show a placeholder for an image that's hidden until the user clicks it.
+//! It can also show a placeholder for an image that's still loading, or hidden until the user clicks it.
+//! An image never leaves the space that we reserve for it, so that nothing moves when one of these replaces another.
 
 use makepad_widgets::{image_cache::ImageCacheImpl, *};
 use matrix_sdk::ruma::events::room::MediaSource;
-use crate::{settings::app_preferences::AppPreferencesGlobal, shared::{attachment_download::media_source_mxc, lazy_view::LazyViewWidgetExt, styles::set_view_bg_color}};
+use crate::{
+    settings::app_preferences::AppPreferencesGlobal,
+    shared::{attachment_download::media_source_mxc, failed_image::FailedImageWidgetRefExt, lazy_view::{LazyViewWidgetExt, LazyViewWidgetRefExt}, styles::set_view_bg_color},
+};
+
+/// The least height of an image's space, which is just enough for everything that its placeholder can show.
+const MIN_IMAGE_SPACE_HEIGHT: f64 = 40.0;
+/// The buttons of an image that can't be shown fit beneath the reason if the image can be at least this tall.
+/// If not, they go beside it, which takes up more width than the image itself might.
+const MIN_HEIGHT_FOR_NARROW_FAILED_IMAGE: f64 = 155.0;
+const MIN_WIDTH_OF_LOW_FAILED_IMAGE: f64 = 440.0;
+
 script_mod! {
     use mod.prelude.widgets.*
     use mod.widgets.*
@@ -45,38 +54,24 @@ script_mod! {
         hidden_bg_color: (COLOR_BG_PREVIEW_TRANSLUCENT)
         hidden_bg_color_hover: (COLOR_BG_PREVIEW_HOVER)
 
-        text_view := SolidView {
-            visible: true,
-            width: Fill, height: Fit,
-            show_bg: true,
-            draw_bg.color: (COLOR_IMAGE_PLACEHOLDER_BG)
-
-            label := Label {
-                width: Fill, height: Fit,
-                flow: Flow.Right{wrap: true},
-                draw_text +: {
-                    text_style: MESSAGE_TEXT_STYLE { }
-                    color: (MESSAGE_TEXT_COLOR),
-                }
-            }
-        }
         image_view := View {
             visible: false,
             cursor: MouseCursor.Default, // Use `Hand` once we support clicking on the image
             width: Fill, height: Fit,
+            min_height: #(MIN_IMAGE_SPACE_HEIGHT)
             image := Image {
-                width: Fill, height: Fit,
+                width: Fill, height: Fill,
                 fit: ImageFit.Smallest,
                 downscale_to_drawn_size: true,
             }
         }
-        // Takes up the space of an image that's hidden or still loading,
-        // see `show_hidden_image()` and `show_loading_image()`.
+        // Takes up the space of an image that's hidden, still loading, or can't be shown,
+        // see `show_hidden_image()`, `show_loading_image()`, and `show_failed_image()`.
         hidden_view := LazyView {
             template: RoundedView {
                 width: Fill, height: Fit,
-                // This leaves enough room for the label, whatever the image's shape is.
-                min_width: 130, min_height: 40
+                // This leaves enough room for what's in it, whatever the image's shape is.
+                min_width: 130, min_height: #(MIN_IMAGE_SPACE_HEIGHT)
                 flow: Overlay,
                 align: Align{x: 0.5, y: 0.5}
                 show_bg: true,
@@ -91,22 +86,18 @@ script_mod! {
                     width: 24, height: 24
                     draw_bg +: { color: (COLOR_ACTIVE_PRIMARY) }
                 }
+                failed_image := LazyView { template: mod.widgets.FailedImage {} }
             }
         }
     }
 }
 
 
-/// A view that holds an image or text content, and can switch between the two.
-///
-/// This is useful for displaying alternate text when an image is not (yet) available
-/// or fails to load. It can also be used to display a loading message while an image
-/// is being fetched.
+/// A view that shows an image, or what takes its place while it's loading, hidden, or if it can't be shown.
 #[derive(Script, Widget, ScriptHook)]
 pub struct TextOrImage {
     #[deref] view: View,
     #[rust] status: TextOrImageStatus,
-    // #[rust(TextOrImageStatus::Text)] status: TextOrImageStatus,
     #[rust] size_in_pixels: (usize, usize),
     /// The background color of a hidden image's placeholder.
     #[live] hidden_bg_color: Vec4f,
@@ -164,6 +155,15 @@ impl Widget for TextOrImage {
             }
         }
         self.view.handle_event(cx, event, scope);
+
+        // We only find out that some images are broken once they've been decoded.
+        if matches!(event, Event::Actions(_)) && self.status.is_image() {
+            let image = self.view.image(cx, ids!(image_view.image));
+            if !image.is_loading() && !image.has_content() {
+                self.clear(cx);
+                cx.widget_action(self.widget_uid(), TextOrImageAction::BrokenImage);
+            }
+        }
     }
 
     fn draw_walk(&mut self, cx: &mut Cx2d, scope: &mut Scope, walk: Walk) -> DrawStep {
@@ -172,29 +172,19 @@ impl Widget for TextOrImage {
 }
 
 impl TextOrImage {
-    /// Sets the text content, which will be displayed on future draw operations.
-    ///
-    /// ## Arguments
-    /// * `text`: the text that will be displayed in this `TextOrImage`, e.g.,
-    ///   a message like "Loading..." or an error message.
-    pub fn show_text<T: AsRef<str>>(&mut self, cx: &mut Cx, text: T) {
-        self.view(cx, ids!(image_view)).set_visible(cx, false);
-        self.lazy_view(cx, ids!(hidden_view)).set_visible(cx, false);
-        self.view(cx, ids!(text_view)).set_visible(cx, true);
-        self.view.label(cx, ids!(text_view.label)).set_text(cx, text.as_ref());
-        self.status = TextOrImageStatus::Text;
-    }
-
     /// Sets the image content, which will be displayed on future draw operations.
     ///
     /// ## Arguments
+    /// * `aspect_ratio`: the image's width divided by its height, as far as we know.
+    ///   This sets how much space the image takes up, and it's drawn as big as it fits into that.
+    ///   In a parent that sets our height itself, this has no effect.
     /// * `image_set_function`: this function will be called with an [ImageRef] argument,
     ///   which refers to the image that will be displayed within this `TextOrImage`.
     ///   This allows the caller to set the image contents in any way they want.
     ///   * If successful, the `image_set_function` should return the size of the image
     ///     in pixels as a tuple, `(width, height)`.
-    ///   * If `image_set_function` returns an error, no change is made to this `TextOrImage`.
-    pub fn show_image<F, E>(&mut self, cx: &mut Cx, source_url: Option<MediaSource>, image_set_function: F) -> Result<(), E>
+    ///   * If `image_set_function` returns an error, this `TextOrImage` is left blank.
+    pub fn show_image<F, E>(&mut self, cx: &mut Cx, source_url: Option<MediaSource>, aspect_ratio: f64, image_set_function: F) -> Result<(), E>
         where F: FnOnce(&mut Cx, ImageRef) -> Result<(usize, usize), E>
     {
         let image_ref = self.view.image(cx, ids!(image_view.image));
@@ -202,13 +192,16 @@ impl TextOrImage {
             Ok(size_in_pixels) => {
                 self.status = TextOrImageStatus::Image(source_url);
                 self.size_in_pixels = size_in_pixels;
-                self.view(cx, ids!(image_view)).set_visible(cx, true);
-                self.view(cx, ids!(text_view)).set_visible(cx, false);
+                let image_view = self.view(cx, ids!(image_view));
+                image_view.set_visible(cx, true);
                 self.lazy_view(cx, ids!(hidden_view)).set_visible(cx, false);
+                if !self.view.walk.height.is_fill() {
+                    reserve_image_space(cx, &image_view, aspect_ratio);
+                }
                 Ok(())
             }
             Err(e) => {
-                self.show_text(cx, "Failed to display image.");
+                self.clear(cx);
                 Err(e)
             }
         }
@@ -219,70 +212,79 @@ impl TextOrImage {
     /// The `aspect_ratio` of the image (its width divided by its height) lets the placeholder
     /// take up the same space as the image, so nothing moves once the image is shown.
     pub fn show_hidden_image(&mut self, cx: &mut Cx, aspect_ratio: f64) {
-        let placeholder = self.show_placeholder(cx, aspect_ratio);
-        placeholder.view(cx, ids!(show_image_label)).set_visible(cx, true);
-        placeholder.view(cx, ids!(loading_spinner)).set_visible(cx, false);
-        self.status = TextOrImageStatus::Hidden;
+        self.show_placeholder(cx, TextOrImageStatus::Hidden, aspect_ratio);
     }
 
     /// Shows the same placeholder as [`Self::show_hidden_image()`], but with a spinner,
     /// for an image that's still being fetched.
     pub fn show_loading_image(&mut self, cx: &mut Cx, aspect_ratio: f64) {
-        let placeholder = self.show_placeholder(cx, aspect_ratio);
-        placeholder.view(cx, ids!(show_image_label)).set_visible(cx, false);
-        placeholder.view(cx, ids!(loading_spinner)).set_visible(cx, true);
-        self.status = TextOrImageStatus::Loading;
+        self.show_placeholder(cx, TextOrImageStatus::Loading, aspect_ratio);
+    }
+
+    /// Shows the same placeholder as [`Self::show_hidden_image()`], but with the `reason` why the image can't be shown,
+    /// the image's `name`, and buttons to download and share it, all on top of its blurred `preview` if it has one.
+    pub fn show_failed_image(&mut self, cx: &mut Cx, aspect_ratio: f64, reason: &str, name: &str, preview: Option<Texture>) {
+        let placeholder = self.show_placeholder(cx, TextOrImageStatus::Failed, aspect_ratio);
+        placeholder.lazy_view(cx, ids!(failed_image)).content().as_failed_image().set_content(cx, reason, name, preview);
     }
 
     /// Shows the placeholder that takes up the space of an image with the given `aspect_ratio`,
-    /// and returns it.
-    fn show_placeholder(&mut self, cx: &mut Cx, aspect_ratio: f64) -> ViewRef {
-        self.view(cx, ids!(text_view)).set_visible(cx, false);
+    /// with what belongs in it for the given `status`, and returns it.
+    fn show_placeholder(&mut self, cx: &mut Cx, status: TextOrImageStatus, aspect_ratio: f64) -> ViewRef {
         self.view(cx, ids!(image_view)).set_visible(cx, false);
         let hidden_view = self.lazy_view(cx, ids!(hidden_view));
         hidden_view.set_visible(cx, true);
         let hidden_view = hidden_view.content().as_view();
         set_view_bg_color(cx, &hidden_view, self.hidden_bg_color);
-        let max_height = cx.global::<AppPreferencesGlobal>().0.thumbnail_max_height.to_pixels() as f64;
-        if let Some(mut hidden_view) = hidden_view.borrow_mut() {
-            hidden_view.walk.aspect = Some(aspect_ratio);
-            hidden_view.walk.max_width = Some(FitBound::Abs(max_height * aspect_ratio));
-            hidden_view.walk.max_height = Some(FitBound::Abs(max_height));
+        hidden_view.view(cx, ids!(show_image_label)).set_visible(cx, status.is_hidden());
+        hidden_view.view(cx, ids!(loading_spinner)).set_visible(cx, matches!(status, TextOrImageStatus::Loading));
+        hidden_view.lazy_view(cx, ids!(failed_image)).set_visible(cx, status.is_failed());
+
+        let max_height = reserve_image_space(cx, &hidden_view, aspect_ratio);
+        let mut max_width = max_height * aspect_ratio;
+        if status.is_failed() && max_height < MIN_HEIGHT_FOR_NARROW_FAILED_IMAGE {
+            // Making it wider than the image never makes it taller, since it's already as tall as it can be then.
+            max_width = max_width.max(MIN_WIDTH_OF_LOW_FAILED_IMAGE);
         }
+        if let Some(mut hidden_view) = hidden_view.borrow_mut() {
+            hidden_view.walk.max_width = Some(FitBound::Abs(max_width));
+        }
+        self.status = status;
         hidden_view
     }
 
-    /// Returns whether this `TextOrImage` is currently displaying an image or text.
+    /// Returns what this `TextOrImage` is currently showing.
     pub fn status(&self) -> TextOrImageStatus {
         self.status.clone()
     }
 
-    /// Hides all content, leaving this widget blank.
-    ///
-    /// Note that a newly-created `TextOrImage` shows its (empty) text view, so call
-    /// this to blank it out, or to drop a previous image when reusing the widget.
+    /// Hides all content, leaving this widget blank, e.g., to drop a previous image when reusing it.
     pub fn clear(&mut self, cx: &mut Cx) {
-        self.view(cx, ids!(text_view)).set_visible(cx, false);
         self.view(cx, ids!(image_view)).set_visible(cx, false);
         self.lazy_view(cx, ids!(hidden_view)).set_visible(cx, false);
-        self.status = TextOrImageStatus::Text;
+        self.status = TextOrImageStatus::Blank;
     }
 }
 
-impl TextOrImageRef {
-    /// See [TextOrImage::show_text()].
-    pub fn show_text<T: AsRef<str>>(&self, cx: &mut Cx, text: T) {
-        if let Some(mut inner) = self.borrow_mut() {
-            inner.show_text(cx, text);
-        }
+/// Makes the given view as tall as an image with the given `aspect_ratio` in a message, and returns the max height.
+///
+/// This is the one place that decides how much space an image takes up, whatever we show in that space.
+fn reserve_image_space(cx: &mut Cx, view: &ViewRef, aspect_ratio: f64) -> f64 {
+    let max_height = cx.global::<AppPreferencesGlobal>().0.thumbnail_max_height.to_pixels() as f64;
+    if let Some(mut view) = view.borrow_mut() {
+        view.walk.aspect = Some(aspect_ratio);
+        view.walk.max_height = Some(FitBound::Abs(max_height));
     }
+    max_height
+}
 
+impl TextOrImageRef {
     /// See [TextOrImage::show_image()].
-    pub fn show_image<F, E>(&self, cx: &mut Cx, source_url: Option<MediaSource>, image_set_function: F) -> Result<(), E>
+    pub fn show_image<F, E>(&self, cx: &mut Cx, source_url: Option<MediaSource>, aspect_ratio: f64, image_set_function: F) -> Result<(), E>
         where F: FnOnce(&mut Cx, ImageRef) -> Result<(usize, usize), E>
     {
         if let Some(mut inner) = self.borrow_mut() {
-            inner.show_image(cx, source_url, image_set_function)
+            inner.show_image(cx, source_url, aspect_ratio, image_set_function)
         } else {
             Ok(())
         }
@@ -302,13 +304,16 @@ impl TextOrImageRef {
         }
     }
 
+    /// See [TextOrImage::show_failed_image()].
+    pub fn show_failed_image(&self, cx: &mut Cx, aspect_ratio: f64, reason: &str, name: &str, preview: Option<Texture>) {
+        if let Some(mut inner) = self.borrow_mut() {
+            inner.show_failed_image(cx, aspect_ratio, reason, name, preview);
+        }
+    }
+
     /// See [TextOrImage::status()].
     pub fn status(&self) -> TextOrImageStatus {
-        if let Some(inner) = self.borrow() {
-            inner.status()
-        } else {
-            TextOrImageStatus::Text
-        }
+        self.borrow().map(|inner| inner.status()).unwrap_or_default()
     }
 
     /// Returns whether this is showing an image (or its placeholder) from the given source.
@@ -342,29 +347,31 @@ impl TextOrImageRef {
     }
 }
 
-/// Whether a `TextOrImage` instance is currently displaying text or an image.
+/// What a `TextOrImage` instance is currently showing.
 #[derive(Debug, Default, Clone)]
 pub enum TextOrImageStatus {
     #[default]
-    Text,
+    Blank,
     /// Image source URL stored in this variant to be used 
     Image(Option<MediaSource>),
     /// A placeholder for an image that's hidden until the user clicks it.
     Hidden,
     /// The same placeholder, but with a spinner, for an image that's still being fetched.
     Loading,
+    /// The same placeholder, but it says why the image can't be shown.
+    Failed,
 }
 impl TextOrImageStatus {
-    pub fn is_text(&self) -> bool {
-        matches!(self, TextOrImageStatus::Text)
-    }
-
     pub fn is_image(&self) -> bool {
         matches!(self, TextOrImageStatus::Image(_))
     }
 
     pub fn is_hidden(&self) -> bool {
         matches!(self, TextOrImageStatus::Hidden)
+    }
+
+    pub fn is_failed(&self) -> bool {
+        matches!(self, TextOrImageStatus::Failed)
     }
 }
 
@@ -375,6 +382,8 @@ pub enum TextOrImageAction {
     Clicked(Option<MediaSource>),
     /// The user has clicked the placeholder of a hidden image, so that image should be shown.
     ClickedHiddenImage,
+    /// The shown image turned out to be broken. Trying to show it again returns the reason why.
+    BrokenImage,
     #[default]
     None
 }

@@ -18,6 +18,7 @@ use crate::{
     app::AppState,
     notifications::get_message_type_text,
     room::{input_bar_glow::INPUT_BAR_GLOW_HEIGHT, message_list::RoomDataSubscription, room_pane::RoomPaneKind, threads_list::ThreadsListAction},
+    room_info_sync::num_joined_members,
     settings::app_preferences::AppPreferencesGlobal,
     shared::text_with_names::TextWithNames,
     sliding_sync::{RoomDataKind, TimelineEndpointsRecreated, current_user_id, get_client},
@@ -482,7 +483,7 @@ impl RoomInfoSource<'_> {
     /// Returns how many people are in this room, including us, or 0 if we don't know that yet.
     fn num_members(&self) -> usize {
         // The homeserver keeps this number up to date, unlike the list of members.
-        match get_client().and_then(|client| client.get_room(self.room_id)).map(|room| room.joined_members_count()) {
+        match get_client().and_then(|client| client.get_room(self.room_id)).map(|room| num_joined_members(&room)) {
             Some(count) if count > 0 => count as usize,
             _ => self.other_people().map_or(0, |others| others.len() + 1),
         }

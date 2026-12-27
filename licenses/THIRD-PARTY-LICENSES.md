@@ -12,7 +12,7 @@ crate are in [THIRD-PARTY-NOTICES.html](THIRD-PARTY-NOTICES.html).
 
 | Crates | License | SPDX |
 |-------:|---------|------|
-| 592 | MIT License | `MIT` |
+| 598 | MIT License | `MIT` |
 | 23 | Apache License 2.0 | `Apache-2.0` |
 | 22 | Unicode License v3 | `Unicode-3.0` |
 | 11 | Mozilla Public License 2.0 | `MPL-2.0` |
@@ -259,6 +259,8 @@ crate are in [THIRD-PARTY-NOTICES.html](THIRD-PARTY-NOTICES.html).
 | `itoa` | 1.0.15 | MIT OR Apache-2.0 |
 | `jiff` | 1.1.1 | Unlicense OR MIT |
 | `jiff-core` | 1.1.1 | Unlicense OR MIT |
+| `jiff-tzdb` | 1.0.0 | Unlicense OR MIT |
+| `jiff-tzdb-platform` | 1.0.0 | Unlicense OR MIT |
 | `jni` | 0.21.1 | MIT OR Apache-2.0 |
 | `jni-sys` | 0.3.0 | MIT OR Apache-2.0 |
 | `jobserver` | 0.1.34 | MIT OR Apache-2.0 |
@@ -366,9 +368,12 @@ crate are in [THIRD-PARTY-NOTICES.html](THIRD-PARTY-NOTICES.html).
 | `objc2` | 0.6.4 | MIT |
 | `objc2-app-kit` | 0.3.2 | Zlib OR Apache-2.0 OR MIT |
 | `objc2-authentication-services` | 0.3.2 | Zlib OR Apache-2.0 OR MIT |
+| `objc2-av-foundation` | 0.3.2 | Zlib OR Apache-2.0 OR MIT |
 | `objc2-background-tasks` | 0.3.2 | Zlib OR Apache-2.0 OR MIT |
 | `objc2-core-foundation` | 0.3.2 | Zlib OR Apache-2.0 OR MIT |
+| `objc2-core-graphics` | 0.3.2 | Zlib OR Apache-2.0 OR MIT |
 | `objc2-core-location` | 0.3.2 | Zlib OR Apache-2.0 OR MIT |
+| `objc2-core-media` | 0.3.2 | Zlib OR Apache-2.0 OR MIT |
 | `objc2-encode` | 4.1.0 | MIT |
 | `objc2-exception-helper` | 0.1.1 | Zlib OR Apache-2.0 OR MIT |
 | `objc2-foundation` | 0.3.2 | MIT |
@@ -450,6 +455,7 @@ crate are in [THIRD-PARTY-NOTICES.html](THIRD-PARTY-NOTICES.html).
 | `robius-file-picker` | 0.3.1 | MIT |
 | `robius-haptics` | 0.3.1 | MIT |
 | `robius-location` | 0.3.1 | MIT |
+| `robius-media-metadata` | 0.3.1 | MIT |
 | `robius-notifications` | 0.3.1 | MIT |
 | `robius-open` | 0.3.1 | MIT |
 | `robius-push` | 0.3.1 | MIT |

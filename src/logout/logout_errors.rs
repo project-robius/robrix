@@ -1,7 +1,8 @@
 //! Improved error types for logout operations
-use std::fmt;
+use std::{borrow::Cow, fmt};
 
 use super::delete_account_modal::AccountNotDeleted;
+use crate::utils::{SERVER_SLOW_TEXT, UNKNOWN_ERROR_TEXT};
 
 /// Categorized logout errors for better handling
 #[derive(Debug, Clone, PartialEq)]
@@ -16,8 +17,10 @@ pub enum LogoutError {
 pub enum RecoverableError {
     /// No access token present
     NoAccessToken,
-    /// Server logout failed but can retry
-    ServerLogoutFailed(String),
+    /// The server says that our access token is already invalid, so it has nothing left to log out
+    TokenAlreadyInvalid,
+    /// Server logout failed but can retry. Holds why, see [`explain_matrix_error()`](crate::utils::explain_matrix_error).
+    ServerLogoutFailed(Cow<'static, str>),
     /// Timeout during operation
     Timeout(String),
     /// User cancelled the operation
@@ -35,12 +38,15 @@ pub enum UnrecoverableError {
     PostPointOfNoReturnFailure(String),
 }
 
+/// This is the latter half of an error message for the user, so use `Debug` to log an error.
 impl fmt::Display for LogoutError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            LogoutError::Recoverable(e) => write!(f, "Recoverable error: {:?}", e),
-            LogoutError::Unrecoverable(e) => write!(f, "Unrecoverable error: {:?}", e),
-        }
+        f.write_str(match self {
+            LogoutError::Recoverable(RecoverableError::NoAccessToken) => "You're not logged in.",
+            LogoutError::Recoverable(RecoverableError::ServerLogoutFailed(reason)) => reason,
+            LogoutError::Recoverable(RecoverableError::Timeout(_)) => SERVER_SLOW_TEXT,
+            _ => UNKNOWN_ERROR_TEXT,
+        })
     }
 }
 

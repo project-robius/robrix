@@ -110,6 +110,8 @@ script_mod! {
     mod.widgets.MessageHtml = Html {
         padding: 0.0,
         width: Fill, height: Fit, // see comment in `HtmlOrPlaintext`
+        // Don't cut off the box behind a spoiler or code, which is a bit taller than its text.
+        clip_y: false,
         // Baseline rows put every walk's text baseline on one line per visual row, pills included.
         flow: Flow.Right{wrap: true, row_align: RowAlign.Baseline},
         align: Align{ y: 0.5 }
@@ -156,7 +158,7 @@ script_mod! {
 
         sep_walk: Walk{ width: Fill, height: 4.0, margin: Inset{ top: 10, bottom: 10 } }
 
-        list_item_layout: Layout{ flow: Flow.Right{wrap: true, row_align: RowAlign.Baseline}, padding: Inset{left: 5.0, top: 1.0, bottom: 1.0}, }
+        list_item_layout: Layout{ flow: Flow.Right{wrap: true, row_align: RowAlign.Baseline}, padding: Inset{left: 5.0, top: 1.0, bottom: 1.0}, clip_y: false }
         list_item_marker_pad: 8.0
         list_item_walk: Walk{ width: Fill, height: Fit, margin: Inset{ left: 0, right: 0, top: 7, bottom: 7 } }
         table_walk: Walk{ width: Fill, height: Fit }
@@ -201,6 +203,7 @@ script_mod! {
     mod.widgets.HtmlOrPlaintext = #(HtmlOrPlaintext::register_widget(vm)) {
         width: Fill, height: Fit, // see above comment
         flow: Overlay
+        clip_y: false // see `html_view` below
 
         plaintext_view := View {
             visible: true,
@@ -221,6 +224,10 @@ script_mod! {
         html_view := View {
             visible: false,
             width: Fill, height: Fit, // see above comment
+            // The box behind a spoiler or code sticks out of the text by its `inline_code_padding`.
+            // This makes room for that above the first line and below the last one, without moving the text.
+            margin: Inset{top: -2.5, bottom: -1.5}
+            padding: Inset{top: 2.5, bottom: 1.5}
             html := mod.widgets.MessageHtml {}
         }
     }
@@ -228,6 +235,7 @@ script_mod! {
     // A compact, two-line preview of a message, e.g., a room's latest message in the rooms list.
     mod.widgets.MessagePreview = View {
         width: Fill, height: Fit
+        clip_y: false // see `html_view` in `HtmlOrPlaintext`
         latest_message := mod.widgets.HtmlOrPlaintext {
             html_view +: {
                 html +: {
@@ -626,6 +634,7 @@ struct MatrixHtmlSpan {
     #[walk] walk: Walk,
     #[layout] layout: Layout,
 
+    /// Where we've drawn a spoiler, except for what handles clicks itself, like a link in it.
     #[rust] drawn_areas: SmallVec<[Area; 2]>,
 
     /// Whether to grab key focus when pressed.
@@ -637,10 +646,16 @@ struct MatrixHtmlSpan {
     #[rust] spoiler: SpoilerDisplay,
     /// The color of the text used to print the spoiler reason before the hidden text.
     #[live] spoiler_reason_color: Vec4,
+    /// The style and size of the spoiler reason, if it shouldn't look like the italic text around it.
+    #[live] spoiler_reason_text_style: Option<TextStyle>,
     /// Foreground (text) color: the `data-mx-color` or `color` attributes.
     #[rust] fg_color: Option<Vec4>,
     /// Background color: the `data-mx-bg-color` attribute.
     #[rust] bg_color: Option<Vec4>,
+    /// Whether our text is being drawn by the `Html` widget, since there's more in it than plain text.
+    #[rust] is_drawing_label: bool,
+    /// The color of inline code boxes from before we set it to our background color.
+    #[rust] old_code_color: Vec4,
 }
 
 impl ScriptHook for MatrixHtmlSpan {
@@ -734,84 +749,85 @@ impl Widget for MatrixHtmlSpan {
             return DrawStep::done();
         };
 
-        // Here: the text flow has already began drawing,
-        // so we just need to tweak the formatting and draw the text.
-        tf.areas_tracker.push_tracker();
-        let mut pushed_color = false;
-        let mut pushed_inline_code = false;
-        let mut old_code_color = None;
+        let is_hidden_spoiler = matches!(self.spoiler, SpoilerDisplay::Hidden {..});
+        if !self.is_drawing_label {
+            // Here: the text flow has already began drawing,
+            // so we just need to tweak the formatting and draw the text.
+            if self.spoiler.is_some() {
+                tf.areas_tracker.push_tracker();
+            }
+            if let Some(fg_color) = self.fg_color {
+                tf.push_fixed_font_color(fg_color);
+            }
+            if let Some(bg_color) = self.bg_color {
+                // Reuse the inline code drawblock to set the background color.
+                tf.inline_code.push();
+                self.old_code_color = std::mem::replace(&mut tf.draw_block.code_color, bg_color);
+                // Text gets a readable color on it, unless the sender picked that one, too.
+                tf.text_backgrounds.push(bg_color);
+            }
 
-        if let Some(fg_color) = self.fg_color {
-            tf.font_colors.push(fg_color);
-            pushed_color = true;
-        }
-
-        if let Some(bg_color) = self.bg_color {
-            // Reuse the inline code drawblock to set the background color.
-            tf.inline_code.push();
-            pushed_inline_code = true;
-            old_code_color = Some(tf.draw_block.code_color);
-            tf.draw_block.code_color = bg_color;
-        }
-
-        match &self.spoiler {
-            SpoilerDisplay::Hidden { reason }
-            | SpoilerDisplay::Revealed { reason } => {
+            if let SpoilerDisplay::Hidden { reason }
+                | SpoilerDisplay::Revealed { reason } = &self.spoiler
+            {
                 // Draw the spoiler reason text in an italic gray font.
                 tf.font_colors.push(self.spoiler_reason_color);
                 tf.italic.push();
-                // tf.push_size_rel_scale(0.8);
+                // If the reason has its own style, no other formatting around it may change that.
+                let old_style = self.spoiler_reason_text_style.clone().map(|text_style| {
+                    tf.font_sizes.push(text_style.font_size);
+                    (
+                        std::mem::replace(&mut tf.text_style_italic, text_style),
+                        std::mem::take(&mut tf.bold),
+                        std::mem::take(&mut tf.fixed),
+                    )
+                });
                 if reason.is_empty() {
                     tf.draw_text(cx, " [Spoiler]  ");
                 } else {
                     tf.draw_text(cx, &format!(" [Spoiler: {}]  ", reason));
                 }
-                // tf.font_sizes.pop();
+                if let Some(old_style) = old_style {
+                    (tf.text_style_italic, tf.bold, tf.fixed) = old_style;
+                    tf.font_sizes.pop();
+                }
                 tf.italic.pop();
                 tf.font_colors.pop();
-
-                // Now, draw the spoiler context text itself, either hidden or revealed.
-                if matches!(self.spoiler, SpoilerDisplay::Hidden {..}) {
-                    // Use a background color that is the same as the foreground color,
-                    // which is a hacky way to make the spoiled text non-readable.
-                    // In the future, we should use a proper blur effect.
-                    let spoiler_bg_color = self.fg_color
-                        .or_else(|| tf.font_colors.last().copied())
-                        .unwrap_or(tf.font_color);
-
-                    tf.inline_code.push();
-                    let old_bg_color = tf.draw_block.code_color;
-                    tf.draw_block.code_color = spoiler_bg_color;
-
-                    tf.draw_text(cx, self.text.as_ref());
-
-                    tf.draw_block.code_color = old_bg_color;
-                    tf.inline_code.pop();
-
-                } else {
-                    // This marks the keywords in our text (see `keyword_highlights`).
-                    tf.draw_label(cx, self.text.as_ref());
-                }
             }
-            SpoilerDisplay::None => {
-                tf.draw_label(cx, self.text.as_ref());
+
+            // Now, draw the text itself.
+            if is_hidden_spoiler {
+                // Only draw a box in the text's color, so that nothing in the text can show through, not even emoji.
+                // In the future, we should use a proper blur effect.
+                let box_color = tf.font_colors.last().copied().unwrap_or(tf.font_color);
+                tf.draw_hidden_text(cx, self.text.as_ref(), box_color);
+            } else {
+                // The `Html` widget draws our text if there's more in it than plain text, like formatting, a link,
+                // or a keyword to mark (see `keyword_highlights`), and draws us again once it has.
+                self.is_drawing_label = true;
+                tf.draw_label(cx, self.text.as_ref())?;
             }
         }
+        self.is_drawing_label = false;
 
-        if pushed_color {
-            tf.font_colors.pop();
+        if self.fg_color.is_some() {
+            tf.pop_fixed_font_color();
         }
-        if pushed_inline_code {
+        if self.bg_color.is_some() {
             tf.inline_code.pop();
+            tf.draw_block.code_color = self.old_code_color;
+            tf.text_backgrounds.pop();
         }
-        if let Some(old_code_color) = old_code_color {
-            tf.draw_block.code_color = old_code_color;
+        if self.spoiler.is_some() {
+            let tracked_range = tf.areas_tracker.pop_tracker();
+            let areas = if is_hidden_spoiler {
+                // Clicking on a hidden spoiler only reveals it, even if it's in a link.
+                tf.areas_tracker.claim(tracked_range)
+            } else {
+                tf.areas_tracker.get_unclaimed(tracked_range)
+            };
+            update_drawn_areas(cx, &mut self.drawn_areas, areas);
         }
-
-        let (start, end) = tf.areas_tracker.pop_tracker();
-        self.drawn_areas = SmallVec::from(
-            &tf.areas_tracker.areas[start..end]
-        );
 
         DrawStep::done()
     }

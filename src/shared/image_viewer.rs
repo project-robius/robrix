@@ -48,9 +48,9 @@ const BLUR_TEXTURE_SIZE: usize = 24;
 /// Error types for image loading operations
 #[derive(Clone, Debug, PartialEq, Eq, Error)]
 pub enum ImageViewerError {
-    #[error("Image appears to be empty or corrupted")]
+    #[error("This image is corrupted")]
     BadData,
-    #[error("Full image was not found")]
+    #[error("This image wasn't found")]
     NotFound,
     #[error("Check your internet connection")]
     ConnectionFailed,
@@ -60,10 +60,23 @@ pub enum ImageViewerError {
     ServerError,
     #[error("This image format isn't supported")]
     UnsupportedFormat,
-    #[error("Unable to load image")]
+    #[error("This image is too large to display")]
+    TooLarge,
+    #[error("This image couldn't be loaded")]
     Unknown,
     #[error("Please reconnect your internet to load the image")]
     Offline,
+}
+impl From<&ImageError> for ImageViewerError {
+    fn from(error: &ImageError) -> Self {
+        match error {
+            ImageError::DecodeFailed(error) => Self::from(error.as_ref()),
+            ImageError::UnsupportedFormat => Self::UnsupportedFormat,
+            ImageError::DimensionsTooLarge { .. } | ImageError::DataTooLarge { .. } => Self::TooLarge,
+            ImageError::PathNotFound(_) => Self::NotFound,
+            _ => Self::BadData,
+        }
+    }
 }
 
 script_mod! {
@@ -737,19 +750,7 @@ impl Widget for ImageViewer {
                     ));
                 }
                 Ok(Err(error)) => {
-                    let error = match error {
-                        ImageError::JpgDecode(_)
-                        | ImageError::PngDecode(_)
-                        | ImageError::GifDecode(_)
-                        | ImageError::WebpDecode(_)
-                        | ImageError::BmpDecode(_)
-                        | ImageError::QoiDecode(_) => ImageViewerError::UnsupportedFormat,
-                        ImageError::EmptyData => ImageViewerError::BadData,
-                        ImageError::PathNotFound(_) => ImageViewerError::NotFound,
-                        ImageError::UnsupportedFormat => ImageViewerError::UnsupportedFormat,
-                        _ => ImageViewerError::BadData,
-                    };
-                    cx.action(ImageViewerAction::Show(LoadState::Error(error)));
+                    cx.action(ImageViewerAction::Show(LoadState::Error(ImageViewerError::from(&error))));
                 }
                 Err(_) => {}
             }
@@ -1121,7 +1122,7 @@ impl ImageViewer {
                     self.next_frame = cx.new_next_frame();
                     LoadState::FinishedBackgroundDecoding
                 }
-                Err(_) => LoadState::Error(ImageViewerError::BadData),
+                Err(error) => LoadState::Error(ImageViewerError::from(&error)),
             };
             cx.action(ImageViewerAction::Show(load_state));
             return;

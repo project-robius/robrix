@@ -12,7 +12,7 @@ use matrix_sdk_ui::timeline::{EventTimelineItem, MsgLikeKind, TimelineItem, Time
 use ruma::{EventId, OwnedEventId};
 
 use crate::{
-    home::{state_event_group::StateEventGroups, timeline_items::index_of_event},
+    home::{kept_place::KeptPlace, state_event_group::StateEventGroups, timeline_items::index_of_event},
     room::room_action_bar::RoomActionTooltip,
     sliding_sync::TimelineKind,
     unreads_sync::{UnreadMention, Unreads},
@@ -577,6 +577,25 @@ impl UnreadJumps {
         self.first_unread.as_ref()
     }
 
+    /// Finds the first unread message, even if it's on screen. See [`Self::update_after_draw()`] for the parameters.
+    pub fn find_first_unread(
+        &self,
+        items: &Vector<Arc<TimelineItem>>,
+        kept_place: Option<&KeptPlace>,
+        is_fully_paginated: bool,
+    ) -> Option<FirstUnread> {
+        let last_read_event_id = self.last_read()?;
+        let index_of_last_read = index_of_event(items, last_read_event_id, items.len(), usize::MAX);
+        let num_not_shown = kept_place.map_or(0, |place| place.num_new_messages);
+        FirstUnread::find(last_read_event_id, index_of_last_read, items, num_not_shown, is_fully_paginated)
+            .map(|(_, first_unread)| first_unread)
+    }
+
+    /// Returns the last message that the user has read, before the first unread one.
+    fn last_read(&self) -> Option<&OwnedEventId> {
+        self.skipped_from.as_ref().or(self.last_read_event_id.as_ref())
+    }
+
     /// Returns whether there may be something to jump to if the user goes somewhere else in the timeline,
     /// even if it's all on screen now, or if we haven't heard what's unread yet.
     pub fn may_show_pills(&self) -> bool {
@@ -585,8 +604,7 @@ impl UnreadJumps {
 
     /// Returns whether the last message that the user has read is loaded, and thus the first unread one too.
     pub fn is_last_read_loaded(&self, items: &Vector<Arc<TimelineItem>>) -> bool {
-        self.skipped_from.as_ref().or(self.last_read_event_id.as_ref())
-            .is_some_and(|event_id| index_of_event(items, event_id, items.len(), usize::MAX).is_some())
+        self.last_read().is_some_and(|event_id| index_of_event(items, event_id, items.len(), usize::MAX).is_some())
     }
 
     /// Stops offering to jump to the first unread message.
@@ -634,6 +652,7 @@ impl UnreadJumps {
 
     /// Updates which of the unread messages are on screen. Call this after the timeline's list was drawn.
     ///
+    /// `kept_place` is set if the list doesn't show the timeline's latest items yet, but only older `items`,
     /// `is_fully_paginated` is whether the timeline's oldest message is loaded,
     /// `did_scroll_down` is whether the user scrolled down since the last draw,
     /// and `will_mark_as_read` is whether what's on screen gets marked as read once they're done scrolling.
@@ -644,6 +663,7 @@ impl UnreadJumps {
         items: &Vector<Arc<TimelineItem>>,
         groups: &StateEventGroups,
         portal_list: &PortalListRef,
+        kept_place: Option<&KeptPlace>,
         is_fully_paginated: bool,
         did_scroll_down: bool,
         will_mark_as_read: bool,
@@ -654,7 +674,7 @@ impl UnreadJumps {
             self.mark_on_screen_as_seen();
         }
         // Scrolling down to the end means that the user has read all of the new messages, so the pill doesn't go back to them anymore.
-        let was_at_end = std::mem::replace(&mut self.was_at_end, portal_list.is_at_end());
+        let was_at_end = std::mem::replace(&mut self.was_at_end, kept_place.is_none() && portal_list.is_at_end());
         if did_scroll_down && self.was_at_end && !was_at_end && self.first_unread_state == FirstUnreadState::Seen {
             self.first_unread_state = FirstUnreadState::ReadThrough;
             self.skipped_from = None;
@@ -694,9 +714,12 @@ impl UnreadJumps {
         }
 
         if !self.is_current || !self.had_unread_messages { return }
-        let Some(last_read_event_id) = self.skipped_from.as_ref().or(self.last_read_event_id.as_ref()) else { return };
+        let Some(last_read_event_id) = self.last_read() else { return };
         let index_of_last_read = index_of_event(items, last_read_event_id, items.len(), usize::MAX);
-        let Some((index, mut first_unread)) = FirstUnread::find(last_read_event_id, index_of_last_read, items, is_fully_paginated) else {
+        // The user may have read some of the latest messages somewhere else, so we can't tell where the new ones start yet.
+        if kept_place.is_some() && index_of_last_read.is_none() { return }
+        let num_not_shown = kept_place.map_or(0, |place| place.num_new_messages);
+        let Some((index, mut first_unread)) = FirstUnread::find(last_read_event_id, index_of_last_read, items, num_not_shown, is_fully_paginated) else {
             // Once the user has read everything, whatever comes in next is new to them, even if they dismissed the pill before.
             if index_of_last_read.is_some() {
                 self.first_unread_state = FirstUnreadState::Unseen;
@@ -704,8 +727,10 @@ impl UnreadJumps {
             return;
         };
         let slot = portal_list.drawn_slot(index);
-        let is_above = first_unread.event_id.is_none()
-            || slot.map_or(index < portal_list.first_id(), |slot| slot.start < 0.0 && !is_on_screen(slot));
+        // If it isn't shown yet, it comes after everything else.
+        let is_shown = index < items.len();
+        let is_above = is_shown && (first_unread.event_id.is_none()
+            || slot.map_or(index < portal_list.first_id(), |slot| slot.start < 0.0 && !is_on_screen(slot)));
         if !is_above {
             self.first_unread_ahead = first_unread.event_id.clone();
         } else if did_scroll_down && self.first_unread_state == FirstUnreadState::Unseen
@@ -744,7 +769,7 @@ impl UnreadJumps {
                 first_unread.is_below = is_below;
                 self.first_unread = Some(first_unread);
             }
-            _ => self.is_first_unread_on_screen = slot.is_some_and(is_on_screen),
+            _ => self.is_first_unread_on_screen = is_shown && slot.is_some_and(is_on_screen),
         }
     }
 }
@@ -765,34 +790,42 @@ impl FirstUnread {
     /// Finds the first message from somebody else after the last one that the user has read,
     /// or after the start of what's loaded if that isn't. This returns its index too.
     ///
+    /// `num_not_shown` is how many new messages come after the `items`. If the first one is among those, its index is the end of the `items`.
+    ///
     /// Changes to the room's state don't count, since the user wouldn't jump anywhere just for those.
     fn find(
         last_read_event_id: &EventId,
         index_of_last_read: Option<usize>,
         items: &Vector<Arc<TimelineItem>>,
+        num_not_shown: usize,
         is_fully_paginated: bool,
     ) -> Option<(usize, Self)> {
         let start = index_of_last_read.map_or(0, |index| index + 1);
         let mut unread = items.focus().narrow(start..).into_iter().enumerate()
-            .filter_map(|(index, item)| Some((start + index, item.as_event().filter(|event| counts_as_unread(event))?)));
-        let (index, first_event) = unread.next()?;
-        let num_loaded = 1 + unread.count();
+            .filter_map(|(index, item)| Some((start + index, item.as_event().filter(|event| counts_as_unread(event))?)))
+            .peekable();
+        let (index, first_event_id) = match unread.peek() {
+            Some((index, event)) => (*index, event.event_id()),
+            None if num_not_shown > 0 => (items.len(), None),
+            None => return None,
+        };
         // If what they've last read isn't in the timeline at all, everything in it is unread.
         let is_loaded = index_of_last_read.is_some() || is_fully_paginated;
         Some((
             index,
             Self {
                 last_read_event_id: last_read_event_id.to_owned(),
-                event_id: first_event.event_id().filter(|_| is_loaded).map(ToOwned::to_owned),
+                event_id: first_event_id.filter(|_| is_loaded).map(ToOwned::to_owned),
                 is_below: false,
-                num_unread: NumUnread { num_loaded, has_more: !is_loaded },
+                // There are always more between the ones that are shown and the ones that aren't.
+                num_unread: NumUnread { num_loaded: unread.count() + num_not_shown, has_more: !is_loaded || num_not_shown > 0 },
             },
         ))
     }
 }
 
 /// Returns whether the given event would be an unread message, going by the same rules as the SDK.
-fn counts_as_unread(event: &EventTimelineItem) -> bool {
+pub(super) fn counts_as_unread(event: &EventTimelineItem) -> bool {
     !event.is_own() && matches!(
         event.content(),
         TimelineItemContent::MsgLike(content) if matches!(

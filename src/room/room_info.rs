@@ -7,7 +7,6 @@ use matrix_sdk::{notification_settings::RoomNotificationMode, ruma::{OwnedRoomAl
 use crate::{
     app::AppStateAction,
     home::{invite_modal::InviteModalAction, rooms_list::{RoomAvatarUpdated, RoomsListRef}},
-    join_leave_room_modal::{JoinLeaveModalKind, JoinLeaveRoomModalAction},
     moderation::ReportTarget,
     moderation_modal::{ModerationModalAction, ModerationRequest},
     profile::user_verification_cache::{UserVerificationStatesUpdated, get_or_fetch_dm_user_verification_state},
@@ -249,6 +248,7 @@ pub struct RoomInfoDetails {
     /// The room's canonical alias, or else its first alternative alias.
     pub alias: Option<OwnedRoomAliasId>,
     pub is_encrypted: Option<bool>,
+    /// This is 0 if we don't know the number yet.
     pub num_joined_members: u64,
     /// The older room that this room replaced, if this room is the newer version of an upgraded room.
     pub predecessor_room: Option<PredecessorRoomDetails>,
@@ -401,9 +401,8 @@ impl Widget for RoomInfoView {
             cx.action(ModerationModalAction::Open(ModerationRequest::Report(ReportTarget::Room(room_name_id.clone()))));
         }
         if room_actions.child(id!(leave_button)).as_button().clicked(actions) {
-            cx.action(JoinLeaveRoomModalAction::Open {
-                kind: JoinLeaveModalKind::LeaveRoom(BasicRoomDetails::Name(room_name_id.clone())),
-                show_tip: false,
+            submit_async_request(MatrixRequest::ConfirmLeavingRoom {
+                details: BasicRoomDetails::Name(room_name_id.clone()),
             });
         }
     }
@@ -458,6 +457,7 @@ impl RoomInfoView {
         };
         self.view.label(cx, ids!(room_encryption)).set_text(cx, encryption);
         let member_count = match details.num_joined_members {
+            0 => String::from("👥  ?? members"),
             1 => String::from("👥  1 member"),
             n => format!("👥  {n} members"),
         };

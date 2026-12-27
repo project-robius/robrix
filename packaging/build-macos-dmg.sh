@@ -153,6 +153,8 @@ if [[ -n "$PROFILE" ]]; then
             "$SIGNING_ENTITLEMENTS"
         # Every app extension on macOS runs in the App Sandbox, which needs network access to fetch the pushed message.
         NSE_ENTITLEMENTS=$(mktemp)
+        # PlistBuddy creates a missing file, but refuses an empty one.
+        rm -f "$NSE_ENTITLEMENTS"
         /usr/libexec/PlistBuddy \
             -c "Add :com.apple.security.app-sandbox bool true" \
             -c "Add :com.apple.security.network.client bool true" \
@@ -276,8 +278,26 @@ trap 'mv "$CARGO_TOML.bak" "$CARGO_TOML" 2>/dev/null && echo "Restored Cargo.tom
 
 TS_MARKER=$(mktemp)
 
+# On GitHub's Intel Macs, `hdiutil create` sometimes fails with "Resource busy". cargo-packager
+# doesn't try it again, so it gets an `hdiutil` that does.
+HDIUTIL_DIR=$(mktemp -d)
+cat > "$HDIUTIL_DIR/hdiutil" <<'EOF'
+#!/bin/bash
+if [[ "$1" == "create" ]]; then
+    for _ in 1 2 3 4; do
+        /usr/bin/hdiutil "$@" && exit 0
+        echo "  -> Couldn't create the disk image; trying again in 15s..." >&2
+        sleep 15
+        rm -f "${!#}"
+    done
+fi
+exec /usr/bin/hdiutil "$@"
+EOF
+chmod +x "$HDIUTIL_DIR/hdiutil"
+
 echo "==> Running cargo packager (unsigned: we sign + notarize ourselves with retries)..."
-env -u APPLE_ID -u APPLE_PASSWORD -u APPLE_TEAM_ID cargo packager --release
+env -u APPLE_ID -u APPLE_PASSWORD -u APPLE_TEAM_ID PATH="$HDIUTIL_DIR:$PATH" cargo packager --release
+rm -rf "$HDIUTIL_DIR"
 
 APP_PATH="$PROJECT_DIR/dist/Robrix.app"
 DMG_FILE=$(find "$PROJECT_DIR/dist" -maxdepth 1 -name '*.dmg' -newer "$TS_MARKER" -print -quit)
@@ -313,7 +333,7 @@ if [[ -n "$NSE_ENTITLEMENTS" ]]; then
     app_info() { /usr/libexec/PlistBuddy -c "Print :$1" "$APP_INFO_PLIST"; }
     NSE_INFO_PLIST="$NSE_PATH/Contents/Info.plist"
     rm -f "$NSE_INFO_PLIST"
-    # Unlike iOS, macOS only hands pushes to an extension that names the subsystem for that.
+    # In two steps, since PlistBuddy crashes with more than 14 commands at once.
     /usr/libexec/PlistBuddy \
         -c "Add :CFBundleDevelopmentRegion string en" \
         -c "Add :CFBundleDisplayName string $NSE_NAME" \
@@ -327,6 +347,9 @@ if [[ -n "$NSE_ENTITLEMENTS" ]]; then
         -c "Add :CFBundleSupportedPlatforms array" \
         -c "Add :CFBundleSupportedPlatforms:0 string MacOSX" \
         -c "Add :LSMinimumSystemVersion string $(app_info LSMinimumSystemVersion)" \
+        "$NSE_INFO_PLIST"
+    # Unlike iOS, macOS only hands pushes to an extension that names the subsystem for that.
+    /usr/libexec/PlistBuddy \
         -c "Add :NSExtension dict" \
         -c "Add :NSExtension:NSExtensionPointIdentifier string com.apple.usernotifications.service" \
         -c "Add :NSExtension:NSExtensionPrincipalClass string RobiusNotificationService" \
@@ -365,6 +388,12 @@ DMG_BASE="$(basename "$DMG_FILE" .dmg)"
 DMG_RW="$DMG_DIR/${DMG_BASE}_signing.dmg"
 
 hdiutil convert "$DMG_FILE" -format UDRW -o "$DMG_RW" >/dev/null
+# cargo-packager's DMG only has about 20 MB to spare, so make room for the extension.
+if [[ -n "$NSE_ENTITLEMENTS" ]]; then
+    DMG_SECTORS=$(hdiutil resize -limits "$DMG_RW" 2>/dev/null | awk 'END {print $2}')
+    NSE_SECTORS=$(( $(du -sk "$NSE_PATH" | cut -f1) * 2 ))
+    hdiutil resize -sectors $(( DMG_SECTORS + NSE_SECTORS )) "$DMG_RW"
+fi
 MOUNT_OUTPUT=$(hdiutil attach "$DMG_RW" -readwrite -noverify -noautoopen)
 MOUNT_DIR=$(echo "$MOUNT_OUTPUT" | grep -oE '/Volumes/.*' | head -1)
 DEV_NAME=$(echo "$MOUNT_OUTPUT" | head -1 | awk '{print $1}')
@@ -437,8 +466,16 @@ done
 # --- Step 8: Staple and verify ------------------------------------------------
 
 echo "==> Stapling notarization ticket to DMG..."
-xcrun stapler staple "$DMG_FILE"
-xcrun stapler validate "$DMG_FILE"
+# `stapler` sometimes loses its connection to Apple, so try a few times.
+for attempt in 1 2 3 4 5; do
+    xcrun stapler staple "$DMG_FILE" && xcrun stapler validate "$DMG_FILE" && break
+    if (( attempt == 5 )); then
+        echo "Error: couldn't staple the notarization ticket." >&2
+        exit 1
+    fi
+    echo "  -> Couldn't staple the ticket; trying again in 15s..." >&2
+    sleep 15
+done
 
 echo "==> Verifying DMG with spctl..."
 spctl --assess --type open --context context:primary-signature --verbose "$DMG_FILE" || true

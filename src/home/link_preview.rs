@@ -16,7 +16,7 @@ use crate::{
     home::room_screen::TimelineUpdate,
     media_cache::{MediaCache, MediaCacheEntry},
     settings::app_preferences::{AppPreferencesGlobal, LinkPreviewStyle},
-    shared::{lazy_view::{LazyViewWidgetExt, LazyViewWidgetRefExt}, styles::set_view_bg_color, text_or_image::{TextOrImageRef, TextOrImageWidgetRefExt}},
+    shared::{lazy_view::{LazyViewWidgetExt, LazyViewWidgetRefExt}, styles::set_view_bg_color, text_or_image::{TextOrImageAction, TextOrImageRef, TextOrImageWidgetRefExt}},
     sliding_sync::{submit_async_request, MatrixRequest, UrlPreviewError},
 };
 
@@ -581,6 +581,14 @@ impl LinkPreviewRef {
             .any(|action| matches!(action.cast(), LinkPreviewAction::ClickedHiddenImage))
     }
 
+    /// Returns whether an image in one of these link previews just turned out to be broken.
+    pub fn found_broken_image(&self, cx: &mut Cx, actions: &Actions) -> bool {
+        self.borrow().is_some_and(|inner| inner.cards.iter().any(|card| {
+            let image = card.view.text_or_image(cx, ids!(image_view.image));
+            matches!(actions.find_widget_action(image.widget_uid()).cast(), TextOrImageAction::BrokenImage)
+        }))
+    }
+
     /// Sets whether all of these link previews are shown, or just the first few.
     pub fn set_expanded(&self, cx: &mut Cx, is_expanded: bool) {
         let Some(mut inner) = self.borrow_mut() else { return };
@@ -619,7 +627,7 @@ impl LinkPreviewRef {
         populate_image_fn: &F,
     ) -> bool
     where
-        F: Fn(&mut Cx, &TextOrImageRef, Option<&ImageInfo>, MediaSource, &str, &mut MediaCache) -> bool,
+        F: Fn(&mut Cx, &TextOrImageRef, &ImageInfo, MediaSource, &str, &mut MediaCache) -> bool,
     {
         const SKIPPED_DOMAINS: &[&str] = &["matrix.to", "matrix.io"];
 
@@ -666,8 +674,7 @@ impl LinkPreviewRef {
                         LinkPreviewCard { link, kind, view, text_walk, image_height }
                     }
                 };
-                // Reset each preview's per-link visual state: a reused one keeps its old
-                // hover color and image, and a new one shows TextOrImage's default view.
+                // Reset each preview's per-link visual state: a reused one keeps its old hover color and image.
                 set_view_bg_color(cx, &card.view, inner.card_bg_color);
                 card.view.text_or_image(cx, ids!(image_view.image)).clear(cx);
                 inner.cards.push(card);
@@ -727,7 +734,7 @@ fn populate_card<F>(
     populate_image_fn: &F,
 ) -> bool
 where
-    F: Fn(&mut Cx, &TextOrImageRef, Option<&ImageInfo>, MediaSource, &str, &mut MediaCache) -> bool,
+    F: Fn(&mut Cx, &TextOrImageRef, &ImageInfo, MediaSource, &str, &mut MediaCache) -> bool,
 {
     let title_label = card.view.label(cx, ids!(title_label));
     let description_label = card.view.widget(cx, ids!(description_label));
@@ -763,7 +770,7 @@ where
                     image_info.mimetype = data.image_type.clone();
                     image_info.size = data.image_size;
                     let source = MediaSource::Plain(OwnedMxcUri::from(image.clone()));
-                    populate_image_fn(cx, &text_or_image, Some(&image_info), source, "", media_cache)
+                    populate_image_fn(cx, &text_or_image, &image_info, source, "", media_cache)
                 }
                 _ => true,
             };
@@ -783,7 +790,7 @@ where
             title_label.set_text(cx, card.link.as_str());
             let source = MediaSource::Plain(card.link.as_str().into());
             let fully_drawn = is_image_hidden || match media_cache.try_get_media_or_fetch(&source, utils::MEDIA_THUMBNAIL_FORMAT.into()).0 {
-                MediaCacheEntry::Loaded(_) => populate_image_fn(cx, &text_or_image, Some(&ImageInfo::default()), source, "", media_cache),
+                MediaCacheEntry::Loaded(_) => populate_image_fn(cx, &text_or_image, &ImageInfo::default(), source, "", media_cache),
                 MediaCacheEntry::Requested => false,
                 MediaCacheEntry::Failed(_) => true,
             };

@@ -86,7 +86,11 @@ impl ParsedInteraction {
                     thread_root_event_id: timeline.thread_root_event_id().cloned(),
                 }
             }
-            (InteractionKind::Activated, None) if interaction.notification_id.is_empty() => ParsedInteractionKind::OpenApp,
+            // A placeholder that doesn't name an account only says which room its newest message is in.
+            (InteractionKind::Activated, None) => match get_metadata(META_ROOM_ID).and_then(|id| RoomId::parse(id).ok()) {
+                Some(room_id) => ParsedInteractionKind::OpenConversation { room_id, thread_root_event_id: None },
+                None => ParsedInteractionKind::OpenApp,
+            },
             // These open the room of the newest invite or message they're about.
             (InteractionKind::Activated, Some(NotificationKey::Invites { .. } | NotificationKey::Placeholder { .. })) => {
                 match get_metadata(META_ROOM_ID).and_then(|id| RoomId::parse(id).ok()) {

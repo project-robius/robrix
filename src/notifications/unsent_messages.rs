@@ -1,7 +1,7 @@
 //! Tells the user about messages, edits and deletions that haven't been sent, unless those are on screen, and keeps trying
 //! to send them for as long as the OS lets Robrix run in the background.
 
-use std::{mem, time::Duration};
+use std::{mem, sync::Arc, time::Duration};
 use makepad_widgets::{error, warning};
 use matrix_sdk::{
     Client, QueueWedgeError, Room, RoomState,
@@ -12,7 +12,7 @@ use matrix_sdk::{
 use robius_notifications::{Completion, LockScreenVisibility, Notification, SettingsScope};
 use ruma::{
     EventId, MilliSecondsSinceUnixEpoch, OwnedEventId, OwnedRoomId, OwnedTransactionId, RoomId, TransactionId, UserId,
-    events::{AnyMessageLikeEventContent, AnySyncTimelineEvent, room::message::{MessageType, Relation}},
+    events::{AnyMessageLikeEventContent, AnySyncMessageLikeEvent, AnySyncTimelineEvent, room::message::{MessageType, Relation}},
     serde::Raw,
 };
 use rustc_hash::FxHashMap;
@@ -20,9 +20,15 @@ use serde::{Deserialize, Serialize};
 use tokio::{sync::{broadcast::{self, error::RecvError}, oneshot, watch}, time::Instant};
 use uuid::Uuid;
 use crate::{
-    home::send_status_indicator::{stringify_deletion_error, stringify_send_error},
+    home::{
+        event_reaction_list::get_reaction_name,
+        send_status_indicator::{stringify_deletion_error, stringify_send_error},
+    },
     shared::popup_list::{PopupItem, PopupKind, enqueue_popup_item},
-    sliding_sync::{SEND_QUEUE_RETRY_DELAY, TimelineKind, get_edited_event_id, get_room_event_cache, get_send_retry_delay, has_own_timeline_item},
+    sliding_sync::{
+        SEND_QUEUE_RETRY_DELAY, TimelineKind, get_edited_event_id, get_room_event_cache, get_send_retry_delay, has_own_timeline_item,
+        is_own_timeline_item,
+    },
     utils::{RoomNameId, UNKNOWN_ERROR_TEXT},
 };
 use super::{
@@ -38,10 +44,10 @@ const NOT_SENT_YET_DELAY: Duration = Duration::from_secs(10);
 /// How long we ask the OS to keep Robrix running in the background while sending keeps failing,
 /// which is a bit less than the 30 seconds that iOS gives us.
 const BACKGROUND_RETRY_DURATION: Duration = Duration::from_secs(25);
-/// The longest that we wait between two tries in the background.
-const MAX_RETRY_DELAY: Duration = Duration::from_secs(5 * 60);
-/// How long quitting waits for the messages that are being sent.
-const QUIT_TIMEOUT: Duration = Duration::from_secs(2);
+/// The longest that we wait between two tries.
+pub(super) const MAX_RETRY_DELAY: Duration = Duration::from_secs(5 * 60);
+/// How long quitting waits for what's being sent.
+pub(super) const QUIT_TIMEOUT: Duration = Duration::from_secs(2);
 
 /// What there is to tell the user about a message, an edit or a deletion that hasn't been sent.
 ///
@@ -80,8 +86,8 @@ pub(crate) struct UnsentMessages {
     waiting_popups: Vec<(Option<OwnedRoomId>, PopupItem)>,
     /// When Robrix went to the background, or when the OS last started it to finish its work there.
     background_since: Instant,
-    /// While Robrix is quitting: how long that waits for messages to be sent, and what lets it go on.
-    quit: Option<(Instant, oneshot::Sender<()>)>,
+    /// While Robrix is quitting: how long that waits for messages to be sent, and what lets it go on once this drops.
+    quit: Option<(Instant, Arc<oneshot::Sender<()>>)>,
 }
 
 /// A room with something in its send queue.
@@ -351,7 +357,7 @@ impl UnsentMessages {
             LocalEchoContent::Redaction { redacts, .. } => {
                 self.tell_about_rejected_deletion(client, &room, redacts, stringify_deletion_error(error)).await;
             }
-            LocalEchoContent::React { .. } => return,
+            LocalEchoContent::React { .. } | LocalEchoContent::Cancelled => return,
         }
         if let Err(e) = send_handle.abort().await {
             error!("Failed to cancel rejected request {} in room {room_id}: {e}", echo.transaction_id);
@@ -388,6 +394,7 @@ impl UnsentMessages {
             message: format!("Couldn't send your edit in {room_name}: {reason}\n\n{outcome}").into(),
             kind: PopupKind::Error,
             auto_dismissal_duration: is_loaded.then_some(8.0),
+            id: None,
         };
         let Some(prefs) = self.get_rejection_notification_prefs(room).await else { return enqueue_popup_item(popup) };
         let key = edit.get_key(room.own_user_id());
@@ -401,14 +408,30 @@ impl UnsentMessages {
         self.hold_popup(None, popup);
     }
 
-    /// Tells the user that a message they deleted is still there, if it is, since that deletion was rejected.
+    /// Tells the user that a message they deleted or a reaction they took back is still there, if it is,
+    /// since that deletion was rejected. For a reaction, a popup is enough.
     async fn tell_about_rejected_deletion(&mut self, client: &Client, room: &Room, event_id: &EventId, reason: &str) {
-        let Some(request) = UnsentRequest::for_deletion_of(room, event_id).await else { return };
+        let Some(request) = UnsentRequest::for_deletion_of(room, event_id).await else {
+            if let Some(reaction) = find_reaction(room, event_id).await {
+                enqueue_popup_item(PopupItem {
+                    message: format!(
+                        "Couldn't take back your {} reaction in {}: {reason}",
+                        get_reaction_name(&reaction),
+                        RoomNameId::from_room(room).await,
+                    ).into(),
+                    kind: PopupKind::Error,
+                    auto_dismissal_duration: Some(8.0),
+                    id: None,
+                });
+            }
+            return;
+        };
         let key = self.forget_rejected_change(client, room.room_id(), request).await;
         let popup = PopupItem {
             message: format!("Couldn't delete a message in {}: {reason}", RoomNameId::from_room(room).await).into(),
             kind: PopupKind::Error,
             auto_dismissal_duration: Some(8.0),
+            id: None,
         };
         let Some(prefs) = self.get_rejection_notification_prefs(room).await else {
             self.cancel_notice(key);
@@ -480,9 +503,8 @@ impl UnsentMessages {
         }
     }
 
-    /// Records whether Robrix is in the foreground. Outside of it, whatever is left to send needs the OS's time,
-    /// which `hold` gives us until we've asked for it.
-    pub(crate) async fn set_in_foreground(&mut self, is_in_foreground: bool, hold: Option<Completion>) {
+    /// Records whether Robrix is in the foreground. Outside of it, whatever is left to send needs the OS's time.
+    pub(crate) async fn set_in_foreground(&mut self, is_in_foreground: bool) {
         if mem::replace(&mut self.is_in_foreground, is_in_foreground) == is_in_foreground { return }
         if is_in_foreground {
             for failure in self.rooms.values_mut().filter_map(|room| room.failure.as_mut()) {
@@ -493,7 +515,6 @@ impl UnsentMessages {
             self.retry_in_background().await;
             self.do_due_work().await;
         }
-        drop(hold);
     }
 
     /// Records whether the user is using Robrix right now. Once they're back, they get the popups that waited for them,
@@ -565,8 +586,8 @@ impl UnsentMessages {
     }
 
     /// Gives the messages that are being sent a moment to go out before Robrix quits,
-    /// then tells the user about the ones that didn't, and answers on `ack`.
-    pub(crate) async fn prepare_to_quit(&mut self, ack: oneshot::Sender<()>) {
+    /// then tells the user about the ones that didn't, and drops `ack`.
+    pub(crate) async fn prepare_to_quit(&mut self, ack: Arc<oneshot::Sender<()>>) {
         self.is_app_active = false;
         // Where only the UI goes away, Robrix went to the background first, which took care of them already.
         if self.is_in_foreground && let Some(client) = self.get_client() {
@@ -673,9 +694,9 @@ impl UnsentMessages {
             }
         }
         self.rooms = rooms;
-        if is_quitting_now && let Some((_, ack)) = self.quit.take() {
+        if is_quitting_now {
             self.is_in_foreground = false;
-            let _ = ack.send(());
+            self.quit = None;
         }
     }
 
@@ -774,9 +795,15 @@ impl UnsentRequest {
         Some(Self { text, ..Self::new(key) })
     }
 
-    /// Returns the request that deletes the given message, or `None` if that message is gone already, whoever deleted it.
+    /// Returns the request that deletes the given message, or `None` if that message is gone already, whoever deleted it,
+    /// or if it isn't a message, but e.g. a reaction that the user took back.
     async fn for_deletion_of(room: &Room, event_id: &EventId) -> Option<Self> {
-        if is_message_deleted(&room.client(), room.room_id(), event_id).await { return None }
+        if let Some(event) = find_message(&room.client(), room.room_id(), event_id).await
+            && let Ok(AnySyncTimelineEvent::MessageLike(event)) = event.deserialize()
+            && !event.original_content().is_some_and(|content| is_own_timeline_item(&content))
+        {
+            return None;
+        }
         Some(Self::new(NotificationKey::UnsentDeletion {
             user_id: room.own_user_id().to_owned(),
             timeline: find_timeline_of(room, event_id).await,
@@ -881,6 +908,13 @@ async fn find_message(client: &Client, room_id: &RoomId, event_id: &EventId) -> 
     event_cache.find_event(event_id).await.ok().flatten().map(|message| message.raw().clone())
 }
 
+/// Returns the reaction that was sent with the given event, if that's what it is.
+async fn find_reaction(room: &Room, event_id: &EventId) -> Option<String> {
+    let event = find_message(&room.client(), room.room_id(), event_id).await?;
+    let AnySyncTimelineEvent::MessageLike(AnySyncMessageLikeEvent::Reaction(reaction)) = event.deserialize().ok()? else { return None };
+    Some(reaction.as_original()?.content.relates_to.key.clone())
+}
+
 /// Returns the timeline that the given message is in: that of its thread, or else the room's main timeline.
 pub(super) async fn find_timeline_of(room: &Room, event_id: &EventId) -> TimelineKind {
     let message = find_message(&room.client(), room.room_id(), event_id).await;
@@ -912,11 +946,14 @@ async fn get_echo(client: &Client, room_id: &RoomId, transaction_id: &Transactio
     echoes.into_iter().find(|echo| echo.transaction_id == transaction_id)
 }
 
-fn get_queued_at(content: &LocalEchoContent) -> MilliSecondsSinceUnixEpoch {
-    let (LocalEchoContent::Event { send_handle, .. }
-        | LocalEchoContent::React { send_handle, .. }
-        | LocalEchoContent::Redaction { send_handle, .. }) = content;
-    send_handle.created_at
+/// Returns `None` for a cancelled message, which stays in the queue until that knows whether the message was sent.
+fn get_queued_at(content: &LocalEchoContent) -> Option<MilliSecondsSinceUnixEpoch> {
+    match content {
+        LocalEchoContent::Event { send_handle, .. }
+            | LocalEchoContent::React { send_handle, .. }
+            | LocalEchoContent::Redaction { send_handle, .. } => Some(send_handle.created_at),
+        LocalEchoContent::Cancelled => None,
+    }
 }
 
 /// Returns the messages whose edits are in this queue, oldest first, each along with the text it gets.

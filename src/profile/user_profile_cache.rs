@@ -51,6 +51,13 @@ impl RoomMemberEntry {
             RoomMemberEntry::Requested | RoomMemberEntry::Failed => None,
         }
     }
+
+    /// Returns the loaded room member info, if any, unless it's missing the user's profile in that room.
+    ///
+    /// For example, someone who declined an invite never had one. We show their global profile instead.
+    pub fn loaded_with_profile(&self) -> Option<&RoomMember> {
+        self.loaded().filter(|member| !member.left_without_profile())
+    }
 }
 
 /// Inserts the given user profile into the cache, unless the cache already has an entry for that user.
@@ -101,7 +108,8 @@ fn insert_loaded_member(
     }
 }
 
-/// Removes all `Requested` and `Failed` entries from the cache, allowing them to be re-fetched.
+/// Removes all `Requested` and `Failed` entries from the cache, and all room members without a profile,
+/// allowing them to be re-fetched.
 ///
 /// This should be called when the app transitions from offline back to online,
 /// because any in-flight requests that were submitted while offline have likely
@@ -111,7 +119,7 @@ pub fn clear_all_pending_requests() {
         cache.retain(|_, entry| matches!(entry, UserProfileCacheEntry::Loaded { .. }));
         for entry in cache.values_mut() {
             if let UserProfileCacheEntry::Loaded { rooms, .. } = entry {
-                rooms.retain(|_, member| matches!(member, RoomMemberEntry::Loaded(_)));
+                rooms.retain(|_, member| member.loaded_with_profile().is_some());
             }
         }
     });
@@ -350,7 +358,7 @@ pub fn get_user_display_name_for_room(
     fetch_if_missing: bool,
 ) -> CachedName {
     let opt = with_user_profile(cx, user_id, room_id, fetch_if_missing, |profile, rooms| {
-        room_id.and_then(|id| rooms.get(id)).and_then(RoomMemberEntry::loaded).map_or_else(
+        room_id.and_then(|id| rooms.get(id)).and_then(RoomMemberEntry::loaded_with_profile).map_or_else(
             || CachedName::FoundInProfile(profile.username.clone()),
             |rm| CachedName::FoundInRoom(rm.display_name().map(|n| n.to_owned())),
         )

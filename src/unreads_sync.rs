@@ -142,6 +142,8 @@ async fn find_mentions(room: &Room, events: &[(OwnedEventId, Option<OwnedEventId
         if let Some((event_cache, _drop_handles)) = &event_cache
             && let Ok(Some(event)) = event_cache.find_event(event_id).await
         {
+            // The push rule for room upgrades marks those like a mention, but they aren't messages.
+            if matches!(event.raw().get_field::<String>("state_key"), Ok(Some(_))) { continue }
             mention.sent_at = event.timestamp();
             // The timeline doesn't show an edit by itself, only as part of the message that it's for.
             if let Some((RelationType::Replacement, edited_event_id)) = extract_relation(event.raw()) {

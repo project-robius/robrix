@@ -12,6 +12,7 @@ pub mod emoji_catalog;
 pub mod emoji_picker;
 pub mod emoji_picker_popup;
 pub mod expand_arrow;
+pub mod failed_image;
 pub mod confirmation_modal;
 pub mod file_upload_modal;
 pub mod helpers;
@@ -71,6 +72,7 @@ pub fn script_mod(vm: &mut ScriptVm, theme: Theme) {
     room_input_popup_menu::script_mod(vm);
     avatar::script_mod(vm);
     username_label::script_mod(vm);
+    failed_image::script_mod(vm);
     text_or_image::script_mod(vm);
     inline_image::script_mod(vm);
     html_or_plaintext::script_mod(vm);

@@ -20,6 +20,44 @@ back, or registering with a push service fails, Robrix moves to the next push se
 With none left, it registers with the same one once more. It skips a failed one for a day, and after
 that until it can test it again.
 
+## Encrypted rooms
+
+A homeserver can't read encrypted messages, so it can't tell which ones mention the user, have one of
+their keywords in them, or are calls. It pushes none from rooms where only those notify the user, e.g.,
+while "Room messages" is off in the notification settings.
+
+For accounts with settings like that, Robrix adds a push rule, `rs.robius.robrix.encrypted_messages`,
+that has the homeserver push every encrypted message, except those from muted rooms. Robrix decrypts
+each one and only shows the ones that notify the user. It removes the rule once the settings don't call
+for it anymore, or no device with Robrix is left. See `src/push/encrypted_messages.rs`.
+
+Homeservers that email their users about the messages they missed would include all of these too.
+So an account with email notifications doesn't get the rule, unless the user turns those off in the
+notification settings.
+
+## Messages read on another device
+
+Once the user reads messages on another device, their notifications go away on this one too, and the app
+badge no longer counts their rooms. While Robrix runs, it does that itself, and on Android and Linux, a
+push starts it if needed. On Apple platforms, its notification service extension does it, which only runs
+when a push comes in. On macOS, the extension can't see what Robrix itself showed before it was closed, so
+that stays until it runs again.
+
+Homeservers tell push gateways whenever a read receipt changes the number of rooms with unread
+messages. Such a notification doesn't name an event. Robrix's gateway only sends it to APNs if the
+pusher's data says what to send then, as `badge_payload`, which Robrix sets. The push shows nothing. It
+doesn't say what was read either, so the extension asks the homeserver about every room that has a
+notification up or that the app badge counts.
+
+While a device is offline, APNs only keeps the newest push for it. That can be such a push instead of the
+newest message's, since Robrix's pushers ask for that with `keep_badge_updates`. Each push says when the
+gateway sent it, so if one comes late, the extension also gets the messages that the device missed. On
+macOS, it can only show the newest of them, but the app badge counts them all.
+
+A message's push makes up for a push that got lost: it checks the same rooms, unless that already happened
+in the last minute. A message that the user already read by the time its push comes in doesn't show at all.
+See `src/notifications/read_elsewhere.rs`.
+
 ## Robrix's push gateway
 
 Robrix's gateway is [robius-push-gateway](https://github.com/project-robius/robius-push-gateway). Its
@@ -35,7 +73,7 @@ export ROBRIX_PUSH_GATEWAY=https://push.example.org/_matrix/push/v1/notify
 ```
 
 When it's unset or empty, builds use `DEFAULT_PUSH_GATEWAY` in `src/push/pusher.rs`, the gateway
-that GOSIM runs on Cloudflare, at `https://robius-push-gateway.gosim-foundation.workers.dev/_matrix/push/v1/notify`.
+that GOSIM runs on Cloudflare, at `https://push.robius.rs/_matrix/push/v1/notify`.
 `PUSH_GATEWAY_VAPID_KEY` there is the gateway's VAPID public key: a gateway with another key pair
 needs it changed too. Every Android device that uses Google Play services then registers
 again, with a new endpoint.
@@ -54,7 +92,7 @@ would. It reads Robrix's data through an app group, so both need App IDs and pro
 | App ID | Capabilities |
 |---|---|
 | `rs.robius.robrix` | Push Notifications, App Groups (`group.rs.robius.robrix`), Communication Notifications |
-| `rs.robius.robrix.nse` | App Groups (`group.rs.robius.robrix`) |
+| `rs.robius.robrix.nse` | App Groups (`group.rs.robius.robrix`), Notification (NSE) Filtering |
 
 Regenerate the profiles after adding capabilities. Builds signed with a development profile, and the
 simulator, get pushes through APNs's sandbox (app ID `<bundle id>.apns.dev`). TestFlight, App Store
@@ -74,9 +112,10 @@ The DMG only gets the extension, and push, with both macOS profiles (see `build-
 
 ### The filtering entitlement on iOS
 
-The extension hides some pushes: Robrix's test pushes, and messages that turn out not to notify
-once decrypted. That works as is on macOS. On iOS, only an extension with Apple's notification
-filtering entitlement (`com.apple.developer.usernotifications.filtering`) can hide a push, and Apple
-grants it on request. Without it, those pushes show "New message" unless Robrix is the active app.
-Once it's granted for `rs.robius.robrix.nse`, regenerate the extension's iOS profile and add the
-entitlement to `packaging/ios/RobrixNSE.entitlements`.
+The extension hides some pushes: those that Robrix shows itself, its test pushes, messages that turn
+out not to notify once decrypted, and those that only say that something was read on another device,
+for example. On iOS, only an extension with Apple's notification filtering entitlement
+(`com.apple.developer.usernotifications.filtering`) can do that, which Apple grants on request. It
+granted it for `rs.robius.robrix.nse` in December 2026. Another bundle ID needs its own request, or a
+`packaging/ios/RobrixNSE.entitlements` without it. Those pushes are then in the list of notifications
+for a few milliseconds, without popping up or making a sound.

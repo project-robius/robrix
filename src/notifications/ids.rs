@@ -25,6 +25,10 @@ pub(crate) const META_READ_TARGETS: &str = "read";
 /// in the invites notification, or of the message that a placeholder stands in for.
 pub(crate) const META_ROOM_ID: &str = "room";
 
+/// The id of the placeholder for new messages when we can't tell which account they're for, since the user hasn't unlocked
+/// the device since it was restarted, so the OS doesn't let anyone read our files yet.
+pub(crate) const LOCKED_PLACEHOLDER_ID: &str = "p";
+
 /// A const-compatible version of [`NotificationChannel`].
 pub(crate) struct NotificationChannelConst {
     pub id: &'static str,
