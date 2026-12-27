@@ -6576,7 +6576,7 @@ fn populate_message_view(
                                 Cow::from(&fb.body),
                                 Some(FormattedBody {
                                     format: fb.format.clone(),
-                                    body: format!("* {} {}", sender_name.name, fb.body),
+                                    body: format!("* {} {}", htmlize::escape_text(&sender_name.name), fb.body),
                                 })
                             )
                         } else {

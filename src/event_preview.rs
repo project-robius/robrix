@@ -7,7 +7,7 @@
 
 use std::{borrow::Cow, collections::{BTreeMap, BTreeSet}};
 
-use matrix_sdk::{ruma::{Int, OwnedRoomAliasId, OwnedUserId, RoomAliasId, events::{room::{canonical_alias::RoomCanonicalAliasEventContent, guest_access::GuestAccess, history_visibility::HistoryVisibility, join_rules::JoinRule, member::{MembershipState, RoomMemberEventContent}, message::{MessageFormat, MessageType}, power_levels::{PossiblyRedactedRoomPowerLevelsEventContent, RoomPowerLevelsEventContent}}, AnyRedactionEvent, AnySyncMessageLikeEvent, AnySyncTimelineEvent, StateEventContentChange, SyncMessageLikeEvent, TimelineEventType}, int, serde::Raw, UserId}};
+use matrix_sdk::{ruma::{Int, OwnedRoomAliasId, OwnedUserId, RoomAliasId, events::{room::{canonical_alias::RoomCanonicalAliasEventContent, guest_access::GuestAccess, history_visibility::HistoryVisibility, join_rules::JoinRule, member::{MembershipState, RoomMemberEventContent}, message::{FormattedBody, MessageFormat, MessageType}, power_levels::{PossiblyRedactedRoomPowerLevelsEventContent, RoomPowerLevelsEventContent}}, AnyRedactionEvent, AnySyncMessageLikeEvent, AnySyncTimelineEvent, StateEventContentChange, SyncMessageLikeEvent, TimelineEventType}, int, serde::Raw, UserId}};
 use matrix_sdk_base::crypto::types::events::UtdCause;
 use matrix_sdk_ui::timeline::{self, AnyOtherStateEventContentChange, EncryptedMessage, EventTimelineItem, MemberProfileChange, MembershipChange, MsgLikeKind, OtherMessageLike, RoomMembershipChange, TimelineItemContent};
 
@@ -217,79 +217,40 @@ pub fn text_preview_of_message(
     sender_username: &str,
 ) -> TextPreview {
     let text = match msg {
-        MessageType::Audio(audio) => format!(
-            "[Audio]: <i>{}</i>",
-            if let Some(formatted_body) = audio.formatted.as_ref() {
-                Cow::Borrowed(formatted_body.body.as_str())
-            } else {
-                utils::escape_text_and_line_breaks(audio.body.as_str())
-            }
+        MessageType::Audio(audio) => text_preview_of_file(
+            "Audio", audio.filename(), audio.caption(), audio.formatted_caption(),
         ),
         MessageType::Emote(emote) => format!(
             "* {} {}",
-            sender_username,
-            if let Some(formatted_body) = emote.formatted.as_ref() {
-                Cow::Borrowed(formatted_body.body.as_str())
-            } else {
-                utils::escape_text_and_line_breaks(emote.body.as_str())
-            }
+            htmlize::escape_text(sender_username),
+            get_linkified_html(&emote.body, emote.formatted.as_ref()),
         ),
-        MessageType::File(file) => format!(
-            "[File]: <i>{}</i>",
-            if let Some(formatted_body) = file.formatted.as_ref() {
-                Cow::Borrowed(formatted_body.body.as_str())
-            } else {
-                utils::escape_text_and_line_breaks(file.body.as_str())
-            }
+        MessageType::File(file) => text_preview_of_file(
+            "File", file.filename(), file.caption(), file.formatted_caption(),
         ),
-        MessageType::Image(image) => format!(
-            "[Image]: <i>{}</i>",
-            if let Some(formatted_body) = image.formatted.as_ref() {
-                Cow::Borrowed(formatted_body.body.as_str())
-            } else {
-                utils::escape_text_and_line_breaks(image.body.as_str())
-            }
+        MessageType::Image(image) => text_preview_of_file(
+            "Image", image.filename(), image.caption(), image.formatted_caption(),
         ),
         MessageType::Location(location) => format!(
             "[Location]: <i>{}</i>",
             utils::escape_text_and_line_breaks(&location.body),
         ),
-        MessageType::Notice(notice) => format!("<i>{}</i>",
-            if let Some(formatted_body) = notice.formatted.as_ref() {
-                utils::trim_start_html_whitespace(&formatted_body.body).into()
-            } else {
-                utils::escape_text_and_line_breaks(notice.body.as_str())
-            }
+        MessageType::Notice(notice) => format!(
+            "<i>{}</i>",
+            get_linkified_html(&notice.body, notice.formatted.as_ref()),
         ),
         MessageType::ServerNotice(notice) => format!(
             "[Server Notice]: <i>{} -- {}</i>",
             notice.server_notice_type.as_str(),
-            utils::escape_text_and_line_breaks(&notice.body),
+            utils::linkify_plaintext(&notice.body),
         ),
-        MessageType::Text(text) => {
-            text.formatted
-                .as_ref()
-                .and_then(|fb|
-                    (fb.format == MessageFormat::Html).then(|| {
-                        let filtered_and_trimmed = utils::trim_start_html_whitespace(
-                            utils::remove_mx_reply(&fb.body)
-                        );
-                        utils::linkify(filtered_and_trimmed, true).to_string()
-                    })
-                )
-                .unwrap_or_else(|| utils::linkify_plaintext(&text.body))
-        }
+        MessageType::Text(text) => get_linkified_html(&text.body, text.formatted.as_ref()),
         MessageType::VerificationRequest(verification) => format!(
             "[Verification Request] <i>to user {}</i>",
             verification.to,
         ),
-        MessageType::Video(video) => format!(
-            "[Video]: <i>{}</i>",
-            if let Some(formatted_body) = video.formatted.as_ref() {
-               Cow::Borrowed(formatted_body.body.as_str())
-            } else {
-                utils::escape_text_and_line_breaks(&video.body)
-            }
+        MessageType::Video(video) => text_preview_of_file(
+            "Video", video.filename(), video.caption(), video.formatted_caption(),
         ),
         MessageType::_Custom(custom) => format!(
             "[Custom message]: {:?}",
@@ -301,6 +262,31 @@ pub fn text_preview_of_message(
         ),
     };
     TextPreview::from((text, BeforeText::UsernameWithColon))
+}
+
+/// Returns the HTML of a message or caption, with its URLs and rooms shown as links.
+fn get_linkified_html(body: &str, formatted: Option<&FormattedBody>) -> String {
+    match formatted.filter(|fb| fb.format == MessageFormat::Html) {
+        Some(fb) => {
+            let html = utils::trim_start_html_whitespace(utils::remove_mx_reply(&fb.body));
+            utils::linkify(html, true).into_owned()
+        }
+        None => utils::linkify_plaintext(body),
+    }
+}
+
+/// Returns an HTML preview of a file of the given kind, with its caption, or with its name if it has no caption.
+fn text_preview_of_file(
+    kind: &str,
+    name: &str,
+    caption: Option<&str>,
+    formatted_caption: Option<&FormattedBody>,
+) -> String {
+    let text = match caption {
+        Some(caption) => get_linkified_html(caption, formatted_caption).into(),
+        None => utils::escape_text_and_line_breaks(name),
+    };
+    format!("[{kind}]: <i>{text}</i>")
 }
 
 /// Returns an HTML preview of a poll with the given question.
