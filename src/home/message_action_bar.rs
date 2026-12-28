@@ -247,6 +247,11 @@ impl MessageActionBar {
 }
 
 impl MessageActionBarRef {
+    /// See [`MessageActionBar::full_width()`].
+    pub fn full_width(&self) -> f64 {
+        self.borrow().map_or(0.0, |inner| inner.full_width())
+    }
+
     /// See [`MessageActionBar::show_buttons()`].
     pub fn show_buttons(&self, cx: &mut Cx, abilities: MessageAbilities, attachment: Option<&DownloadDisplayState>) {
         let Some(mut inner) = self.borrow_mut() else { return };
@@ -306,7 +311,7 @@ impl MessageActionBarRef {
         let y = y.min(viewport.pos.y + viewport.size.y - BAR_HEIGHT).max(viewport.pos.y);
         let left = message_rect.pos.x + MESSAGE_EDGE_INSET;
         let mut right = message_rect.pos.x + message_rect.size.x - MESSAGE_RIGHT_INSET;
-        let full_width = self.borrow().map_or(0.0, |inner| inner.full_width());
+        let full_width = self.full_width();
         for rect in avoid {
             if y < rect.pos.y + rect.size.y && y + BAR_HEIGHT > rect.pos.y
                 && right - full_width < rect.pos.x + rect.size.x + AVOID_GAP

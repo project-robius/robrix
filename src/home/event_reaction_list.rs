@@ -26,15 +26,16 @@ script_mod! {
         width: Fill,
         height: Fit,
         flow: Flow.Right{wrap: true},
+        spacing: 6
         margin: Inset{top: 5.0}
         item: View {
             width: Fit,
             // A fixed height, so emoji-only reactions (one point larger) aren't taller than text ones.
             height: 28,
             padding: Inset{left: 6, right: 6},
-            // Use a zero margin on the left because we want the first reaction
-            // to be flush with the left edge of the message text.
-            margin: Inset{ top: 3, bottom: 3, left: 0, right: 6 },
+            // No margins on the sides, because we want the first reaction to be flush with the left edge
+            // of the message text, or the last one with the right edge of a message on the right side.
+            margin: Inset{ top: 3, bottom: 3 },
             flow: Right,
             align: Align{y: 0.5},
             spacing: 6,
@@ -87,7 +88,8 @@ script_mod! {
             custom_emoji := mod.widgets.InlineImage { width: 18, height: 18 }
             reaction := ReactionLabel {
                 flow: Flow.Right { wrap: false },
-                width: Fit{max: FitBound.Rel{base: Base.Line, factor: 1.0}},
+                // Not the whole line, since the count after it needs some room too.
+                width: Fit{max: FitBound.Rel{base: Base.Line, factor: 0.9}},
                 max_lines: 1,
                 text_overflow: Ellipsis,
             }
@@ -152,6 +154,8 @@ pub struct ReactionList {
     #[rust] custom_emoji_images: Vec<(InlineImageRef, LabelRef)>,
     #[layout] layout: Layout,
     #[walk] walk: Walk,
+    /// Whether we're on the right side, see [`ReactionListRef::set_on_right()`].
+    #[rust] is_on_right: bool,
 
     #[rust] timeline_kind: Option<TimelineKind>,
     #[rust] timeline_event_id: Option<TimelineEventItemId>,
@@ -182,8 +186,20 @@ impl Widget for ReactionList {
             name_label.set_visible(cx, !can_show_image);
         }
         cx.begin_turtle(walk, self.layout);
+        // On the right side, the reactions wrap at our maximum width, and then we're only as wide as the widest row.
+        let max_width = if self.is_on_right { cx.current_turtle_max_width() } else { None };
+        if let Some(max_width) = max_width {
+            cx.turtle_mut().set_width(max_width);
+        }
+        let mut drawn_ranges = Vec::with_capacity(self.children.len());
         for (button, _) in self.children.iter_mut() {
+            let start = cx.align_list_len();
             let _ = button.draw(cx, scope);
+            drawn_ranges.push(TurtleAlignRange { start, end: cx.align_list_len() });
+        }
+        if max_width.is_some() {
+            self.reverse_rows(cx, &drawn_ranges);
+            cx.turtle_mut().set_width(f64::NAN);
         }
         cx.end_turtle_with_area(&mut self.area);
         DrawStep::done()
@@ -263,6 +279,21 @@ impl Widget for ReactionList {
 }
 
 impl ReactionList {
+    /// Reverses the order of the reactions within each row, so that a new one doesn't move those before it
+    /// on the right side. `drawn_ranges` is what was drawn for each reaction.
+    fn reverse_rows(&self, cx: &mut Cx2d, drawn_ranges: &[TurtleAlignRange]) {
+        let rects: Vec<Rect> = self.children.iter().map(|(button, _)| button.area().rect(cx)).collect();
+        let mut reactions = rects.iter().zip(drawn_ranges).peekable();
+        for row in rects.chunk_by(|a, b| a.pos.y == b.pos.y) {
+            let row_left = row[0].pos.x;
+            let row_right = row[row.len() - 1].pos.x + row[row.len() - 1].size.x;
+            for (rect, range) in reactions.by_ref().take(row.len()) {
+                let new_x = row_left + row_right - rect.pos.x - rect.size.x;
+                cx.shift_align_range(range, dvec2(new_x - rect.pos.x, 0.0));
+            }
+        }
+    }
+
     /// Deals with to any event/hit that triggers a hover-in action.
     fn do_hover_in(
         &self,
@@ -297,6 +328,18 @@ impl ReactionList {
 
 
 impl ReactionListRef {
+    /// Moves the reactions to the right side, where we're only as wide as they are, or back to the left.
+    pub fn set_on_right(&self, is_on_right: bool) {
+        let Some(mut inner) = self.borrow_mut() else { return };
+        inner.is_on_right = is_on_right;
+        inner.layout.align.x = if is_on_right { 1.0 } else { 0.0 };
+        inner.walk.width = if is_on_right {
+            Size::Fit { min: None, max: Some(FitBound::Rel { base: Base::Unused, factor: 1.0 }) }
+        } else {
+            Size::fill()
+        };
+    }
+
     /// Returns whether there are no reactions to show.
     pub fn is_empty(&self) -> bool {
         self.borrow().is_none_or(|inner| inner.children.is_empty())

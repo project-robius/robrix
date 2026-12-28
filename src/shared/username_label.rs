@@ -46,6 +46,8 @@ pub struct UsernameLabel {
     #[rust] user_id: Option<OwnedUserId>,
     /// Whether another member of the room has the same name, in which case the user ID is shown too.
     #[rust] is_ambiguous: bool,
+    /// Whether we're on the right side, see [`UsernameLabelRef::set_on_right()`].
+    #[rust] is_on_right: bool,
     #[area] #[rust] area: Area,
 }
 
@@ -63,6 +65,12 @@ impl Widget for UsernameLabel {
     }
 
     fn draw_walk(&mut self, cx: &mut Cx2d, _scope: &mut Scope, walk: Walk) -> DrawStep {
+        let walk = if self.is_on_right {
+            cx.begin_turtle(walk, Layout { flow: Flow::right(), align: Align { x: 1.0, y: 0.0 }, ..Layout::default() });
+            Walk::fill_fit()
+        } else {
+            walk
+        };
         // We shrink to fit our text, but our walk still says how wide we can be.
         let max_width = cx.turtle().max_width(walk).or_else(|| cx.walk_max_width(walk));
         cx.begin_turtle(
@@ -102,6 +110,9 @@ impl Widget for UsernameLabel {
         }
 
         cx.end_turtle_with_area(&mut self.area);
+        if self.is_on_right {
+            cx.end_turtle();
+        }
         DrawStep::done()
     }
 
@@ -165,6 +176,16 @@ impl UsernameLabelRef {
     pub fn set_user(&self, cx: &mut Cx, user_id: &UserId, name: &str, is_ambiguous: bool) {
         if let Some(mut inner) = self.borrow_mut() {
             inner.set_name(cx, Some(user_id), name, is_ambiguous);
+        }
+    }
+
+    /// Moves the text to the right side of our width, as a mirror image of our usual layout, or back to the left.
+    pub fn set_on_right(&self, is_on_right: bool) {
+        if let Some(mut inner) = self.borrow_mut()
+            && inner.is_on_right != is_on_right
+        {
+            inner.is_on_right = is_on_right;
+            utils::mirror_inset(&mut inner.walk.margin);
         }
     }
 

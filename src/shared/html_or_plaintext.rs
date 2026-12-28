@@ -861,6 +861,10 @@ impl Widget for MatrixHtmlSpan {
 pub struct HtmlOrPlaintext {
     #[source] source: ScriptObjectRef,
     #[deref] view: View,
+    /// Whether the text is on the right side, see [`Self::set_on_right()`].
+    #[rust] is_on_right: bool,
+    /// How much room a code block has after its code on the left side.
+    #[rust] code_padding_right_on_left: f64,
     /// The child widgets we set content on, looked up once since rooms list rows set it on every draw.
     #[rust] child_refs: Option<HtmlOrPlaintextChildRefs>,
 }
@@ -935,6 +939,62 @@ impl HtmlOrPlaintext {
         });
     }
 
+    /// Moves the text to the right side of our width, as a mirror image of our usual layout, or back to the left.
+    ///
+    /// Its lines still start below each other, so its longest line ends at our right edge.
+    /// They're also about as long as each other, so there's no large gap after a short last line.
+    pub fn set_on_right(&mut self, cx: &mut Cx, is_on_right: bool) {
+        if self.is_on_right == is_on_right {
+            return;
+        }
+        self.is_on_right = is_on_right;
+        utils::mirror_inset(&mut self.view.walk.margin);
+        let align_x = if is_on_right { 1.0 } else { 0.0 };
+        // Only as wide as its longest line, or else there'd be nothing to move.
+        let text_width = if is_on_right {
+            Size::Fit { min: None, max: Some(FitBound::Rel { base: Base::Parent, factor: 1.0 }) }
+        } else {
+            Size::fill()
+        };
+        let child_refs = self.child_refs(cx);
+        for view in [&child_refs.html_view, &child_refs.plaintext_view] {
+            if let Some(mut view) = view.borrow_mut() {
+                view.layout.align.x = align_x;
+            }
+        }
+        if let Some(mut label) = child_refs.pt_label.borrow_mut() {
+            label.walk.width = text_width;
+            label.balance_lines = is_on_right;
+        }
+        let html = child_refs.html.clone();
+        if let Some(mut html) = html.borrow_mut() {
+            html.text_flow.walk.width = text_width;
+            html.balance_lines = is_on_right;
+            // A code block then ends right after its longest line, which needs as much room there as on its left.
+            let code_padding = &mut html.text_flow.code_layout.padding;
+            if is_on_right {
+                self.code_padding_right_on_left = std::mem::replace(&mut code_padding.right, code_padding.left);
+            } else {
+                code_padding.right = self.code_padding_right_on_left;
+            }
+        }
+    }
+
+    /// Returns where the text is if it's on the right side, where it's only as wide as its longest line.
+    pub fn text_rect(&mut self, cx: &mut Cx) -> Rect {
+        let child_refs = self.child_refs(cx);
+        if child_refs.html_view.visible() {
+            return child_refs.html.area().rect(cx);
+        }
+        // A label's area is its first letter's, which is at the label's left edge.
+        let left = child_refs.pt_label.area().rect(cx).pos.x;
+        let rect = child_refs.plaintext_view.area().rect(cx);
+        Rect {
+            pos: dvec2(left, rect.pos.y),
+            size: dvec2(rect.pos.x + rect.size.x - left, rect.size.y),
+        }
+    }
+
     /// Returns the empty space after the text on its last line,
     /// or `None` if the text ends in a box like a quote or a code block.
     pub fn last_line_free_space(&mut self, cx: &mut Cx) -> Option<Rect> {
@@ -952,8 +1012,8 @@ impl HtmlOrPlaintext {
         let laidout = label.draw_text.layout(cx, 0.0, 0.0, Some(max_width_in_lpxs), true, label.align, &label.text());
         let last_row = laidout.rows.last()?;
         let end_x = rect.pos.x + (last_row.origin_in_lpxs.x + last_row.width_in_lpxs - last_row.hanging_width_in_lpxs) as f64 * font_scale;
-        // A label's lines are all as tall, so its last line takes up its bottom.
-        let row_height = rect.size.y / laidout.rows.len() as f64;
+        // The last line is at the bottom of the label, without the spacing that's between the lines.
+        let row_height = (last_row.ascender_in_lpxs - last_row.descender_in_lpxs) as f64 * font_scale;
         Some(Rect {
             pos: dvec2(end_x, rect.pos.y + rect.size.y - row_height),
             size: dvec2(rect.pos.x + rect.size.x - end_x, row_height),
@@ -990,6 +1050,18 @@ impl HtmlOrPlaintextRef {
         if let Some(mut inner) = self.borrow_mut() {
             inner.set_link_color(cx, color);
         }
+    }
+
+    /// See [`HtmlOrPlaintext::set_on_right()`].
+    pub fn set_on_right(&self, cx: &mut Cx, is_on_right: bool) {
+        if let Some(mut inner) = self.borrow_mut() {
+            inner.set_on_right(cx, is_on_right);
+        }
+    }
+
+    /// See [`HtmlOrPlaintext::text_rect()`].
+    pub fn text_rect(&self, cx: &mut Cx) -> Rect {
+        self.borrow_mut().map_or(Rect::default(), |mut inner| inner.text_rect(cx))
     }
 
     /// See [`HtmlOrPlaintext::last_line_free_space()`].

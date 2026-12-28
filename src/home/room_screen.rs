@@ -65,7 +65,7 @@ use crate::home::failed_send_banner::{BlockedSend, FailedSendBannerWidgetExt};
 use crate::home::identity_reset_banner::{IdentityReset, IdentityResetBannerWidgetExt};
 use crate::home::message_action_bar::{ActionBarButton, MessageActionBarLayer, MessageActionBarRef, MessageActionBarWidgetRefExt};
 use crate::home::message_swipe::{MessageSwipe, ReplyOrEdit, SwipeUpdate};
-use crate::home::message_footer::{MessageFooterRef, link_footer_to_text};
+use crate::home::message_footer::{MessageFooterRef, link_footer_to_message};
 use crate::home::send_status_indicator::{SendStatusIndicatorAction, SendStatusIndicatorRef, SendStatusIndicatorWidgetExt, unsent_deletion_state, unsent_edit_state};
 use crate::room::room_input_bar::RoomInputBarWidgetExt;
 use crate::settings::app_preferences::{AppPreferencesAction, AppPreferencesGlobal, MarkAsReadBehavior, preferred_receipt_type};
@@ -125,6 +125,18 @@ const DOWNLOAD_SLOT_MIN_WIDTH: f64 = 112.0;
 /// The share and cancel buttons beneath a message take turns in the same place,
 /// so they both get at least the width of the wider one (the cancel button).
 const SHARE_SLOT_MIN_WIDTH: f64 = 92.0;
+/// The space between the buttons beneath a message.
+const DOWNLOAD_SECTION_SPACING: f64 = 8.0;
+
+/// The least room we leave to the left of a message on the right side,
+/// which is enough for its read receipts there: 3 avatars and a two-digit "+N".
+const LEFT_GUTTER_MIN_WIDTH: f64 = 70.0;
+/// How much of the timeline's width we leave to the left of a message on the right side,
+/// so that even a long one looks like it's on the right.
+const LEFT_GUTTER_FRACTION: f64 = 0.15;
+/// How much more room the action bar leaves beside a message on the right side than beside a button,
+/// which makes it as far from the text as the timestamp on the other side.
+const ACTION_BAR_EXTRA_GAP: f64 = 10.0;
 
 
 static UNNAMED_ROOM: &str = "Unnamed Room";
@@ -166,8 +178,8 @@ script_mod! {
         visible: false,
         width: Fill, height: Fit,
         flow: Flow.Right{wrap: true, row_align: RowAlign.Center},
-        spacing: 8,
-        wrap_spacing: 8
+        spacing: #(DOWNLOAD_SECTION_SPACING),
+        wrap_spacing: #(DOWNLOAD_SECTION_SPACING)
         margin: Inset{top: 8, bottom: 2}
 
         // The first slot holds the download button, which becomes a cancel button
@@ -528,7 +540,7 @@ script_mod! {
                 message := HtmlOrPlaintext { }
                 link_preview_view := mod.widgets.LinkPreview {}
                 download_section := LazyView { template: mod.widgets.MessageDownloadSection { visible: true } }
-                footer := mod.widgets.MessageFooter {}
+                message_footer := mod.widgets.MessageFooter {}
                 thread_root_summary := LazyView { template: mod.widgets.ThreadRootSummary { visible: true } }
             }
         }
@@ -1522,13 +1534,15 @@ impl Widget for RoomScreen {
                 {
                     let Some(room_id) = self.room_id() else { return; };
                     let tooltip_text= room_read_receipt::populate_tooltip(cx, read_receipts, room_id);
+                    // The tooltip goes over the timeline, whichever side of it the read receipts are on.
+                    let is_left_half = widget_rect.center().x < portal_list.area().rect(cx).center().x;
                     cx.widget_action(
                         room_screen_widget_uid, 
                         TooltipAction::HoverIn {
                             text: tooltip_text,
                             widget_rect,
                             options: CalloutTooltipOptions {
-                                position: TooltipPosition::Left,
+                                position: if is_left_half { TooltipPosition::Right } else { TooltipPosition::Left },
                                 ..Default::default()
                             },
                         },
@@ -8156,6 +8170,8 @@ pub struct Message {
     /// A tap on the sender's name, which mentions that user (by the name shown) once its timer fires,
     /// unless another press comes first, which could make it the first tap of a double tap.
     #[rust] pending_mention: Option<(Timer, OwnedUserId, String)>,
+    /// Whether we're on the right side of the timeline, see [`Self::set_on_right()`].
+    #[rust] is_on_right: bool,
     /// Whether our action bar is shown, which it is while the mouse hovers over this message.
     #[rust] is_action_bar_shown: bool,
     /// The action bar, which we only build from its template once it's first shown.
@@ -8169,12 +8185,18 @@ pub struct Message {
     #[rust] thread_root_summary_view: Option<LazyViewRef>,
     #[rust] send_status_indicator: Option<SendStatusIndicatorRef>,
     #[rust] download_section: Option<LazyViewRef>,
+    #[rust] content: Option<ViewRef>,
     #[rust] footer: Option<MessageFooterRef>,
     #[rust] poll_view: Option<PollViewRef>,
     #[rust] sender_name_label: Option<UsernameLabelRef>,
 }
 
 impl ScriptHook for Message {
+    fn on_before_reload(&mut self, vm: &mut ScriptVm) {
+        // A reload only resets what the DSL mentions, e.g., some sides of a margin, so undo our mirroring first.
+        vm.with_cx_mut(|cx| self.set_on_right(cx, false));
+    }
+
     fn on_after_reload(&mut self, _vm: &mut ScriptVm) {
         // A script reload changes the Message's children; invalidate the ones we cached.
         self.replied_to_message_view = None;
@@ -8184,6 +8206,7 @@ impl ScriptHook for Message {
         self.thread_root_summary_view = None;
         self.send_status_indicator = None;
         self.download_section = None;
+        self.content = None;
         self.footer = None;
         self.poll_view = None;
         self.sender_name_label = None;
@@ -8520,6 +8543,10 @@ impl Widget for Message {
         }
         let mention = if self.details.as_ref().is_some_and(|d| d.should_be_highlighted) { 1.0 } else { 0.0 };
         self.view.draw_bg.set_dyn_instance(cx, id!(mention), &[mention]);
+        if self.is_on_right {
+            let timeline_width = cx.turtle().inner_width();
+            self.set_left_gutter(cx, LEFT_GUTTER_MIN_WIDTH.max(timeline_width * LEFT_GUTTER_FRACTION));
+        }
 
         // A swipe moves us to the left of where we belong, without changing our width.
         let offset = self.swipe.offset();
@@ -8683,6 +8710,7 @@ impl Message {
     /// The timeline's list must have already placed us where we'll be shown.
     /// The action bar moves aside for the buttons that float over the timeline at `floating_buttons`,
     /// and for our read receipts and send status, which are often at the end of our last line.
+    /// If we're on the right side, it also moves aside for our avatar and timestamp, and for any short content.
     pub fn draw_action_bar(
         &mut self,
         cx: &mut Cx2d,
@@ -8699,16 +8727,54 @@ impl Message {
         if !area.is_valid(cx) {
             return None;
         }
-        let read_receipts = self.view.widget(cx, ids!(avatar_row)).area();
-        let send_status = self.send_status_indicator(cx).area();
-        let avoid: Vec<Rect> = [read_receipts, send_status].into_iter()
-            .map(|area| area.rect(cx))
-            .chain(floating_buttons.iter().copied())
-            // Ones that aren't shown have no size.
-            .filter(|rect| rect.size.x > 0.0 && rect.size.y > 0.0)
-            .collect();
-        action_bar.draw_over_message(cx, scope, area.rect(cx), viewport, &avoid);
+        let mut message_rect = area.rect(cx);
+        let read_receipts = self.view.widget(cx, ids!(avatar_row)).area().rect(cx);
+        let mut avoid = if self.is_on_right {
+            // The read receipts are at our left edge, so the action bar can only go as far as them.
+            let left = message_rect.pos.x.max(read_receipts.pos.x + read_receipts.size.x);
+            message_rect.size.x -= left - message_rect.pos.x;
+            message_rect.pos.x = left;
+            self.get_content_to_avoid_on_right(cx, message_rect, action_bar.full_width())
+        } else {
+            vec![read_receipts, self.send_status_indicator(cx).area().rect(cx)]
+        };
+        avoid.extend_from_slice(floating_buttons);
+        // Ones that aren't shown have no size.
+        avoid.retain(|rect| rect.size.x > 0.0 && rect.size.y > 0.0);
+        if self.is_on_right {
+            avoid.sort_by(|a, b| b.pos.x.total_cmp(&a.pos.x));
+        }
+        action_bar.draw_over_message(cx, scope, message_rect, viewport, &avoid);
         Some(action_bar)
+    }
+
+    /// Returns what an action bar of the given `bar_width` moves aside for if we're on the right side:
+    /// our avatar, timestamp, and send status, and anything that it would hide more than a third of, like short text.
+    ///
+    /// It still goes over something short if there's no room for it to the left of that within `message_rect`.
+    fn get_content_to_avoid_on_right(&mut self, cx: &mut Cx, message_rect: Rect, bar_width: f64) -> Vec<Rect> {
+        let message = self.view.widget(cx, ids!(content.message));
+        let mut avoid = vec![
+            self.sender_name_label(cx).area().rect(cx),
+            self.view.widget(cx, ids!(replied_to_message.preview_content.reply_preview_username)).area().rect(cx),
+            message.as_html_or_plaintext().text_rect(cx),
+            message.html_or_plaintext(cx, ids!(caption_view.caption)).text_rect(cx),
+            self.view.widget(cx, ids!(download_section.download_button)).area().rect(cx),
+            self.view.widget(cx, ids!(reaction_list)).area().rect(cx),
+        ];
+        avoid.retain(|rect| rect.size.x < 3.0 * bar_width && rect.pos.x - message_rect.pos.x > bar_width + ACTION_BAR_EXTRA_GAP);
+        avoid.push(self.send_status_indicator(cx).area().rect(cx));
+        for rect in &mut avoid {
+            rect.pos.x -= ACTION_BAR_EXTRA_GAP;
+            rect.size.x += ACTION_BAR_EXTRA_GAP;
+        }
+        // The avatar is right above the timestamp.
+        let timestamp = self.view.view(cx, ids!(body.profile)).area().rect(cx);
+        avoid.push(Rect {
+            pos: dvec2(timestamp.pos.x, message_rect.pos.y),
+            size: dvec2(timestamp.size.x, message_rect.size.y),
+        });
+        avoid
     }
 
     /// Draws the icon that a swipe reveals beside us while we're swiped, within the timeline's `viewport`.
@@ -8743,6 +8809,76 @@ impl Message {
         self.download_section
             .get_or_insert_with(|| self.view.lazy_view(cx, ids!(content.download_section)))
             .clone()
+    }
+
+    /// Moves everything in this message to the right side of the timeline, or back to the left.
+    ///
+    /// The right side is a mirror image of the usual layout, with the sender's avatar and the timestamp on the right
+    /// and the read receipts on the left, except that lines of text still start below each other on their left.
+    fn set_on_right(&mut self, cx: &mut Cx, is_on_right: bool) {
+        // We may have only just built these from their templates, which are for the left side.
+        self.replied_to_message_view(cx).set_on_right(cx, is_on_right);
+        if self.is_download_section_shown && self.download_info.as_ref().is_some_and(|info| info.kind != DownloadKind::Image) {
+            let section = self.download_section(cx);
+            set_download_section_on_right(cx, &section, is_on_right);
+        }
+
+        if self.is_on_right == is_on_right {
+            return;
+        }
+        self.is_on_right = is_on_right;
+        let message = self.view.widget(cx, ids!(content.message));
+        for text in [message.as_html_or_plaintext(), message.html_or_plaintext(cx, ids!(caption_view.caption))] {
+            text.set_on_right(cx, is_on_right);
+        }
+        message.text_or_image(cx, ids!(image)).set_on_right(cx, is_on_right);
+        self.footer(cx).set_on_right(cx, is_on_right);
+        self.sender_name_label(cx).set_on_right(is_on_right);
+        // Some content isn't as wide as we are, like a poll or a large link preview.
+        if let Some(mut content) = self.content(cx).borrow_mut() {
+            content.layout.align.x = if is_on_right { 1.0 } else { 0.0 };
+        }
+        if !is_on_right {
+            self.set_left_gutter(cx, 0.0);
+        }
+        for (path, is_row) in [
+            (ids!(header), true),
+            (ids!(avatar_box), false),
+            (ids!(body), true),
+            (ids!(profile), false),
+        ] {
+            let view = self.view.view(cx, path);
+            let Some(mut view) = view.borrow_mut() else { continue };
+            utils::mirror_inset(&mut view.walk.margin);
+            utils::mirror_inset(&mut view.layout.padding);
+            if is_row {
+                view.children.reverse();
+            }
+        }
+    }
+
+    /// Sets how much room we leave to the left of everything in this message.
+    fn set_left_gutter(&mut self, cx: &mut Cx, width: f64) {
+        if let Some(mut content) = self.content(cx).borrow_mut() {
+            content.layout.padding.left = width;
+        }
+        self.replied_to_message_view(cx).set_left_gutter(width);
+        self.footer(cx).set_left_gutter(width);
+        // The buttons beneath the message can use that room, or else they'd wrap on a phone.
+        let section = self.download_section
+            .get_or_insert_with(|| self.view.lazy_view(cx, ids!(content.download_section)))
+            .content();
+        if let Some(mut section) = section.borrow_mut::<View>() {
+            section.walk.margin.left = -width;
+        }
+    }
+
+    fn content(&mut self, cx: &mut Cx) -> ViewRef {
+        self.content.get_or_insert_with(|| self.view.view(cx, ids!(body.content))).clone()
+    }
+
+    fn footer(&mut self, cx: &mut Cx) -> &MessageFooterRef {
+        self.footer.get_or_insert_with(|| link_footer_to_message(cx, &self.view))
     }
 
     fn send_status_indicator(&mut self, cx: &mut Cx) -> SendStatusIndicatorRef {
@@ -8803,7 +8939,7 @@ impl Message {
         self.details = Some(details);
         self.download_info = download_info;
         self.send_status_indicator(cx).set_from_event(cx, event_tl_item, is_newest_sent, is_blocked_by_failed_send, is_room_encrypted);
-        self.footer.get_or_insert_with(|| link_footer_to_text(cx, &self.view));
+        self.footer(cx);
         self.sender_name_label(cx).set_clickable(can_mention_sender);
 
         // Re-apply this every time to ensure a re-used portallist item is still correctly expanded.
@@ -8855,6 +8991,8 @@ impl Message {
             section.widget(cx, ids!(name_label)).set_visible(cx, status.is_none());
         }
         self.download_state = download_state;
+        let is_on_right = event_tl_item.is_own() && cx.global::<AppPreferencesGlobal>().0.show_own_messages_on_right;
+        self.set_on_right(cx, is_on_right);
         // What can be done to this message may have changed, e.g., once it was sent.
         if self.is_action_bar_shown {
             self.update_action_bar_buttons(cx);
@@ -8910,6 +9048,28 @@ impl DownloadButtons {
     }
 }
 
+/// Moves the buttons and the status beneath a message to the right side, or back to the left.
+///
+/// The status comes first on the right side, so that it still doesn't move the buttons.
+fn set_download_section_on_right(cx: &mut Cx, section: &LazyViewRef, is_on_right: bool) {
+    for path in [ids!(in_progress_label), ids!(downloaded_label), ids!(failed_label)] {
+        if let Some(mut label) = section.widget(cx, path).borrow_mut::<DownloadStatusLabel>() {
+            label.width_after = if is_on_right {
+                DOWNLOAD_SLOT_MIN_WIDTH + SHARE_SLOT_MIN_WIDTH + 2.0 * DOWNLOAD_SECTION_SPACING
+            } else {
+                0.0
+            };
+        }
+    }
+    let section = section.content();
+    let Some(mut section) = section.borrow_mut::<View>() else { return };
+    section.layout.align.x = if is_on_right { 1.0 } else { 0.0 };
+    let first = if is_on_right { live_id!(in_progress_icon) } else { live_id!(download_button) };
+    if let Some(index) = section.children.iter().position(|(id, _)| *id == first) {
+        section.children.rotate_left(index);
+    }
+}
+
 /// The text of a status in the download section beneath a message, e.g., "Downloaded".
 ///
 /// This is only drawn if it fits in the rest of the row after its icon,
@@ -8918,6 +9078,8 @@ impl DownloadButtons {
 struct DownloadStatusLabel {
     #[source] source: ScriptObjectRef,
     #[deref] label: Label,
+    /// How much of the row to leave for what comes after this.
+    #[rust] width_after: f64,
 }
 
 impl Widget for DownloadStatusLabel {
@@ -8931,7 +9093,7 @@ impl Widget for DownloadStatusLabel {
             * self.label.draw_text.font_scale as f64;
         // The download section would wrap this onto the next row, away from its icon.
         let width = cx.turtle_next_walk_offset().x + walk.margin.width() + text_width;
-        if width > cx.turtle().unused_inner_width_for_current_row() {
+        if width > cx.turtle().unused_inner_width_for_current_row() - self.width_after {
             return DrawStep::done();
         }
         self.label.draw_walk(cx, scope, walk)
