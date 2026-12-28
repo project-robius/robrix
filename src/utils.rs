@@ -10,7 +10,7 @@ use matrix_sdk_ui::{spaces::SpaceRoom, timeline::{EventTimelineItem, PaginationE
 
 use crate::{
     settings::{settings_catalog::parse_settings_link, settings_screen::open_settings},
-    shared::{matrix_links::{add_matrix_links, starts_user_id, starts_with_matrix_link}, popup_list::{enqueue_popup_notification, PopupKind}},
+    shared::{matrix_links::{add_matrix_links, get_server_name_len, starts_user_id, starts_with_matrix_link}, popup_list::{enqueue_popup_notification, PopupKind}},
     sliding_sync::{submit_async_request, MatrixRequest, TimelineKind},
     space_service_sync::SpaceRoomExt,
 };
@@ -1356,164 +1356,95 @@ pub fn escape_text_and_line_breaks(text: &str) -> Cow<'_, str> {
 
 /// Returns whether the given `text` has a URL or an email address that [`linkify_get_urls()`] would find.
 pub fn has_link(text: &str) -> bool {
-    find_links(text).next().is_some()
-}
-
-/// Returns the URLs and email addresses in the given `text`.
-fn find_links(text: &str) -> impl Iterator<Item = linkify::Link<'_>> {
-    linkify::LinkFinder::new()
-        .links(text)
-        // In a text like `“@first.last:matrix.org”`, the crate finds an email address, `“@first.last`.
-        .filter(|link| *link.kind() != linkify::LinkKind::Email
-            || link.as_str().find('@').is_none_or(|i| !starts_user_id(text, link.start() + i)))
+    !find_urls(&text.chars().collect::<Vec<_>>()).is_empty()
 }
 
 /// Looks for bare links, room addresses, room IDs, and user IDs in the given `text` and converts them into proper HTML links.
 ///
-/// If `links_found` is provided, it will be populated with the list of URLs found in the text, except for Matrix links.
+/// If `links_found` is provided, it will be populated with the list of URLs that the text has links to.
 pub fn linkify_get_urls<'t>(
     text: &'t str,
     is_html: bool,
     links_found: Option<&mut Vec<Url>>,
 ) -> Cow<'t, str> {
-    let linkified = linkify_urls(text, is_html, links_found);
+    let html = if is_html { Cow::Borrowed(text) } else { htmlize::escape_text(text) };
+    let html_with_urls = wrap_html_text(&html, &["a"], "</a>", |_, text| {
+        find_urls(text).into_iter()
+            // `add_matrix_links()` finds these, and knows better where they end, e.g., in `https://matrix.to/#/#robrix:matrix.org's topic`.
+            .filter(|(_, url)| !starts_with_matrix_link(url))
+            .map(|(range, url)| (range, format!("<a href=\"{}\">", htmlize::escape_attribute(&url)).into()))
+            .collect()
+    });
     // Now that all other URLs are in links, any room address, ID, or Matrix link that's left isn't part of one.
-    let with_matrix_links = match &linkified {
-        Cow::Borrowed(plaintext) if !is_html => add_matrix_links(&htmlize::escape_text(*plaintext)),
-        html => add_matrix_links(html),
-    };
-    with_matrix_links.map_or(linkified, Cow::Owned)
+    let html_with_links = add_matrix_links(html_with_urls.as_deref().unwrap_or(&html)).or(html_with_urls);
+    if let Some(links_found) = links_found {
+        let html = html_with_links.as_deref().unwrap_or(&html);
+        links_found.extend(linkify::LinkFinder::new().links(html)
+            .filter(|link| ends_with_href(&html[..link.start()]))
+            .filter_map(|link| Url::parse(&htmlize::unescape(link.as_str())).ok())
+        );
+    }
+    html_with_links.map_or(Cow::Borrowed(text), Cow::Owned)
 }
 
-/// Looks for bare URLs and email addresses in the given `text` and converts them into proper HTML links,
-/// except for Matrix links, which are up to [`add_matrix_links()`].
+/// Returns where each URL and email address is in `text`, along with the URL of a link to it.
+fn find_urls(text: &[char]) -> Vec<(Range<usize>, String)> {
+    // The `linkify` crate doesn't know all of the characters that a link ends before, so we show it a space instead of them.
+    let mut spaced_text = String::with_capacity(text.len());
+    let mut prev_char = None;
+    let mut server_end = None;
+    for (i, &c) in text.iter().enumerate() {
+        // Chinese text right after the name of a server isn't part of the link either, e.g., in `me@example.org谢谢`.
+        let is_end = ends_link(c, prev_char) || server_end == Some(i) && c >= FIRST_CJK_CHAR;
+        spaced_text.push(if is_end { ' ' } else { c });
+        prev_char = Some(c);
+        if c == '@' || spaced_text.ends_with("://") {
+            server_end = get_server_name_len(&text[i + 1..]).map(|len| i + 1 + len);
+        }
+    }
+    let char_starts: Vec<usize> = spaced_text.char_indices().map(|(start, _)| start).collect();
+    let get_char_index = |byte_index| char_starts.partition_point(|&start| start < byte_index);
+    linkify::LinkFinder::new()
+        .links(&spaced_text)
+        .filter_map(|link| {
+            let (mut start, end) = (get_char_index(link.start()), get_char_index(link.end()));
+            if *link.kind() != linkify::LinkKind::Email {
+                return Some((start..end, link.as_str().to_owned()));
+            }
+            let at_sign = start + text[start..end].iter().position(|&c| c == '@')?;
+            // In a text like `'@first.last:matrix.org'`, the crate finds an email address, `'@first.last`.
+            if starts_user_id(text, at_sign) {
+                return None;
+            }
+            // The crate takes any punctuation or Chinese text right before an address as part of it, e.g., in `'me@example.org'`.
+            let name = text[start..at_sign].rsplit(|&c| c >= FIRST_CJK_CHAR).next().unwrap_or_default();
+            if let Some(name_start) = name.iter().position(|&c| c.is_alphanumeric() || matches!(c, '_' | '+')) {
+                start = at_sign - name.len() + name_start;
+            }
+            Some((start..end, format!("mailto:{}", text[start..end].iter().collect::<String>())))
+        })
+        .collect()
+}
+
+/// The first of the Chinese, Japanese, and Korean characters. Only a few other scripts and the emojis come after them.
+const FIRST_CJK_CHAR: char = '⺀';
+
+/// Returns whether a URL or an email address ends before `c`, which comes after `prev_char`.
 ///
-/// See [`linkify_get_urls()`].
-fn linkify_urls<'t>(
-    text: &'t str,
-    is_html: bool,
-    mut links_found: Option<&mut Vec<Url>>,
-) -> Cow<'t, str> {
-    const MAILTO: &str = "mailto:";
-
-    use linkify::{Link, LinkKind};
-    use std::fmt::Write as _;
-    // Closure to unescape a link if it's from HTML.
-    let unescaped = |text| {
-        if is_html {
-            htmlize::unescape(text)
-        } else {
-            Cow::from(text)
-        }
-    };
-    let mut links = find_links(text)
-        // The crate can take what comes after a Matrix link as part of it, e.g., the `”` in `“https://matrix.to/#/#robrix:matrix.org”`.
-        .filter(|link| !starts_with_matrix_link(&unescaped(link.as_str())))
-        .peekable();
-    if links.peek().is_none() {
-        return Cow::Borrowed(text);
+/// The `linkify` crate takes every non-ASCII character as part of one, since they can be in the title of a page,
+/// but these are much more likely to be from the text around it.
+fn ends_link(c: char, prev_char: Option<char>) -> bool {
+    match c {
+        // Long dashes, quotes, `…`, and so on, but not the `–` that many titles have.
+        '«' | '»' | '—'..='\u{206F}'
+        // Chinese and Japanese punctuation, but not the letters `々`, `〆`, and `〇`.
+        | '、'..='〃' | '〈'..='】' | '〔'..='〟'
+        // Full-width punctuation, but not the full-width letters and digits.
+        | '！'..='／' | '：'..='＠' | '［'..='｀' | '｛'..='､' => true,
+        // Symbols and emojis, but not the one in `https://emojipedia.org/🎉`.
+        '←'..='⯿' | '\u{1F000}'..='\u{1FAFF}' => prev_char.is_some_and(char::is_alphanumeric),
+        _ => !c.is_ascii() && c.is_whitespace(),
     }
-
-    // Closure to escape text if it's not HTML.
-    let escaped = |text| {
-        if is_html {
-            Cow::from(text)
-        } else {
-            htmlize::escape_text(text)
-        }
-    };
-    // Closure to escape attributes if it's not HTML.
-    let escaped_attribute = |text| {
-        if is_html {
-            Cow::from(text)
-        } else {
-            htmlize::escape_attribute(text)
-        }
-    };
-    let parse_url = |text| Url::parse(&unescaped(text));
-
-    let mut linkified_text = String::with_capacity(text.len() + 64);
-    let mut last_end_index = 0;
-    let mut did_linkify = false;
-    for link in links {
-        let link_txt = link.as_str();
-
-        // Only linkify the URL if it's not already part of an HTML or mailto href attribute.
-        let is_link_within_href_attr = text.get(.. link.start())
-            .is_some_and(ends_with_href);
-        let is_link_within_html_tag = |link: &Link| {
-            text.get(link.end() ..)
-                .is_some_and(|after| after.trim_end().starts_with("</a>"))
-        };
-        let is_mailto_link_within_href_attr = |link: &Link| {
-            if !matches!(link.kind(), LinkKind::Email) { return false; }
-            let mailto_start = link.start().saturating_sub(MAILTO.len());
-            text.get(mailto_start .. link.start())
-                .is_some_and(|t| t == MAILTO)
-                .then(|| text.get(.. mailto_start))
-                .flatten()
-                .is_some_and(ends_with_href)
-        };
-        // A URL in any other attribute isn't a link either, e.g., an `<img>`'s `src`.
-        let is_link_within_other_attr = |link: &Link| {
-            text.get(.. link.start())
-                .is_some_and(|before| before.rfind('<') > before.rfind('>'))
-        };
-
-        // The above checks are relevant to real HTML, but plaintext links are just regular text,
-        // not html attributes/tags, so we have to linkify + escap) the URL.
-        if is_html && (
-            is_link_within_href_attr
-                || is_link_within_html_tag(&link)
-                || is_mailto_link_within_href_attr(&link)
-        ) {
-            linkified_text.push_str(text.get(last_end_index..link.end()).unwrap_or_default());
-            if let Some(links_found) = links_found.as_mut() {
-                if let Ok(url) = parse_url(link_txt) {
-                    links_found.push(url);
-                }
-            }
-        } else if is_html && is_link_within_other_attr(&link) {
-            linkified_text.push_str(text.get(last_end_index..link.end()).unwrap_or_default());
-        } else {
-            match link.kind() {
-                LinkKind::Url => {
-                    let _ = write!(
-                        linkified_text,
-                        "{}<a href=\"{}\">{}</a>",
-                        escaped(text.get(last_end_index..link.start()).unwrap_or_default()),
-                        escaped_attribute(link_txt),
-                        escaped(link_txt),
-                    );
-                    did_linkify = true;
-                    if let Some(links_found) = links_found.as_mut() {
-                        if let Ok(url) = parse_url(link_txt) {
-                            links_found.push(url);
-                        }
-                    }
-                }
-                LinkKind::Email => {
-                    let _ = write!(
-                        linkified_text,
-                        "{}<a href=\"mailto:{}\">{}</a>",
-                        escaped(text.get(last_end_index..link.start()).unwrap_or_default()),
-                        escaped_attribute(link_txt),
-                        escaped(link_txt),
-                    );
-                    did_linkify = true;
-                }
-                _ => return Cow::Borrowed(text), // unreachable
-            }
-        }
-        last_end_index = link.end();
-    }
-    if !did_linkify && is_html {
-        return Cow::Borrowed(text);
-    }
-    linkified_text.push_str(
-        &escaped(text.get(last_end_index..).unwrap_or_default())
-    );
-    Cow::Owned(linkified_text)
 }
 
 /// Looks for bare links, room addresses, room IDs, and user IDs in the given `text` and converts them into proper HTML links.
