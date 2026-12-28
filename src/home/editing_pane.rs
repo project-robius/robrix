@@ -743,7 +743,7 @@ impl MessageEdit {
         /// Replaces a media message's caption with the given Markdown.
         fn set_caption(body: &mut String, formatted: &mut Option<FormattedBody>, markdown: &str) {
             *body = utils::plain_body_from_markdown(markdown);
-            *formatted = FormattedBody::markdown(markdown);
+            *formatted = utils::formatted_body_from_markdown(markdown);
         }
 
         let text = self.text.as_str();
@@ -753,7 +753,7 @@ impl MessageEdit {
             //       But this is a problem, since the body of the text/emote message might not be markdown.
 
             // TODO: also handle "/html" or "/plain" prefixes, just like when sending new messages.
-            MessageType::Emote(_) => utils::with_plain_body(MessageType::emote_markdown(text)),
+            MessageType::Emote(_) => utils::with_fixed_bodies(MessageType::emote_markdown(text)),
             // TODO: support adding/removing attachments.
             //       For now, we just support modifying the body/formatted body of the message.
             // TODO: once we update the matrix-sdk dependency, we can use the new
@@ -775,7 +775,7 @@ impl MessageEdit {
                 MessageType::Video(video)
             }
             // `new()` allows only text messages besides the types above.
-            _ => utils::with_plain_body(MessageType::text_markdown(text)),
+            _ => utils::with_fixed_bodies(MessageType::text_markdown(text)),
         };
         let mut content = RoomMessageEventContentWithoutRelation::new(msgtype);
         // TODO: once we update the matrix-sdk dependency, also set the

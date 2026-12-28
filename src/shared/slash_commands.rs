@@ -395,9 +395,9 @@ pub fn parse_input(text: &str, user_power_levels: UserPowerLevels) -> SlashComma
     SlashCommandOutcome::Message(message)
 }
 
-/// Returns a message with the given content, which ruma made from Markdown, and the plain-text body that the spec asks for.
+/// Returns a message with the given content, which ruma made from Markdown, after fixing its bodies.
 fn markdown_message(msgtype: MessageType) -> RoomMessageEventContent {
-    RoomMessageEventContent::new(utils::with_plain_body(msgtype))
+    RoomMessageEventContent::new(utils::with_fixed_bodies(msgtype))
 }
 
 /// Returns the command that `name` invokes, matching aliases and ignoring case.
