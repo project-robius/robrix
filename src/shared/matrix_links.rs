@@ -23,9 +23,6 @@ const LINK_PUNCTUATION: &str = "-._~:/?&=%+#!@$";
 /// No real Matrix link is longer than this. Without a limit, a hostile text could take us very long to go through.
 const MAX_LINK_LEN: usize = 1000;
 
-/// The maximum length of a user ID, according to the Matrix spec.
-const MAX_USER_ID_LEN: usize = 255;
-
 /// Returns the given HTML with a link around each bare room address, room ID, user ID, and Matrix link in its text,
 /// or `None` if it has none.
 pub fn add_matrix_links(html: &str) -> Option<String> {
@@ -40,13 +37,9 @@ pub fn add_matrix_links(html: &str) -> Option<String> {
 }
 
 /// Returns whether the `@` at the given index of `text` starts a user ID, instead of being part of an email address.
-pub fn starts_user_id(text: &str, at_sign_index: usize) -> bool {
+pub fn starts_user_id(text: &[char], at_sign_index: usize) -> bool {
     let (before, id) = text.split_at(at_sign_index);
-    if before.ends_with(|c: char| c.is_ascii_alphanumeric()) {
-        return false;
-    }
-    let id: Vec<char> = id.chars().take(MAX_USER_ID_LEN).collect();
-    parse_id(&id, get_name_len(&id)).is_some()
+    !before.last().is_some_and(char::is_ascii_alphanumeric) && parse_id(id, get_name_len(id)).is_some()
 }
 
 /// Returns whether `text` starts with a Matrix link that [`add_matrix_links()`] would find.
@@ -60,17 +53,21 @@ fn find_ids(prev_char: Option<char>, text: &[char]) -> Vec<(Range<usize>, String
     let mut ids = Vec::new();
     let mut prev_char = prev_char;
     let mut i = 0;
+    let mut name_end = 0;
     while let Some(&c) = text.get(i) {
-        let name_len = if matches!(c, '#' | '!' | '@') { get_name_len(&text[i..]) } else { 0 };
         let id = match c {
             // Right after a letter or digit, it's part of a word, like in `C#`, `Look!`, or `git@github.com`.
             _ if prev_char.is_some_and(|c| c.is_ascii_alphanumeric()) => None,
-            '#' | '!' | '@' => parse_id(&text[i..], name_len).map(|(len, uri)| (len, uri.to_string())),
+            // If something isn't an ID, then nothing else in its name is one either, but there can be a link in it.
+            '#' | '!' | '@' if i >= name_end => {
+                let name_len = get_name_len(&text[i..]);
+                name_end = i + 1 + name_len;
+                parse_id(&text[i..], name_len).map(|(len, uri)| (len, uri.to_string()))
+            }
             'm' | 'h' => parse_link(&text[i..]),
             _ => None,
         };
-        // If this isn't an ID, then nothing else in its name is one either.
-        let len = id.as_ref().map_or(1 + name_len, |(len, _)| *len);
+        let len = id.as_ref().map_or(1, |(len, _)| *len);
         if let Some((len, url)) = id {
             ids.push((i..i + len, url));
         }
@@ -156,7 +153,7 @@ fn parse_id(text: &[char], name_len: usize) -> Option<(usize, MatrixToUri)> {
 ///
 /// A server name can be any word or number, but we only accept what looks like one in a text,
 /// i.e., a domain name, an IPv4 address, or `localhost`, but not the `30` in `#1:30`.
-fn get_server_name_len(text: &[char]) -> Option<usize> {
+pub fn get_server_name_len(text: &[char]) -> Option<usize> {
     let host: String = text.iter().take_while(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '.')).collect();
     // The period at the end of a sentence isn't part of it.
     let host = host.trim_end_matches(['-', '.']);
