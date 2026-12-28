@@ -9,6 +9,7 @@ use crate::{
         send_status_indicator::{SendStatusIndicatorRef, SendStatusIndicatorWidgetExt},
     },
     shared::html_or_plaintext::{HtmlOrPlaintextRef, HtmlOrPlaintextWidgetExt},
+    utils,
 };
 
 script_mod! {
@@ -30,15 +31,28 @@ const MIN_GAP_AFTER_TEXT: f64 = 8.0;
 
 /// A message's reactions, read receipts and send status, where the read receipts move up
 /// to the end of the text's last line when they're all we show and they fit there.
+///
+/// On the right side, the read receipts are always at the left edge of the timeline instead.
 #[derive(Script, Widget)]
 pub struct MessageFooter {
     #[source] source: ScriptObjectRef,
     #[deref] view: View,
-    /// The message text right above us.
-    #[rust] text_above: Option<HtmlOrPlaintextRef>,
+    /// The message right above us.
+    #[rust] message_above: Option<MessageAbove>,
+    /// Whether our message is on the right side.
+    #[rust] is_on_right: bool,
+    /// How much room there is between the left edge of the timeline and a message on the right side.
+    #[rust] left_gutter: f64,
     #[rust] child_refs: Option<MessageFooterChildRefs>,
 }
 
+/// The message above a footer, and its text if it has any.
+struct MessageAbove {
+    message: WidgetRef,
+    text: HtmlOrPlaintextRef,
+}
+
+#[derive(Clone)]
 struct MessageFooterChildRefs {
     reaction_list: ReactionListRef,
     avatar_row: AvatarRowRef,
@@ -57,6 +71,10 @@ impl Widget for MessageFooter {
     }
 
     fn draw_walk(&mut self, cx: &mut Cx2d, scope: &mut Scope, mut walk: Walk) -> DrawStep {
+        if self.is_on_right {
+            self.draw_on_right(cx, scope, walk);
+            return DrawStep::done();
+        }
         if let Some((shift_up, height)) = self.get_place_on_last_line(cx) {
             // We sit on a line the text already has, so we don't take up any room of our own.
             walk.margin.top -= shift_up;
@@ -67,15 +85,60 @@ impl Widget for MessageFooter {
 }
 
 impl MessageFooter {
-    /// Returns how far up we move to put our read receipts at the end of the text's last line,
-    /// and how tall we are there, or `None` if they stay on their own line under it.
-    fn get_place_on_last_line(&mut self, cx: &mut Cx2d) -> Option<(f64, f64)> {
-        let text_above = self.text_above.clone()?;
-        let child_refs = self.child_refs.get_or_insert_with(|| MessageFooterChildRefs {
+    fn child_refs(&mut self, cx: &mut Cx) -> MessageFooterChildRefs {
+        self.child_refs.get_or_insert_with(|| MessageFooterChildRefs {
             reaction_list: self.view.reaction_list(cx, ids!(reaction_list)),
             avatar_row: self.view.avatar_row(cx, ids!(avatar_row)),
             send_status_indicator: self.view.send_status_indicator(cx, ids!(send_status_indicator)),
-        });
+        }).clone()
+    }
+
+    /// Draws our read receipts at the left edge of the timeline, where there's always room for them,
+    /// and everything else under the message above us, lined up with its right edge.
+    ///
+    /// The message thus never gets taller when someone reads it.
+    fn draw_on_right(&mut self, cx: &mut Cx2d, scope: &mut Scope, walk: Walk) {
+        let child_refs = self.child_refs(cx);
+        // The read receipts are outside of our own rect.
+        cx.begin_turtle(walk, Layout { flow: Flow::Down, clip_x: false, clip_y: false, ..Layout::default() });
+        let receipts_walk = Walk { abs_pos: self.get_place_at_left_edge(cx), ..Walk::fit() };
+        let _ = child_refs.avatar_row.draw_walk(cx, scope, receipts_walk);
+
+        cx.begin_turtle(
+            Walk::fill_fit(),
+            Layout { flow: Flow::right(), align: Align { x: 1.0, y: 0.0 }, ..Layout::default() },
+        );
+        // The send status comes first, so that the reactions don't move once it's gone.
+        let mut status_walk = child_refs.send_status_indicator.walk(cx);
+        utils::mirror_inset(&mut status_walk.margin);
+        if child_refs.reaction_list.is_empty() {
+            status_walk.margin.right = 0.0;
+        }
+        let _ = child_refs.send_status_indicator.draw_walk(cx, scope, status_walk);
+        child_refs.reaction_list.draw_all(cx, scope);
+        cx.end_turtle();
+        cx.end_turtle();
+    }
+
+    /// Returns where our read receipts go at the left edge of the timeline, if we have any:
+    /// on the message's last line of text, or else at its bottom, e.g., if it's an image or it ends in a code block.
+    fn get_place_at_left_edge(&mut self, cx: &mut Cx2d) -> Option<DVec2> {
+        let receipts_height = self.child_refs(cx).avatar_row.get_one_line_size(cx)?.y;
+        let MessageAbove { message, text } = self.message_above.as_ref()?;
+        let top = if let Some(last_line) = text.last_line_free_space(cx) {
+            last_line.pos.y + (last_line.size.y - receipts_height) / 2.0
+        } else {
+            let rect = message.area().rect(cx);
+            rect.pos.y + rect.size.y - receipts_height
+        };
+        Some(dvec2(cx.turtle().origin().x - self.left_gutter, top))
+    }
+
+    /// Returns how far up we move to put our read receipts at the end of the text's last line,
+    /// and how tall we are there, or `None` if they stay on their own line under it.
+    fn get_place_on_last_line(&mut self, cx: &mut Cx2d) -> Option<(f64, f64)> {
+        let text_above = self.message_above.as_ref()?.text.clone();
+        let child_refs = self.child_refs(cx);
         if !child_refs.reaction_list.is_empty() || child_refs.send_status_indicator.is_shown() {
             return None;
         }
@@ -96,11 +159,30 @@ impl MessageFooter {
     }
 }
 
-/// Finds the footer in the given message view and tells it about the message text right above it.
-pub fn link_footer_to_text(cx: &mut Cx, message_view: &View) -> MessageFooterRef {
-    let footer = message_view.message_footer(cx, ids!(content.footer));
+impl MessageFooterRef {
+    /// Lays out this footer for a message on the right side, or on the left as usual.
+    pub fn set_on_right(&self, cx: &mut Cx, is_on_right: bool) {
+        let Some(mut inner) = self.borrow_mut() else { return };
+        inner.is_on_right = is_on_right;
+        inner.child_refs(cx).reaction_list.set_on_right(is_on_right);
+    }
+
+    /// Sets how much room there is to the left of our message on the right side, but doesn't redraw anything.
+    pub fn set_left_gutter(&self, width: f64) {
+        if let Some(mut inner) = self.borrow_mut() {
+            inner.left_gutter = width;
+        }
+    }
+}
+
+/// Finds the footer in the given message view and tells it about the message right above it.
+pub fn link_footer_to_message(cx: &mut Cx, message_view: &View) -> MessageFooterRef {
+    let footer = message_view.message_footer(cx, ids!(content.message_footer));
     if let Some(mut inner) = footer.borrow_mut() {
-        inner.text_above = Some(message_view.html_or_plaintext(cx, ids!(content.message)));
+        inner.message_above = Some(MessageAbove {
+            message: message_view.widget(cx, ids!(content.message)),
+            text: message_view.html_or_plaintext(cx, ids!(content.message)),
+        });
     }
     footer
 }

@@ -84,6 +84,9 @@ pub struct AppPreferences {
     /// When rooms get automatically marked as read.
     #[serde(default, deserialize_with = "crate::utils::deserialize_or_default")]
     pub mark_as_read_behavior: MarkAsReadBehavior,
+    /// Whether to show the messages that the user sent on the right side of the timeline.
+    #[serde(default, deserialize_with = "crate::utils::deserialize_or_default")]
+    pub show_own_messages_on_right: bool,
     /// Whether to show other users' read receipts beneath timeline events.
     #[serde(default = "default_true", deserialize_with = "deserialize_or_true")]
     pub show_read_receipts: bool,
@@ -143,6 +146,7 @@ impl Default for AppPreferences {
             ui_zoom: UiZoom::default(),
             read_receipts_privacy: ReadReceiptsPrivacy::default(),
             mark_as_read_behavior: MarkAsReadBehavior::default(),
+            show_own_messages_on_right: false,
             show_read_receipts: true,
             show_typing_notices: true,
             send_typing_notices: true,
@@ -330,6 +334,12 @@ impl AppPreferences {
         cx.global::<AppPreferencesGlobal>().0.mark_as_read_behavior = self.mark_as_read_behavior;
     }
 
+    /// Applies the current `show_own_messages_on_right` value.
+    pub fn on_show_own_messages_on_right_changed(&self, cx: &mut Cx) {
+        cx.global::<AppPreferencesGlobal>().0.show_own_messages_on_right = self.show_own_messages_on_right;
+        cx.redraw_all();
+    }
+
     /// Applies the current `show_read_receipts` value.
     pub fn on_show_read_receipts_changed(&self, cx: &mut Cx) {
         cx.global::<AppPreferencesGlobal>().0.show_read_receipts = self.show_read_receipts;
@@ -418,6 +428,7 @@ impl AppPreferences {
         self.on_ui_zoom_changed(cx);
         self.on_read_receipts_privacy_changed(cx);
         self.on_mark_as_read_behavior_changed(cx);
+        self.on_show_own_messages_on_right_changed(cx);
         self.on_show_read_receipts_changed(cx);
         self.on_show_typing_notices_changed(cx);
         self.on_send_typing_notices_changed(cx);

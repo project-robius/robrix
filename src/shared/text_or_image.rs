@@ -258,6 +258,16 @@ impl TextOrImage {
         self.status.clone()
     }
 
+    /// Moves the image or its placeholder to the right side of our width, or back to the left.
+    pub fn set_on_right(&mut self, cx: &mut Cx, is_on_right: bool) {
+        let align_x = if is_on_right { 1.0 } else { 0.0 };
+        self.view.layout.align.x = align_x;
+        // An image can be narrower than its view, whose height is limited.
+        if let Some(mut image_view) = self.view.view(cx, ids!(image_view)).borrow_mut() {
+            image_view.layout.align.x = align_x;
+        }
+    }
+
     /// Hides all content, leaving this widget blank, e.g., to drop a previous image when reusing it.
     pub fn clear(&mut self, cx: &mut Cx) {
         self.view(cx, ids!(image_view)).set_visible(cx, false);
@@ -322,6 +332,13 @@ impl TextOrImageRef {
             &inner.status,
             TextOrImageStatus::Image(Some(shown)) if media_source_mxc(shown) == media_source_mxc(source)
         ))
+    }
+
+    /// See [TextOrImage::set_on_right()].
+    pub fn set_on_right(&self, cx: &mut Cx, is_on_right: bool) {
+        if let Some(mut inner) = self.borrow_mut() {
+            inner.set_on_right(cx, is_on_right);
+        }
     }
 
     /// See [TextOrImage::clear()].

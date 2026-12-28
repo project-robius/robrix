@@ -139,6 +139,12 @@ script_mod! {
 
         mod.widgets.SettingsGroupTitle { text: "Timeline" }
         mod.widgets.SettingsCard {
+            show_own_messages_on_right_setting := mod.widgets.SettingsItem {
+                show_own_messages_on_right_toggle := mod.widgets.RobrixSettingsToggle {
+                    active: false,
+                    text: "Show messages you sent on the right side"
+                }
+            }
             show_read_receipts_setting := mod.widgets.SettingsItem {
                 show_read_receipts_toggle := mod.widgets.RobrixSettingsToggle {
                     active: true,
@@ -335,6 +341,19 @@ impl AppearanceSettings {
         }
 
         if is_shown
+            && let Some(show) = self.view.check_box(cx, ids!(show_own_messages_on_right_toggle)).changed(actions)
+            && show != app_state.app_prefs.show_own_messages_on_right
+        {
+            app_state.app_prefs.show_own_messages_on_right = show;
+            app_state.app_prefs.on_show_own_messages_on_right_changed(cx);
+            enqueue_popup_notification(
+                "Updated where messages you sent are shown.",
+                PopupKind::Success,
+                Some(3.0),
+            );
+        }
+
+        if is_shown
             && let Some(show) = self.view.check_box(cx, ids!(show_read_receipts_toggle)).changed(actions)
             && show != app_state.app_prefs.show_read_receipts
         {
@@ -415,6 +434,8 @@ impl AppearanceSettings {
         // The animator setup below uses `set_active(Animate::No)` →
         // `animator_cut` → `cx.with_vm`, which would panic from
         // `on_after_apply`. Fine here cuz we're outside any apply walk.
+        self.view.check_box(cx, ids!(show_own_messages_on_right_toggle))
+            .set_active(cx, prefs.show_own_messages_on_right, Animate::No);
         self.view.check_box(cx, ids!(show_read_receipts_toggle))
             .set_active(cx, prefs.show_read_receipts, Animate::No);
         self.view.check_box(cx, ids!(show_typing_notices_toggle))

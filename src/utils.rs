@@ -4,7 +4,7 @@ use url::Url;
 
 use unicode_segmentation::UnicodeSegmentation;
 use chrono::{DateTime, Duration, Local, TimeZone};
-use makepad_widgets::{error, log, Align, Cx, DrawText, Event, ImageRef, Rect, image_cache::{looks_like_svg, ImageError}};
+use makepad_widgets::{error, log, Align, Cx, DrawText, Event, ImageRef, Inset, Rect, image_cache::{looks_like_svg, ImageError}};
 use matrix_sdk::{HttpError, RefreshTokenError, authentication::oauth::error::{OAuthAuthorizationCodeError, OAuthClientRegistrationError, OAuthDiscoveryError, OAuthError, OAuthTokenRevocationError, RequestTokenError}, media::{MediaFormat, MediaThumbnailSettings}, reqwest::StatusCode, ruma::{api::{client::media::get_content_thumbnail::v3::Method, error::{ErrorBody, ErrorKind}}, events::room::message::{MessageFormat, MessageType}, html::{ElementData, Html, NodeRef, SanitizerConfig}, matrix_uri::MatrixId, MatrixToUri, MatrixUri, MilliSecondsSinceUnixEpoch, OwnedRoomAliasId, OwnedRoomId, OwnedServerName, RoomAliasId, RoomId}, RoomDisplayName};
 use matrix_sdk_ui::{spaces::SpaceRoom, timeline::{EventTimelineItem, PaginationError, TimelineDetails}};
 
@@ -2019,6 +2019,11 @@ pub fn bottom_safe_area_overlap(cx: &Cx, rect: Rect) -> f64 {
     let safe_area_height = display_context.safe_area_insets.bottom;
     let safe_area_top = display_context.screen_size.y - safe_area_height;
     (rect.pos.y + rect.size.y - safe_area_top).max(0.0).min(safe_area_height)
+}
+
+/// Swaps the left and the right of the given margin or padding.
+pub fn mirror_inset(inset: &mut Inset) {
+    std::mem::swap(&mut inset.left, &mut inset.right);
 }
 
 /// Plays the haptic feedback for a long press that just did something, like showing a tooltip or opening a menu.

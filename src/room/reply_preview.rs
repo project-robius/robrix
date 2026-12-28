@@ -8,6 +8,8 @@
 
 use makepad_widgets::*;
 
+use crate::{shared::{html_or_plaintext::{HtmlOrPlaintextRef, HtmlOrPlaintextWidgetExt}, username_label::{UsernameLabelRef, UsernameLabelWidgetExt}}, utils};
+
 script_mod! {
     use mod.prelude.widgets.*
     use mod.widgets.*
@@ -108,6 +110,7 @@ script_mod! {
         preview_content := mod.widgets.ReplyPreviewContent { }
 
         // A vertical bar drawn along the left of a reply preview, which arcs over to point at the avatar.
+        // On the right side, it's a mirror image of that.
         reply_left_bar := View {
             visible: false
             show_bg: true
@@ -115,8 +118,10 @@ script_mod! {
                 bar_color: instance((COLOR_REPLY_PREVIEW_BAR))
                 bar_width: uniform(#(REPLY_PREVIEW_BAR_WIDTH))
                 arc_radius: instance(8.0)
+                is_on_right: instance(0.0)
                 pixel: fn() {
-                    let sdf = Sdf2d.viewport(self.pos * self.rect_size)
+                    let x = mix(self.pos.x, 1.0 - self.pos.x, self.is_on_right)
+                    let sdf = Sdf2d.viewport(vec2(x, self.pos.y) * self.rect_size)
                     let half = self.bar_width * 0.5
                     let corner = half + self.arc_radius
                     sdf.move_to(half, self.rect_size.y)
@@ -265,6 +270,10 @@ pub struct CollapsiblePreview {
     /// How much of our parent's max height to leave for the views below us.
     #[rust] reserved_height_below: f64,
     #[rust] is_expanded: bool,
+    /// Whether we're on the right side, see [`CollapsiblePreviewRef::set_on_right()`].
+    #[rust] is_on_right: bool,
+    /// How much room to leave to the left of this preview.
+    #[rust] left_gutter: f64,
     #[rust] collapsible: bool,
     #[rust] last_drawn_height: f64,
     #[rust] toggle_button_rect: Rect,
@@ -277,7 +286,9 @@ pub struct CollapsiblePreview {
 #[derive(Clone)]
 struct ChildRefs {
     preview_content: ViewRef,
-    reply_preview_body: WidgetRef,
+    reply_preview_sender: ViewRef,
+    reply_preview_username: UsernameLabelRef,
+    reply_preview_body: HtmlOrPlaintextRef,
     reply_preview_avatar: WidgetRef,
     reply_left_bar: WidgetRef,
     reply_expand_button: WidgetRef,
@@ -299,7 +310,8 @@ impl Widget for CollapsiblePreview {
         self.view.handle_event(cx, event, scope);
     }
 
-    fn draw_walk(&mut self, cx: &mut Cx2d, scope: &mut Scope, walk: Walk) -> DrawStep {
+    fn draw_walk(&mut self, cx: &mut Cx2d, scope: &mut Scope, mut walk: Walk) -> DrawStep {
+        walk.margin.left += self.left_gutter;
         let ChildRefs {
             preview_content,
             reply_preview_body,
@@ -307,14 +319,8 @@ impl Widget for CollapsiblePreview {
             reply_left_bar: left_bar,
             reply_expand_button: expand_button,
             reply_collapse_button: collapse_button,
-        } = self.child_refs.get_or_insert_with(|| ChildRefs {
-            preview_content: self.view.view(cx, ids!(preview_content)),
-            reply_preview_body: self.view.widget(cx, ids!(preview_content.reply_preview_body)),
-            reply_preview_avatar: self.view.widget(cx, ids!(preview_content.reply_preview_avatar)),
-            reply_left_bar: self.view.widget(cx, ids!(reply_left_bar)),
-            reply_expand_button: self.view.widget(cx, ids!(reply_expand_button)),
-            reply_collapse_button: self.view.widget(cx, ids!(reply_collapse_button)),
-        }).clone();
+            ..
+        } = self.child_refs(cx).clone();
 
         // If our parent has a max height, we also collapse to fit in what's left of it.
         let max_height = cx.current_turtle_max_height().map(|parent_max_height| {
@@ -393,6 +399,7 @@ impl Widget for CollapsiblePreview {
 
         // The "Show more"/"Show less" button is drawn below the content,
         // with a left indent indented to align with the text.
+        // On the right side, the right edges are aligned instead.
         self.toggle_button_rect = Rect::default();
         if self.collapsible && self.expandable {
             let (shown, hidden) = if self.is_expanded {
@@ -402,13 +409,22 @@ impl Widget for CollapsiblePreview {
             };
             hidden.set_visible(cx, false);
             shown.set_visible(cx, true);
+            let (left, right, align_x) = if self.is_on_right {
+                (0.0, inner_rect.pos.x + inner_rect.size.x - body_rect.pos.x - body_rect.size.x, 1.0)
+            } else {
+                (body_rect.pos.x - inner_rect.pos.x, 0.0, 0.0)
+            };
+            cx.begin_turtle(
+                Walk { margin: Inset { left, right, top: REPLY_PREVIEW_TOGGLE_BUTTON_GAP, bottom: 0.0 }, ..Walk::fill_fit() },
+                Layout { flow: Flow::right(), align: Align { x: align_x, y: 0.0 }, ..Layout::default() },
+            );
             let button_walk = Walk {
                 width: Size::fit(),
                 height: Size::Fixed(REPLY_PREVIEW_TOGGLE_BUTTON_HEIGHT),
-                margin: Inset { left: body_rect.pos.x - inner_rect.pos.x, top: REPLY_PREVIEW_TOGGLE_BUTTON_GAP, ..Inset::default() },
                 ..Walk::default()
             };
             let _ = shown.draw_walk(cx, scope, button_walk);
+            cx.end_turtle();
             self.toggle_button_rect = shown.area().rect(cx);
         } else {
             expand_button.set_visible(cx, false);
@@ -425,15 +441,22 @@ impl Widget for CollapsiblePreview {
             }
             let avatar_rect = self.avatar_rect_in_content.translate(content_rect.pos);
             let bar_top = avatar_rect.center().y - REPLY_PREVIEW_BAR_WIDTH / 2.0;
-            let bar_right = avatar_rect.pos.x - REPLY_PREVIEW_BAR_AVATAR_GAP;
+            let (bar_left, bar_right) = if self.is_on_right {
+                (
+                    avatar_rect.pos.x + avatar_rect.size.x + REPLY_PREVIEW_BAR_AVATAR_GAP,
+                    content_rect.pos.x + content_rect.size.x,
+                )
+            } else {
+                (content_rect.pos.x, avatar_rect.pos.x - REPLY_PREVIEW_BAR_AVATAR_GAP)
+            };
             let bar_bottom = if self.collapsible && self.expandable {
                 self.toggle_button_rect.pos.y + self.toggle_button_rect.size.y
             } else {
                 content_rect.pos.y + content_rect.size.y
             } + self.left_bar_overhang;
             let bar_walk = Walk {
-                abs_pos: Some(dvec2(content_rect.pos.x, bar_top)),
-                width:   Size::Fixed((bar_right - content_rect.pos.x).max(0.0)),
+                abs_pos: Some(dvec2(bar_left, bar_top)),
+                width:   Size::Fixed((bar_right - bar_left).max(0.0)),
                 height:  Size::Fixed((bar_bottom - bar_top).max(0.0)),
                 ..Walk::default()
             };
@@ -447,7 +470,52 @@ impl Widget for CollapsiblePreview {
     }
 }
 
+impl CollapsiblePreview {
+    fn child_refs(&mut self, cx: &mut Cx) -> &ChildRefs {
+        self.child_refs.get_or_insert_with(|| ChildRefs {
+            preview_content: self.view.view(cx, ids!(preview_content)),
+            reply_preview_sender: self.view.view(cx, ids!(preview_content.reply_preview_sender)),
+            reply_preview_username: self.view.username_label(cx, ids!(preview_content.reply_preview_username)),
+            reply_preview_body: self.view.html_or_plaintext(cx, ids!(preview_content.reply_preview_body)),
+            reply_preview_avatar: self.view.widget(cx, ids!(preview_content.reply_preview_avatar)),
+            reply_left_bar: self.view.widget(cx, ids!(reply_left_bar)),
+            reply_expand_button: self.view.widget(cx, ids!(reply_expand_button)),
+            reply_collapse_button: self.view.widget(cx, ids!(reply_collapse_button)),
+        })
+    }
+}
+
 impl CollapsiblePreviewRef {
+    /// Moves this preview to the right side, as a mirror image of its usual layout, or back to the left.
+    pub fn set_on_right(&self, cx: &mut Cx, is_on_right: bool) {
+        let Some(mut inner) = self.borrow_mut() else { return };
+        if inner.is_on_right == is_on_right {
+            return;
+        }
+        inner.is_on_right = is_on_right;
+        let child_refs = inner.child_refs(cx);
+        if let Some(mut content) = child_refs.preview_content.borrow_mut() {
+            utils::mirror_inset(&mut content.walk.margin);
+            utils::mirror_inset(&mut content.layout.padding);
+        }
+        if let Some(mut sender) = child_refs.reply_preview_sender.borrow_mut() {
+            utils::mirror_inset(&mut sender.walk.margin);
+            sender.children.reverse();
+        }
+        child_refs.reply_preview_username.set_on_right(is_on_right);
+        child_refs.reply_preview_body.set_on_right(cx, is_on_right);
+        if let Some(mut bar) = child_refs.reply_left_bar.borrow_mut::<View>() {
+            bar.draw_bg.set_dyn_instance(cx, id!(is_on_right), &[if is_on_right { 1.0 } else { 0.0 }]);
+        }
+    }
+
+    /// Sets how much room to leave to the left of this preview, but doesn't redraw anything.
+    pub fn set_left_gutter(&self, width: f64) {
+        if let Some(mut inner) = self.borrow_mut() {
+            inner.left_gutter = width;
+        }
+    }
+
     /// Sets whether this preview should be expanded, but doesn't redraw anything.
     pub fn set_expanded(&self, is_expanded: bool) {
         if let Some(mut inner) = self.borrow_mut() {
