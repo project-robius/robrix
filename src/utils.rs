@@ -1417,37 +1417,32 @@ pub fn linkify_get_urls<'t>(
     let html_with_links = add_matrix_links(html_with_urls.as_deref().unwrap_or(&html)).or(html_with_urls);
     if let Some(links_found) = links_found {
         let html = html_with_links.as_deref().unwrap_or(&html);
-        links_found.extend(linkify::LinkFinder::new().links(html)
-            .filter(|link| ends_with_href(&html[..link.start()]))
-            .filter_map(|link| Url::parse(&htmlize::unescape(link.as_str())).ok())
-        );
+        links_found.extend(html.split("<a").skip(1).filter_map(|link| {
+            // There can be spaces around the `=`, and the quotes are optional.
+            let href = link.split_once("href")?.1.trim_start().strip_prefix('=')?.trim_start();
+            let url = match href.chars().next()? {
+                quote @ ('"' | '\'') => href[1..].split(quote).next()?,
+                _ => href.split(|c: char| c.is_whitespace() || c == '>').next()?,
+            };
+            Url::parse(&htmlize::unescape_attribute(url)).ok()
+        }));
     }
     html_with_links.map_or(Cow::Borrowed(text), Cow::Owned)
 }
 
 /// Returns where each URL and email address is in `text`, along with the URL of a link to it.
 fn find_urls(text: &[char]) -> Vec<(Range<usize>, String)> {
-    // The `linkify` crate doesn't know all of the characters that a link ends before, so we show it a space instead of them.
-    let mut spaced_text = String::with_capacity(text.len());
-    let mut prev_char = None;
-    let mut server_end = None;
-    for (i, &c) in text.iter().enumerate() {
-        // Chinese text right after the name of a server isn't part of the link either, e.g., in `me@example.org谢谢`.
-        let is_end = ends_link(c, prev_char) || server_end == Some(i) && c >= FIRST_CJK_CHAR;
-        spaced_text.push(if is_end { ' ' } else { c });
-        prev_char = Some(c);
-        if c == '@' || spaced_text.ends_with("://") {
-            server_end = get_server_name_len(&text[i + 1..]).map(|len| i + 1 + len);
-        }
-    }
-    let char_starts: Vec<usize> = spaced_text.char_indices().map(|(start, _)| start).collect();
+    let prepared_text = prepare_for_linkify(text);
+    let char_starts: Vec<usize> = prepared_text.char_indices().map(|(start, _)| start).collect();
     let get_char_index = |byte_index| char_starts.partition_point(|&start| start < byte_index);
     linkify::LinkFinder::new()
-        .links(&spaced_text)
+        .links(&prepared_text)
         .filter_map(|link| {
             let (mut start, end) = (get_char_index(link.start()), get_char_index(link.end()));
             if *link.kind() != linkify::LinkKind::Email {
-                return Some((start..end, link.as_str().to_owned()));
+                let url: String = text[start..end].iter().collect();
+                let has_no_scheme = url.get(..4).is_some_and(|start| start.eq_ignore_ascii_case("www."));
+                return Some((start..end, if has_no_scheme { format!("https://{url}") } else { url }));
             }
             let at_sign = start + text[start..end].iter().position(|&c| c == '@')?;
             // In a text like `'@first.last:matrix.org'`, the crate finds an email address, `'@first.last`.
@@ -1462,6 +1457,56 @@ fn find_urls(text: &[char]) -> Vec<(Range<usize>, String)> {
             Some((start..end, format!("mailto:{}", text[start..end].iter().collect::<String>())))
         })
         .collect()
+}
+
+/// Returns `text` with some characters replaced, so that the `linkify` crate finds each link in it and where that link ends.
+fn prepare_for_linkify(text: &[char]) -> String {
+    let mut prepared_text = text.to_vec();
+    let mut is_in_url = false;
+    let mut server_end = None;
+    let mut is_web_server = false;
+    for (i, &c) in text.iter().enumerate() {
+        // Right after the name of a server, these aren't part of the link, e.g., in `me@example.org谢谢` or `https://robrix.app's`.
+        let is_after_server = server_end == Some(i) && (c >= FIRST_CJK_CHAR || is_web_server && "!$&'()*+,;=".contains(c));
+        if is_after_server || ends_link(c, i.checked_sub(1).map(|i| text[i])) {
+            prepared_text[i] = ' ';
+        }
+        // No URL has any of these in it.
+        if prepared_text[i].is_whitespace() || "\"<>`|".contains(c) {
+            is_in_url = false;
+            continue;
+        }
+
+        let is_web_link = match &text[..=i] {
+            [.., 'h', 't', 't', 'p', ':', '/', '/'] | [.., 'h', 't', 't', 'p', 's', ':', '/', '/'] => true,
+            [before @ .., 'w' | 'W', 'w' | 'W', 'w' | 'W', '.'] if !is_in_url
+                && before.last().is_none_or(|&c| c >= FIRST_CJK_CHAR || !c.is_alphanumeric() && !"#!@:/._-+".contains(c)) => true,
+            [.., ':', '/', '/'] | [.., '@'] => false,
+            _ => continue,
+        };
+        let server_name = &mut prepared_text[i + 1..];
+        if is_web_link {
+            // The crate only knows top-level domains with ASCII letters, unlike the one in `https://пример.рф`.
+            // Chinese text is only part of a name that starts with it, like in `https://例子.中国`.
+            let is_cjk_name = c == '/' && server_name.first().is_some_and(|&c| c >= FIRST_CJK_CHAR);
+            server_name.iter_mut()
+                .take_while(|c| c.is_alphanumeric() && (is_cjk_name || **c < FIRST_CJK_CHAR) || matches!(c, '-' | '.'))
+                .filter(|c| !c.is_ascii())
+                .for_each(|c| *c = 'a');
+        }
+        server_end = get_server_name_len(server_name).map(|len| i + 1 + len);
+        if c == '.' {
+            if server_end.is_none_or(|end| text.get(end) == Some(&'@')) {
+                continue;
+            }
+            // The crate only finds URLs with a scheme, so we show it `w://` instead of `www.`.
+            prepared_text[i - 3..=i].copy_from_slice(&['w', ':', '/', '/']);
+        }
+        // The path of a URL can have another URL in it, along with anything after that one's server.
+        is_web_server = is_web_link && !is_in_url;
+        is_in_url |= c != '@';
+    }
+    prepared_text.into_iter().collect()
 }
 
 /// The first of the Chinese, Japanese, and Korean characters. Only a few other scripts and the emojis come after them.
@@ -1498,40 +1543,6 @@ pub fn linkify_plaintext(text: &str) -> String {
         Cow::Borrowed(plaintext) => escape_text_and_line_breaks(plaintext).into_owned(),
         Cow::Owned(linkified) => linkified.replace('\n', "<br>"),
     }
-}
-
-/// Returns true if the given `text` string ends with a valid href attribute opener.
-///
-/// An href attribute looks like this: `href="http://example.com"`,.
-/// so we look for `href="` at the end of the given string.
-///
-/// Spaces are allowed to exist in between the `href`, `=`, and `"`.
-/// In addition, the quotation mark is optional, and can be either a single or double quote,
-/// so this function takes those into account as well.
-pub fn ends_with_href(text: &str) -> bool {
-    // let mut idx = text.len().saturating_sub(1);
-    let mut substr = text.trim_end();
-    // Search backwards for a single quote, double quote, or an equals sign.
-    match substr.as_bytes().last() {
-        Some(b'\'' | b'"')
-            if substr
-                .get(.. substr.len().saturating_sub(1))
-                .map(|s| {
-                    substr = s.trim_end();
-                    substr.as_bytes().last() == Some(&b'=')
-                })
-                .unwrap_or(false)
-        => {
-            substr = &substr[..substr.len().saturating_sub(1)];
-        }
-        Some(b'=') => {
-            substr = &substr[..substr.len().saturating_sub(1)];
-        }
-        _ => return false,
-    }
-
-    // Now we have found the equals sign, so search backwards for the `href` attribute.
-    substr.trim_end().ends_with("href")
 }
 
 /// The elements that only format the text in them, so it belongs to the same text as what's right before and after them.
