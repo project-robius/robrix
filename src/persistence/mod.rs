@@ -12,6 +12,9 @@ pub use matrix_state::*;
 pub mod app_state;
 pub use app_state::*;
 
+/// Serde for the saved dock state, which makepad's dock types don't derive.
+pub mod saved_dock;
+
 /// For caching the graph of each space's rooms and subspaces.
 pub mod space_graph;
 pub use space_graph::*;

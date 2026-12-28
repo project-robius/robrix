@@ -57,7 +57,6 @@ The following table shows which host systems can currently be used to build Robr
 | Windows         | Windows         | ✅      | ✅    |
 | Android         | *Any*           | ✅      | ✅    |
 | iOS             | macOS           | ✅      | ✅    |
-| OpenHarmony     | *Any*           | ✅      | 🚧    |
 
 
 ## Known issues
@@ -72,16 +71,16 @@ The following table shows which host systems can currently be used to build Robr
 2. Install required dependencies based on your dev system:
    * **macOS**: [install Homebrew](https://brew.sh/), then run `brew install cmake`
    * **Windows**: [install Chocolatey](https://chocolatey.org/install), then run `choco install cmake` (or just install `cmake` using Visual Studio)
-   * **Linux** or **WSL** on Windows: install the build tools and development libraries for OpenSSL, SQLite, X11/Wayland, and ALSA/PulseAudio using your distro's instructions below.
+   * **Linux** or **WSL** on Windows: install the build tools and development libraries for SQLite, X11/Wayland, and ALSA/PulseAudio using your distro's instructions below.
 
      <details open>
      <summary>Debian / Ubuntu / Linux Mint (<code>apt</code>)</summary>
 
      ```sh
      sudo apt-get update
-     sudo apt-get install build-essential git libssl-dev cmake llvm clang libclang-dev \
+     sudo apt-get install build-essential git cmake llvm clang libclang-dev \
        libsqlite3-dev pkg-config binfmt-support libxcursor-dev libx11-dev \
-       libasound2-dev libpulse-dev libwayland-dev libxkbcommon-dev
+       libasound2-dev libpulse-dev libwayland-dev libxkbcommon-dev libdrm-dev
      ```
 
      </details>
@@ -90,8 +89,8 @@ The following table shows which host systems can currently be used to build Robr
      <summary>Arch Linux / Manjaro / EndeavourOS (<code>pacman</code>)</summary>
 
      ```sh
-     sudo pacman -Syu --needed base-devel git openssl cmake llvm clang sqlite pkgconf \
-       libxcursor libx11 alsa-lib libpulse wayland libxkbcommon
+     sudo pacman -Syu --needed base-devel git cmake llvm clang sqlite pkgconf \
+       libxcursor libx11 alsa-lib libpulse wayland libxkbcommon libdrm
      ```
 
      </details>
@@ -101,8 +100,8 @@ The following table shows which host systems can currently be used to build Robr
 
      ```sh
      omarchy update
-     sudo pacman -S --needed base-devel git openssl cmake llvm clang sqlite pkgconf \
-       libxcursor libx11 alsa-lib libpulse wayland libxkbcommon
+     sudo pacman -S --needed base-devel git cmake llvm clang sqlite pkgconf \
+       libxcursor libx11 alsa-lib libpulse wayland libxkbcommon libdrm
      ```
 
      </details>
@@ -111,9 +110,10 @@ The following table shows which host systems can currently be used to build Robr
      <summary>Fedora / RHEL / Rocky Linux / AlmaLinux (<code>dnf</code>)</summary>
 
      ```sh
-     sudo dnf install --refresh gcc gcc-c++ make git openssl-devel cmake llvm clang \
+     sudo dnf install --refresh gcc gcc-c++ make git cmake llvm clang \
        clang-devel sqlite-devel pkgconf-pkg-config libXcursor-devel libX11-devel \
-       alsa-lib-devel pulseaudio-libs-devel wayland-devel libxkbcommon-devel
+       alsa-lib-devel pulseaudio-libs-devel wayland-devel libxkbcommon-devel \
+       libdrm-devel
      ```
 
      RHEL may require the CodeReady Linux Builder repository; Rocky Linux and AlmaLinux may require CRB (PowerTools on version 8) for development packages.
@@ -126,9 +126,9 @@ The following table shows which host systems can currently be used to build Robr
 
      ```sh
      sudo dnf install --refresh clang make git cmake pkgconf \
-       lib64openssl-devel lib64x11-devel lib64xcursor-devel \
-       lib64asound-devel lib64pulseaudio-devel lib64wayland-devel \
-       lib64xkbcommon-devel
+       lib64x11-devel lib64xcursor-devel lib64asound-devel \
+       lib64pulseaudio-devel lib64wayland-devel lib64xkbcommon-devel \
+       lib64drm-devel
      ```
 
      </details>
@@ -140,9 +140,9 @@ The following table shows which host systems can currently be used to build Robr
 
      ```sh
      sudo zypper refresh
-     sudo zypper install gcc gcc-c++ make git libopenssl-devel cmake llvm clang \
+     sudo zypper install gcc gcc-c++ make git cmake llvm clang \
        clang-devel sqlite3-devel pkgconf-pkg-config libXcursor-devel libX11-devel \
-       alsa-devel libpulse-devel wayland-devel libxkbcommon-devel
+       alsa-devel libpulse-devel wayland-devel libxkbcommon-devel libdrm-devel
      ```
 
      SUSE Linux Enterprise has different repository requirements: SLE 15 offers a Development Tools module, while SLE 16 requires a community repository for Clang/libclang.
@@ -155,9 +155,9 @@ The following table shows which host systems can currently be used to build Robr
 
      ```sh
      sudo xbps-install -Su
-     sudo xbps-install base-devel git openssl-devel cmake llvm clang libclang \
+     sudo xbps-install base-devel git cmake llvm clang libclang \
        sqlite-devel pkg-config libXcursor-devel libX11-devel alsa-lib-devel \
-       pulseaudio-devel wayland-devel libxkbcommon-devel
+       pulseaudio-devel wayland-devel libxkbcommon-devel libdrm-devel
      ```
 
      If the first command updates XBPS itself, run it again before installing the dependencies.
@@ -170,10 +170,10 @@ The following table shows which host systems can currently be used to build Robr
 
      ```sh
      sudo emerge --sync
-     sudo emerge --ask dev-vcs/git dev-libs/openssl dev-build/cmake llvm-core/llvm \
+     sudo emerge --ask dev-vcs/git dev-build/cmake llvm-core/llvm \
        llvm-core/clang dev-db/sqlite virtual/pkgconfig x11-libs/libXcursor \
        x11-libs/libX11 media-libs/alsa-lib media-libs/libpulse dev-libs/wayland \
-       x11-libs/libxkbcommon
+       x11-libs/libxkbcommon x11-libs/libdrm
      ```
 
      </details>
@@ -189,8 +189,9 @@ The following table shows which host systems can currently be used to build Robr
        let
          pkgs = import <nixpkgs> {};
          libraries = with pkgs; [
-           openssl sqlite libx11 libxcursor alsa-lib libpulseaudio
-           wayland libxkbcommon libglvnd dbus
+           sqlite libx11 libxcursor libxi libxrandr alsa-lib
+           libpulseaudio wayland libxkbcommon libdrm libglvnd vulkan-loader dbus
+           fontconfig
          ];
        in pkgs.mkShell {
          nativeBuildInputs = with pkgs; [
@@ -418,6 +419,11 @@ There are some additional considerations when packaging Robrix for macOS:
 
 > [!IMPORTANT]
 > You will see a .dmg window pop up — please leave it alone, it will auto-close once the packaging procedure has completed.
+
+> [!TIP]
+> macOS packages ship Robrix's Metal shaders precompiled, so its first launch doesn't spend seconds compiling them.
+> That needs `robius-packaging-commands` 0.5 or newer (rerun step 2 above to update it) and Xcode's Metal toolchain (`xcodebuild -downloadComponent MetalToolchain`).
+> Without the toolchain, the package still builds, just without the precompiled shaders. With a `robius-packaging-commands` older than 0.4.2, the packaged app can't find its fonts and icons.
 
 > [!TIP]
 > If you receive the following error:

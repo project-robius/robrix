@@ -66,7 +66,7 @@ jobs:
     if: github.event.pull_request.draft == false
     env:
       RUSTFLAGS: "-D warnings"
-      LINUX_DEPS: libssl-dev pkg-config libxcursor-dev libx11-dev libasound2-dev libpulse-dev libwayland-dev libxkbcommon-dev
+      LINUX_DEPS: pkg-config libxcursor-dev libx11-dev libasound2-dev libpulse-dev libwayland-dev libxkbcommon-dev libdrm-dev
     steps:
       - uses: actions/checkout@v5
 

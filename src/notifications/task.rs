@@ -71,6 +71,7 @@ const RESTORE_TIME_LIMIT: Duration = Duration::from_secs(5);
 const SHOWN_CHECK_INTERVAL: Duration = Duration::from_secs(5);
 
 /// Spawns this session's notifications task, returning once it's ready for the first sync.
+/// A UI only hears of it from `notify_ui_attached()`.
 pub(crate) async fn spawn_notifications_task(
     client: &Client,
     room_list_service: Arc<RoomListService>,
@@ -429,7 +430,7 @@ async fn run_notifications_task(
         last_catch_up_time: None,
         pushed_event_files: Vec::new(),
         requests,
-        is_waiting_for_ui: true,
+        is_waiting_for_ui: false,
         should_judge_waiting_candidates: false,
         is_initial_sync_done: false,
         has_requested_permission: false,
@@ -466,7 +467,6 @@ async fn run_notifications_task(
     let mut background_tasks = JoinSet::new();
     background_tasks.spawn(recheck_unread_messages_on_changes(client));
     let _ = state.executor.send(ExecutorRequest::SetNotificationsTask(Some(state.requests.clone())));
-    state.post_task_started();
     let _ = ready.send(());
 
     loop {

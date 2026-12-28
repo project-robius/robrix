@@ -125,7 +125,6 @@ script_mod! {
                 }
             }
 
-            // Hidden where there's nothing simpler to switch to.
             text_rendering_setting := mod.widgets.SettingsItem {
                 simpler_text_rendering_toggle := mod.widgets.RobrixSettingsToggle {
                     active: false,
@@ -456,9 +455,6 @@ impl AppearanceSettings {
         // A mouse on iOS/Android acts like a touch, which can always drag to scroll.
         view.widget(cx, ids!(mouse_drag_scrolling_setting))
             .set_visible(cx, !cfg!(any(target_os = "ios", target_os = "android")));
-        // Linux and Windows already draw small text from the atlas, so there's nothing simpler to switch to.
-        view.widget(cx, ids!(text_rendering_setting))
-            .set_visible(cx, !cfg!(any(target_os = "linux", target_os = "windows")));
     }
 
     fn update_appearance_description(cx: &mut Cx, view: &View, appearance: Appearance) {

@@ -997,7 +997,10 @@ impl PreviewSource {
         if crate::image_utils::is_displayable_image(&self.mime_type) {
             match std::fs::read(path) {
                 Ok(data) => match decode_image_from_data(&data) {
-                    Ok(buffer) => return FilePreview::Image(buffer),
+                    Ok(mut buffer) => {
+                        buffer.prepare_for_texture();
+                        return FilePreview::Image(buffer);
+                    }
                     Err(e) => {
                         makepad_widgets::warning!("Unable to decode image preview for {path:?}: {e:?}");
                         return FilePreview::None;
@@ -1027,7 +1030,8 @@ impl PreviewSource {
 fn get_video_preview(path: &std::path::Path) -> anyhow::Result<FilePreview> {
     let video = MediaFile::open(path)?;
     let frame = video.preview(VIDEO_PREVIEW_MAX_SIZE)?;
-    let picture = ImageBuffer::new(&frame.rgba, frame.width as usize, frame.height as usize)?;
+    let mut picture = ImageBuffer::new(&frame.rgba, frame.width as usize, frame.height as usize)?;
+    picture.prepare_for_texture();
     Ok(FilePreview::Video { picture, length: video.duration() })
 }
 

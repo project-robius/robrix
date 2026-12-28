@@ -16,8 +16,9 @@ rustflags = ["-C", "target-feature=+crt-static"]
 [target.'cfg(target_os = "macos")']
 runner = "packaging/run-macos.sh"
 
-## Override the bundle/package ID that Makepad uses by default with Robrix's ID.
+## Override the bundle name and bundle/package ID that Makepad uses by default with Robrix's.
 [env]
+MAKEPAD_BUNDLE_NAME = { value = "Robrix", force = true }
 MAKEPAD_BUNDLE_IDENTIFIER = { value = "rs.robius.robrix", force = true }
 ## The minimum version that Robrix & Makepad support (for speech-to-text and other features).
 MACOSX_DEPLOYMENT_TARGET = "11.0"

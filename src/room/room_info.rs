@@ -69,9 +69,10 @@ script_mod! {
         margin: 0
         flow: Flow.Right{wrap: true}
         // The text wraps to fit between the paddings without counting the icon, so the icon goes in the left padding.
+        spacing: 0
         padding: Inset{top: 10, bottom: 10, left: 36, right: 15}
         draw_icon.svg: (ICON_JUMP)
-        icon_walk: Walk{width: 16, height: 16, margin: Inset{left: -25, right: -1}}
+        icon_walk: Walk{width: 16, height: 16, margin: Inset{left: -25, right: 9}}
         // A fit-width label only wraps once it has a max number of lines.
         draw_text +: { max_lines: 3, text_overflow: TextOverflow.Ellipsis }
         text: "View messages in older room"

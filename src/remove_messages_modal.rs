@@ -111,13 +111,9 @@ script_mod! {
                             border_radius: 2.0
                         }
 
-                        // An Icon ignores `set_visible`, so this wrapper is what hides the checkmark.
-                        checkmark := View {
-                            width: Fit, height: Fit
-                            Icon {
-                                icon_walk: Walk{width: 11, height: 11}
-                                draw_icon +: { svg: (ICON_CHECKMARK), color: (COLOR_ACTIVE_PRIMARY_DARKER) }
-                            }
+                        checkmark := Icon {
+                            icon_walk: Walk{width: 11, height: 11}
+                            draw_icon +: { svg: (ICON_CHECKMARK), color: (COLOR_ACTIVE_PRIMARY_DARKER) }
                         }
                     }
 

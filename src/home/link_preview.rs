@@ -7,7 +7,7 @@ use std::{
 };
 
 use makepad_widgets::*;
-use crate::{LivePtr, utils, widget_ref_from_live_ptr};
+use crate::{LivePtr, scan_live_ptrs, utils, widget_ref_from_live_ptr};
 use matrix_sdk::ruma::{events::room::{ImageInfo, MediaSource}, OwnedMxcUri, UInt};
 use serde::{Deserialize, Deserializer};
 use url::Url;
@@ -447,7 +447,7 @@ impl WidgetNode for LinkPreview {
         }
     }
     /// Returns true, so searches from outside this widget don't find what's in it, like a card's title.
-    fn skip_widget_tree_search(&self) -> bool { true }
+    fn search_scope(&self) -> bool { true }
 
     fn cancel_children_impl(&self, visit: &mut dyn FnMut(LiveId, WidgetRef)) -> bool {
         self.visible() && self.view.visit_cancel(visit)
@@ -465,6 +465,14 @@ impl WidgetNode for LinkPreview {
 }
 
 impl Widget for LinkPreview {
+    fn scan(&mut self, cx: &mut Cx, scan: &ScanEvent, scope: &mut Scope) {
+        let templates = [
+            self.card_template, self.compact_card_template,
+            self.stacked_card_template, self.large_image_card_template,
+        ];
+        scan_live_ptrs(cx, scan, scope, &templates);
+    }
+
     fn handle_event(&mut self, cx: &mut Cx, event: &Event, scope: &mut Scope) {
         // clear hovers on every link preview card and the show more/fewer buttons
         if let Event::ClearHover = event {
@@ -603,6 +611,10 @@ impl LinkPreviewRef {
     /// Needed for messages that never show link previews (e.g. redacted messages).
     pub fn clear(&mut self, cx: &mut Cx) {
         if let Some(mut inner) = self.borrow_mut() {
+            // A message that's still loading calls this on every draw, so an empty one must not redraw it.
+            if inner.cards.is_empty() {
+                return;
+            }
             inner.cards.clear();
             cx.widget_tree_mark_dirty(inner.widget_uid());
             inner.is_expanded = false;

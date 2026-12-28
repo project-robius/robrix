@@ -36,6 +36,19 @@ pub fn view_from_live_ptr(
     })
 }
 
+/// Builds each template's widget during a collect run (makepad's `scan` module),
+/// so a packaged app's precompiled shaders include the ones only those widgets use.
+pub fn scan_live_ptrs(
+    cx: &mut makepad_widgets::Cx,
+    scan: &makepad_widgets::ScanEvent,
+    scope: &mut makepad_widgets::Scope,
+    ptrs: &[Option<LivePtr>],
+) {
+    for template in ptrs.iter().flatten().filter_map(|value| value.as_object()) {
+        makepad_widgets::scan::scan_spawn(cx, scan, scope, makepad_widgets::LiveId(0), template);
+    }
+}
+
 /// The top-level main application module.
 pub mod app;
 /// Function for loading and saving persistent application/session state.

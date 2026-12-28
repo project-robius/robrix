@@ -81,6 +81,13 @@ for var in APPLE_ID APPLE_PASSWORD APPLE_TEAM_ID; do
     fi
 done
 
+# Older versions don't tell Makepad that it's in an app bundle, so Robrix wouldn't find its fonts and icons.
+PACKAGING_COMMANDS_VERSION=$(cargo install --list | sed -n 's/^robius-packaging-commands v\([0-9.]*\).*/\1/p')
+if [[ "$(printf '%s\n' 0.5.0 "$PACKAGING_COMMANDS_VERSION" | sort -V | head -1)" != 0.5.0 ]]; then
+    echo "Error: robius-packaging-commands 0.5 or newer is needed (see the README)." >&2
+    exit 1
+fi
+
 if [[ ! -f "$ENTITLEMENTS" ]]; then
     echo "Error: Entitlements file not found at $ENTITLEMENTS" >&2
     exit 1

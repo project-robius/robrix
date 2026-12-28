@@ -13,6 +13,8 @@ script_mod! {
 
         // The narrowest the rooms sidebar can get while still fitting an avatar and its unread badge.
         min_vertical: 76
+        // That floor only stops a drag, so we can still animate the sidebar fully closed.
+        clamp_align_to_floors: false
 
         draw_bg +: {
             color: COLOR_PANE_DIVIDER_GRIP
@@ -155,6 +157,8 @@ script_mod! {
     mod.widgets.RobrixTab = Tab {
         width: Fit{max: FitBound.Abs(275)}
         height: Fill
+        // The Tab key goes to the next text field or button, not through every open room.
+        nav_stop: false
 
         align: Align{x: 0.0, y: 0.5}
         // This padding accounts for the close button on the left of the tab
@@ -328,6 +332,8 @@ script_mod! {
 
     mod.widgets.RobrixDock = Dock {
         flow: Down
+        // A tab dropped near the dock's edge joins the panel under it rather than splitting the whole dock.
+        drop_on_outer_edges: false
 
         round_corner +: {
             color: COLOR_SECONDARY

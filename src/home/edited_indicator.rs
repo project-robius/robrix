@@ -114,8 +114,7 @@ impl EditedIndicator {
         self.is_unsent = unsent_edit_state(event_tl_item).is_some();
         let html = if self.is_unsent { "<i><u>editing...</u></i>" } else { "<i><u>edited</u></i>" };
         self.view.html(cx, ids!(edit_html)).set_text(cx, html);
-        self.visible = true;
-        self.redraw(cx);
+        self.view.set_visible(cx, true);
     }
 }
 

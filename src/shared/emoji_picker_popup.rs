@@ -38,7 +38,7 @@ script_mod! {
         align: Align{x: 0.0, y: 0.0}
 
         // Dims everything behind a picker for reacting to a message, like a context menu does.
-        backdrop := SolidView {
+        picker_backdrop := SolidView {
             visible: false
             width: Fill, height: Fill
             show_bg: true
@@ -230,7 +230,7 @@ impl EmojiPickerPopup {
         self.anchor = anchor;
         self.is_sheet = is_sheet;
         self.purpose = Some(purpose);
-        self.view.view(cx, ids!(backdrop)).set_visible(cx, has_backdrop);
+        self.view.view(cx, ids!(picker_backdrop)).set_visible(cx, has_backdrop);
         // A focused search would bring up a soft keyboard.
         let picker = self.child_refs(cx).picker.clone();
         picker.reset(cx, mode, !has_only_soft_keyboard(cx), !is_sheet);

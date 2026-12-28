@@ -37,6 +37,26 @@ script_mod! {
                     }
                 }
             }
+            // A disabled button's icon turns gray like its label, instead of fading.
+            disabled: {
+                default: @off
+                off: AnimatorState {
+                    from: {all: Forward {duration: 0.0}}
+                    apply: {
+                        draw_bg: {disabled: 0.0}
+                        draw_text: {disabled: 0.0}
+                        draw_icon: {disabled: 0.0}
+                    }
+                }
+                on: AnimatorState {
+                    from: {all: Forward {duration: 0.2}}
+                    apply: {
+                        draw_bg: {disabled: 1.0}
+                        draw_text: {disabled: 1.0}
+                        draw_icon: {disabled: 1.0}
+                    }
+                }
+            }
         }
 
         draw_bg +: {
@@ -59,7 +79,16 @@ script_mod! {
             border_color_2: vec4(-1.0, -1.0, -1.0, -1.0)
         }
 
-        draw_icon.color: (COLOR_TEXT_ON_ACCENT)
+        draw_icon +: {
+            color: (COLOR_TEXT_ON_ACCENT)
+            disabled: instance(0.0)
+            color_disabled: uniform(COLOR_FG_DISABLED)
+            get_color: fn() {
+                let base = self.eval_gradient()
+                let color = self.color.mix(self.color_disabled, self.disabled)
+                return vec4(color.rgb * color.a * base.a, color.a * base.a) * self.opacity
+            }
+        }
         icon_walk: Walk{width: 16, height: 16}
 
         draw_text +: {

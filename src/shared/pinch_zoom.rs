@@ -18,7 +18,7 @@ use std::cell::Cell;
 
 use makepad_widgets::{
     event::{TouchPoint, TouchState},
-    scroll_motion::{estimate_release_velocity, push_sample, stretch_displayed, stretch_raw, FrameClock, ScrollSample, FLING_MIN_TOTAL_DELTA, RUBBER_BAND_TOUCH_RANGE},
+    scroll_motion::{estimate_release_velocity, push_sample, rubber_band_touch_range, stretch_displayed, stretch_raw, FrameClock, ScrollSample, FLING_MIN_TOTAL_DELTA},
     *,
 };
 use crate::shared::double_tap::{DOUBLE_TAP_TIMEOUT, Tap};
@@ -559,7 +559,7 @@ impl PinchZoom {
         // The rubber band works on how many percent below the minimum a zoom level is.
         let get_excess = |zoom: f64| (MIN_ZOOM / zoom - 1.0).max(0.0) * 100.0;
         let get_zoom = |excess: f64| MIN_ZOOM / (1.0 + excess / 100.0);
-        let length = MAX_UNDERZOOM_PERCENT / RUBBER_BAND_TOUCH_RANGE;
+        let length = MAX_UNDERZOOM_PERCENT / rubber_band_touch_range();
         // We take the resistance off of where we are, zoom, and then put it back on.
         let raw_zoom = factor * if self.zoom < MIN_ZOOM {
             get_zoom(stretch_raw(get_excess(self.zoom), length, true))

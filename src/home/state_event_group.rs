@@ -15,7 +15,7 @@ use makepad_widgets::*;
 use matrix_sdk::ruma::{EventId, OwnedEventId, OwnedUserId, UserId};
 use matrix_sdk_ui::timeline::{Profile, TimelineDetails};
 use crate::{
-    LivePtr, widget_ref_from_live_ptr,
+    LivePtr, scan_live_ptrs, widget_ref_from_live_ptr,
     home::{
         new_message_context_menu::{ContextMenuTrigger, MessageAbilities, MessageDetails},
         room_read_receipt::{AvatarRowRef, AvatarRowWidgetExt, AvatarRowWidgetRefExt},
@@ -1053,11 +1053,15 @@ impl WidgetNode for AvatarStack {
             visit(live_id_num!(avatar, i as u64), WidgetRef::clone(avatar));
         }
     }
-    fn skip_widget_tree_search(&self) -> bool { true }
+    fn search_scope(&self) -> bool { true }
     fn cancel_children_impl(&self, _visit: &mut dyn FnMut(LiveId, WidgetRef)) -> bool { true }
 }
 
 impl Widget for AvatarStack {
+    fn scan(&mut self, cx: &mut Cx, scan: &ScanEvent, scope: &mut Scope) {
+        scan_live_ptrs(cx, scan, scope, &[self.avatar_template]);
+    }
+
     fn handle_event(&mut self, cx: &mut Cx, event: &Event, scope: &mut Scope) {
         // The avatars come from a template, so nothing sends them events unless we do.
         // They only get actions here, mostly so they can show their images once loaded.

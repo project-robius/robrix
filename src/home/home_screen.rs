@@ -222,6 +222,9 @@ script_mod! {
                     home_page := View {
                         width: Fill, height: Fill
                         flow: Down
+                        // A room tab's hover card can extend over the navigation bar,
+                        // and a clipped view gets no mouse moves out there.
+                        clip_x: false, clip_y: false
 
                         View {
                             width: Fill,

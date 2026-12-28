@@ -6,7 +6,7 @@ use crate::sliding_sync::TimelineKind;
 use crate::utils::{self, distinct_user_labels, human_readable_list};
 use indexmap::IndexMap;
 use makepad_widgets::*;
-use crate::{LivePtr, widget_ref_from_live_ptr};
+use crate::{LivePtr, scan_live_ptrs, widget_ref_from_live_ptr};
 use matrix_sdk::ruma::{events::receipt::Receipt, OwnedUserId, OwnedRoomId};
 use matrix_sdk_ui::timeline::EventTimelineItem;
 
@@ -139,7 +139,7 @@ impl WidgetNode for AvatarRow {
             visit(live_id_num!(avatar, i as u64), WidgetRef::clone(avatar));
         }
     }
-    fn skip_widget_tree_search(&self) -> bool { true }
+    fn search_scope(&self) -> bool { true }
     fn cancel_children_impl(&self, visit: &mut dyn FnMut(LiveId, WidgetRef)) -> bool {
         self.visible() && self.deref.visit_cancel(visit)
     }
@@ -156,6 +156,10 @@ impl WidgetNode for AvatarRow {
 }
 
 impl Widget for AvatarRow {
+    fn scan(&mut self, cx: &mut Cx, scan: &ScanEvent, scope: &mut Scope) {
+        scan_live_ptrs(cx, scan, scope, &[self.avatar_template]);
+    }
+
     fn handle_event(&mut self, cx: &mut Cx, event: &Event, scope: &mut Scope) {
         // The avatars come from a template, so nothing else passes events to them;
         // we forward actions to them directly, since they need those for async image loads.

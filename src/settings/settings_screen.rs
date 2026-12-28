@@ -40,7 +40,7 @@ use crate::{
         room_filter_input_bar::RoomFilterInputBarWidgetExt,
         styles::set_view_bg_color,
     },
-    utils,
+    utils::{self, get_scroll_y},
 };
 
 /// The sidebar's width, including the line along its right edge:
@@ -454,12 +454,12 @@ impl Widget for SettingsScreen {
         if is_scroll_view_pressed {
             self.settings_scroll = None;
         }
-        let scroll_y = scroll_view.scroll_pos().y;
+        let scroll_y = get_scroll_y(&scroll_view);
 
         self.view.handle_event(cx, event, scope);
 
         // Only the user scrolls the settings here, since ours scroll them above and the mobile root view does so around us.
-        if scroll_view.scroll_pos().y != scroll_y {
+        if get_scroll_y(&scroll_view) != scroll_y {
             // The user takes over from our own scrolling, and they've left the category they went to.
             self.settings_scroll = None;
             self.picked_category = None;
@@ -708,7 +708,7 @@ impl SettingsScreen {
             self.settings_scroll = None;
             return;
         }
-        let from_offset = *scroll.from_offset.get_or_insert(scroll_view.scroll_pos().y - target_y);
+        let from_offset = *scroll.from_offset.get_or_insert(get_scroll_y(&scroll_view) - target_y);
         let progress = (scroll.clock.advance(time) / SCROLL_DURATION_SECS).min(1.0);
         scroll.has_arrived = progress >= 1.0;
         scroll.next_frame = cx.new_next_frame();
@@ -734,7 +734,7 @@ impl SettingsScreen {
         let scroll_view = self.view.view(cx, ids!(scroll_view));
         let viewport = scroll_view.area().rect(cx);
         // Drawn positions already have the current scroll subtracted, so we add it back.
-        let content_top = viewport.pos.y - scroll_view.scroll_pos().y;
+        let content_top = viewport.pos.y - scroll_view.scroll_extent().map_or(0.0, |extent| extent.pos.y);
         self.category_tops = SettingsCategory::available()
             .map(|category| (category, self.view.view(cx, &[category.view_id()]).area().rect(cx).pos.y - content_top))
             .collect();
@@ -747,7 +747,7 @@ impl SettingsScreen {
             _ => None,
         };
         self.viewport_size = viewport.size;
-        self.max_scroll_y = scroll_view.max_scroll_pos().y;
+        self.max_scroll_y = scroll_view.scroll_extent().map_or(0.0, |extent| extent.max().y);
     }
 
     /// Returns how far down the settings the given category starts, as of our last draw.
@@ -763,7 +763,7 @@ impl SettingsScreen {
 
     /// Returns where the top of the shown settings is, within the category that it's in.
     fn scroll_anchor(&self, cx: &mut Cx) -> Option<ScrollAnchor> {
-        let scroll_y = self.view.view(cx, ids!(scroll_view)).scroll_pos().y;
+        let scroll_y = get_scroll_y(&self.view.view(cx, ids!(scroll_view)));
         let index = self.category_tops.iter().rposition(|(_, top)| *top <= scroll_y)?;
         let (category, top) = self.category_tops[index];
         let height = (self.category_bottom(index) - top).max(1.0);
@@ -776,7 +776,7 @@ impl SettingsScreen {
         let top = self.category_tops[index].1;
         let y = top + anchor.fraction * (self.category_bottom(index) - top);
         let scroll_view = self.view.view(cx, ids!(scroll_view));
-        if (scroll_view.scroll_pos().y - y).abs() >= 0.5 {
+        if (get_scroll_y(&scroll_view) - y).abs() >= 0.5 {
             scroll_view.set_scroll_pos(cx, dvec2(0.0, y));
             self.redraw(cx);
         }
@@ -796,7 +796,7 @@ impl SettingsScreen {
     /// Returns the last category that starts above the line partway down the shown settings,
     /// or the last category of all once the settings are scrolled to the bottom, even if it's too short to reach the line.
     fn category_in_view(&self, cx: &mut Cx) -> Option<SettingsCategory> {
-        let scroll_y = self.view.view(cx, ids!(scroll_view)).scroll_pos().y;
+        let scroll_y = get_scroll_y(&self.view.view(cx, ids!(scroll_view)));
         if self.max_scroll_y > 0.0 && scroll_y >= self.max_scroll_y - 0.5 {
             return self.category_tops.last().map(|(category, _)| *category);
         }

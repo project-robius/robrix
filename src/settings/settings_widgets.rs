@@ -279,6 +279,8 @@ script_mod! {
         margin: Inset{left: 0.5, top: 8.5, bottom: 6.5}
         // The toggle is taller than a line of text, so this keeps it from getting cut off.
         padding: Inset{left: 15, top: 1.5, bottom: 1.5}
+        // Our shader below only draws the knob at either end, so it isn't draggable.
+        draggable: false
         draw_bg +: {
             size: 21
             // An enabled toggle is Robrix purple with a white knob.

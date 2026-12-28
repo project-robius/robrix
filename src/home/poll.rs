@@ -9,7 +9,7 @@ use matrix_sdk_ui::timeline::{EventTimelineItem, PollState, TimelineEventItemId}
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    LivePtr, widget_ref_from_live_ptr,
+    LivePtr, scan_live_ptrs, widget_ref_from_live_ptr,
     shared::popup_list::{PopupKind, enqueue_popup_notification},
     sliding_sync::is_offline,
 };
@@ -720,6 +720,10 @@ impl ScriptHook for PollOptionList {
 }
 
 impl Widget for PollOptionList {
+    fn scan(&mut self, cx: &mut Cx, scan: &ScanEvent, scope: &mut Scope) {
+        scan_live_ptrs(cx, scan, scope, &[self.item]);
+    }
+
     fn draw_walk(&mut self, cx: &mut Cx2d, scope: &mut Scope, walk: Walk) -> DrawStep {
         if self.rows.is_empty() {
             self.area = Area::Empty;

@@ -71,7 +71,7 @@ use crate::room::room_input_bar::RoomInputBarWidgetExt;
 use crate::settings::app_preferences::{AppPreferencesAction, AppPreferencesGlobal, MarkAsReadBehavior, preferred_receipt_type};
 use crate::settings::media_preview_config::RoomMediaRules;
 use crate::unreads_sync::{UnreadMention, Unreads};
-use crate::{LivePtr, widget_ref_from_live_ptr};
+use crate::{LivePtr, scan_live_ptrs, widget_ref_from_live_ptr};
 
 use rangemap::RangeSet;
 
@@ -7795,18 +7795,19 @@ fn populate_thread_root_summary(
     media_rules: RoomMediaRules,
 ) -> bool {
     let thread_summary_view = item.lazy_view(cx, ids!(thread_root_summary));
-    thread_summary_view.set_visible(cx, false); // hide by default
     let fully_drawn: bool;
 
     if matches!(timeline_kind, TimelineKind::Thread { .. }) {
         // If we're already drawing a message in a thread-focused timeline,
         // it doesn't make sense to show a redundant thread summary.
+        thread_summary_view.set_visible(cx, false);
         fully_drawn = true;
         return fully_drawn;
     }
 
     let Some(thread_summary) = msg_like_content.thread_summary.as_ref() else {
         // consider this as fully drawn since there's no thread summary to show.
+        thread_summary_view.set_visible(cx, false);
         fully_drawn = true;
         return fully_drawn;
     };
@@ -7818,6 +7819,7 @@ fn populate_thread_root_summary(
         .map_or(0, |bundled| u32::try_from(bundled.count).unwrap_or(u32::MAX));
     // Only synced data decides whether to show this, since a fetch must not change the item's height.
     if sdk_num_replies == 0 && bundled_num_replies == 0 {
+        thread_summary_view.set_visible(cx, false);
         fully_drawn = true;
         return fully_drawn;
     }
@@ -8195,6 +8197,10 @@ impl ScriptHook for Message {
 }
 
 impl Widget for Message {
+    fn scan(&mut self, cx: &mut Cx, scan: &ScanEvent, scope: &mut Scope) {
+        scan_live_ptrs(cx, scan, scope, &[self.action_bar]);
+    }
+
     fn handle_event(&mut self, cx: &mut Cx, event: &Event, scope: &mut Scope) {
         if self.animator_handle_event(cx, event).must_redraw() {
             self.redraw(cx);

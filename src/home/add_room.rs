@@ -1169,34 +1169,32 @@ impl Widget for AddRoomScreen {
                     topic_view.set_visible(cx, topic.is_some());
                 }
 
-                let room_summary = fetched_room_summary.label(cx, ids!(room_summary));
                 let join_room_button = fetched_room_summary.button(cx, ids!(join_room_button));
                 // A restricted room lets us join right away if we're in any of the rooms that its join rule allows,
                 // just like a public room does.
                 let can_join_directly = frp.is_in_allowed_room || matches!(frp.join_rule, Some(JoinRuleSummary::Public));
-                let join_function = match (&frp.state, &frp.join_rule) {
-                    (Some(RoomState::Joined), _) => {
-                        room_summary.set_text(cx, &format!("You have already joined this {room_or_space_lc}."));
-                        join_room_button.set_text(cx, &format!("Go to {room_or_space_lc}"));
-                        JoinButtonFunction::NavigateOrJoin
-                    }
-                    (Some(RoomState::Banned), _) => {
-                        room_summary.set_text(cx, &format!("You have been banned from this {room_or_space_lc}."));
-                        join_room_button.set_text(cx, "Cannot join until un-banned");
-                        JoinButtonFunction::None
-                    }
-                    (Some(RoomState::Invited), _) => {
-                        room_summary.set_text(cx, &format!("You have already been invited to this {room_or_space_lc}."));
-                        join_room_button.set_text(cx, "Go to invitation");
-                        JoinButtonFunction::NavigateOrJoin
-                    }
-                    (Some(RoomState::Knocked), _) => {
-                        room_summary.set_text(cx, &format!("You have already knocked on this {room_or_space_lc}."));
-                        join_room_button.set_text(cx, "Knock again (be nice!)");
-                        JoinButtonFunction::Knock
-                    }
+                let (mut summary, mut join_room_text, join_function) = match (&frp.state, &frp.join_rule) {
+                    (Some(RoomState::Joined), _) => (
+                        format!("You have already joined this {room_or_space_lc}."),
+                        format!("Go to {room_or_space_lc}"),
+                        JoinButtonFunction::NavigateOrJoin,
+                    ),
+                    (Some(RoomState::Banned), _) => (
+                        format!("You have been banned from this {room_or_space_lc}."),
+                        String::from("Cannot join until un-banned"),
+                        JoinButtonFunction::None,
+                    ),
+                    (Some(RoomState::Invited), _) => (
+                        format!("You have already been invited to this {room_or_space_lc}."),
+                        String::from("Go to invitation"),
+                        JoinButtonFunction::NavigateOrJoin,
+                    ),
+                    (Some(RoomState::Knocked), _) => (
+                        format!("You have already knocked on this {room_or_space_lc}."),
+                        String::from("Knock again (be nice!)"),
+                        JoinButtonFunction::Knock,
+                    ),
                     (Some(RoomState::Left), join_rule) => {
-                        room_summary.set_text(cx, &format!("You previously left this {room_or_space_lc}."));
                         let (join_room_text, join_function) = match join_rule {
                             _ if can_join_directly => (
                                 format!("Re-join this {room_or_space_lc}"),
@@ -1219,20 +1217,19 @@ impl Widget for AddRoomScreen {
                                 JoinButtonFunction::None,
                             ),
                         };
-                        join_room_button.set_text(cx, &join_room_text);
-                        join_function
+                        (format!("You previously left this {room_or_space_lc}."), join_room_text, join_function)
                     }
                     // This room is not yet known to the user.
                     (None, join_rule) => {
                         let direct = if frp.is_direct == Some(true) { "direct" } else { "regular" }; 
-                        room_summary.set_text(cx, &format!(
+                        let summary = format!(
                             "This is a {direct} {room_or_space_lc} with {} {}.",
                             frp.num_joined_members,
                             match frp.num_joined_members {
                                 1 => "member",
                                 _ => "members",
                             },
-                        ));
+                        );
 
                         let (join_room_text, join_function) = match join_rule {
                             _ if can_join_directly => (
@@ -1256,8 +1253,7 @@ impl Widget for AddRoomScreen {
                                 JoinButtonFunction::None,
                             ),
                         };
-                        join_room_button.set_text(cx, &join_room_text);
-                        join_function
+                        (summary, join_room_text, join_function)
                     }
                 };
 
@@ -1267,25 +1263,27 @@ impl Widget for AddRoomScreen {
                         self.join_function = join_function;
                     }
                     AddRoomState::Knocked { .. } => {
-                        room_summary.set_text(cx, &format!("You have knocked on this {room_or_space_lc} and must now wait for someone to invite you in."));
-                        join_room_button.set_text(cx, "Successfully knocked!");
+                        summary = format!("You have knocked on this {room_or_space_lc} and must now wait for someone to invite you in.");
+                        join_room_text = String::from("Successfully knocked!");
                         join_room_button.set_enabled(cx, false);
                     }
                     AddRoomState::Joined { .. } => {
-                        room_summary.set_text(cx, &format!("You have joined this {room_or_space_lc}. It is now being loaded from the homeserver; please wait..."));
-                        join_room_button.set_text(cx, "Successfully joined!");
+                        summary = format!("You have joined this {room_or_space_lc}. It is now being loaded from the homeserver; please wait...");
+                        join_room_text = String::from("Successfully joined!");
                         join_room_button.set_enabled(cx, false);
                     }
                     AddRoomState::Loaded { is_invite, .. } => {
                         let verb = if *is_invite { "been invited to" } else { "fully joined" };
-                        room_summary.set_text(cx, &format!("You have {verb} this {room_or_space_lc}."));
+                        summary = format!("You have {verb} this {room_or_space_lc}.");
                         let adj = if *is_invite { "invited" } else { "joined" };
-                        join_room_button.set_text(cx, &format!("Go to {adj} {room_or_space_lc}"));
+                        join_room_text = format!("Go to {adj} {room_or_space_lc}");
                         join_room_button.set_enabled(cx, true);
                         self.join_function = JoinButtonFunction::NavigateOrJoin;
                     }
                     _ => {}
                 }
+                fetched_room_summary.label(cx, ids!(room_summary)).set_text(cx, &summary);
+                join_room_button.set_text(cx, &join_room_text);
             }
         }
 
@@ -1374,7 +1372,7 @@ impl AddRoomScreen {
         let were_results_shown = self.are_room_results_shown();
         self.state = state;
         if were_results_shown && !self.are_room_results_shown() {
-            self.results_scroll_pos = self.view.child_by_path(ids!(content)).as_view().scroll_pos();
+            self.results_scroll_pos = self.view.child_by_path(ids!(content)).as_view().scroll_extent().map_or(Vec2d::default(), |extent| extent.pos);
         }
         let shows_room_preview = matches!(
             self.state,
@@ -1398,7 +1396,9 @@ impl AddRoomScreen {
         }
         self.set_state(cx, AddRoomState::WaitingOnUserInput);
         // We go back to where the user was in the results, which are taller than the preview was.
-        self.view.child_by_path(ids!(content)).as_view().set_scroll_pos_no_clip(cx, self.results_scroll_pos);
+        if let Some(mut content) = self.view.child_by_path(ids!(content)).as_view().borrow_mut() {
+            content.set_scroll_pos_unclipped(cx, self.results_scroll_pos);
+        }
         self.redraw(cx);
     }
 

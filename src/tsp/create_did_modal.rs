@@ -68,17 +68,17 @@ script_mod! {
                 did_web := RadioButtonFlat {
                     text: "Web"
                     draw_text +: { color: (COLOR_TEXT) }
-                    animator: { active: { default: on } }
+                    animator +: { active: { default: @on } }
                 }
                 did_webvh := RadioButtonFlat {
                     text: "WebVH"
                     draw_text +: { color: (COLOR_TEXT) }
-                    animator: { disabled: { default: on } }
+                    animator +: { disabled: { default: @on } }
                 }
                 did_peer := RadioButtonFlat {
                     text: "Peer",
                     draw_text +: { color: (COLOR_TEXT) }
-                    animator: { disabled: { default: on } }
+                    animator +: { disabled: { default: @on } }
                 }
             }
 

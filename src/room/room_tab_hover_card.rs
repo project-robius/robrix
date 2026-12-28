@@ -33,6 +33,8 @@ script_mod! {
     mod.widgets.RoomTabHoverCard = #(RoomTabHoverCard::register_widget(vm)) {
         width: Fill, height: Fill
         flow: Overlay
+        // The card can extend past us, and a clipped view gets no mouse moves out there.
+        clip_x: false, clip_y: false
         tooltip := Tooltip {
             content := RoundedShadowView {
                 width: #(MAX_CARD_WIDTH)
@@ -421,15 +423,14 @@ impl RoomTabHoverCard {
 
 /// Returns the bounds of the given tab, or if it's partly scrolled out of view, where it'll be once it's fully in view.
 fn tab_rect_in_view(cx: &mut Cx, dock: &DockRef, tab_id: LiveId) -> Option<Rect> {
-    let geometry = dock.borrow()?.compact_dump(cx);
-    let tab = geometry.tab_headers.iter().find(|tab| tab.tab_id == tab_id)?;
-    let bar_rect = geometry.tabs.iter().find(|bar| bar.tabs_id == tab.tabs_id)?.rect;
-    let width = tab.rect.size.x.min(bar_rect.size.x);
-    let x = tab.rect.pos.x.min(bar_rect.pos.x + bar_rect.size.x - width).max(bar_rect.pos.x);
+    let bar_rect = dock.tab_bar_rect(cx, tab_id)?;
+    let tab_rect = dock.tab_widget(tab_id).borrow::<Tab>()?.area().rect(cx);
+    let width = tab_rect.size.x.min(bar_rect.size.x);
+    let x = tab_rect.pos.x.min(bar_rect.pos.x + bar_rect.size.x - width).max(bar_rect.pos.x);
     // A tab's visible shape starts 1 point after its area does.
     Some(Rect {
-        pos: dvec2(x + 1.0, tab.rect.pos.y),
-        size: dvec2(width - 1.0, tab.rect.size.y),
+        pos: dvec2(x + 1.0, tab_rect.pos.y),
+        size: dvec2(width - 1.0, tab_rect.size.y),
     })
 }
 

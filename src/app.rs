@@ -40,6 +40,10 @@ script_mod! {
                 window.inner_size: vec2(1280, 800)
                 window.title: "Robrix"
                 pass.clear_color: (COLOR_WINDOW_CLEAR)
+                // A narrow window still shows as much of our title as fits, never a blank caption.
+                caption_title_min_letters: 0
+                // Our caption only holds desktop controls; without window chrome, the home screen shows them.
+                caption_toolbar_without_chrome: false
                 caption_bar +: {
                     draw_bg.color: (COLOR_CAPTION_BAR_BG)
                     caption_label +: {
@@ -235,11 +239,19 @@ script_mod! {
 }
 
 // This runs before App::script_mod, so even the first frame uses the saved appearance.
-app_main!(App, configure: |cx| {
+// We bundle the Chinese and emoji fonts even on iOS, since makepad can't read iOS's own emoji font.
+app_main!(App, font_set: International, configure: |cx| {
     cx.set_global(AppearanceGlobal(persistence::load_appearance()));
     system_theme::init(cx);
     apply_simpler_text_rendering(cx, persistence::load_simpler_text_rendering());
+    // Android's native flings coast way too long, so we scroll the same way on every platform.
+    makepad_widgets::scroll_motion::set_native_android_touch(false);
 });
+
+/// Runs the whole app, which must be done from the process's main function.
+pub fn run() {
+    main()
+}
 
 #[derive(Script)]
 pub struct App {
@@ -271,6 +283,8 @@ impl ScriptHook for App {
 
 impl MatchEvent for App {
     fn handle_startup(&mut self, cx: &mut Cx) {
+        cx.set_partial_repainting(true);
+        cx.exit_on_second_back("Press back again to exit Robrix");
         self.lifecycle.has_ui = true;
         let main_window = self.ui.window(cx, ids!(main_window));
         if let Err(e) = self.window_geom.restore(cx, main_window) {
@@ -389,6 +403,7 @@ impl MatchEvent for App {
                     self.ui.remove_messages_modal(cx, ids!(remove_messages_modal.content)).reset();
                     self.ui.modal(cx, ids!(remove_messages_modal)).close(cx);
                     self.app_state = Default::default();
+                    self.lifecycle.is_app_state_loaded = false;
                     // We also need to broadcast those default values out,
                     // such that all other widgets can be reset to their default state.
                     self.app_state.app_prefs.broadcast_all(cx);
@@ -608,7 +623,12 @@ impl MatchEvent for App {
                     crate::notifications::on_visible_screens_changed(cx, &self.app_state);
                     continue;
                 }
+                Some(AppStateAction::NoAppStateToRestore) => {
+                    self.lifecycle.is_app_state_loaded = true;
+                    continue;
+                }
                 Some(AppStateAction::RestoreAppStateFromPersistentState(app_state)) => {
+                    self.lifecycle.is_app_state_loaded = true;
                     let old_app_state = std::mem::replace(&mut self.app_state, (**app_state).clone());
                     // Ignore the `logged_in` state that was stored persistently.
                     self.app_state.logged_in = old_app_state.logged_in;
@@ -710,6 +730,8 @@ impl MatchEvent for App {
             //
             // Note: other verification actions are handled by the verification modal itself.
             if let Some(VerificationAction::RequestReceived(state)) = action.downcast_ref() {
+                // Without a UI, a request waits here until Robrix opens, and it can end before that.
+                if state.request.is_cancelled() || state.request.is_done() { continue }
                 self.ui.verification_modal(cx, ids!(verification_modal.content))
                     .initialize_with_data(cx, state.clone());
                 self.ui.modal(cx, ids!(verification_modal)).open(cx);
@@ -980,6 +1002,8 @@ fn clear_all_app_state(cx: &mut Cx) {
 struct AppLifecycle {
     is_foreground: bool,
     is_active: bool,
+    /// Whether we're done loading the logged-in user's saved app state, even if there was none.
+    is_app_state_loaded: bool,
     last_app_state_save: Option<AppStateSaveFingerprint>,
     shutdown_started: bool,
     /// Whether this process started its UI, which a background launch, e.g., for a push, may never do.
@@ -991,6 +1015,7 @@ impl Default for AppLifecycle {
         Self {
             is_foreground: true,
             is_active: true,
+            is_app_state_loaded: false,
             last_app_state_save: None,
             shutdown_started: false,
             has_ui: false,
@@ -1029,9 +1054,13 @@ impl AppMain for App {
             .unwrap_or_else(|_| tracing_subscriber::EnvFilter::new(
                 "info,matrix_sdk::latest_events=warn,matrix_sdk_ui::timeline::tasks=error",
             ));
-        let _ = tracing_subscriber::fmt()
-            .with_env_filter(filter)
-            .try_init();
+        let logger = tracing_subscriber::fmt().with_env_filter(filter);
+        // Color codes only help a terminal; logcat and log files would show them as junk.
+        let _ = if std::io::IsTerminal::is_terminal(&std::io::stdout()) || std::env::var_os("CLICOLOR_FORCE").is_some() {
+            logger.try_init()
+        } else {
+            logger.with_ansi(false).try_init()
+        };
 
         // Before the notifications' single instance, which would take a later launch without the links it opens.
         crate::deep_links::init_process();
@@ -1044,6 +1073,22 @@ impl AppMain for App {
 
         // A push can start the Matrix core right away, which needs the app data dir above.
         crate::push::init_process();
+    }
+
+    // The OS starts us for a notification's reply or a push alone, which needs no window.
+    fn background_launch() -> bool {
+        true
+    }
+
+    // The user's chats are ours to protect, so only an ask made at launch (`--remote` or `MAKEPAD_REMOTE=1`)
+    // lets another process in.
+    fn remote_endpoint() -> RemoteEndpoint {
+        RemoteEndpoint::AgentOnly
+    }
+
+    // We draw too little to keep a computer's discrete GPU awake all day.
+    fn gpu_preference() -> GpuPreference {
+        GpuPreference::SystemDefault
     }
 
     fn script_mod(vm: &mut ScriptVm) -> makepad_widgets::ScriptValue {
@@ -1107,8 +1152,8 @@ impl AppMain for App {
 
         // Sync up our UI zoom override with the OS's DPI factor when it changes.
         if let Event::WindowGeomChange(e) = event {
+            self.window_geom.observe(cx, e);
             self.app_state.app_prefs.refresh_ui_zoom_override(cx);
-            self.window_geom.observe(&e.new_geom);
         }
 
         // The soft keyboard moves everything under a shown tooltip, which would then point at the wrong spot.
@@ -1202,6 +1247,7 @@ impl App {
                 MacosMenu::Sub {
                     name: "Robrix".into(),
                     items: vec![MacosMenu::Item {
+                        dock: false,
                         name: "Quit Robrix".into(),
                         command: live_id!(quit),
                         key: KeyCode::KeyQ,
@@ -1213,6 +1259,7 @@ impl App {
                     name: "View".into(),
                     items: vec![
                         MacosMenu::Item {
+                            dock: false,
                             name: "Zoom In".into(),
                             command: live_id!(zoom_in),
                             key: KeyCode::Equals,
@@ -1220,6 +1267,7 @@ impl App {
                             enabled: true,
                         },
                         MacosMenu::Item {
+                            dock: false,
                             name: "Zoom Out".into(),
                             command: live_id!(zoom_out),
                             key: KeyCode::Minus,
@@ -1228,6 +1276,7 @@ impl App {
                         },
                         MacosMenu::Line,
                         MacosMenu::Item {
+                            dock: false,
                             name: "Reset Zoom".into(),
                             command: live_id!(reset_zoom),
                             key: KeyCode::Key0,
@@ -1311,8 +1360,7 @@ impl App {
     }
 
     fn persist_runtime_state(&mut self, cx: &mut Cx, reason: &'static str) {
-        let window_ref = self.ui.window(cx, ids!(main_window));
-        if let Err(e) = self.window_geom.save(cx, window_ref) {
+        if let Err(e) = self.window_geom.save() {
             error!("Failed to save window state during {reason}. Error: {e}");
         }
         crate::notifications::save_state(cx);
@@ -1321,6 +1369,11 @@ impl App {
             log!("Skipping app state persistence during {reason}: no logged-in Matrix user.");
             return;
         };
+        // Until the saved app state is loaded, ours is only the defaults, which would overwrite it.
+        if !self.lifecycle.is_app_state_loaded {
+            log!("Skipping app state persistence during {reason}: the saved app state isn't loaded yet.");
+            return;
+        }
 
         self.app_state.room_pane_layout = room_pane::saved_layout();
         self.app_state.last_synced_at = get_last_synced_at(cx).or(self.app_state.last_synced_at);
@@ -1494,8 +1547,10 @@ impl AppState {
 #[derive(Clone, Default, Debug, Serialize, Deserialize)]
 pub struct SavedDockState {
     /// All items contained in the dock, keyed by their room or space ID.
+    #[serde(with = "crate::persistence::saved_dock::dock_items")]
     pub dock_items: HashMap<LiveId, DockItem>,
     /// The rooms that are currently open, keyed by their room or space ID.
+    #[serde(with = "crate::persistence::saved_dock::live_id_map")]
     pub open_rooms: FxHashMap<LiveId, SelectedRoom>,
     /// The order in which room/thread tabs were last viewed,
     /// from oldest at the front to most recent at the end.
@@ -1737,6 +1792,8 @@ pub enum AppStateAction {
     /// The given app state was loaded from persistent storage
     /// and is ready to be restored.
     RestoreAppStateFromPersistentState(Box<AppState>),
+    /// There was no saved app state in persistent storage, or it couldn't be loaded.
+    NoAppStateToRestore,
     /// The given room was successfully loaded from the homeserver
     /// and is now known to our client.
     ///

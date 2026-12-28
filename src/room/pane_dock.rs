@@ -15,7 +15,7 @@ use crate::{
     app::{AppStateAction, SelectedRoom},
     sliding_sync::{MatrixRequest, TimelineKind, submit_async_request},
     utils::{self, RoomNameId},
-    LivePtr, widget_ref_from_live_ptr,
+    LivePtr, scan_live_ptrs, widget_ref_from_live_ptr,
 };
 use super::{
     room_action_bar::RoomActionTooltip,
@@ -594,6 +594,11 @@ impl ScriptHook for RoomPaneDock {
 }
 
 impl Widget for RoomPaneDock {
+    fn scan(&mut self, cx: &mut Cx, scan: &ScanEvent, scope: &mut Scope) {
+        let templates = [self.members_pane, self.pinned_messages_pane, self.threads_pane, self.room_info_pane];
+        scan_live_ptrs(cx, scan, scope, &templates);
+    }
+
     fn handle_event(&mut self, cx: &mut Cx, event: &Event, scope: &mut Scope) {
         if !self.sides_assigned {
             self.sides_assigned = true;

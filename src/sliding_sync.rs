@@ -5272,6 +5272,7 @@ async fn start_matrix_client_login_and_sync(rt: Handle, requests: UnboundedRecei
                         is_account_switch,
                     ).await;
                     session_task_handles.push(join_handle);
+                    requests.notify_ui_attached();
                     // Attempt to load the previously-saved app state.
                     // One-shot, drops on its own; not tracked.
                     let app_state_load = handle_load_app_state(logged_in_user_id.clone(), requests.clone());
@@ -6566,9 +6567,11 @@ fn handle_load_app_state(user_id: OwnedUserId, notifications_sender: Notificatio
             Ok(None) => {
                 // No saved file (fresh install) or file was unreadable; nothing to restore.
                 notifications_sender.set_prefs(NotificationPrefs::default());
+                Cx::post_action(AppStateAction::NoAppStateToRestore);
             }
             Err(_e) => {
                 notifications_sender.set_prefs(NotificationPrefs::default());
+                Cx::post_action(AppStateAction::NoAppStateToRestore);
                 log!("Failed to restore app state from persistent storage: {_e}");
                 enqueue_popup_notification(
                     "Could not restore the previous session's app state.",

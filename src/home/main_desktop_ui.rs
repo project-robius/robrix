@@ -15,6 +15,8 @@ script_mod! {
 
     mod.widgets.MainDesktopUI = #(MainDesktopUI::register_widget(vm)) {
         flow: Overlay
+        // For the tab hover card, like our parent `home_page`.
+        clip_x: false, clip_y: false
 
         room_tabs: mod.widgets.RoomTabs {}
 

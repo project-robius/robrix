@@ -41,6 +41,7 @@ use crate::{
         html_or_plaintext::{HtmlOrPlaintextRef, HtmlOrPlaintextWidgetRefExt, RobrixHtmlLinkAction},
         popup_list::{PopupKind, enqueue_popup_notification},
     },
+    scan_live_ptrs,
     sliding_sync::{MatrixRequest, submit_async_request},
     utils::{self, unix_time_millis_to_datetime},
     widget_ref_from_live_ptr,
@@ -318,6 +319,10 @@ impl ScriptHook for MessageVersionList {
 }
 
 impl Widget for MessageVersionList {
+    fn scan(&mut self, cx: &mut Cx, scan: &ScanEvent, scope: &mut Scope) {
+        scan_live_ptrs(cx, scan, scope, &[self.entry]);
+    }
+
     fn handle_event(&mut self, cx: &mut Cx, event: &Event, scope: &mut Scope) {
         // The links and pills within each version can be clicked.
         for entry in &self.entries {

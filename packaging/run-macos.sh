@@ -110,6 +110,8 @@ stderr_pid=$!
 # directory, writes its pid here on the way in, and its exit status on the way out.
 export MAKEPAD_DEV_LAUNCH_DIR="$launch_dir"
 export MAKEPAD_DEV_WORKING_DIR="$working_dir"
+# With a FIFO for its output, the app can't tell that a terminal shows its logs.
+if [[ -t 1 ]]; then export CLICOLOR_FORCE=1; fi
 (trap '' INT; exec /usr/bin/open -n -W --stdout "$launch_dir/stdout" --stderr "$launch_dir/stderr" \
     "$bundle" --args "$@") &
 open_pid=$!

@@ -31,6 +31,7 @@ script_mod! {
             color: (COLOR_TRANSPARENT)
             color_hover: (COLOR_NAV_HISTORY_BUTTON_BG_HOVER)
             color_down: (COLOR_NAV_HISTORY_BUTTON_BG_DOWN)
+            color_disabled: (COLOR_TRANSPARENT)
         }
         draw_icon.color: (COLOR_FG_DISABLED)
         icon_walk: Walk{width: 18, height: 18}
