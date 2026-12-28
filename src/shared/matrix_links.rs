@@ -49,7 +49,7 @@ pub fn starts_with_matrix_link(text: &str) -> bool {
 
 /// Returns where each room address, room ID, user ID, and Matrix link is in `text`, which comes after `prev_char`,
 /// along with the URL of a link to that room or user.
-fn find_ids(prev_char: Option<char>, text: &[char]) -> Vec<(Range<usize>, String)> {
+pub fn find_ids(prev_char: Option<char>, text: &[char]) -> Vec<(Range<usize>, String)> {
     let mut ids = Vec::new();
     let mut prev_char = prev_char;
     let mut i = 0;

@@ -5,12 +5,12 @@ use url::Url;
 use unicode_segmentation::UnicodeSegmentation;
 use chrono::{DateTime, Duration, Local, TimeZone};
 use makepad_widgets::{error, log, Align, Cx, DrawText, Event, ImageRef, Inset, Rect, image_cache::{looks_like_svg, ImageError}};
-use matrix_sdk::{HttpError, RefreshTokenError, authentication::oauth::error::{OAuthAuthorizationCodeError, OAuthClientRegistrationError, OAuthDiscoveryError, OAuthError, OAuthTokenRevocationError, RequestTokenError}, media::{MediaFormat, MediaThumbnailSettings}, reqwest::StatusCode, ruma::{api::{client::media::get_content_thumbnail::v3::Method, error::{ErrorBody, ErrorKind}}, events::room::message::{MessageFormat, MessageType}, html::{ElementData, Html, NodeRef, SanitizerConfig}, matrix_uri::MatrixId, MatrixToUri, MatrixUri, MilliSecondsSinceUnixEpoch, OwnedRoomAliasId, OwnedRoomId, OwnedServerName, RoomAliasId, RoomId}, RoomDisplayName};
+use matrix_sdk::{HttpError, RefreshTokenError, authentication::oauth::error::{OAuthAuthorizationCodeError, OAuthClientRegistrationError, OAuthDiscoveryError, OAuthError, OAuthTokenRevocationError, RequestTokenError}, media::{MediaFormat, MediaThumbnailSettings}, reqwest::StatusCode, ruma::{api::{client::media::get_content_thumbnail::v3::Method, error::{ErrorBody, ErrorKind}}, events::room::message::{FormattedBody, MessageFormat, MessageType}, html::{ElementData, Html, NodeRef, SanitizerConfig}, matrix_uri::MatrixId, MatrixToUri, MatrixUri, MilliSecondsSinceUnixEpoch, OwnedRoomAliasId, OwnedRoomId, OwnedServerName, RoomAliasId, RoomId}, RoomDisplayName};
 use matrix_sdk_ui::{spaces::SpaceRoom, timeline::{EventTimelineItem, PaginationError, TimelineDetails}};
 
 use crate::{
     settings::{settings_catalog::parse_settings_link, settings_screen::open_settings},
-    shared::{matrix_links::{add_matrix_links, get_server_name_len, starts_user_id, starts_with_matrix_link}, popup_list::{enqueue_popup_notification, PopupKind}},
+    shared::{matrix_links::{add_matrix_links, find_ids, get_server_name_len, starts_user_id, starts_with_matrix_link}, popup_list::{enqueue_popup_notification, PopupKind}},
     sliding_sync::{submit_async_request, MatrixRequest, TimelineKind},
     space_service_sync::SpaceRoomExt,
 };
@@ -128,16 +128,54 @@ pub fn plain_body_from_markdown(markdown: &str) -> String {
     body
 }
 
-/// Returns the given message, which ruma made from Markdown, with the plain-text body that the spec asks for.
+/// Returns the HTML body of a message written in the given Markdown, or `None` if it doesn't need one.
 ///
-/// See [`plain_body_from_markdown()`].
-pub fn with_plain_body(mut msgtype: MessageType) -> MessageType {
-    match &mut msgtype {
-        MessageType::Text(content) => content.body = plain_body_from_markdown(&content.body),
-        MessageType::Emote(content) => content.body = plain_body_from_markdown(&content.body),
-        MessageType::Notice(content) => content.body = plain_body_from_markdown(&content.body),
-        _ => {}
+/// Unlike ruma, this keeps every bare link, room address, and ID as it was typed, even if a part of it looks like Markdown,
+/// e.g., the `__main__` in `https://docs.python.org/3/library/__main__.html`.
+pub fn formatted_body_from_markdown(markdown: &str) -> Option<FormattedBody> {
+    use pulldown_cmark::{Event, Parser, Tag};
+
+    let text: Vec<char> = markdown.chars().collect();
+    let char_starts: Vec<usize> = markdown.char_indices().map(|(start, _)| start).collect();
+    let get_char_index = |byte_index| char_starts.partition_point(|&start| start < byte_index);
+    // The first and last character of each part that has a format.
+    let formatted_parts: Vec<(usize, usize)> = Parser::new_ext(markdown, MARKDOWN_OPTIONS).into_offset_iter()
+        .filter(|(event, _)| matches!(event, Event::Start(Tag::Emphasis | Tag::Strong | Tag::Strikethrough)))
+        .map(|(_, range)| (get_char_index(range.start), get_char_index(range.end) - 1))
+        .collect();
+    let mut is_escaped = vec![false; text.len()];
+    for (link, _) in find_urls(&text).into_iter().chain(find_ids(None, &text)) {
+        let is_broken_up = formatted_parts.iter().any(|(first, last)| link.contains(first)
+            // The last `_` in `_https://robrix.app/docs_` counts as part of the link, but still ends the format.
+            || link.contains(last) && text[*last..link.end].iter().any(|c| c.is_alphanumeric())
+        );
+        if is_broken_up {
+            is_escaped[link].fill(true);
+        }
     }
+    let mut escaped_markdown = String::with_capacity(markdown.len());
+    for (c, is_escaped) in text.into_iter().zip(is_escaped) {
+        if is_escaped && c.is_ascii_punctuation() {
+            escaped_markdown.push('\\');
+        }
+        escaped_markdown.push(c);
+    }
+    FormattedBody::markdown(escaped_markdown)
+}
+
+/// Returns the given message, which ruma made from Markdown, with the plain-text body that the spec asks for
+/// and an HTML body that keeps bare links whole.
+///
+/// See [`plain_body_from_markdown()`] and [`formatted_body_from_markdown()`].
+pub fn with_fixed_bodies(mut msgtype: MessageType) -> MessageType {
+    let (body, formatted) = match &mut msgtype {
+        MessageType::Text(content) => (&mut content.body, &mut content.formatted),
+        MessageType::Emote(content) => (&mut content.body, &mut content.formatted),
+        MessageType::Notice(content) => (&mut content.body, &mut content.formatted),
+        _ => return msgtype,
+    };
+    *formatted = formatted_body_from_markdown(body);
+    *body = plain_body_from_markdown(body);
     msgtype
 }
 
