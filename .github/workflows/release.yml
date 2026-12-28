@@ -691,6 +691,17 @@ jobs:
           asset_name_template: __APP__-__VERSION__-__PLATFORM__-__ARCH__.__EXT__
           uploadUpdaterJson: false
 
+      ## Without a release, the APK can be downloaded from the run's page, to try it out.
+      - name: Save the APK
+        if: ${{ needs.create_release.outputs.release_id == '' }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: robrix-android-${{ matrix.abi }}
+          path: |
+            target/android/makepad-android-apk/robrix/apk/*.apk
+            !target/android/makepad-android-apk/robrix/apk/*.unaligned.apk
+          if-no-files-found: error
+
   for_google_play:
     name: Release Robrix on Google Play
     needs: [check_tag_version, determine_matrices]
