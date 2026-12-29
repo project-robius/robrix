@@ -41,13 +41,30 @@
                   pname = "robrix";
                   version = (fromTOML (builtins.readFile ./Cargo.toml)).package.version;
                   src = ./.;
-                  nativeBuildInputs = [ pkgs.pkg-config pkgs.cmake ];
+                  nativeBuildInputs = [ pkgs.pkg-config pkgs.cmake pkgs.copyDesktopItems ];
+                  desktopItems = [
+                    (pkgs.makeDesktopItem {
+                      name = "robrix";
+                      desktopName = "Robrix";
+                      comment = "Chat on Matrix";
+                      exec = "robrix %u";
+                      icon = "robrix";
+                      categories = [ "Network" "InstantMessaging" ];
+                      mimeTypes = map (scheme: "x-scheme-handler/${scheme}") [
+                        "matrix" "robrix" "rs.robius.robrix"
+                      ];
+                      startupWMClass = "robrix";
+                      startupNotify = true;
+                      extraConfig."X-GNOME-UsesNotifications" = "true";
+                    })
+                  ];
                   preBuild = ''
                     # Build the AWS-LC version bundled with aws-lc-sys.
                     unset AWS_LC_SYS_USE_SYSTEM
                     export MAKEPAD_PACKAGE_DIR="$out/share/robrix"
                   '';
                   postInstall = ''
+                    install -Dm644 resources/icon_256.png "$out/share/icons/hicolor/256x256/apps/robrix.png"
                     mkdir -p "$out/share/robrix"/{robrix,makepad_widgets}
                     cp -R resources "$out/share/robrix/robrix/"
                     cp -R ../cargo-vendor-dir/git/makepad-widgets-*/resources "$out/share/robrix/makepad_widgets/"
