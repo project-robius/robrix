@@ -52,7 +52,7 @@ use crate::home::unread_jumps::{UnreadJumps, UnreadPillsRef, UnreadPillsWidgetEx
 use crate::home::state_event_group::{self, StateEventGroupHeaderWidgetRefExt, StateEventGroups};
 use crate::home::small_state_event::{populate_small_state_event, populate_group_summary_item};
 use crate::home::room_creation_item::{get_creation_item_to_redraw, populate_room_creation_item};
-use crate::home::timeline_items::{ChangedItems, GroupEdge, ItemDraw, PendingKnocks, TimelineInfo, date_divider_text, divider_span_end, event_closest_to, goes_back_to, index_of_event, index_of_timeline_event, is_timeline_event, item_draw, uses_compact_view};
+use crate::home::timeline_items::{ChangedItems, GroupEdge, ItemDraw, PendingKnocks, TimelineInfo, date_divider_text, divider_span_end, event_closest_to, goes_back_to, index_of_event, index_of_timeline_event, is_continued_by_next_message, is_timeline_event, item_draw, uses_compact_view};
 use crate::room::{
     membership::{RoomMembership, RoomMembershipChanged, get_or_fetch_room_membership, get_room_membership},
     pane_dock::{RoomPaneDockAction, RoomPaneDockWidgetExt, RoomPaneDockWidgetRefExt, SavedRoomPane},
@@ -63,12 +63,13 @@ use crate::room::{
 };
 use crate::home::failed_send_banner::{BlockedSend, FailedSendBannerWidgetExt};
 use crate::home::identity_reset_banner::{IdentityReset, IdentityResetBannerWidgetExt};
-use crate::home::message_action_bar::{ActionBarButton, MessageActionBarLayer, MessageActionBarRef, MessageActionBarWidgetRefExt};
+use crate::home::message_action_bar::{ActionBarButton, AVOID_GAP, BAR_HEIGHT as ACTION_BAR_HEIGHT, MESSAGE_RIGHT_INSET, MessageActionBarLayer, MessageActionBarRef, MessageActionBarWidgetRefExt};
 use crate::home::message_swipe::{MessageSwipe, ReplyOrEdit, SwipeUpdate};
+use crate::home::speech_bubble::{BubbleStyle, SpeechBubbleRef, SpeechBubbleWidgetRefExt};
 use crate::home::message_footer::{MessageFooterRef, link_footer_to_message};
 use crate::home::send_status_indicator::{SendStatusIndicatorAction, SendStatusIndicatorRef, SendStatusIndicatorWidgetExt, unsent_deletion_state, unsent_edit_state};
 use crate::room::room_input_bar::RoomInputBarWidgetExt;
-use crate::settings::app_preferences::{AppPreferencesAction, AppPreferencesGlobal, MarkAsReadBehavior, preferred_receipt_type};
+use crate::settings::app_preferences::{AppPreferencesAction, AppPreferencesGlobal, MarkAsReadBehavior, TimelineLayout, preferred_receipt_type};
 use crate::settings::media_preview_config::RoomMediaRules;
 use crate::unreads_sync::{UnreadMention, Unreads};
 use crate::{LivePtr, widget_ref_from_live_ptr};
@@ -137,6 +138,9 @@ const LEFT_GUTTER_FRACTION: f64 = 0.15;
 /// How much more room the action bar leaves beside a message on the right side than beside a button,
 /// which makes it as far from the text as the timestamp on the other side.
 const ACTION_BAR_EXTRA_GAP: f64 = 10.0;
+/// How far the action bar can stick out above a speech bubble to leave the bubble's timestamp free.
+/// Any further, and it would cover the timestamp of the message above.
+const ACTION_BAR_MAX_OVERHANG: f64 = 12.0;
 
 
 static UNNAMED_ROOM: &str = "Unnamed Room";
@@ -324,11 +328,14 @@ script_mod! {
             icon_walk: Walk{ width: 25, height: 25, margin: Inset{top: 3, right: 7} }
         }
 
-        thread_summary_latest := MessageHtml {
-            max_lines: 2
-            text_overflow: Ellipsis
-            // A two-line preview keeps its paragraphs close together.
-            paragraph_margin: Inset{ top: 0.33, bottom: 0.33 }
+        thread_summary_latest_view := View {
+            width: Fill, height: Fit
+            thread_summary_latest := MessageHtml {
+                max_lines: 2
+                text_overflow: Ellipsis
+                // A two-line preview keeps its paragraphs close together.
+                paragraph_margin: Inset{ top: 0.33, bottom: 0.33 }
+            }
         }
     }
 
@@ -370,6 +377,8 @@ script_mod! {
         // Floats over this message while the mouse hovers over it.
         // It isn't part of this message's layout, so showing it never moves anything.
         action_bar: mod.widgets.MessageActionBar {}
+        // Wraps this message if the timeline's layout has speech bubbles.
+        speech_bubble: mod.widgets.SpeechBubble {}
         // Swiping this message to the left with a finger replies to it, or edits it if it's the user's own.
         swipe: mod.widgets.MessageSwipe {}
 
@@ -378,6 +387,8 @@ script_mod! {
             highlight: instance(0.0)
             hover: instance(0.0)
             mention: instance(0.0)
+            // Whether this message is in a speech bubble, which shows all of these itself.
+            in_bubble: instance(0.0)
             color: instance((COLOR_PRIMARY)) // default color)
             color_hover: instance(COLOR_LIST_ITEM_BG_HOVER)
             color_mention: uniform(COLOR_MENTION_HIGHLIGHT_BG)
@@ -390,7 +401,7 @@ script_mod! {
             border_inset: uniform(vec4(4.0, 0.0, 4.0, 0.0))
 
             pixel: fn() {
-                if self.hover + self.highlight + self.mention <= 0.0 {
+                if (self.hover + self.highlight + self.mention) * (1.0 - self.in_bubble) <= 0.0 {
                     return vec4(0.0);
                 }
                 let mut fill_color = self.color;
@@ -6462,6 +6473,8 @@ fn populate_message_view(
         || shown_media.contains(&event_tl_item.identifier());
     // The list item that the message is drawn in, if that also contains a group's header or collapse line.
     let mut group_edge_item = None;
+    // Whether the message only has something like a sticker, which looks better without a speech bubble around it.
+    let mut needs_no_bubble = false;
 
     let (item, used_cached_item) = match &msg_like_content.kind {
         MsgLikeKind::Message(msg) => {
@@ -6489,6 +6502,7 @@ fn populate_message_view(
                         _ => cx.global::<AppPreferencesGlobal>().0.enlarge_emoji_only_messages
                             && event_tl_item.contains_only_emojis(),
                     };
+                    needs_no_bubble = is_emoji_only && !is_notice;
                     let template = match (is_notice, is_emoji_only, use_compact_view) {
                         (false, false, false) => id!(Message),
                         (false, false, true) => id!(CondensedMessage),
@@ -6815,6 +6829,7 @@ fn populate_message_view(
         // Handle sticker messages that are static images.
         MsgLikeKind::Sticker(sticker) => {
             has_html_body = false;
+            needs_no_bubble = true;
             let StickerEventContent { body, info, source, .. } = sticker.content();
             let template = if use_compact_view {
                 id!(CondensedImageMessage)
@@ -6988,6 +7003,14 @@ fn populate_message_view(
         .map(|info| download_display_state(media_source_mxc(&info.media_source), pending_downloads, downloaded_files))
         .unwrap_or_default();
     let is_reply_expanded = expanded_reply_previews.contains(timeline_event_id);
+    let has_bubble_layout = cx.global::<AppPreferencesGlobal>().0.timeline_layout == TimelineLayout::SpeechBubbles;
+    let bubble_style = has_bubble_layout.then(|| BubbleStyle {
+        is_own: event_tl_item.is_own(),
+        is_continuation: use_compact_view && !is_server_notice,
+        is_continued: is_continued_by_next_message(tl_items, state_event_groups, item_id),
+        is_mention: message_details.should_be_highlighted,
+        is_bare: needs_no_bubble && !message_details.should_be_highlighted && msg_like_content.in_reply_to.is_none(),
+    });
     item.as_message().set_data(
         cx,
         message_details,
@@ -7000,6 +7023,7 @@ fn populate_message_view(
         is_blocked_by_failed_send,
         is_room_encrypted,
         can_mention_sender,
+        bubble_style,
     );
 
 
@@ -8151,6 +8175,8 @@ pub struct Message {
     #[live] transfer_icon_color_disabled: Vec4f,
     /// The template of the action bar that floats over this message while the mouse hovers over it.
     #[live] action_bar: Option<LivePtr>,
+    /// The template of the speech bubble around this message, if the timeline's layout has those.
+    #[live] speech_bubble: Option<LivePtr>,
     /// A finger can swipe this message to the left to reply to it or edit it.
     #[live] swipe: MessageSwipe,
 
@@ -8172,6 +8198,10 @@ pub struct Message {
     #[rust] pending_mention: Option<(Timer, OwnedUserId, String)>,
     /// Whether we're on the right side of the timeline, see [`Self::set_on_right()`].
     #[rust] is_on_right: bool,
+    /// What our speech bubble looks like, if we're in one.
+    #[rust] bubble_style: Option<BubbleStyle>,
+    /// Our speech bubble, which we only build from its template once we need it.
+    #[rust] speech_bubble_ref: Option<SpeechBubbleRef>,
     /// Whether our action bar is shown, which it is while the mouse hovers over this message.
     #[rust] is_action_bar_shown: bool,
     /// The action bar, which we only build from its template once it's first shown.
@@ -8210,7 +8240,8 @@ impl ScriptHook for Message {
         self.footer = None;
         self.poll_view = None;
         self.sender_name_label = None;
-        // A reload never reaches the action bar that we built from its template, so we build it again.
+        // A reload never reaches what we built from a template, so we build it again.
+        self.speech_bubble_ref = None;
         self.action_bar_ref = None;
         self.is_action_bar_shown = false;
         self.swipe.reset();
@@ -8535,14 +8566,17 @@ impl Widget for Message {
                 self.handle_action_bar_click(cx, button, popup_anchor);
             }
         }
+
+        self.update_bubble(cx);
     }
 
     fn draw_walk(&mut self, cx: &mut Cx2d, scope: &mut Scope, walk: Walk) -> DrawStep {
         if self.animator.is_animating() {
             self.animator.next_frame = cx.new_next_frame();
         }
-        let mention = if self.details.as_ref().is_some_and(|d| d.should_be_highlighted) { 1.0 } else { 0.0 };
-        self.view.draw_bg.set_dyn_instance(cx, id!(mention), &[mention]);
+        let is_mention = self.details.as_ref().is_some_and(|d| d.should_be_highlighted);
+        self.view.draw_bg.set_dyn_instance(cx, id!(mention), &[if is_mention { 1.0 } else { 0.0 }]);
+        self.view.draw_bg.set_dyn_instance(cx, id!(in_bubble), &[if self.bubble_style.is_some() { 1.0 } else { 0.0 }]);
         if self.is_on_right {
             let timeline_width = cx.turtle().inner_width();
             self.set_left_gutter(cx, LEFT_GUTTER_MIN_WIDTH.max(timeline_width * LEFT_GUTTER_FRACTION));
@@ -8553,7 +8587,10 @@ impl Widget for Message {
         let mut walk = walk;
         walk.margin.left -= offset;
         walk.margin.right += offset;
-        let step = self.view.draw_walk(cx, scope, walk);
+        let step = match self.bubble_style {
+            Some(style) => self.draw_in_bubble(cx, scope, walk, style),
+            None => self.view.draw_walk(cx, scope, walk),
+        };
         if step.is_done() {
             let rect = self.view.area().rect(cx);
             self.swipe.set_area(cx, Rect { pos: dvec2(rect.pos.x + offset, rect.pos.y), size: rect.size });
@@ -8563,6 +8600,36 @@ impl Widget for Message {
 }
 
 impl Message {
+    /// Draws our view with only a speech bubble in it, which draws everything that's usually in our view itself.
+    fn draw_in_bubble(&mut self, cx: &mut Cx2d, scope: &mut Scope, walk: Walk, style: BubbleStyle) -> DrawStep {
+        let bubble = self.speech_bubble_ref.get_or_insert_with(|| {
+            let bubble = widget_ref_from_live_ptr(cx, self.speech_bubble).as_speech_bubble();
+            bubble.set_message(cx, &self.view);
+            bubble
+        }).clone();
+        bubble.set_style(style);
+        self.update_bubble(cx);
+
+        let children = std::mem::take(&mut self.view.children);
+        self.view.children.push((id!(speech_bubble), (*bubble).clone()));
+        let step = self.view.draw_walk(cx, scope, walk);
+        self.view.children = children;
+        step
+    }
+
+    /// Makes our speech bubble show whether we're hovered over or highlighted, if we're in one.
+    fn update_bubble(&self, cx: &mut Cx) {
+        if self.bubble_style.is_some()
+            && let Some(bubble) = &self.speech_bubble_ref
+        {
+            // Our animator changes these values of our own background, which isn't visible then.
+            let [mut hover, mut highlight] = [[0.0]; 2];
+            self.view.draw_bg.get_instance(cx, id!(hover), &mut hover);
+            self.view.draw_bg.get_instance(cx, id!(highlight), &mut highlight);
+            bubble.set_hover_and_highlight(cx, hover[0], highlight[0]);
+        }
+    }
+
     /// Returns the reply preview, or an empty ref if this message has never shown one.
     fn replied_to_message_view(&mut self, cx: &mut Cx) -> CollapsiblePreviewRef {
         if let Some(reply) = &self.replied_to_message_view {
@@ -8711,6 +8778,7 @@ impl Message {
     /// The action bar moves aside for the buttons that float over the timeline at `floating_buttons`,
     /// and for our read receipts and send status, which are often at the end of our last line.
     /// If we're on the right side, it also moves aside for our avatar and timestamp, and for any short content.
+    /// If we're in a speech bubble, see [`place_action_bar_at_bubble()`].
     pub fn draw_action_bar(
         &mut self,
         cx: &mut Cx2d,
@@ -8729,14 +8797,28 @@ impl Message {
         }
         let mut message_rect = area.rect(cx);
         let read_receipts = self.view.widget(cx, ids!(avatar_row)).area().rect(cx);
-        let mut avoid = if self.is_on_right {
-            // The read receipts are at our left edge, so the action bar can only go as far as them.
+        // The read receipts can be at our left edge, in which case the action bar can only go as far as them.
+        let is_own_bubble = self.bubble_style.is_some_and(|style| style.is_own);
+        if self.is_on_right || is_own_bubble {
             let left = message_rect.pos.x.max(read_receipts.pos.x + read_receipts.size.x);
             message_rect.size.x -= left - message_rect.pos.x;
             message_rect.pos.x = left;
-            self.get_content_to_avoid_on_right(cx, message_rect, action_bar.full_width())
+        }
+        let bar_width = action_bar.full_width();
+        let bubble = self.speech_bubble_ref.as_ref().filter(|_| self.bubble_style.is_some());
+        let (message_rect, mut avoid) = if let Some(bubble) = bubble {
+            place_action_bar_at_bubble(
+                bubble.get_rect(cx),
+                bubble.get_timestamp_rect(cx),
+                is_own_bubble,
+                message_rect,
+                read_receipts,
+                bar_width,
+            )
+        } else if self.is_on_right {
+            (message_rect, self.get_content_to_avoid_on_right(cx, message_rect, bar_width))
         } else {
-            vec![read_receipts, self.send_status_indicator(cx).area().rect(cx)]
+            (message_rect, vec![read_receipts, self.send_status_indicator(cx).area().rect(cx)])
         };
         avoid.extend_from_slice(floating_buttons);
         // Ones that aren't shown have no size.
@@ -8921,6 +9003,7 @@ impl Message {
         is_blocked_by_failed_send: bool,
         is_room_encrypted: bool,
         can_mention_sender: bool,
+        bubble_style: Option<BubbleStyle>,
     ) {
         let prev_section_visible = self.is_download_section_shown;
         let prev_state = self.download_state;
@@ -8991,8 +9074,10 @@ impl Message {
             section.widget(cx, ids!(name_label)).set_visible(cx, status.is_none());
         }
         self.download_state = download_state;
-        let is_on_right = event_tl_item.is_own() && cx.global::<AppPreferencesGlobal>().0.show_own_messages_on_right;
+        let is_on_right = event_tl_item.is_own()
+            && cx.global::<AppPreferencesGlobal>().0.timeline_layout == TimelineLayout::OwnOnRight;
         self.set_on_right(cx, is_on_right);
+        self.bubble_style = bubble_style;
         // What can be done to this message may have changed, e.g., once it was sent.
         if self.is_action_bar_shown {
             self.update_action_bar_buttons(cx);
@@ -9129,10 +9214,59 @@ impl MessageRef {
         is_blocked_by_failed_send: bool,
         is_room_encrypted: bool,
         can_mention_sender: bool,
+        bubble_style: Option<BubbleStyle>,
     ) {
         let Some(mut inner) = self.borrow_mut() else { return };
-        inner.set_data(cx, details, event_tl_item, download_info, shows_download_section, download_state, is_reply_expanded, is_newest_sent, is_blocked_by_failed_send, is_room_encrypted, can_mention_sender);
+        inner.set_data(cx, details, event_tl_item, download_info, shows_download_section, download_state, is_reply_expanded, is_newest_sent, is_blocked_by_failed_send, is_room_encrypted, can_mention_sender, bubble_style);
     }
+}
+
+/// Returns where an action bar of the given `bar_width` goes for a message in a speech `bubble`:
+/// the part of its `message_rect` that the bar is placed over, and what the bar moves aside for.
+///
+/// The bar goes beside the bubble if there's room, except that it stays on the right side for the user's own long messages.
+/// Otherwise, it goes over the top right corner of the bubble, but never over the `timestamp` or what's next to that,
+/// so that these can still be hovered over.
+fn place_action_bar_at_bubble(
+    bubble: Rect,
+    mut timestamp: Rect,
+    is_own: bool,
+    mut message_rect: Rect,
+    read_receipts: Rect,
+    bar_width: f64,
+) -> (Rect, Vec<Rect>) {
+    let fits_beside = if is_own {
+        let is_short = bubble.size.x < 3.0 * bar_width;
+        is_short && bubble.pos.x - message_rect.pos.x > bar_width + 2.0 * ACTION_BAR_EXTRA_GAP
+    } else {
+        let right = bubble.pos.x + bubble.size.x + ACTION_BAR_EXTRA_GAP + bar_width;
+        let max_right = message_rect.pos.x + message_rect.size.x - MESSAGE_RIGHT_INSET;
+        message_rect.size.x -= (max_right - right).max(0.0);
+        // The read receipts are on the same line as the timestamp, if there are any.
+        let is_free = read_receipts.size.x <= 0.0 || right + AVOID_GAP <= read_receipts.pos.x;
+        right <= max_right && is_free
+    };
+
+    // If the bar goes over the bubble, it's above the timestamp, or to the left of it if there's too little room above.
+    let bottom = timestamp.pos.y - AVOID_GAP;
+    let overhang = bubble.pos.y + ACTION_BAR_HEIGHT - bottom;
+    (message_rect.pos.y, message_rect.size.y) = if fits_beside || overhang > ACTION_BAR_MAX_OVERHANG {
+        (bubble.pos.y, bubble.size.y)
+    } else {
+        let top = bubble.pos.y - overhang.max(0.0);
+        (top, bottom - top)
+    };
+
+    timestamp.pos.x -= ACTION_BAR_EXTRA_GAP - AVOID_GAP;
+    let avoid = if !is_own {
+        vec![read_receipts, timestamp]
+    } else if fits_beside {
+        let left = bubble.pos.x - (ACTION_BAR_EXTRA_GAP - AVOID_GAP);
+        vec![Rect { pos: dvec2(left, bubble.pos.y), size: bubble.size }]
+    } else {
+        vec![timestamp]
+    };
+    (message_rect, avoid)
 }
 
 /// Draws the action bar of the message that the mouse hovers over, within the timeline's list,

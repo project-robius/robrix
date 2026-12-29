@@ -6,6 +6,7 @@ pub mod settings_screen;
 pub mod settings_catalog;
 pub mod settings_widgets;
 pub mod segmented_control;
+pub mod timeline_layout_picker;
 pub mod account_settings;
 pub mod appearance_settings;
 pub mod message_settings;
@@ -24,6 +25,7 @@ pub mod system_theme;
 pub fn script_mod(vm: &mut ScriptVm) {
     // `settings_widgets` is registered earlier by the app, since the TSP Wallet's settings use it too.
     account_settings::script_mod(vm);
+    timeline_layout_picker::script_mod(vm);
     appearance_settings::script_mod(vm);
     message_settings::script_mod(vm);
     media_settings::script_mod(vm);

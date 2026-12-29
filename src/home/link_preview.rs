@@ -400,6 +400,12 @@ pub struct LinkPreview {
     /// Each card is a widget instantiated from one of the above templates.
     #[rust]
     cards: Vec<LinkPreviewCard>,
+    /// The background color that our cards have when they aren't hovered over, unless we still have to set it.
+    #[rust]
+    card_color: Option<Vec4f>,
+    /// What to use instead of the usual `card_bg_color`, see [`LinkPreviewRef::draw_with_box_color()`].
+    #[rust]
+    box_color: Option<Vec4f>,
     #[layout]
     layout: Layout,
     #[rust]
@@ -419,6 +425,7 @@ impl ScriptHook for LinkPreview {
                 }
             }
             self.cards = cards;
+            self.card_color = None;
         }
     }
 }
@@ -466,10 +473,11 @@ impl WidgetNode for LinkPreview {
 
 impl Widget for LinkPreview {
     fn handle_event(&mut self, cx: &mut Cx, event: &Event, scope: &mut Scope) {
+        let card_color = self.card_color.unwrap_or(self.card_bg_color);
         // clear hovers on every link preview card and the show more/fewer buttons
         if let Event::ClearHover = event {
             for card in self.cards.iter() {
-                set_view_bg_color(cx, &card.view, self.card_bg_color);
+                set_view_bg_color(cx, &card.view, card_color);
             }
             self.button(cx, ids!(collapsible_buttons.expand_button)).reset_hover(cx);
             self.button(cx, ids!(collapsible_buttons.collapse_button)).reset_hover(cx);
@@ -493,11 +501,11 @@ impl Widget for LinkPreview {
                     set_view_bg_color(cx, &card.view, self.card_bg_color_hover);
                 }
                 Hit::FingerHoverOut(_) => {
-                    set_view_bg_color(cx, &card.view, self.card_bg_color);
+                    set_view_bg_color(cx, &card.view, card_color);
                 }
                 Hit::FingerUp(fe) => {
                     // return to normal bg color
-                    set_view_bg_color(cx, &card.view, self.card_bg_color);
+                    set_view_bg_color(cx, &card.view, card_color);
                     if fe.is_over && fe.is_primary_hit() && fe.was_tap() {
                         // Clicking a hidden image shows it, and clicking the rest of the card opens the link.
                         let is_on_hidden_image = card.view.lazy_view(cx, ids!(image_view.placeholder.show_image_label)).visible()
@@ -524,6 +532,13 @@ impl Widget for LinkPreview {
     }
 
     fn draw_walk(&mut self, cx: &mut Cx2d, scope: &mut Scope, walk: Walk) -> DrawStep {
+        let card_color = self.box_color.unwrap_or(self.card_bg_color);
+        if self.card_color != Some(card_color) {
+            self.card_color = Some(card_color);
+            for card in self.cards.iter() {
+                set_view_bg_color(cx, &card.view, card_color);
+            }
+        }
         // First, draw as many cards as should be visible.
         let num_visible = if self.is_expanded { self.cards.len() } else { MAX_DEFAULT_VISIBLE_PREVIEWS };
         for card in self.cards.iter_mut().take(num_visible) {
@@ -567,6 +582,24 @@ impl LinkPreview {
 }
 
 impl LinkPreviewRef {
+    /// Returns whether there are no link previews to show.
+    pub fn is_empty(&self) -> bool {
+        self.borrow().is_none_or(|inner| inner.cards.is_empty())
+    }
+
+    /// Draws these link previews with the given background color instead of their usual one,
+    /// e.g., on a background with a color of its own.
+    pub fn draw_with_box_color(&self, cx: &mut Cx2d, scope: &mut Scope, color: Vec4f) {
+        let set_box_color = |color| {
+            if let Some(mut inner) = self.borrow_mut() {
+                inner.box_color = color;
+            }
+        };
+        set_box_color(Some(color));
+        self.draw_all(cx, scope);
+        set_box_color(None);
+    }
+
     /// If the user just expanded or collapsed these link previews, returns whether they're now expanded.
     pub fn toggled(&self, actions: &Actions) -> Option<bool> {
         actions.filter_widget_actions(self.widget_uid()).find_map(|action| match action.cast() {
@@ -679,6 +712,7 @@ impl LinkPreviewRef {
                 card.view.text_or_image(cx, ids!(image_view.image)).clear(cx);
                 inner.cards.push(card);
             }
+            inner.card_color = None;
             // Tell the widget tree to pick up the list of new cards
             cx.widget_tree_mark_dirty(inner.widget_uid());
             inner.is_expanded = false;

@@ -31,7 +31,7 @@ pub struct UsernameLabel {
     #[source] source: ScriptObjectRef,
     #[walk] walk: Walk,
     /// Draws both the name and the user ID, the latter in a smaller font.
-    #[redraw] #[live] draw_text: DrawText,
+    #[redraw] #[live] pub draw_text: DrawText,
     /// The user's name, or another text shown in its place (e.g., while it's loading).
     #[live] text: ArcStringMut,
     /// How big the user ID's font is compared to the name's.

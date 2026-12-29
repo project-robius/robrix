@@ -19,15 +19,15 @@ const BUTTON_SPACING: f64 = 3.0;
 /// The space around the action bar's buttons.
 const BAR_PADDING: f64 = 3.0;
 /// The action bar's height.
-const BAR_HEIGHT: f64 = BUTTON_SIZE + 2.0 * BAR_PADDING;
+pub const BAR_HEIGHT: f64 = BUTTON_SIZE + 2.0 * BAR_PADDING;
 /// How far the action bar is from the top (or bottom) edge of its message.
 const MESSAGE_EDGE_INSET: f64 = 4.0;
 /// How far the action bar is from the right edge of its message, which keeps it clear of the timeline's scroll bar.
-const MESSAGE_RIGHT_INSET: f64 = 12.0;
+pub const MESSAGE_RIGHT_INSET: f64 = 12.0;
 /// The space between a button in the action bar and the menu or emoji picker that it opens beneath itself.
 const POPUP_GAP: f64 = 4.0;
 /// The least space between the action bar and something that it moves aside for.
-const AVOID_GAP: f64 = 4.0;
+pub const AVOID_GAP: f64 = 4.0;
 
 script_mod! {
     use mod.prelude.widgets.*

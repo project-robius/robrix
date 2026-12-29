@@ -26,6 +26,7 @@ pub mod message_double_tap;
 pub mod message_footer;
 pub mod message_shield;
 pub mod message_swipe;
+pub mod speech_bubble;
 pub mod room_pane_screen;
 pub mod room_screen;
 pub mod room_read_receipt;
@@ -69,6 +70,7 @@ pub mod unread_jumps;
 pub mod room_creation_item;
 
 pub fn script_mod(vm: &mut ScriptVm) {
+    // `speech_bubble` is registered earlier by the app, since the settings use it too.
     search_messages::script_mod(vm);
     loading_pane::script_mod(vm);
     location_preview::script_mod(vm);

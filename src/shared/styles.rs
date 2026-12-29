@@ -414,6 +414,21 @@ script_mod! {
 
     mod.widgets.COLOR_REACTION_HOVER_TINT = #xFEF65B
 
+    // Speech bubbles around messages: other users' ones, the user's own, ones that mention the user, and the small text in all of them.
+    mod.widgets.COLOR_SPEECH_BUBBLE_BG = #xE9ECF1
+    mod.widgets.COLOR_SPEECH_BUBBLE_BG_HOVER = #xDFE3E9
+    mod.widgets.COLOR_SPEECH_BUBBLE_BG_OWN = #xD9E9FF
+    mod.widgets.COLOR_SPEECH_BUBBLE_BG_OWN_HOVER = #xCAE0FE
+    mod.widgets.COLOR_SPEECH_BUBBLE_BG_MENTION = #xFFFFD1
+    mod.widgets.COLOR_SPEECH_BUBBLE_BG_MENTION_HOVER = #xFFF9C2
+    mod.widgets.COLOR_SPEECH_BUBBLE_TIMESTAMP = #x5C6571
+    // A box in each kind of speech bubble: around a quote, code, or the message that was replied to, whose sender stands out in the accent color.
+    mod.widgets.COLOR_SPEECH_BUBBLE_BOX_BG = #x3A557A28
+    mod.widgets.COLOR_SPEECH_BUBBLE_BOX_BG_OWN = #x0A6CCB2E
+    mod.widgets.COLOR_SPEECH_BUBBLE_BOX_BG_MENTION = #xD9A40048
+    mod.widgets.COLOR_SPEECH_BUBBLE_ACCENT = #x0A54A0
+    mod.widgets.COLOR_SPEECH_BUBBLE_ACCENT_MENTION = #x7C5500
+
     // Polls: the card around a poll, its answer options, and their result bars.
     mod.widgets.COLOR_POLL_CARD_BG = #xF7F9FB
     mod.widgets.COLOR_POLL_CARD_BORDER = #xE1E6EC

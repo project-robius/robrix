@@ -59,6 +59,25 @@ struct MessageFooterChildRefs {
     send_status_indicator: SendStatusIndicatorRef,
 }
 
+impl MessageFooterChildRefs {
+    /// Draws the send status and the reactions, lined up with the right edge of the given `walk`.
+    fn draw_right_aligned(&self, cx: &mut Cx2d, scope: &mut Scope, walk: Walk, reactions_walk: Walk) {
+        cx.begin_turtle(
+            walk,
+            Layout { flow: Flow::right(), align: Align { x: 1.0, y: 0.0 }, ..Layout::default() },
+        );
+        // The send status comes first, so that the reactions don't move once it's gone.
+        let mut status_walk = self.send_status_indicator.walk(cx);
+        utils::mirror_inset(&mut status_walk.margin);
+        if self.reaction_list.is_empty() {
+            status_walk.margin.right = 0.0;
+        }
+        let _ = self.send_status_indicator.draw_walk(cx, scope, status_walk);
+        self.reaction_list.draw_walk_all(cx, scope, reactions_walk);
+        cx.end_turtle();
+    }
+}
+
 impl ScriptHook for MessageFooter {
     fn on_after_reload(&mut self, _vm: &mut ScriptVm) {
         self.child_refs = None;
@@ -104,19 +123,8 @@ impl MessageFooter {
         let receipts_walk = Walk { abs_pos: self.get_place_at_left_edge(cx), ..Walk::fit() };
         let _ = child_refs.avatar_row.draw_walk(cx, scope, receipts_walk);
 
-        cx.begin_turtle(
-            Walk::fill_fit(),
-            Layout { flow: Flow::right(), align: Align { x: 1.0, y: 0.0 }, ..Layout::default() },
-        );
-        // The send status comes first, so that the reactions don't move once it's gone.
-        let mut status_walk = child_refs.send_status_indicator.walk(cx);
-        utils::mirror_inset(&mut status_walk.margin);
-        if child_refs.reaction_list.is_empty() {
-            status_walk.margin.right = 0.0;
-        }
-        let _ = child_refs.send_status_indicator.draw_walk(cx, scope, status_walk);
-        child_refs.reaction_list.draw_all(cx, scope);
-        cx.end_turtle();
+        let reactions_walk = child_refs.reaction_list.walk(cx);
+        child_refs.draw_right_aligned(cx, scope, Walk::fill_fit(), reactions_walk);
         cx.end_turtle();
     }
 
@@ -160,6 +168,28 @@ impl MessageFooter {
 }
 
 impl MessageFooterRef {
+    /// Draws everything in this footer but the read receipts, for a message in a speech bubble,
+    /// which places the read receipts itself.
+    pub fn draw_under_bubble(&self, cx: &mut Cx2d, scope: &mut Scope, walk: Walk, is_own: bool) {
+        let Some(child_refs) = self.borrow_mut().map(|mut inner| inner.child_refs(cx)) else { return };
+        let mut reactions_walk = child_refs.reaction_list.walk(cx);
+        // They're as close to their bubble as two messages in a row from the same sender,
+        // since each reaction already has a bit of space around it.
+        reactions_walk.margin.top = 0.0;
+        if is_own {
+            child_refs.reaction_list.set_on_right(true);
+            child_refs.draw_right_aligned(cx, scope, walk, reactions_walk);
+            child_refs.reaction_list.set_on_right(false);
+        } else {
+            child_refs.reaction_list.draw_walk_all(cx, scope, walk.with_add_padding(reactions_walk.margin));
+        }
+    }
+
+    /// Returns the read receipts in this footer.
+    pub fn read_receipts(&self, cx: &mut Cx) -> AvatarRowRef {
+        self.borrow_mut().map_or_else(AvatarRowRef::default, |mut inner| inner.child_refs(cx).avatar_row)
+    }
+
     /// Lays out this footer for a message on the right side, or on the left as usual.
     pub fn set_on_right(&self, cx: &mut Cx, is_on_right: bool) {
         let Some(mut inner) = self.borrow_mut() else { return };

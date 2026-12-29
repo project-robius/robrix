@@ -1,7 +1,8 @@
 //! A `HtmlOrPlaintext` view can display either plaintext or rich HTML content.
 
+use std::rc::Rc;
 
-use makepad_widgets::*;
+use makepad_widgets::{makepad_draw::text::layouter::LaidoutText, *};
 use matrix_sdk::{ruma::{matrix_uri::MatrixId, RoomOrAliasId}, OwnedServerName};
 
 use crate::{profile::user_profile_cache, room_preview_cache::{self, CachedRoomPreview}, sliding_sync::current_user_id, utils};
@@ -153,12 +154,13 @@ script_mod! {
         }
 
         // Specific all the parts of these sizes/flows/layouts, since they get reset to default upon a reload apply.
-        quote_layout: Layout{ flow: Flow.Right{wrap: true, row_align: RowAlign.Baseline}, spacing: 0, padding: Inset{left: 15, top: 10.0, bottom: 10.0}, }
+        // A box like a quote or a code block can be wider than its own text (see `draw_html_fitted()`), so it isn't clipped to that.
+        quote_layout: Layout{ flow: Flow.Right{wrap: true, row_align: RowAlign.Baseline}, spacing: 0, padding: Inset{left: 15, top: 10.0, bottom: 10.0}, clip_x: false }
         quote_walk: Walk{ width: Fill, height: Fit, margin: Inset{ top: 5, bottom: 5, left: 0 } }
 
         sep_walk: Walk{ width: Fill, height: 4.0, margin: Inset{ top: 10, bottom: 10 } }
 
-        list_item_layout: Layout{ flow: Flow.Right{wrap: true, row_align: RowAlign.Baseline}, padding: Inset{left: 5.0, top: 1.0, bottom: 1.0}, clip_y: false }
+        list_item_layout: Layout{ flow: Flow.Right{wrap: true, row_align: RowAlign.Baseline}, padding: Inset{left: 5.0, top: 1.0, bottom: 1.0}, clip_x: false, clip_y: false }
         list_item_marker_pad: 8.0
         list_item_walk: Walk{ width: Fill, height: Fit, margin: Inset{ left: 0, right: 0, top: 7, bottom: 7 } }
         table_walk: Walk{ width: Fill, height: Fit }
@@ -166,7 +168,7 @@ script_mod! {
         table_row_walk: Walk{ width: Fill, height: Fit }
         table_row_layout: Layout{ flow: Flow.Right{row_align: RowAlign.Center} }
         table_cell_layout: Layout{ flow: Flow.Right{wrap: true, row_align: RowAlign.Baseline}, padding: Inset{left: 6, right: 6, top: 4, bottom: 4} }
-        code_layout: Layout{ flow: Flow.Right{wrap: true, row_align: RowAlign.Baseline}, padding: Inset{top: 15.0, bottom: 15.0, left: 15, right: 5 } }
+        code_layout: Layout{ flow: Flow.Right{wrap: true, row_align: RowAlign.Baseline}, padding: Inset{top: 15.0, bottom: 15.0, left: 15, right: 5 }, clip_x: false }
         code_walk: Walk{ width: Fill, height: Fit, margin: Inset{ top: 10, bottom: 10, left: 0, right: 0 } }
 
         heading_margin: Inset{ top: 1.0, bottom: 0.1 }
@@ -980,6 +982,15 @@ impl HtmlOrPlaintext {
         }
     }
 
+    /// Returns how the plaintext is laid out within the given `width`, and how much its font is scaled.
+    fn plaintext_layout(&mut self, cx: &mut Cx, width: f64) -> Option<(Rc<LaidoutText>, f64)> {
+        let label = self.child_refs(cx).pt_label.borrow()?;
+        let font_scale = label.draw_text.font_scale as f64;
+        let max_width_in_lpxs = (width / font_scale.max(0.0001)) as f32;
+        let laidout = label.draw_text.layout(cx, 0.0, 0.0, Some(max_width_in_lpxs), true, label.align, &label.text());
+        Some((laidout, font_scale))
+    }
+
     /// Returns where the text is if it's on the right side, where it's only as wide as its longest line.
     pub fn text_rect(&mut self, cx: &mut Cx) -> Rect {
         let child_refs = self.child_refs(cx);
@@ -1006,10 +1017,7 @@ impl HtmlOrPlaintext {
         }
         // A label's area is its text's, so we take its view's rect, which is the label's whole box.
         let rect = child_refs.plaintext_view.area().rect(cx);
-        let label = child_refs.pt_label.borrow()?;
-        let font_scale = label.draw_text.font_scale as f64;
-        let max_width_in_lpxs = (rect.size.x / font_scale.max(0.0001)) as f32;
-        let laidout = label.draw_text.layout(cx, 0.0, 0.0, Some(max_width_in_lpxs), true, label.align, &label.text());
+        let (laidout, font_scale) = self.plaintext_layout(cx, rect.size.x)?;
         let last_row = laidout.rows.last()?;
         let end_x = rect.pos.x + (last_row.origin_in_lpxs.x + last_row.width_in_lpxs - last_row.hanging_width_in_lpxs) as f64 * font_scale;
         // The last line is at the bottom of the label, without the spacing that's between the lines.
@@ -1059,6 +1067,42 @@ impl HtmlOrPlaintextRef {
         }
     }
 
+    /// Calls `draw`, which should draw this text (or something with it), such that the text is only as wide
+    /// as its longest line, and returns how wide that is.
+    pub fn draw_fitted(&self, cx: &mut Cx2d, draw: impl FnOnce(&mut Cx2d)) -> f64 {
+        let Some((is_html, html)) = self.borrow_mut().map(|mut inner| {
+            let child_refs = inner.child_refs(cx);
+            (child_refs.html_view.visible(), child_refs.html.clone())
+        }) else {
+            draw(cx);
+            return 0.0;
+        };
+        if !is_html {
+            draw(cx);
+            // The label itself can be as wide as it wants, since it's left-aligned and there's nothing around it.
+            let Some(mut inner) = self.borrow_mut() else { return 0.0 };
+            let max_width = inner.child_refs(cx).plaintext_view.area().rect(cx).size.x;
+            return inner.plaintext_layout(cx, max_width).map_or(0.0, |(laidout, font_scale)| laidout.size_in_lpxs.width as f64 * font_scale);
+        }
+
+        draw_html_fitted(cx, &html, draw)
+    }
+
+    /// Draws this text with the given color behind its quotes and code instead of their usual one,
+    /// e.g., on a background with a color of its own.
+    pub fn draw_with_box_color(&self, cx: &mut Cx2d, scope: &mut Scope, walk: Walk, color: Vec4f) {
+        let html = self.borrow_mut().map(|mut inner| inner.child_refs(cx).html.clone()).unwrap_or_default();
+        let usual_colors = html.borrow_mut().map(|mut html| {
+            let draw_block = &mut html.text_flow.draw_block;
+            (std::mem::replace(&mut draw_block.code_color, color), std::mem::replace(&mut draw_block.quote_bg_color, color))
+        });
+        self.draw_walk_all(cx, scope, walk);
+        if let Some(mut html) = html.borrow_mut() && let Some((code_color, quote_bg_color)) = usual_colors {
+            html.text_flow.draw_block.code_color = code_color;
+            html.text_flow.draw_block.quote_bg_color = quote_bg_color;
+        }
+    }
+
     /// See [`HtmlOrPlaintext::text_rect()`].
     pub fn text_rect(&self, cx: &mut Cx) -> Rect {
         self.borrow_mut().map_or(Rect::default(), |mut inner| inner.text_rect(cx))
@@ -1068,4 +1112,23 @@ impl HtmlOrPlaintextRef {
     pub fn last_line_free_space(&self, cx: &mut Cx) -> Option<Rect> {
         self.borrow_mut()?.last_line_free_space(cx)
     }
+}
+
+/// Calls `draw`, which should draw the given `html` (or something with it), such that it's only as wide
+/// as its longest line, and returns how wide that is.
+pub fn draw_html_fitted(cx: &mut Cx2d, html: &HtmlRef, draw: impl FnOnce(&mut Cx2d)) -> f64 {
+    // Boxes like quotes and code blocks have to end where the longest line does.
+    let fitted_width = Size::Fit { min: None, max: Some(FitBound::Rel { base: Base::Parent, factor: 1.0 }) };
+    let old_layout = html.borrow_mut().map(|mut html| {
+        let code_padding = &mut html.text_flow.code_layout.padding;
+        // A code block then ends right after its longest line, which needs as much room there as on its left.
+        let old_code_padding_right = std::mem::replace(&mut code_padding.right, code_padding.left);
+        (std::mem::replace(&mut html.text_flow.walk.width, fitted_width), old_code_padding_right)
+    });
+    draw(cx);
+    if let Some(mut html) = html.borrow_mut() && let Some((old_width, old_code_padding_right)) = old_layout {
+        html.text_flow.walk.width = old_width;
+        html.text_flow.code_layout.padding.right = old_code_padding_right;
+    }
+    html.area().rect(cx).size.x
 }

@@ -1,11 +1,11 @@
-//! The Appearance category of the settings screen: the theme, layout and zoom,
-//! whether the timeline shows read receipts and typing notices, and scrolling behavior.
+//! The Appearance category of the settings screen: the theme, layout and zoom, how the timeline shows messages,
+//! whether it shows read receipts and typing notices, and scrolling behavior.
 
 use makepad_widgets::*;
 
 use crate::{
     app::AppState,
-    settings::{is_settings_screen_shown, update_toggle_description, app_preferences::{AppPreferences, AppPreferencesAction, AppPreferencesGlobal, Appearance, AppearanceGlobal, UiZoom, ViewModeOverride, set_appearance}, text_rendering::{is_simpler_text_rendering_enabled, set_simpler_text_rendering}},
+    settings::{is_settings_screen_shown, update_toggle_description, app_preferences::{AppPreferences, AppPreferencesAction, AppPreferencesGlobal, Appearance, AppearanceGlobal, UiZoom, ViewModeOverride, set_appearance}, text_rendering::{is_simpler_text_rendering_enabled, set_simpler_text_rendering}, timeline_layout_picker::TimelineLayoutPickerWidgetExt},
     shared::popup_list::{enqueue_popup_notification, PopupKind},
 };
 
@@ -139,10 +139,13 @@ script_mod! {
 
         mod.widgets.SettingsGroupTitle { text: "Timeline" }
         mod.widgets.SettingsCard {
-            show_own_messages_on_right_setting := mod.widgets.SettingsItem {
-                show_own_messages_on_right_toggle := mod.widgets.RobrixSettingsToggle {
-                    active: false,
-                    text: "Show messages you sent on the right side"
+            timeline_layout_setting := mod.widgets.SettingsItem {
+                mod.widgets.SettingsItemLabel {
+                    margin: Inset{top: 8, bottom: 8}
+                    text: "Layout of messages:"
+                }
+                timeline_layout_picker := mod.widgets.TimelineLayoutPicker {
+                    margin: Inset{bottom: 6}
                 }
             }
             show_read_receipts_setting := mod.widgets.SettingsItem {
@@ -341,13 +344,13 @@ impl AppearanceSettings {
         }
 
         if is_shown
-            && let Some(show) = self.view.check_box(cx, ids!(show_own_messages_on_right_toggle)).changed(actions)
-            && show != app_state.app_prefs.show_own_messages_on_right
+            && let Some(layout) = self.view.timeline_layout_picker(cx, ids!(timeline_layout_picker)).changed(actions)
+            && layout != app_state.app_prefs.timeline_layout
         {
-            app_state.app_prefs.show_own_messages_on_right = show;
-            app_state.app_prefs.on_show_own_messages_on_right_changed(cx);
+            app_state.app_prefs.timeline_layout = layout;
+            app_state.app_prefs.on_timeline_layout_changed(cx);
             enqueue_popup_notification(
-                "Updated where messages you sent are shown.",
+                "Updated the layout of messages.",
                 PopupKind::Success,
                 Some(3.0),
             );
@@ -434,8 +437,6 @@ impl AppearanceSettings {
         // The animator setup below uses `set_active(Animate::No)` →
         // `animator_cut` → `cx.with_vm`, which would panic from
         // `on_after_apply`. Fine here cuz we're outside any apply walk.
-        self.view.check_box(cx, ids!(show_own_messages_on_right_toggle))
-            .set_active(cx, prefs.show_own_messages_on_right, Animate::No);
         self.view.check_box(cx, ids!(show_read_receipts_toggle))
             .set_active(cx, prefs.show_read_receipts, Animate::No);
         self.view.check_box(cx, ids!(show_typing_notices_toggle))
@@ -465,6 +466,7 @@ impl AppearanceSettings {
             .set_selected_item(cx, prefs.view_mode.to_index());
         Self::update_view_mode_description(cx, view, prefs.view_mode);
 
+        view.timeline_layout_picker(cx, ids!(timeline_layout_picker)).set_selected(cx, prefs.timeline_layout);
         update_toggle_description(cx, view, ids!(show_read_receipts_description), prefs.show_read_receipts, SHOW_READ_RECEIPTS_DESC);
         update_toggle_description(cx, view, ids!(show_typing_notices_description), prefs.show_typing_notices, SHOW_TYPING_NOTICES_DESC);
         update_toggle_description(cx, view, ids!(mouse_drag_scrolling_description), prefs.mouse_drag_scrolling, MOUSE_DRAG_SCROLLING_DESC);

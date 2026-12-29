@@ -106,6 +106,16 @@ impl Timestamp {
 }
 
 impl TimestampRef {
+    /// Draws this timestamp in the given color instead of its usual one, e.g., on a background with a color of its own.
+    pub fn draw_in_color(&self, cx: &mut Cx2d, scope: &mut Scope, walk: Walk, color: Vec4f) {
+        let label = self.label(cx, ids!(ts_label));
+        let usual_color = label.borrow_mut().map(|mut label| std::mem::replace(&mut label.draw_text.color, color));
+        self.draw_walk_all(cx, scope, walk);
+        if let Some(mut label) = label.borrow_mut() && let Some(usual_color) = usual_color {
+            label.draw_text.color = usual_color;
+        }
+    }
+
     pub fn set_date_time(&self, cx: &mut Cx, dt: DateTime<Local>) {
         if let Some(mut inner) = self.borrow_mut() {
             inner.set_date_time(cx, dt);

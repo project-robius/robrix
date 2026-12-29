@@ -68,6 +68,26 @@ script_mod! {
         }
     }
 
+    // An image that can have rounded corners (see `TextOrImage::draw_with_rounded_corners()`),
+    // and a translucent color on top of it.
+    mod.widgets.RoundableImage = Image {
+        draw_bg +: {
+            corner_radius: instance(0.0)
+            overlay_color: uniform(#0000)
+            pixel: fn() {
+                let image_color = mix(self.get_color(), #3, self.async_load)
+                let color = mix(image_color.xyz, self.overlay_color.xyz, self.overlay_color.w)
+                let result = Pal.premul(vec4(color, image_color.w * self.opacity))
+                if self.corner_radius <= 0.0 {
+                    return result
+                }
+                let from_corner = abs(self.pos - vec2(0.5, 0.5)) * self.rect_size - self.rect_size * 0.5 + vec2(self.corner_radius, self.corner_radius)
+                let outside = length(max(from_corner, vec2(0.0, 0.0))) - self.corner_radius
+                return result * clamp(0.5 - outside * self.draw_pass.dpi_factor, 0.0, 1.0)
+            }
+        }
+    }
+
     let NameLineLabel = Label {
         width: Fit{max: "100%"}, height: Fit
         padding: 0
@@ -92,19 +112,11 @@ script_mod! {
         red_color_on_preview: (COLOR_IMAGE_PREVIEW_FG_RED)
 
         // The image's blurred preview, darkened enough to read our texts on top of it.
-        preview := View {
+        preview := mod.widgets.RoundableImage {
             visible: false
             width: Fill, height: Fill
-            flow: Overlay
-
-            image := Image {
-                width: Fill, height: Fill
-                fit: ImageFit.Stretch
-            }
-            SolidView {
-                width: Fill, height: Fill
-                draw_bg.color: (COLOR_IMAGE_PREVIEW_OVERLAY_BG)
-            }
+            fit: ImageFit.Stretch
+            draw_bg.overlay_color: (COLOR_IMAGE_PREVIEW_OVERLAY_BG)
         }
 
         // `fit_to_size()` puts these beside each other if there isn't enough room beneath each other.
@@ -343,7 +355,8 @@ impl FailedImageRef {
             spinner.draw_bg.set_uniform(cx, id!(color), &[spinner_color.x, spinner_color.y, spinner_color.z, spinner_color.w]);
         }
 
-        inner.view.view(cx, ids!(preview)).set_visible(cx, preview.is_some());
-        inner.view.image(cx, ids!(preview.image)).set_texture(cx, preview);
+        let preview_image = inner.view.image(cx, ids!(preview));
+        preview_image.set_visible(cx, preview.is_some());
+        preview_image.set_texture(cx, preview);
     }
 }

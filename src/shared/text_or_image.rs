@@ -16,6 +16,8 @@ const MIN_IMAGE_SPACE_HEIGHT: f64 = 40.0;
 /// If not, they go beside it, which takes up more width than the image itself might.
 const MIN_HEIGHT_FOR_NARROW_FAILED_IMAGE: f64 = 155.0;
 const MIN_WIDTH_OF_LOW_FAILED_IMAGE: f64 = 440.0;
+/// The radius of the rounded corners of an image's placeholder, and of the image itself if it has any.
+const CORNER_RADIUS: f64 = 8.0;
 
 script_mod! {
     use mod.prelude.widgets.*
@@ -59,7 +61,7 @@ script_mod! {
             cursor: MouseCursor.Default, // Use `Hand` once we support clicking on the image
             width: Fill, height: Fit,
             min_height: #(MIN_IMAGE_SPACE_HEIGHT)
-            image := Image {
+            image := mod.widgets.RoundableImage {
                 width: Fill, height: Fill,
                 fit: ImageFit.Smallest,
                 downscale_to_drawn_size: true,
@@ -77,7 +79,7 @@ script_mod! {
                 show_bg: true,
                 draw_bg +: {
                     color: (COLOR_BG_PREVIEW_TRANSLUCENT)
-                    border_radius: 4.0
+                    border_radius: #(CORNER_RADIUS / 2.0) // the corners are drawn with twice this radius
                 }
 
                 show_image_label := mod.widgets.ShowImageLabel {}
@@ -258,6 +260,23 @@ impl TextOrImage {
         self.status.clone()
     }
 
+    /// Returns how wide the image (or its placeholder) can get within `max_width`, or `None` if this is blank.
+    pub fn get_fitted_width(&self, cx: &mut Cx, max_width: f64) -> Option<f64> {
+        let view = match self.status {
+            TextOrImageStatus::Blank => return None,
+            TextOrImageStatus::Image(_) => self.view.view(cx, ids!(image_view)),
+            _ => self.view.lazy_view(cx, ids!(hidden_view)).content().as_view(),
+        };
+        let walk = view.borrow()?.walk;
+        let points = |bound| match bound {
+            Some(FitBound::Abs(points)) => Some(points),
+            _ => None,
+        };
+        // The aspect ratio and the max height are always set, see `reserve_image_space()`.
+        let width = points(walk.max_width).unwrap_or(points(walk.max_height)? * walk.aspect?);
+        Some(width.max(points(walk.min_width).unwrap_or_default()).min(max_width))
+    }
+
     /// Moves the image or its placeholder to the right side of our width, or back to the left.
     pub fn set_on_right(&mut self, cx: &mut Cx, is_on_right: bool) {
         let align_x = if is_on_right { 1.0 } else { 0.0 };
@@ -332,6 +351,30 @@ impl TextOrImageRef {
             &inner.status,
             TextOrImageStatus::Image(Some(shown)) if media_source_mxc(shown) == media_source_mxc(source)
         ))
+    }
+
+    /// See [TextOrImage::get_fitted_width()].
+    pub fn get_fitted_width(&self, cx: &mut Cx, max_width: f64) -> Option<f64> {
+        self.borrow()?.get_fitted_width(cx, max_width)
+    }
+
+    /// Draws the image with rounded corners, just like its placeholder always has, e.g., in a speech bubble.
+    pub fn draw_with_rounded_corners(&self, cx: &mut Cx2d, scope: &mut Scope, walk: Walk) {
+        let Some(mut inner) = self.borrow_mut() else { return };
+        let images = [
+            inner.view.image(cx, ids!(image_view.image)),
+            inner.view.image(cx, ids!(failed_image.preview)),
+        ];
+        let set_corner_radius = |cx: &mut Cx, radius: f64| {
+            for image in &images {
+                if let Some(mut image) = image.borrow_mut() {
+                    image.draw_bg.set_dyn_instance(cx, id!(corner_radius), &[radius as f32]);
+                }
+            }
+        };
+        set_corner_radius(cx, CORNER_RADIUS);
+        inner.draw_walk_all(cx, scope, walk);
+        set_corner_radius(cx, 0.0);
     }
 
     /// See [TextOrImage::set_on_right()].
