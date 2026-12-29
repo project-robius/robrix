@@ -1,10 +1,10 @@
 use std::cell::RefCell;
 
 use makepad_widgets::{text::selection::Cursor, *};
-use matrix_sdk::encryption::{identities::Device, VerificationState};
+use matrix_sdk::encryption::{identities::Device, recovery::RecoveryState, VerificationState};
 use url::Url;
 
-use crate::{app::ConfirmDeleteAction, home::navigation_tab_bar::get_own_profile, logout::{delete_account_modal::DeleteAccountModalAction, logout_confirm_modal::{LogoutAction, LogoutConfirmModalAction}}, profile::{user_profile::UserProfile, user_profile_cache::UserProfilesUpdated}, settings::{PopulateMode, is_settings_screen_shown}, shared::{avatar::{AvatarState, TextAvatarBgColor, AvatarWidgetExt}, confirmation_modal::ConfirmationModalContent, file_upload_modal::{PendingUpload, handle_picked_file, handle_picker_launch_errors, validate_avatar_image}, popup_list::{PopupKind, enqueue_popup_notification}}, sliding_sync::{get_client, submit_async_request, AccountDataAction, MatrixRequest}, utils, verification::VerificationStateAction};
+use crate::{app::ConfirmDeleteAction, home::navigation_tab_bar::get_own_profile, logout::{delete_account_modal::DeleteAccountModalAction, logout_confirm_modal::{LogoutAction, LogoutConfirmModalAction}}, profile::{user_profile::UserProfile, user_profile_cache::UserProfilesUpdated}, settings::{PopulateMode, encryption_settings::VerifyWithRecoveryKeyAction, is_settings_screen_shown}, shared::{avatar::{AvatarState, TextAvatarBgColor, AvatarWidgetExt}, confirmation_modal::ConfirmationModalContent, file_upload_modal::{PendingUpload, handle_picked_file, handle_picker_launch_errors, validate_avatar_image}, popup_list::{PopupKind, enqueue_popup_notification}}, sliding_sync::{get_client, submit_async_request, AccountDataAction, MatrixRequest, RecoveryAction}, utils, verification::VerificationStateAction};
 
 script_mod! {
     use mod.prelude.widgets.*
@@ -71,14 +71,33 @@ script_mod! {
                     text: "This device is not verified and can't view encrypted messages."
                 }
 
-                verify_device_button := RobrixIconButton {
-                    width: Fit,
-                    height: mod.widgets.SETTINGS_BUTTON_HEIGHT,
-                    padding: Inset{top: 10, bottom: 10, left: 12, right: 15}
+                View {
+                    width: Fill, height: Fit
+                    flow: Flow.Right{wrap: true}
                     margin: Inset{top: 10, left: 5, bottom: 4}
-                    draw_icon.svg: (VERIFICATION_YES)
-                    icon_walk: Walk{width: 16, height: 16}
-                    text: "Verify this Device"
+                    spacing: 10
+                    wrap_spacing: 10
+
+                    verify_with_device_button := RobrixIconButton {
+                        width: Fit,
+                        height: mod.widgets.SETTINGS_BUTTON_HEIGHT,
+                        padding: Inset{top: 10, bottom: 10, left: 12, right: 15}
+                        margin: 0
+                        draw_icon.svg: (VERIFICATION_YES)
+                        icon_walk: Walk{width: 16, height: 16}
+                        text: "Verify with another device"
+                    }
+
+                    // Hidden if the account doesn't have a recovery key.
+                    verify_with_recovery_key_button := RobrixIconButton {
+                        width: Fit,
+                        height: mod.widgets.SETTINGS_BUTTON_HEIGHT,
+                        padding: Inset{top: 10, bottom: 10, left: 12, right: 15}
+                        margin: 0
+                        draw_icon.svg: (ICON_KEY)
+                        icon_walk: Walk{width: 16, height: 16}
+                        text: "Verify with recovery key"
+                    }
                 }
 
                 Label {
@@ -347,6 +366,7 @@ pub struct AccountSettings {
 
     #[rust] own_profile: Option<UserProfile>,
     #[rust(VerificationState::Unknown)] verification_state: VerificationState,
+    #[rust(RecoveryState::Unknown)] recovery_state: RecoveryState,
     #[rust] own_device: Option<Device>,
     #[rust] account_management_url: AccountManagementUrl,
 }
@@ -438,12 +458,18 @@ impl WidgetMatchEvent for AccountSettings {
                 self.update_verification_banner(cx);
                 continue;
             }
+            if let Some(RecoveryAction::StateChanged(state)) = action.downcast_ref() {
+                self.recovery_state = *state;
+                self.update_verification_banner(cx);
+                continue;
+            }
 
             // Clear account-specific data upon logout.
             if let Some(LogoutAction::ClearAppState { .. }) = action.downcast_ref() {
                 self.own_profile = None;
                 self.own_device = None;
                 self.verification_state = VerificationState::Unknown;
+                self.recovery_state = RecoveryState::Unknown;
                 self.account_management_url = AccountManagementUrl::Unknown;
                 self.view.widget(cx, ids!(upload_avatar_spinner)).set_visible(cx, false);
                 self.view.widget(cx, ids!(delete_avatar_spinner)).set_visible(cx, false);
@@ -597,8 +623,11 @@ impl WidgetMatchEvent for AccountSettings {
             return;
         }
 
-        if self.view.button(cx, ids!(verify_device_button)).clicked(actions) {
+        if self.view.button(cx, ids!(verify_with_device_button)).clicked(actions) {
             submit_async_request(MatrixRequest::RequestSelfVerification);
+        }
+        if self.view.button(cx, ids!(verify_with_recovery_key_button)).clicked(actions) {
+            cx.action(VerifyWithRecoveryKeyAction { is_only_option: false });
         }
 
         if self.view.button(cx, ids!(manage_account_button)).clicked(actions) {
@@ -816,7 +845,8 @@ impl AccountSettings {
         self.view.button(cx, ids!(accept_display_name_button)).reset_hover(cx);
         self.view.button(cx, ids!(cancel_display_name_button)).reset_hover(cx);
         self.view.button(cx, ids!(copy_user_id_button)).reset_hover(cx);
-        self.view.button(cx, ids!(verify_device_button)).reset_hover(cx);
+        self.view.button(cx, ids!(verify_with_device_button)).reset_hover(cx);
+        self.view.button(cx, ids!(verify_with_recovery_key_button)).reset_hover(cx);
         self.view.button(cx, ids!(manage_account_button)).reset_hover(cx);
         self.view.button(cx, ids!(logout_button)).reset_hover(cx);
         self.view.redraw(cx);
@@ -842,6 +872,8 @@ impl AccountSettings {
         self.view.view(cx, ids!(verification_banner_verified)).set_visible(cx, verified);
         self.view.view(cx, ids!(verification_banner_unverified)).set_visible(cx, unverified);
         self.view.widget(cx, ids!(device_verification_setting)).set_visible(cx, verified || unverified);
+        self.view.button(cx, ids!(verify_with_recovery_key_button))
+            .set_visible(cx, self.recovery_state != RecoveryState::Disabled);
 
         // Refill the session info even if the banner is hidden, so it's
         // already right if it shows up later.

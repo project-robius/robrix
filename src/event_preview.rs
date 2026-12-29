@@ -11,7 +11,7 @@ use matrix_sdk::{ruma::{Int, OwnedRoomAliasId, OwnedUserId, RoomAliasId, events:
 use matrix_sdk_base::crypto::types::events::UtdCause;
 use matrix_sdk_ui::timeline::{self, AnyOtherStateEventContentChange, EncryptedMessage, EventTimelineItem, MemberProfileChange, MembershipChange, MsgLikeKind, OtherMessageLike, RoomMembershipChange, TimelineItemContent};
 
-use crate::{home::{poll::PollData, state_event_summary::{Membership, MembershipTransition, membership_transition}}, utils};
+use crate::{home::{poll::PollData, state_event_summary::{Membership, MembershipTransition, membership_transition}}, utils, verification::is_this_device_unverified};
 use matrix_sdk::ruma::events::room::third_party_invite::RoomThirdPartyInviteEventContent;
 
 /// What should be displayed before the text preview of an event.
@@ -436,7 +436,8 @@ pub fn text_preview_of_encrypted_message(
             UtdCause::WithheldBySender => Some(
                 "the sender withheld this message from you."
             ),
-            UtdCause::HistoricalMessageAndDeviceIsUnverified => Some(
+            // This was the cause when we got the message, but this device might have been verified since then.
+            UtdCause::HistoricalMessageAndDeviceIsUnverified => is_this_device_unverified().then_some(
                 "historical messages are not available; you must verify this device."
             ),
             UtdCause::Malformed => Some(

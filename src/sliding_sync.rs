@@ -9,7 +9,7 @@ use imbl::Vector;
 use makepad_widgets::{error, log, warning, Cx, SignalToUI, WidgetUid};
 use matrix_sdk_base::{crypto::{DecryptionSettings, TrustRequirement}, latest_event::LatestEventValue as BaseLatestEventValue};
 use matrix_sdk::{
-    authentication::oauth::{error::{OAuthDiscoveryError, OAuthError}, registration::{ApplicationType, ClientMetadata, Localized, OAuthGrantType}, OAuthAuthorizationData}, config::RequestConfig, encryption::{identities::Device, recovery::{IdentityResetHandle, RecoveryError, RecoveryState}, secret_storage::{ImportError, SecretStorageError}, CrossSigningResetAuthType, EncryptionSettings}, event_cache::{EventCacheDropHandles, RoomEventCache, ThreadEventCache}, event_handler::EventHandlerDropGuard, media::MediaRequestParameters, room::{edit::EditedContent, reply::Reply, Receipts, RoomMemberRole}, serde_helpers::{extract_relation, extract_thread_root}, ruma::{
+    authentication::oauth::{error::{OAuthDiscoveryError, OAuthError}, registration::{ApplicationType, ClientMetadata, Localized, OAuthGrantType}, OAuthAuthorizationData}, config::RequestConfig, encryption::{identities::{Device, ManualVerifyError}, recovery::{IdentityResetHandle, RecoveryError, RecoveryState}, secret_storage::{ImportError, SecretStorageError}, CrossSigningResetAuthType, EncryptionSettings, VerificationState}, event_cache::{EventCacheDropHandles, RoomEventCache, ThreadEventCache}, event_handler::EventHandlerDropGuard, media::MediaRequestParameters, room::{edit::EditedContent, reply::Reply, Receipts, RoomMemberRole}, serde_helpers::{extract_relation, extract_thread_root}, ruma::{
         api::{client::{alias::get_alias, authenticated_media::get_media_preview, discovery::get_authorization_server_metadata::v1::{AccountManagementAction, AccountManagementActionData, Prompt}, membership::joined_rooms, profile::{AvatarUrl, DisplayName}, receipt::create_receipt::v3::ReceiptType, session::get_login_types::v3::LoginType, state::get_state_event_for_key, uiaa::{self, AuthData, AuthType, MatrixUserIdentifier, UserIdentifier}}, error::{ErrorKind, RetryAfter}}, events::{
             media_preview_config::MediaPreviewConfigEventContent,
             receipt::{ReceiptThread, ReceiptType as ReceiptEventType},
@@ -382,7 +382,12 @@ pub enum RecoveryAction {
     /// Another device created the key backup and hasn't shared it with this one yet.
     BackupHeldByOtherDevice,
     /// This device imported its secrets from secret storage.
-    Recovered,
+    Recovered {
+        /// `false` if the secret storage doesn't have the keys for verifying this device.
+        is_device_verified: bool,
+        /// Whether the recovery key no longer matched the key backup, which got replaced with a fresh one.
+        is_backup_replaced: bool,
+    },
     RecoveryFailed(String),
     /// The homeserver wants the user to approve the identity reset first.
     IdentityResetNeedsApproval(ApprovalMethod),
@@ -400,7 +405,9 @@ impl std::fmt::Debug for RecoveryAction {
             Self::StateChanged(state) => write!(f, "StateChanged({state:?})"),
             Self::RecoveryKeyCreated(_) => write!(f, "RecoveryKeyCreated(<redacted>)"),
             Self::BackupHeldByOtherDevice => write!(f, "BackupHeldByOtherDevice"),
-            Self::Recovered => write!(f, "Recovered"),
+            Self::Recovered { is_device_verified, is_backup_replaced } => write!(
+                f, "Recovered(is_device_verified: {is_device_verified}, is_backup_replaced: {is_backup_replaced})",
+            ),
             Self::RecoveryFailed(e) => write!(f, "RecoveryFailed({e})"),
             Self::IdentityResetNeedsApproval(method) => write!(f, "IdentityResetNeedsApproval({method:?})"),
             Self::IdentityResetDone => write!(f, "IdentityResetDone"),
@@ -958,7 +965,8 @@ pub enum MatrixRequest {
     EnableRecovery,
     /// Rotate the recovery key, replying with the new one.
     ResetRecoveryKey,
-    /// Import this account's secrets from secret storage using the given recovery key.
+    /// Import this account's secrets from secret storage using the given recovery key,
+    /// which verifies this device and gives it access to the key backup.
     RecoverWithKey {
         recovery_key: String,
     },
@@ -2463,12 +2471,33 @@ async fn matrix_worker_task(
                 let mut e2ee_ready = e2ee_ready.clone();
                 Handle::current().spawn(async move {
                     let _ = e2ee_ready.wait_for(|is_ready| *is_ready).await;
-                    Cx::post_action(match client.encryption().recovery().recover_and_fix_backup(&recovery_key).await {
-                        Ok(()) => RecoveryAction::Recovered,
-                        Err(RecoveryError::SecretStorage(SecretStorageError::SecretStorageKey(_))) => RecoveryAction::RecoveryFailed(
-                            String::from("That recovery key isn't correct. Check it and try again.")
+                    let is_device_verified = || client.encryption().verification_state().get() == VerificationState::Verified;
+                    let was_device_verified = is_device_verified();
+                    let recovery = client.encryption().recovery();
+                    // `recover_and_fix_backup()` alone wouldn't tell us whether it replaced the backup.
+                    let mut result = recovery.recover(&recovery_key).await;
+                    let is_backup_replaced = matches!(result, Err(RecoveryError::SecretStorage(
+                        SecretStorageError::InconsistentBackupDecryptionKey | SecretStorageError::MissingOrInvalidBackupDecryptionKey
+                    )));
+                    if is_backup_replaced {
+                        result = recovery.recover_and_fix_backup(&recovery_key).await;
+                    }
+                    Cx::post_action(match result {
+                        Ok(()) => RecoveryAction::Recovered { is_device_verified: is_device_verified(), is_backup_replaced },
+                        // If nothing on the homeserver tells whether a key is correct, decrypting the secrets with it does.
+                        Err(RecoveryError::SecretStorage(
+                            SecretStorageError::SecretStorageKey(_) | SecretStorageError::ImportError { error: ImportError::Decryption(_), .. }
+                        )) => RecoveryAction::RecoveryFailed(
+                            String::from("That recovery key or security phrase isn't correct. Check it and try again.")
                         ),
-                        Err(e) => RecoveryAction::RecoveryFailed(describe_recovery_error("Could not restore from that recovery key", &e)),
+                        Err(e) => RecoveryAction::RecoveryFailed(describe_recovery_error(
+                            match (was_device_verified, is_device_verified()) {
+                                (true, _) => "Could not restore from that recovery key",
+                                (false, false) => "Could not verify this device",
+                                (false, true) => "This device is now verified, but your encrypted messages could not be restored",
+                            },
+                            &e,
+                        )),
                     });
                 });
             }
@@ -6609,7 +6638,18 @@ fn describe_recovery_error(what_failed: &str, error: &RecoveryError) -> String {
         | RecoveryError::SecretStorage(
             SecretStorageError::Sdk(e) | SecretStorageError::ImportError { error: ImportError::Sdk(e), .. }
         ) => explain_matrix_error(e),
-        RecoveryError::SecretStorage(SecretStorageError::MissingKeyInfo { .. }) => "your account doesn't have a recovery key.".into(),
+        RecoveryError::SecretStorage(SecretStorageError::Verification(ManualVerifyError::Http(e))) => stringify_http_error(e).into(),
+        // Turning off recovery leaves behind an empty event, which fails to parse.
+        RecoveryError::SecretStorage(SecretStorageError::MissingKeyInfo { .. } | SecretStorageError::Json(_)) => {
+            "your account doesn't have a recovery key.".into()
+        }
+        // Another client reset the encryption identity without saving the new keys with this recovery key.
+        RecoveryError::SecretStorage(SecretStorageError::ImportError { error: ImportError::MismatchedPublicKeys, .. }) => {
+            "that recovery key is for an older encryption identity. Verify with another device instead, or reset your encryption identity.".into()
+        }
+        RecoveryError::SecretStorage(SecretStorageError::ImportError { error: ImportError::Key(_) | ImportError::Json(_), .. }) => {
+            "the keys saved with that recovery key are missing or broken. Verify with another device instead, or reset your encryption identity.".into()
+        }
         RecoveryError::SecretStorage(SecretStorageError::Storage(_)) => STORAGE_PROBLEM_TEXT.into(),
         _ => UNKNOWN_ERROR_TEXT.into(),
     };
@@ -6618,7 +6658,6 @@ fn describe_recovery_error(what_failed: &str, error: &RecoveryError) -> String {
 
 /// Subscribes to changes in the device's recovery state, and sends updates to the UI.
 fn handle_recovery_state_subscriber(client: Client, mut e2ee_ready: watch::Receiver<bool>) -> JoinHandle<()> {
-    use matrix_sdk::encryption::VerificationState;
     use matrix_sdk::ruma::events::secret_storage::default_key::SecretStorageDefaultKeyEventContent;
     Handle::current().spawn(async move {
         let _ = e2ee_ready.wait_for(|is_ready| *is_ready).await;
