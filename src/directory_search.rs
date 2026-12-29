@@ -16,7 +16,7 @@ use ruma::{
 };
 use serde::{Deserialize, Serialize};
 
-use crate::{profile::user_profile::UserProfile, room::{FetchedRoomPreview, RoomAvatar}, settings::app_preferences::AppPreferencesGlobal, shared::avatar::AvatarState, sliding_sync::current_user_id, utils::{self, MatchQuality, RoomNameId}};
+use crate::{profile::user_profile::UserProfile, room::{FetchedRoomPreview, RoomAvatar, membership::JoinMethod}, settings::app_preferences::AppPreferencesGlobal, shared::avatar::AvatarState, sliding_sync::current_user_id, utils::{self, MatchQuality, RoomNameId}};
 
 /// How many results we ask for at a time.
 pub const SEARCH_PAGE_SIZE: u32 = 20;
@@ -335,6 +335,7 @@ impl RoomSearchResult {
             .and_then(|room| room.create_content())
             .map_or(public_room.room_type, |create| create.room_type);
         let room_name_id = RoomNameId::new(display_name, public_room.room_id, room_type == Some(RoomType::Space));
+        let join_rule = public_room.join_rule.into();
         let preview = FetchedRoomPreview {
             room_avatar: RoomAvatar::new(
                 &room_name_id,
@@ -345,13 +346,13 @@ impl RoomSearchResult {
             via,
             alias: None,
             // The room directory doesn't say which rooms a restricted join rule allows.
-            is_in_allowed_room: false,
+            join_method: JoinMethod::new(Some(&join_rule), None),
             canonical_alias: public_room.canonical_alias,
             topic: public_room.topic,
             num_joined_members: public_room.num_joined_members.into(),
             num_active_members: None,
             room_type,
-            join_rule: Some(public_room.join_rule.into()),
+            join_rule: Some(join_rule),
             is_world_readable: Some(public_room.world_readable),
             state,
             is_direct,

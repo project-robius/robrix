@@ -1101,6 +1101,11 @@ impl Widget for HomeScreen {
                     });
                 }
 
+                // If we couldn't join that room, we no longer wait for it, or else we'd go there upon a later invite.
+                if let Some(JoinRoomResultAction::Failed { room_id, .. }) = action.downcast_ref() {
+                    self.waiting_to_navigate_to_room.take_if(|waiting| waiting.destination_room.room_id() == room_id);
+                }
+
                 // Unlike a room, a space never gets loaded into the rooms list,
                 // so we navigate to a space as soon as we've joined it.
                 if let Some(JoinRoomResultAction::Joined { room_id, is_space: true }) = action.downcast_ref()

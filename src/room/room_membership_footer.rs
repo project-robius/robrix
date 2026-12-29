@@ -175,27 +175,25 @@ impl RoomMembershipFooter {
     fn send_join_request(&mut self, cx: &mut Cx) {
         let (Some(room_id), Some(membership)) = (self.room_id.clone(), self.membership.as_ref()) else { return };
         if self.is_request_pending { return; }
-        match footer_content(membership).1 {
-            Some((_, JoinButtonFunction::Join)) => submit_async_request(MatrixRequest::JoinRoom {
-                room_id,
-                alias: None,
-                via: membership.via.clone(),
+        let Some((_, function)) = footer_content(membership).1 else { return };
+        // We were in this room, so our client still knows its name.
+        let room_name_id = RoomNameId::new(
+            get_client().and_then(|client| client.get_room(&room_id)).map_or(RoomDisplayName::Empty, |room| {
+                get_name_or_alias(room.cached_display_name(), room.canonical_alias().as_deref(), &room.alt_aliases())
             }),
-            Some((_, JoinButtonFunction::Knock)) => submit_async_request(MatrixRequest::Knock {
-                // We were in this room, so our client still knows its name.
-                room_name_id: RoomNameId::new(
-                    get_client().and_then(|client| client.get_room(&room_id)).map_or(RoomDisplayName::Empty, |room| {
-                        get_name_or_alias(room.cached_display_name(), room.canonical_alias().as_deref(), &room.alt_aliases())
-                    }),
-                    room_id.clone(),
-                    membership.is_space,
-                ),
+            room_id.clone(),
+            membership.is_space,
+        );
+        let via = membership.via.clone();
+        submit_async_request(match function {
+            JoinButtonFunction::Join => MatrixRequest::JoinRoom { room_name_id, alias: None, via },
+            JoinButtonFunction::Knock => MatrixRequest::Knock {
                 room_or_alias_id: room_id.into(),
+                room_name_id,
                 reason: None,
-                server_names: membership.via.clone(),
-            }),
-            None => return,
-        }
+                server_names: via,
+            },
+        });
         self.is_request_pending = true;
         self.update_content(cx);
     }

@@ -11,7 +11,7 @@ use std::{cell::RefCell, collections::HashMap};
 
 use crossbeam_queue::SegQueue;
 use makepad_widgets::{Cx, SignalToUI};
-use matrix_sdk::{OwnedServerName, RoomState, ruma::{OwnedRoomId, OwnedUserId, RoomId}};
+use matrix_sdk::{OwnedServerName, RoomState, ruma::{OwnedRoomId, OwnedUserId, RoomId, room::JoinRuleSummary}};
 
 use crate::sliding_sync::{MatrixRequest, submit_async_request};
 
@@ -58,6 +58,23 @@ pub enum JoinMethod {
     InviteOrOtherRoom,
     /// We need an invite.
     Invite,
+}
+impl JoinMethod {
+    /// Returns how the current user can join a room with the given join rule.
+    ///
+    /// If its join rule is restricted, `is_in_allowed_room` is whether they're in one of the rooms that it allows.
+    ///
+    /// If we don't know either of these, we let them try to join, since only the homeserver can tell.
+    pub fn new(join_rule: Option<&JoinRuleSummary>, is_in_allowed_room: Option<bool>) -> Self {
+        match join_rule {
+            Some(JoinRuleSummary::Public) | None => Self::Join,
+            Some(JoinRuleSummary::Restricted(_) | JoinRuleSummary::KnockRestricted(_))
+                if is_in_allowed_room != Some(false) => Self::Join,
+            Some(JoinRuleSummary::Knock | JoinRuleSummary::KnockRestricted(_)) => Self::Knock,
+            Some(JoinRuleSummary::Restricted(_)) => Self::InviteOrOtherRoom,
+            Some(_) => Self::Invite,
+        }
+    }
 }
 
 /// An update sent from the backend with our current membership in a room.

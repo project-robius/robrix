@@ -295,7 +295,7 @@ impl WidgetMatchEvent for JoinLeaveRoomModal {
                     );
                     accept_button_text = "Joining...";
                     submit_async_request(MatrixRequest::JoinRoom {
-                        room_id: invite.room_id().clone(),
+                        room_name_id: invite.room_name_id().clone(),
                         alias: None,
                         via: Vec::new(),
                     });
@@ -323,7 +323,7 @@ impl WidgetMatchEvent for JoinLeaveRoomModal {
                     );
                     accept_button_text = "Joining...";
                     submit_async_request(MatrixRequest::JoinRoom {
-                        room_id: details.room_id().clone(),
+                        room_name_id: details.room_name_id().clone(),
                         alias: details.alias().cloned(),
                         via: via.clone(),
                     });

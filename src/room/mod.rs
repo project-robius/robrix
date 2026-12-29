@@ -7,6 +7,7 @@ use ruma::{OwnedMxcUri, OwnedRoomAliasId, OwnedRoomId, OwnedRoomOrAliasId, Owned
 use crate::shared::avatar::{AvatarImage, AvatarKind};
 use crate::sliding_sync::is_in_allowed_room;
 use crate::utils::{RoomNameId, get_name_or_alias};
+use membership::JoinMethod;
 
 pub mod attachment_buttons;
 pub mod input_bar_glow;
@@ -199,8 +200,8 @@ pub struct FetchedRoomPreview {
     pub via: Vec<OwnedServerName>,
     /// The alias this preview was fetched through, if any, which can also be used to join the room.
     pub alias: Option<OwnedRoomAliasId>,
-    /// Whether we've joined any of the rooms whose members can join this one, if its join rule is restricted.
-    pub is_in_allowed_room: bool,
+    /// How we can join this room, as far as we know.
+    pub join_method: JoinMethod,
 
     // Below: copied from the `RoomPreview` struct.
 
@@ -251,14 +252,17 @@ impl FetchedRoomPreview {
                 alias.as_slice(),
             )
         };
-        let is_in_allowed_room = is_in_allowed_room(client, room_preview.join_rule.as_ref());
+        let join_method = JoinMethod::new(
+            room_preview.join_rule.as_ref(),
+            is_in_allowed_room(client, room_preview.join_rule.as_ref()),
+        );
         let room_name_id = RoomNameId::new(display_name, room_preview.room_id, room_preview.room_type == Some(RoomType::Space));
         Self {
             room_avatar: RoomAvatar::new(&room_name_id, room_preview.avatar_url, room_preview.heroes.as_deref().unwrap_or_default()),
             room_name_id,
             via,
             alias,
-            is_in_allowed_room,
+            join_method,
             canonical_alias: room_preview.canonical_alias,
             topic: room_preview.topic,
             num_joined_members: room_preview.num_joined_members,
