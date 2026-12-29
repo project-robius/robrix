@@ -55,6 +55,8 @@ script_mod! {
         flow: Flow.Right { wrap: false }
         autocapitalize: None,
         autocorrect: Disabled,
+        // Phone keyboards shouldn't suggest or remember any part of a recovery key.
+        content_type: Password,
         draw_text +: {
             text_style: REGULAR_TEXT {font_size: 12},
             color: (COLOR_MODAL_INPUT_TEXT)
