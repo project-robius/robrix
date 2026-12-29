@@ -150,7 +150,8 @@ pub(crate) fn base_client_builder(db_path: &Path, passphrase: &str) -> matrix_sd
         })
         .with_encryption_settings(EncryptionSettings {
             auto_enable_cross_signing: true,
-            backup_download_strategy: matrix_sdk::encryption::BackupDownloadStrategy::OneShot,
+            // `handle_key_backup_subscriber()` downloads all backed-up keys, and this gets any that it missed.
+            backup_download_strategy: matrix_sdk::encryption::BackupDownloadStrategy::AfterDecryptionFailure,
             auto_enable_backups: true,
         })
         .with_enable_share_history_on_invite(true)
@@ -5203,6 +5204,7 @@ async fn start_matrix_client_login_and_sync(rt: Handle, requests: UnboundedRecei
             // Subscribe before enabling the send queue so we get ALL the updates possible,
             // especially for pending messages that were not yet sent.
             handle_send_queue_subscriber(client.clone(), executor.clone()),
+            handle_key_backup_subscriber(client.clone()),
             // The SDK lets only one caller wait on its e2ee setup, so we tell everyone else when it's done.
             rt.spawn({
                 let (client, e2ee_ready_sender) = (client.clone(), e2ee_ready_sender.clone());
@@ -6654,6 +6656,45 @@ fn describe_recovery_error(what_failed: &str, error: &RecoveryError) -> String {
         _ => UNKNOWN_ERROR_TEXT.into(),
     };
     format!("{what_failed}: {reason}")
+}
+
+/// Downloads all backed-up keys, one room at a time and the most recent ones first, whenever this device
+/// gets access to an existing key backup.
+///
+/// The SDK's own `OneShot` strategy requests the keys of all rooms at once, which is too slow for bigger accounts,
+/// and if that fails, encrypted messages stay unreadable without any error.
+fn handle_key_backup_subscriber(client: Client) -> JoinHandle<()> {
+    use matrix_sdk::{encryption::backups::BackupState, EncryptionState};
+    /// How often we try to download a room's keys if the connection fails.
+    const MAX_ATTEMPTS: usize = 3;
+
+    let mut states = client.encryption().backups().state_stream();
+    Handle::current().spawn(async move {
+        let mut previous_state = BackupState::Unknown;
+        while let Some(state) = states.next().await {
+            let Ok(state) = state else { continue };
+            // The SDK only does this once it receives the backup's decryption key, not after a restart.
+            let has_new_access = previous_state == BackupState::Enabling && state == BackupState::Enabled;
+            previous_state = state;
+            if !has_new_access { continue }
+
+            log!("Downloading the backed-up keys of all rooms.");
+            let mut done = HashSet::new();
+            // Right after logging in, more rooms are still coming in, so this looks for the next one each time.
+            while let Some(room) = client.joined_rooms().into_iter()
+                .filter(|room| !matches!(room.encryption_state(), EncryptionState::NotEncrypted) && !done.contains(room.room_id()))
+                .max_by_key(|room| room.recency_stamp())
+            {
+                done.insert(room.room_id().to_owned());
+                for _ in 0..MAX_ATTEMPTS {
+                    let Err(e) = client.encryption().backups().download_room_keys_for_room(room.room_id()).await else { break };
+                    error!("Failed to download the backed-up keys of {}: {e:?}", room.room_id());
+                    if !wait_to_retry_if_offline(&e).await { break }
+                }
+            }
+            log!("Finished downloading the backed-up keys of {} rooms.", done.len());
+        }
+    })
 }
 
 /// Subscribes to changes in the device's recovery state, and sends updates to the UI.
