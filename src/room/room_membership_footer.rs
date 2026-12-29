@@ -5,12 +5,13 @@
 //! and offers a way to get back into the room if there is one.
 
 use makepad_widgets::*;
-use matrix_sdk::{RoomState, ruma::OwnedRoomId};
+use matrix_sdk::{RoomDisplayName, RoomState, ruma::OwnedRoomId};
 
 use crate::{
     home::{add_room::KnockResultAction, invite_screen::JoinRoomResultAction},
     room::membership::{JoinMethod, RoomMembership},
-    sliding_sync::{MatrixRequest, submit_async_request},
+    sliding_sync::{MatrixRequest, get_client, submit_async_request},
+    utils::{RoomNameId, get_name_or_alias},
 };
 
 script_mod! {
@@ -181,6 +182,14 @@ impl RoomMembershipFooter {
                 via: membership.via.clone(),
             }),
             Some((_, JoinButtonFunction::Knock)) => submit_async_request(MatrixRequest::Knock {
+                // We were in this room, so our client still knows its name.
+                room_name_id: RoomNameId::new(
+                    get_client().and_then(|client| client.get_room(&room_id)).map_or(RoomDisplayName::Empty, |room| {
+                        get_name_or_alias(room.cached_display_name(), room.canonical_alias().as_deref(), &room.alt_aliases())
+                    }),
+                    room_id.clone(),
+                    membership.is_space,
+                ),
                 room_or_alias_id: room_id.into(),
                 reason: None,
                 server_names: membership.via.clone(),

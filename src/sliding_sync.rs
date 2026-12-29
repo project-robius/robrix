@@ -661,6 +661,8 @@ pub enum MatrixRequest {
     /// Request to knock on (request an invite to) the given room.
     Knock {
         room_or_alias_id: OwnedRoomOrAliasId,
+        /// The room's name, which our client might not know until we're in the room.
+        room_name_id: RoomNameId,
         reason: Option<String>,
         #[doc(alias("via"))]
         server_names: Vec<OwnedServerName>,
@@ -1689,7 +1691,7 @@ async fn matrix_worker_task(
                 }
             }
 
-            MatrixRequest::Knock { room_or_alias_id, reason, server_names } => {
+            MatrixRequest::Knock { room_or_alias_id, room_name_id, reason, server_names } => {
                 let Some(client) = get_client() else { continue };
                 let _knock_room_task = Handle::current().spawn(async move {
                     log!("Sending request to knock on room {room_or_alias_id}...");
@@ -1697,12 +1699,8 @@ async fn matrix_worker_task(
                     // has been hidden or navigated away from since then.
                     match client.knock(room_or_alias_id.clone(), reason, server_names).await {
                         Ok(room) => {
-                            let room_name_id = RoomNameId::from_room(&room).await;
                             enqueue_popup_notification(
-                                format!(
-                                    "Successfully knocked on {} \"{room_name_id}\".",
-                                    if room.is_space() { "space" } else { "room" },
-                                ),
+                                utils::stringify_knock_result(&room_name_id, None),
                                 PopupKind::Success,
                                 Some(4.0),
                             );
@@ -1714,7 +1712,7 @@ async fn matrix_worker_task(
                         Err(error) => {
                             error!("Failed to knock on room {room_or_alias_id}: {error:?}");
                             enqueue_popup_notification(
-                                format!("Failed to knock on room: {}", explain_matrix_error(&error)),
+                                utils::stringify_knock_result(&room_name_id, Some(&error)),
                                 PopupKind::Error,
                                 None,
                             );
@@ -6400,12 +6398,18 @@ pub fn is_room_private(room: &Room) -> bool {
     match room.join_rule().map(JoinRuleSummary::from) {
         Some(JoinRuleSummary::Public) => false,
         // Anyone who's in one of the allowed rooms can join without an invite.
+        join_rule => !is_in_allowed_room(&room.client(), join_rule.as_ref()),
+    }
+}
+
+/// Returns whether the given join rule lets the user join because they're in one of the rooms that it allows.
+pub fn is_in_allowed_room(client: &Client, join_rule: Option<&JoinRuleSummary>) -> bool {
+    match join_rule {
         Some(JoinRuleSummary::Restricted(restricted) | JoinRuleSummary::KnockRestricted(restricted)) => {
-            let client = room.client();
-            !restricted.allowed_room_ids.iter()
+            restricted.allowed_room_ids.iter()
                 .any(|room_id| client.get_room(room_id).is_some_and(|allowed| allowed.state() == RoomState::Joined))
         }
-        _ => true,
+        _ => false,
     }
 }
 

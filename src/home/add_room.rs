@@ -821,6 +821,7 @@ impl Widget for AddRoomScreen {
                                 || room_or_alias_id.clone(),
                                 Into::into
                             ),
+                            room_name_id: frp.room_name_id.clone(),
                             reason: None,
                             server_names: frp.via.clone(),
                         });
