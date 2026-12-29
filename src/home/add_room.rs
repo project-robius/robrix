@@ -5,10 +5,10 @@ use std::{borrow::Cow, cmp::Reverse};
 
 use makepad_widgets::*;
 use matrix_sdk::RoomState;
-use ruma::{OwnedRoomOrAliasId, OwnedServerName, RoomId, ServerName, room::{JoinRuleSummary, RoomType}};
+use ruma::{OwnedRoomOrAliasId, OwnedServerName, RoomId, ServerName, api::error::ErrorKind, room::RoomType};
 use rustc_hash::FxHashSet;
 
-use crate::{app::AppStateAction, directory_search::{DirectorySearchAction, RoomKind, RoomSearchResult, SEARCH_PAGE_SIZE, Search, SearchQuery, UserSearchResult, get_room_directory_servers}, home::{create_room_modal::CreateRoomModalAction, invite_screen::{JoinRoomResultAction, LeaveRoomResultAction}, navigation_tab_bar::NavigationBarAction}, logout::logout_confirm_modal::LogoutAction, profile::{user_profile::{UserProfilePaneInfo, UserProfileSlidingPaneWidgetExt, UserProfileSlidingPaneWidgetRefExt}, user_profile_cache}, room::{FetchedRoomPreview, RoomPreviewAction}, settings::{app_preferences::AppPreferencesAction, settings_catalog::{SettingId, SettingsTarget}, settings_screen::SettingsScreenAction}, shared::{avatar::{AvatarWidgetRefExt, TextAvatarBgColor}, collapsible_header::{CollapsibleHeaderAction, CollapsibleHeaderWidgetExt}, collapsible_html::handle_link_clicked, list_rows::{LIST_ROW_HEIGHT, draw_flat_list_status_row, handle_row_actions}, page_header::PAGE_SIDE_PADDING, popup_list::{PopupKind, enqueue_popup_notification}, styles::set_view_bg_color}, sliding_sync::{MatrixRequest, RoomPreviewResponseMode, is_offline, submit_async_request}, utils::{self, MatchQuality}};
+use crate::{app::AppStateAction, directory_search::{DirectorySearchAction, RoomKind, RoomSearchResult, SEARCH_PAGE_SIZE, Search, SearchQuery, UserSearchResult, get_room_directory_servers}, home::{create_room_modal::CreateRoomModalAction, invite_screen::{JoinRoomResultAction, LeaveRoomResultAction}, navigation_tab_bar::NavigationBarAction}, logout::logout_confirm_modal::LogoutAction, profile::{user_profile::{UserProfilePaneInfo, UserProfileSlidingPaneWidgetExt, UserProfileSlidingPaneWidgetRefExt}, user_profile_cache}, room::{FetchedRoomPreview, RoomPreviewAction, membership::JoinMethod}, settings::{app_preferences::AppPreferencesAction, settings_catalog::{SettingId, SettingsTarget}, settings_screen::SettingsScreenAction}, shared::{avatar::{AvatarWidgetRefExt, TextAvatarBgColor}, collapsible_header::{CollapsibleHeaderAction, CollapsibleHeaderWidgetExt}, collapsible_html::handle_link_clicked, list_rows::{LIST_ROW_HEIGHT, draw_flat_list_status_row, handle_row_actions}, page_header::PAGE_SIDE_PADDING, popup_list::{PopupKind, enqueue_popup_notification}, styles::set_view_bg_color}, sliding_sync::{MatrixRequest, RoomPreviewResponseMode, is_offline, submit_async_request}, utils::{self, MatchQuality}};
 
 /// The width of the Go buttons and the Edit button below the room search box, so they line up.
 const SEARCH_BUTTON_WIDTH: f64 = 72.0;
@@ -897,6 +897,7 @@ impl Widget for AddRoomScreen {
             // the user clicking the join button (e.g., knocked on or joined the room/space).
             let mut transition_to_knocked = false;
             let mut joined_is_space = None;
+            let mut is_join_refused = false;
             if let AddRoomState::FetchedRoomPreview { frp, .. } = &self.state {
                 for action in actions {
                     if let Some(KnockResultAction::Knocked { room, .. }) = action.downcast_ref()
@@ -913,7 +914,8 @@ impl Widget for AddRoomScreen {
                             joined_is_space = Some(*is_space);
                             break;
                         }
-                        Some(JoinRoomResultAction::Failed { room_id, .. }) if room_id == frp.room_name_id.room_id() => {
+                        Some(JoinRoomResultAction::Failed { room_id, error }) if room_id == frp.room_name_id.room_id() => {
+                            is_join_refused = matches!(error.client_api_error_kind(), Some(ErrorKind::Forbidden));
                             break;
                         }
                         _ => {}
@@ -926,6 +928,11 @@ impl Widget for AddRoomScreen {
             }
             if let Some(is_space) = joined_is_space {
                 self.state.transition_to_joined(is_space);
+                self.redraw(cx);
+            }
+            // The homeserver just told us that we aren't in any of the rooms that the join rule allows.
+            if is_join_refused && let AddRoomState::FetchedRoomPreview { frp, .. } = &mut self.state {
+                frp.join_method = JoinMethod::new(frp.join_rule.as_ref(), Some(false));
                 self.redraw(cx);
             }
 
@@ -947,11 +954,19 @@ impl Widget for AddRoomScreen {
                         self.mark_room_as_space(cx, room_id);
                     }
                 }
-                // A room that the user opened from a room directory might turn out to be a space.
-                if let Some(RoomPreviewAction::Fetched { result: Ok(fetched), .. }) = action.downcast_ref()
-                    && fetched.room_type == Some(RoomType::Space)
-                {
-                    self.mark_room_as_space(cx, fetched.room_name_id.room_id());
+                if let Some(RoomPreviewAction::Fetched { result: Ok(fetched), .. }) = action.downcast_ref() {
+                    let room_id = fetched.room_name_id.room_id();
+                    // A room that the user opened from a room directory might turn out to be a space.
+                    if fetched.room_type == Some(RoomType::Space) {
+                        self.mark_room_as_space(cx, room_id);
+                    }
+                    // We might also know now which rooms its join rule allows.
+                    if let AddRoomState::FetchedRoomPreview { frp, .. } = &mut self.state
+                        && frp.room_name_id.room_id() == room_id
+                    {
+                        frp.join_method = fetched.join_method;
+                        self.redraw(cx);
+                    }
                 }
                 if let Some(KnockResultAction::Knocked { room, .. }) = action.downcast_ref() {
                     self.record_room_state(cx, room.room_id(), RoomState::Knocked);
@@ -1172,10 +1187,7 @@ impl Widget for AddRoomScreen {
 
                 let room_summary = fetched_room_summary.label(cx, ids!(room_summary));
                 let join_room_button = fetched_room_summary.button(cx, ids!(join_room_button));
-                // A restricted room lets us join right away if we're in any of the rooms that its join rule allows,
-                // just like a public room does.
-                let can_join_directly = frp.is_in_allowed_room || matches!(frp.join_rule, Some(JoinRuleSummary::Public));
-                let join_function = match (&frp.state, &frp.join_rule) {
+                let join_function = match (&frp.state, frp.join_method) {
                     (Some(RoomState::Joined), _) => {
                         room_summary.set_text(cx, &format!("You have already joined this {room_or_space_lc}."));
                         join_room_button.set_text(cx, &format!("Go to {room_or_space_lc}"));
@@ -1196,27 +1208,23 @@ impl Widget for AddRoomScreen {
                         join_room_button.set_text(cx, "Knock again (be nice!)");
                         JoinButtonFunction::Knock
                     }
-                    (Some(RoomState::Left), join_rule) => {
+                    (Some(RoomState::Left), join_method) => {
                         room_summary.set_text(cx, &format!("You previously left this {room_or_space_lc}."));
-                        let (join_room_text, join_function) = match join_rule {
-                            _ if can_join_directly => (
+                        let (join_room_text, join_function) = match join_method {
+                            JoinMethod::Join => (
                                 format!("Re-join this {room_or_space_lc}"),
                                 JoinButtonFunction::NavigateOrJoin,
                             ),
-                            Some(JoinRuleSummary::Invite) => (
-                                format!("Re-joining {room_or_space_lc} requires an invite"),
-                                JoinButtonFunction::None,
-                            ),
-                            Some(JoinRuleSummary::Knock | JoinRuleSummary::KnockRestricted(_)) => (
+                            JoinMethod::Knock => (
                                 format!("Knock to re-join {room_or_space_lc}"),
                                 JoinButtonFunction::Knock,
                             ),
-                            Some(JoinRuleSummary::Restricted(_)) => (
+                            JoinMethod::InviteOrOtherRoom => (
                                 format!("Re-joining {room_or_space_lc} requires an invite or other room membership"),
                                 JoinButtonFunction::None,
                             ),
-                            _ => (
-                                format!("Not allowed to re-join this {room_or_space_lc}"),
+                            JoinMethod::Invite => (
+                                format!("Re-joining {room_or_space_lc} requires an invite"),
                                 JoinButtonFunction::None,
                             ),
                         };
@@ -1224,7 +1232,7 @@ impl Widget for AddRoomScreen {
                         join_function
                     }
                     // This room is not yet known to the user.
-                    (None, join_rule) => {
+                    (None, join_method) => {
                         let direct = if frp.is_direct == Some(true) { "direct" } else { "regular" }; 
                         room_summary.set_text(cx, &format!(
                             "This is a {direct} {room_or_space_lc} with {} {}.",
@@ -1235,25 +1243,21 @@ impl Widget for AddRoomScreen {
                             },
                         ));
 
-                        let (join_room_text, join_function) = match join_rule {
-                            _ if can_join_directly => (
+                        let (join_room_text, join_function) = match join_method {
+                            JoinMethod::Join => (
                                 format!("Join this {room_or_space_lc}"),
                                 JoinButtonFunction::NavigateOrJoin,
                             ),
-                            Some(JoinRuleSummary::Invite) => (
-                                format!("Joining {room_or_space_lc} requires an invite"),
-                                JoinButtonFunction::None,
-                            ),
-                            Some(JoinRuleSummary::Knock | JoinRuleSummary::KnockRestricted(_)) => (
+                            JoinMethod::Knock => (
                                 format!("Knock to join {room_or_space_lc}"),
                                 JoinButtonFunction::Knock,
                             ),
-                            Some(JoinRuleSummary::Restricted(_)) => (
+                            JoinMethod::InviteOrOtherRoom => (
                                 format!("Joining {room_or_space_lc} requires an invite or other room membership"),
                                 JoinButtonFunction::None,
                             ),
-                            _ => ( 
-                                format!("Not allowed to join this {room_or_space_lc}"),
+                            JoinMethod::Invite => (
+                                format!("Joining {room_or_space_lc} requires an invite"),
                                 JoinButtonFunction::None,
                             ),
                         };
@@ -1689,8 +1693,9 @@ impl AddRoomScreen {
             .map(|room| (room.preview.clone(), room.is_exact_match))
         else { return };
         let room_or_alias_id: OwnedRoomOrAliasId = frp.alias.clone().map_or_else(|| frp.room_name_id.room_id().clone().into(), Into::into);
-        // A room directory might not say which rooms are spaces, so we check the rooms that we don't know yet.
-        if !is_exact_match && frp.state.is_none() && frp.room_type != Some(RoomType::Space) {
+        // A room directory might not say which rooms are spaces, and it never says which rooms a join rule allows,
+        // so we also get the full preview of a room that we aren't in.
+        if !is_exact_match && matches!(frp.state, None | Some(RoomState::Left)) {
             submit_async_request(MatrixRequest::GetRoomPreview {
                 room_or_alias_id: room_or_alias_id.clone(),
                 via: frp.via.clone(),

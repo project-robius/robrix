@@ -6398,18 +6398,23 @@ pub fn is_room_private(room: &Room) -> bool {
     match room.join_rule().map(JoinRuleSummary::from) {
         Some(JoinRuleSummary::Public) => false,
         // Anyone who's in one of the allowed rooms can join without an invite.
-        join_rule => !is_in_allowed_room(&room.client(), join_rule.as_ref()),
+        join_rule => is_in_allowed_room(&room.client(), join_rule.as_ref()) != Some(true),
     }
 }
 
 /// Returns whether the given join rule lets the user join because they're in one of the rooms that it allows.
-pub fn is_in_allowed_room(client: &Client, join_rule: Option<&JoinRuleSummary>) -> bool {
+///
+/// Returns `None` if the join rule doesn't list any such rooms.
+/// Older homeservers never list them when they tell us about a room that we're not in.
+pub fn is_in_allowed_room(client: &Client, join_rule: Option<&JoinRuleSummary>) -> Option<bool> {
     match join_rule {
-        Some(JoinRuleSummary::Restricted(restricted) | JoinRuleSummary::KnockRestricted(restricted)) => {
-            restricted.allowed_room_ids.iter()
-                .any(|room_id| client.get_room(room_id).is_some_and(|allowed| allowed.state() == RoomState::Joined))
+        Some(JoinRuleSummary::Restricted(restricted) | JoinRuleSummary::KnockRestricted(restricted))
+            if !restricted.allowed_room_ids.is_empty() =>
+        {
+            Some(restricted.allowed_room_ids.iter()
+                .any(|room_id| client.get_room(room_id).is_some_and(|allowed| allowed.state() == RoomState::Joined)))
         }
-        _ => false,
+        _ => None,
     }
 }
 
@@ -6566,12 +6571,10 @@ async fn room_membership(room: &Room) -> RoomMembership {
         removed_by = Some(RemovedBy { user_id: event.sender().to_owned(), display_name });
         reason = event.reason().map(str::trim).filter(|r| !r.is_empty()).map(ToOwned::to_owned);
     }
-    let join_method = match room.join_rule().map(JoinRuleSummary::from) {
-        _ if !is_room_private(room) => JoinMethod::Join,
-        Some(JoinRuleSummary::Knock | JoinRuleSummary::KnockRestricted(_)) => JoinMethod::Knock,
-        Some(JoinRuleSummary::Restricted(_)) => JoinMethod::InviteOrOtherRoom,
-        _ => JoinMethod::Invite,
-    };
+    let join_rule = room.join_rule().map(JoinRuleSummary::from);
+    // We know this room's full join rule, so if it doesn't list any allowed rooms, there really are none.
+    let is_in_allowed_room = is_in_allowed_room(&room.client(), join_rule.as_ref()).unwrap_or(false);
+    let join_method = JoinMethod::new(join_rule.as_ref(), Some(is_in_allowed_room));
     let via = via_servers(
         room,
         removed_by.as_ref().map(|by| by.user_id.as_ref()),
