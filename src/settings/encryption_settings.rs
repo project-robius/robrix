@@ -14,6 +14,7 @@ use crate::{
     shared::{confirmation_modal::ConfirmationModalContent, popup_list::{enqueue_popup_notification, PopupKind}},
     sliding_sync::{submit_async_request, ApprovalMethod, MatrixRequest, RecoveryAction},
     utils,
+    verification::{is_this_device_unverified, VerificationStateAction},
 };
 
 script_mod! {
@@ -192,7 +193,7 @@ script_mod! {
             visible: false
             width: Fill {max: 350}, height: Fit
             key_input := mod.widgets.EncryptionModalInput {
-                empty_text: "Recovery key"
+                empty_text: "Recovery key or security phrase"
             }
         }
 
@@ -252,8 +253,11 @@ pub enum EncryptionModalState {
     },
     /// Waiting for the user to enter their recovery key.
     EnterRecoveryKey {
+        purpose: RecoveryKeyPurpose,
         error: Option<String>,
     },
+    /// Using the recovery key that the user entered, which goes on even if they close this.
+    UsingRecoveryKey(RecoveryKeyPurpose),
     /// Waiting for the user to enter their password to reset their encryption identity.
     EnterPassword {
         error: Option<String>,
@@ -269,12 +273,32 @@ impl std::fmt::Debug for EncryptionModalState {
         match self {
             Self::Busy { title, .. } => write!(f, "Busy({title})"),
             Self::ShowRecoveryKey { is_replacement, .. } => write!(f, "ShowRecoveryKey(is_replacement: {is_replacement})"),
-            Self::EnterRecoveryKey { error } => write!(f, "EnterRecoveryKey({error:?})"),
+            Self::EnterRecoveryKey { purpose, error } => write!(f, "EnterRecoveryKey({purpose:?}, {error:?})"),
+            Self::UsingRecoveryKey(purpose) => write!(f, "UsingRecoveryKey({purpose:?})"),
             Self::EnterPassword { error } => write!(f, "EnterPassword({error:?})"),
             Self::WaitingForApproval { error } => write!(f, "WaitingForApproval({error:?})"),
             Self::BackupHeldByOtherDevice => write!(f, "BackupHeldByOtherDevice"),
         }
     }
+}
+
+/// What the user's recovery key is needed for.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RecoveryKeyPurpose {
+    /// This device is already verified, but it's missing some of the backed-up encryption keys.
+    RestoreKeys,
+    /// This device isn't verified yet. This restores its keys too.
+    VerifyDevice {
+        /// Whether the user has no other device that could verify this one.
+        is_only_option: bool,
+    },
+}
+
+/// A plain action that asks the user for their recovery key in order to verify this device.
+#[derive(Clone, Copy, Debug)]
+pub struct VerifyWithRecoveryKeyAction {
+    /// Whether the user tried to use another device first, but has none that could verify this one.
+    pub is_only_option: bool,
 }
 
 /// Plain actions telling the app, which hosts the modal, to show or close it.
@@ -308,7 +332,8 @@ impl std::fmt::Debug for EncryptionModalResponse {
 enum PendingRecoveryRequest {
     EnableRecovery,
     ChangeKey,
-    Recover,
+    /// This one may go on in the background, with the modal closed.
+    Recover(RecoveryKeyPurpose),
 }
 
 /// How far an identity reset has gotten.
@@ -398,7 +423,7 @@ impl WidgetMatchEvent for EncryptionSettings {
                 body: "Creating your recovery key and backing up your encryption keys.",
             });
         }
-        if is_shown && self.view.button(cx, ids!(change_key_button)).clicked(actions) {
+        if is_shown && self.view.button(cx, ids!(change_key_button)).clicked(actions) && !self.show_ongoing_recovery(cx) {
             cx.action(PositiveConfirmationModalAction::Show(RefCell::new(Some(ConfirmationModalContent {
                 title_text: "Change your recovery key?".into(),
                 body_text: "Your current recovery key will stop working right away, and you'll receive a new one that you should save and keep safe.".into(),
@@ -408,9 +433,13 @@ impl WidgetMatchEvent for EncryptionSettings {
             }))));
         }
         if is_shown && self.view.button(cx, ids!(recover_button)).clicked(actions) {
-            self.show_modal(cx, EncryptionModalState::EnterRecoveryKey { error: None });
+            self.ask_for_recovery_key(cx, if is_this_device_unverified() {
+                RecoveryKeyPurpose::VerifyDevice { is_only_option: false }
+            } else {
+                RecoveryKeyPurpose::RestoreKeys
+            });
         }
-        if is_shown && self.view.button(cx, ids!(reset_identity_button)).clicked(actions) {
+        if is_shown && self.view.button(cx, ids!(reset_identity_button)).clicked(actions) && !self.show_ongoing_recovery(cx) {
             cx.action(ConfirmDeleteAction::Show(RefCell::new(Some(ConfirmationModalContent {
                 title_text: "Reset encryption identity?".into(),
                 body_text: "This creates a new encryption identity and deletes your key backup and recovery key right away. \
@@ -427,13 +456,18 @@ impl WidgetMatchEvent for EncryptionSettings {
         for action in actions {
             match action.as_widget_action().cast() {
                 EncryptionModalResponse::Accepted(input) => match self.modal_mode.clone() {
-                    Some(EncryptionModalState::EnterRecoveryKey { .. }) => {
-                        self.pending_request = Some(PendingRecoveryRequest::Recover);
-                        submit_async_request(MatrixRequest::RecoverWithKey { recovery_key: input.trim().to_owned() });
-                        self.show_modal(cx, EncryptionModalState::Busy {
-                            title: "Restoring from your recovery key...",
-                            body: "Importing your backed-up encryption keys.",
-                        });
+                    Some(EncryptionModalState::EnterRecoveryKey { purpose, .. }) => {
+                        let recovery_key = input.trim();
+                        if recovery_key.is_empty() {
+                            self.show_modal(cx, EncryptionModalState::EnterRecoveryKey {
+                                purpose,
+                                error: Some("Please enter your recovery key.".into()),
+                            });
+                        } else {
+                            self.pending_request = Some(PendingRecoveryRequest::Recover(purpose));
+                            submit_async_request(MatrixRequest::RecoverWithKey { recovery_key: recovery_key.to_owned() });
+                            self.show_modal(cx, EncryptionModalState::UsingRecoveryKey(purpose));
+                        }
                     }
                     Some(EncryptionModalState::EnterPassword { .. }) => {
                         submit_async_request(MatrixRequest::ContinueIdentityReset { password: Some(input) });
@@ -465,7 +499,7 @@ impl WidgetMatchEvent for EncryptionSettings {
                             ..Default::default()
                         }))));
                     }
-                    Some(EncryptionModalState::Busy { .. }) | None => {}
+                    Some(EncryptionModalState::Busy { .. } | EncryptionModalState::UsingRecoveryKey(_)) | None => {}
                 },
                 EncryptionModalResponse::Cancelled => {
                     if matches!(
@@ -501,6 +535,15 @@ impl WidgetMatchEvent for EncryptionSettings {
                 None => {}
             }
 
+            if let Some(VerifyWithRecoveryKeyAction { is_only_option }) = action.downcast_ref()
+                && self.modal_mode.is_none()
+            {
+                self.ask_for_recovery_key(cx, RecoveryKeyPurpose::VerifyDevice { is_only_option: *is_only_option });
+            }
+            if let Some(VerificationStateAction::Update(_)) = action.downcast_ref() {
+                self.populate_inner(cx);
+            }
+
             match action.downcast_ref() {
                 Some(RecoveryAction::StateChanged(state)) => {
                     self.recovery_state = *state;
@@ -515,23 +558,52 @@ impl WidgetMatchEvent for EncryptionSettings {
                     self.pending_request = None;
                     self.show_modal(cx, EncryptionModalState::BackupHeldByOtherDevice);
                 }
-                Some(RecoveryAction::Recovered) => {
-                    self.pending_request = None;
-                    self.close_modal(cx);
-                    enqueue_popup_notification(
-                        "Restored your backed-up encryption keys from the recovery key.",
-                        PopupKind::Success,
-                        Some(5.0),
-                    );
+                // Without a pending request, this is about an account that the user has logged out of.
+                Some(RecoveryAction::Recovered { is_device_verified, is_backup_replaced }) => {
+                    if let Some(PendingRecoveryRequest::Recover(purpose)) = self.pending_request {
+                        self.pending_request = None;
+                        self.close_modal(cx);
+                        let (message, kind, duration) = match purpose {
+                            _ if !is_device_verified => (
+                                "Your recovery key is correct, but the keys saved with it can't verify this device.\n\n\
+                                Verify with another device instead, or reset your encryption identity.",
+                                PopupKind::Warning,
+                                None,
+                            ),
+                            _ if *is_backup_replaced => (
+                                "This device is verified, but some older messages might stay unreadable: your recovery key \
+                                didn't match the key backup on your homeserver, so that backup was replaced with a fresh one.",
+                                PopupKind::Warning,
+                                None,
+                            ),
+                            RecoveryKeyPurpose::VerifyDevice { .. } => (
+                                "This device is now verified and can access encrypted messages.",
+                                PopupKind::Success,
+                                Some(5.0),
+                            ),
+                            RecoveryKeyPurpose::RestoreKeys => (
+                                "Restored your backed-up encryption keys from the recovery key.",
+                                PopupKind::Success,
+                                Some(5.0),
+                            ),
+                        };
+                        enqueue_popup_notification(message, kind, duration);
+                    }
                 }
-                Some(RecoveryAction::RecoveryFailed(error)) => {
-                    if self.pending_request.take() == Some(PendingRecoveryRequest::Recover) {
-                        self.show_modal(cx, EncryptionModalState::EnterRecoveryKey { error: Some(error.clone()) });
-                    } else {
+                Some(RecoveryAction::RecoveryFailed(error)) => match self.pending_request.take() {
+                    // Let the user fix their recovery key, unless they've already closed the modal.
+                    Some(PendingRecoveryRequest::Recover(purpose)) if self.modal_mode.is_some() => {
+                        self.show_modal(cx, EncryptionModalState::EnterRecoveryKey {
+                            purpose: if is_this_device_unverified() { purpose } else { RecoveryKeyPurpose::RestoreKeys },
+                            error: Some(error.clone()),
+                        });
+                    }
+                    Some(_) => {
                         self.close_modal(cx);
                         enqueue_popup_notification(error.clone(), PopupKind::Error, None);
                     }
-                }
+                    None => {}
+                },
                 Some(RecoveryAction::IdentityResetNeedsApproval(method)) => {
                     match method {
                         ApprovalMethod::Browser(url) => {
@@ -622,6 +694,19 @@ impl EncryptionSettings {
         cx.action(EncryptionModalAction::Close);
     }
 
+    fn ask_for_recovery_key(&mut self, cx: &mut Cx, purpose: RecoveryKeyPurpose) {
+        if !self.show_ongoing_recovery(cx) {
+            self.show_modal(cx, EncryptionModalState::EnterRecoveryKey { purpose, error: None });
+        }
+    }
+
+    /// If the user's recovery key is still being used in the background, shows that again and returns `true`.
+    fn show_ongoing_recovery(&mut self, cx: &mut Cx) -> bool {
+        let Some(PendingRecoveryRequest::Recover(purpose)) = self.pending_request else { return false };
+        self.show_modal(cx, EncryptionModalState::UsingRecoveryKey(purpose));
+        true
+    }
+
     fn finish_identity_reset(&mut self, cx: &mut Cx, is_incomplete: bool) {
         self.reset_stage = IdentityResetStage::None;
         self.approval_url = None;
@@ -651,6 +736,10 @@ impl EncryptionSettings {
                 RecoveryState::Disabled => (
                     "Only this device can read your encrypted messages. Please back up your encryption keys now, and then save the recovery key Robrix gives you in order to restore them on a new device in the future. This prevents you from losing your encrypted message history.",
                     true, false, false,
+                ),
+                RecoveryState::Incomplete if is_this_device_unverified() => (
+                    "This device isn't verified and is missing your backed-up encryption keys, so it can't read your encrypted messages. Enter your recovery key to verify this device and restore them.",
+                    false, true, false,
                 ),
                 RecoveryState::Incomplete => (
                     "This device is missing some of your backed-up encryption keys, so it can't read your full encrypted history. Enter your recovery key to restore them.",
@@ -770,15 +859,53 @@ impl EncryptionModal {
                 accept_text: Some("Copy key"),
                 ..Default::default()
             },
-            EncryptionModalState::EnterRecoveryKey { error } => Content {
-                title: "Enter your recovery key",
-                body: "Enter the recovery key you saved when you set up key backup. If it no longer matches the backup on your homeserver, that backup is replaced with a fresh one.",
-                show_key_input: true,
-                error: error.as_deref(),
-                cancel_text: Some("Cancel"),
-                accept_text: Some("Restore"),
-                ..Default::default()
-            },
+            EncryptionModalState::EnterRecoveryKey { purpose, error } => {
+                let (title, body, accept_text) = match purpose {
+                    RecoveryKeyPurpose::RestoreKeys => (
+                        "Enter your recovery key",
+                        "Enter the recovery key you saved when you set up key backup. If it no longer matches the backup on your homeserver, that backup is replaced with a fresh one.",
+                        "Restore",
+                    ),
+                    RecoveryKeyPurpose::VerifyDevice { is_only_option: false } => (
+                        "Verify with your recovery key",
+                        "Enter the recovery key you saved when you set up key backup to verify this device and restore your encrypted messages. If it no longer matches the backup on your homeserver, that backup is replaced with a fresh one.",
+                        "Verify",
+                    ),
+                    RecoveryKeyPurpose::VerifyDevice { is_only_option: true } => (
+                        "Verify with your recovery key",
+                        "You don't have another verified device, so enter your recovery key to verify this one and restore your encrypted messages. If the key no longer matches the backup on your homeserver, that backup is replaced with a fresh one.",
+                        "Verify",
+                    ),
+                };
+                Content {
+                    title,
+                    body,
+                    show_key_input: true,
+                    error: error.as_deref(),
+                    cancel_text: Some("Cancel"),
+                    accept_text: Some(accept_text),
+                    ..Default::default()
+                }
+            }
+            EncryptionModalState::UsingRecoveryKey(purpose) => {
+                let (title, body) = match purpose {
+                    RecoveryKeyPurpose::RestoreKeys => (
+                        "Restoring from your recovery key...",
+                        "Importing your backed-up encryption keys.",
+                    ),
+                    RecoveryKeyPurpose::VerifyDevice { .. } => (
+                        "Verifying this device...",
+                        "Waiting for your homeserver...",
+                    ),
+                };
+                Content {
+                    title,
+                    body,
+                    show_spinner: true,
+                    cancel_text: Some("Continue in background"),
+                    ..Default::default()
+                }
+            }
             EncryptionModalState::EnterPassword { error } => Content {
                 title: "Confirm your password",
                 body: "Your homeserver needs your account password to approve resetting your encryption identity.",
@@ -818,7 +945,8 @@ impl EncryptionModal {
         }
         self.view.password_text_input(cx, ids!(password_input)).set_text(cx, "");
         // A just-shown input has no area until it's drawn, so we focus it from `draw_walk`.
-        self.is_input_focus_pending = content.show_key_input || content.show_password_input;
+        self.is_input_focus_pending = (content.show_key_input || content.show_password_input)
+            && !utils::has_only_soft_keyboard(cx);
         let error_label = self.view.label(cx, ids!(error_label));
         error_label.set_visible(cx, content.error.is_some());
         error_label.set_text(cx, content.error.unwrap_or_default());

@@ -71,6 +71,7 @@ use crate::room::room_input_bar::RoomInputBarWidgetExt;
 use crate::settings::app_preferences::{AppPreferencesAction, AppPreferencesGlobal, MarkAsReadBehavior, preferred_receipt_type};
 use crate::settings::media_preview_config::RoomMediaRules;
 use crate::unreads_sync::{UnreadMention, Unreads};
+use crate::verification::VerificationStateAction;
 use crate::{LivePtr, widget_ref_from_live_ptr};
 
 use rangemap::RangeSet;
@@ -1787,6 +1788,14 @@ impl Widget for RoomScreen {
                             None,
                         );
                     }
+                }
+
+                // Messages that we can't decrypt tell the user to verify this device, unless it's verified.
+                if let Some(VerificationStateAction::Update(_)) = action.downcast_ref()
+                    && let Some(tl) = self.tl_state.as_mut()
+                {
+                    tl.content_drawn_since_last_update.clear();
+                    self.view.portal_list(cx, ids!(timeline.list)).redraw(cx);
                 }
 
                 // When transitioning from offline to online, abort all pending downloads

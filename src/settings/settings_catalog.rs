@@ -191,7 +191,7 @@ macro_rules! define_settings {
 }
 
 define_settings! {
-    DeviceVerification => Account, device_verification_setting, "verification", "Device verification", "", "verify verified unverified device session encrypted messages cross signing";
+    DeviceVerification => Account, device_verification_setting, "verification", "Device verification", "", "verify verified unverified device session encrypted messages cross signing recovery security key phrase";
     Avatar => Account, avatar_setting, "avatar", "Avatar", "Your Profile", "profile picture photo image upload delete remove";
     DisplayName => Account, display_name_setting, "display-name", "Display name", "Your Profile", "name nickname username rename";
     UserId => Account, user_id_setting, "user-id", "User ID", "Your Profile", "matrix id mxid username handle address copy";
@@ -247,7 +247,7 @@ define_settings! {
     RoomDirectories => Rooms, room_directories_setting, "room-directories", "Room directories", "Room directories", "servers search public rooms explore directory";
 
     MessageShields => Encryption, message_shields_setting, "message-shields", "Show warning shields on messages", "Warnings", "shield shields warnings unverified unencrypted authenticity security";
-    KeyBackup => Encryption, key_backup_setting, "key-backup", "Key backup & recovery", "Key backup & recovery", "recovery key backup secure storage passphrase restore history";
+    KeyBackup => Encryption, key_backup_setting, "key-backup", "Key backup & recovery", "Key backup & recovery", "recovery security key backup secure storage passphrase restore history verify";
     ResetIdentity => Encryption, reset_identity_setting, "reset-identity", "Reset encryption identity", "Encryption identity", "reset cross signing identity keys lost recovery key";
 
     WalletIdentity => Wallet, tsp_identity_setting, "identity", "Active identity", "Identity", "tsp did identity republish copy";

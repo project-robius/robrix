@@ -23,8 +23,9 @@ use crate::{
         user_devices::{UserDevice, UserDevicesAction},
         user_verification_cache::{enqueue_user_verification_update, UserVerificationState, UserVerificationUpdate},
     },
+    settings::encryption_settings::VerifyWithRecoveryKeyAction,
     shared::popup_list::{enqueue_popup_notification, PopupKind},
-    sliding_sync::refresh_encryption_info_of_messages,
+    sliding_sync::{get_client, refresh_encryption_info_of_messages},
     utils::explain_matrix_error,
 };
 
@@ -77,6 +78,11 @@ pub enum VerificationStateAction {
     Update(VerificationState),
 }
 
+
+/// Returns whether this device still has to be verified, or `false` if we don't know that yet.
+pub fn is_this_device_unverified() -> bool {
+    get_client().is_some_and(|client| client.encryption().verification_state().get() == VerificationState::Unverified)
+}
 
 pub fn add_verification_event_handlers_and_sync_client(client: Client) -> tokio::task::JoinHandle<()> {
     let mut verification_state_subscriber = client.encryption().verification_state();
@@ -558,34 +564,27 @@ pub async fn request_self_verification_handler(client: Client) {
         }
     };
 
-    // If there's no other signed device to verify against, show an appropriate error or warning.
-    match client.encryption().get_user_devices(user_id).await {
-        Ok(devices) => {
-            let mut other_devices = devices.devices()
-                .filter(|d| Some(d.device_id()) != client.device_id() && !d.is_dehydrated())
-                .peekable();
-            if other_devices.peek().is_none() {
-                enqueue_popup_notification(
-                    "Cannot verify this device because it's the only one logged into this account.\n\n\
-                    Sign in to this account on another device or Matrix client, and then unlock it \
-                    with your recovery key or security phrase, then use that to verify this device.",
+    // Signing this device needs cross-signing keys, so only another cross-signed device can do it.
+    // Without one, the recovery key is the only way left.
+    match client.encryption().has_devices_to_verify_against().await {
+        Ok(true) => {}
+        Ok(false) => {
+            match client.encryption().secret_storage().is_enabled().await {
+                Ok(true) => Cx::post_action(VerifyWithRecoveryKeyAction { is_only_option: true }),
+                Ok(false) => enqueue_popup_notification(
+                    "This device can't be verified, because you don't have another verified device or a recovery key.\n\n\
+                    You can reset your encryption identity in Encryption Settings instead.",
                     PopupKind::Error,
                     None,
-                );
-                return;
+                ),
+                Err(e) => {
+                    error!("Failed to check for a recovery key before self-verification: {e:?}");
+                    enqueue_popup_notification(format!("Couldn't start verification: {}", explain_matrix_error(&e)), PopupKind::Error, Some(6.0));
+                }
             }
-            // Signing this device needs cross-signing keys, so only a cross-signed session can do it.
-            if !other_devices.any(|d| d.is_cross_signed_by_owner()) {
-                enqueue_popup_notification(
-                    "You don't have any other devices/sessions with cross-signing keys. \
-                    Verification might succeed, but this device will stay unverified.\n\n\
-                    Unlock another session with your recovery key or security phrase, then try again.",
-                    PopupKind::Warning,
-                    Some(20.0),
-                );
-            }
+            return;
         }
-        Err(e) => error!("Couldn't list our own devices before self-verification: {e:?}"),
+        Err(e) => error!("Couldn't check our own devices before self-verification: {e:?}"),
     }
 
     outgoing_verification_request_handler(client, identity, None).await;
