@@ -674,7 +674,8 @@ pub enum MatrixRequest {
     },
     /// Request to join the given room.
     JoinRoom {
-        room_id: OwnedRoomId,
+        /// The room's name, which our client might not know until we're in the room.
+        room_name_id: RoomNameId,
         /// The alias we found the room by, if any. Joining through it doesn't need any `via` servers.
         alias: Option<OwnedRoomAliasId>,
         /// Servers to ask about the room, which are needed if our homeserver isn't in it yet.
@@ -1758,9 +1759,10 @@ async fn matrix_worker_task(
                 });
             }
 
-            MatrixRequest::JoinRoom { room_id, alias, via } => {
+            MatrixRequest::JoinRoom { room_name_id, alias, via } => {
                 let Some(client) = get_client() else { continue };
                 let _join_room_task = Handle::current().spawn(async move {
+                    let room_id = room_name_id.room_id().clone();
                     log!("Sending request to join room {room_id}...");
                     let known_room = client.get_room(&room_id);
                     let was_invite = known_room.as_ref().is_some_and(|r| r.state() == RoomState::Invited);
@@ -1776,10 +1778,11 @@ async fn matrix_worker_task(
                         Ok(room) => {
                             log!("Successfully joined room {room_id}.");
                             refresh_rooms_restricted_to(&client, &room_id);
-                            // Until the room's state arrives, we don't know its name or whether it's a space.
+                            // Until the room's state arrives, we don't know whether it's a space.
                             wait_for_create_event(&room).await;
                             let is_space = room.is_space();
-                            let room_name_id = RoomNameId::from_room(&room).await;
+                            // Its name might arrive even later, so we only rely on that if the user didn't see any name.
+                            let room_name_id = if room_name_id.is_empty() { RoomNameId::from_room(&room).await } else { room_name_id };
                             enqueue_popup_notification(
                                 format!(
                                     "Successfully joined {} \"{room_name_id}\".",
@@ -1792,10 +1795,6 @@ async fn matrix_worker_task(
                         }
                         Err(e) => {
                             error!("Error joining room {room_id}: {e:?}");
-                            let room_name_id = match known_room.as_ref() {
-                                Some(room) => RoomNameId::from_room(room).await,
-                                None => RoomNameId::new(get_name_or_alias(None, alias.as_deref(), &[]), room_id.clone(), false),
-                            };
                             enqueue_popup_notification(
                                 utils::stringify_join_leave_error(&e, &room_name_id, true, was_invite),
                                 PopupKind::Error,

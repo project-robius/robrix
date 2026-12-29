@@ -434,7 +434,7 @@ impl Widget for InviteScreen {
             if let Some(modifiers) = self.view.button(cx, ids!(accept_button)).clicked_modifiers(actions) {
                 if modifiers.shift && is_invite_pending(cx, info.room_id()) {
                     submit_async_request(MatrixRequest::JoinRoom {
-                        room_id: info.room_id().clone(),
+                        room_name_id: info.room_name_id().clone(),
                         alias: None,
                         via: Vec::new(),
                     });
