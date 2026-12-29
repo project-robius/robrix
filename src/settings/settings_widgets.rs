@@ -375,6 +375,7 @@ script_mod! {
 
         // As tall as the title's capital letters.
         icon := Icon {
+            margin: Inset{left: 1}
             icon_walk: Walk{width: Fit, height: 19}
             draw_icon +: { color: (COLOR_TEXT_TITLE) }
         }
