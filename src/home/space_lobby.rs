@@ -1068,21 +1068,14 @@ impl Widget for SpaceLobbyScreen {
                 profile_pane.button(cx, ids!(jump_to_read_receipt_button)).set_visible(cx, false);
                 return false;
             }
-            // Every open lobby gets the actions that we pass on, so we send the knock here to only send it once.
-            if let SubspaceEntryAction::KnockClicked { room_id } = action.as_widget_action().cast_ref() {
-                if self.pending_knocks.insert(room_id.clone()) {
-                    // The backend shows a popup with the result.
-                    submit_async_request(MatrixRequest::Knock {
-                        room_or_alias_id: room_id.clone().into(),
-                        room_name_id: self.basic_room_details_for(room_id).room_name_id().clone(),
-                        reason: None,
-                        server_names: self.via_for(room_id),
-                    });
-                    self.redraw(cx);
+            // Every open lobby gets the actions that we pass on, so we only handle clicks on our own entries here.
+            match action.as_widget_action().cast_ref() {
+                SubspaceEntryAction::None => !handle_link_clicked(action),
+                entry_action => {
+                    self.handle_entry_action(cx, entry_action);
+                    false
                 }
-                return false;
             }
-            !handle_link_clicked(action)
         });
         cx.extend_actions(inner_actions);
 
@@ -1121,17 +1114,19 @@ impl Widget for SpaceLobbyScreen {
                     continue;
                 }
 
-                if let Some(
-                    KnockResultAction::Knocked { room_or_alias_id, .. }
-                    | KnockResultAction::Failed { room_or_alias_id, .. }
-                ) = action.downcast_ref() {
-                    self.pending_knocks.retain(|room_id| room_id.as_str() != room_or_alias_id.as_str());
-                    self.redraw(cx);
-                }
-                // The space service only finds out about our knock once the homeserver syncs it to us, if ever.
-                if let Some(KnockResultAction::Knocked { room, .. }) = action.downcast_ref() {
-                    self.mark_as_knocked(cx, room.room_id());
-                    continue;
+                match action.downcast_ref() {
+                    Some(KnockResultAction::Knocked { room, .. }) => {
+                        self.pending_knocks.remove(room.room_id());
+                        // The space service only finds out about our knock once the homeserver syncs it to us, if ever.
+                        self.mark_as_knocked(cx, room.room_id());
+                        continue;
+                    }
+                    Some(KnockResultAction::Failed { room_or_alias_id, .. }) => {
+                        self.pending_knocks.retain(|room_id| room_id.as_str() != room_or_alias_id.as_str());
+                        self.redraw(cx);
+                        continue;
+                    }
+                    None => { }
                 }
 
                 match action.downcast_ref() {
@@ -1161,45 +1156,6 @@ impl Widget for SpaceLobbyScreen {
                         }
                     }
                     _ => { }
-                }
-
-                // Handle SubspaceEntry clicks
-                match action.as_widget_action().cast_ref() {
-                    SubspaceEntryAction::SpaceClicked { space_id } => {
-                        self.toggle_space_expansion(cx, space_id);
-                    }
-                    SubspaceEntryAction::RoomClicked { room_id: _ } => {
-                        // TODO: highlight the room, such that on mobile devices
-                        //       it will behave just like we hovered-in on desktop platforms.
-                    }
-                    SubspaceEntryAction::JoinClicked { room_id, is_space } => {
-                        cx.action(JoinLeaveRoomModalAction::Open {
-                            kind: JoinLeaveModalKind::JoinRoom {
-                                details: self.basic_room_details_for(room_id),
-                                is_space: *is_space,
-                                via: self.via_for(room_id),
-                            },
-                            show_tip: false,
-                        });
-                    }
-                    SubspaceEntryAction::LeaveClicked { room_id, is_space } => {
-                        if *is_space {
-                            cx.action(LeaveSpaceModalAction::Open(self.known_space_name_id(room_id)));
-                        } else {
-                            submit_async_request(MatrixRequest::ConfirmLeavingRoom {
-                                details: self.basic_room_details_for(room_id),
-                            });
-                        }
-                    }
-                    SubspaceEntryAction::ViewClicked { room_id } => {
-                        cx.action(AppStateAction::NavigateToRoom {
-                            room_to_close: None,
-                            destination_room: self.basic_room_details_for(room_id),
-                            thread_root_event_id: None,
-                        });
-                    }
-                    // We already handled this above.
-                    SubspaceEntryAction::KnockClicked { .. } | SubspaceEntryAction::None => { }
                 }
             }
 
@@ -1445,6 +1401,58 @@ impl Widget for SpaceLobbyScreen {
 }
 
 impl SpaceLobbyScreen {
+    /// Handles a click on one of our entries or on its buttons.
+    fn handle_entry_action(&mut self, cx: &mut Cx, action: &SubspaceEntryAction) {
+        match action {
+            SubspaceEntryAction::SpaceClicked { space_id } => {
+                self.toggle_space_expansion(cx, space_id);
+            }
+            SubspaceEntryAction::RoomClicked { room_id: _ } => {
+                // TODO: highlight the room, such that on mobile devices
+                //       it will behave just like we hovered-in on desktop platforms.
+            }
+            SubspaceEntryAction::JoinClicked { room_id, is_space } => {
+                cx.action(JoinLeaveRoomModalAction::Open {
+                    kind: JoinLeaveModalKind::JoinRoom {
+                        details: self.basic_room_details_for(room_id),
+                        is_space: *is_space,
+                        via: self.via_for(room_id),
+                    },
+                    show_tip: false,
+                });
+            }
+            SubspaceEntryAction::KnockClicked { room_id } => {
+                if self.pending_knocks.insert(room_id.clone()) {
+                    // The backend shows a popup with the result.
+                    submit_async_request(MatrixRequest::Knock {
+                        room_or_alias_id: room_id.clone().into(),
+                        room_name_id: self.basic_room_details_for(room_id).room_name_id().clone(),
+                        reason: None,
+                        server_names: self.via_for(room_id),
+                    });
+                    self.redraw(cx);
+                }
+            }
+            SubspaceEntryAction::LeaveClicked { room_id, is_space } => {
+                if *is_space {
+                    cx.action(LeaveSpaceModalAction::Open(self.known_space_name_id(room_id)));
+                } else {
+                    submit_async_request(MatrixRequest::ConfirmLeavingRoom {
+                        details: self.basic_room_details_for(room_id),
+                    });
+                }
+            }
+            SubspaceEntryAction::ViewClicked { room_id } => {
+                cx.action(AppStateAction::NavigateToRoom {
+                    room_to_close: None,
+                    destination_room: self.basic_room_details_for(room_id),
+                    thread_root_event_id: None,
+                });
+            }
+            SubspaceEntryAction::None => { }
+        }
+    }
+
     /// Finds the given room/space ID in the tree and returns its basic details (including name).
     fn basic_room_details_for(&self, room_id: &OwnedRoomId) -> BasicRoomDetails {
         let room_name_id = self.tree_entries.iter()
