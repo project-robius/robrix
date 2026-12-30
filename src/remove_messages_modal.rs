@@ -248,7 +248,7 @@ enum RemoveMessagesModalState {
     Finished,
 }
 
-#[derive(Script, ScriptHook, Widget)]
+#[derive(Script, Widget)]
 pub struct RemoveMessagesModal {
     #[deref] view: View,
 
@@ -277,6 +277,19 @@ pub struct RemoveMessagesModal {
     /// Whether this modal was hidden while removal keeps going in the background.
     #[rust] is_hidden: bool,
     #[rust] hovered_row: Option<usize>,
+}
+
+impl ScriptHook for RemoveMessagesModal {
+    fn on_after_reload(&mut self, vm: &mut ScriptVm) {
+        // A theme switch or a rotation resets the icon of a disabled button, so we set it again.
+        vm.with_cx_mut(|cx| {
+            for button in [ids!(remove_button), ids!(stop_button)] {
+                if self.view.button(cx, button).disabled(cx) {
+                    self.set_negative_button_enabled(cx, button, false);
+                }
+            }
+        });
+    }
 }
 
 impl Widget for RemoveMessagesModal {

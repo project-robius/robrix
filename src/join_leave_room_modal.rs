@@ -114,7 +114,7 @@ script_mod! {
     }
 }
 
-#[derive(Script, ScriptHook, Widget)]
+#[derive(Script, Widget)]
 pub struct JoinLeaveRoomModal {
     #[deref] view: View,
 
@@ -125,6 +125,17 @@ pub struct JoinLeaveRoomModal {
     /// Whether the user said that they want to leave a room that they help run,
     /// and we're now asking them to confirm that.
     #[rust] is_confirming_leave: bool,
+}
+
+impl ScriptHook for JoinLeaveRoomModal {
+    fn on_after_reload(&mut self, vm: &mut ScriptVm) {
+        // A theme switch or a rotation resets the icon of a disabled button, so we set it again.
+        vm.with_cx_mut(|cx| {
+            if self.view.button(cx, ids!(accept_negative_button)).disabled(cx) {
+                self.set_negative_button_enabled(cx, false);
+            }
+        });
+    }
 }
 
 /// Kinds of content that can be shown and handled by the [`JoinLeaveRoomModal`].
