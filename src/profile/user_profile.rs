@@ -577,7 +577,12 @@ pub struct UserProfileSlidingPane {
 
 impl Widget for UserProfileSlidingPane {
     fn handle_event(&mut self, cx: &mut Cx, event: &Event, scope: &mut Scope) {
-        self.view.handle_event(cx, event, scope);
+        if self.is_animating_out && utils::is_interactive_hit_event(event) {
+            // Our view covers the whole room and would take its input, so only the panel that's sliding out gets this.
+            self.view(cx, ids!(main_content)).handle_event(cx, event, scope);
+        } else {
+            self.view.handle_event(cx, event, scope);
+        }
 
         // We check this even while hidden, so the spinner isn't still going when we're shown again.
         if let Event::Actions(actions) = event
@@ -604,10 +609,6 @@ impl Widget for UserProfileSlidingPane {
         if self.is_animating_out && !self.animator.is_track_animating(id!(panel)) {
             self.visible = false;
             self.is_animating_out = false;
-            // give up key focus if we still had it
-            if cx.has_key_focus(self.view.area()) {
-                cx.revert_key_focus();
-            }
             self.cancel_scope = None;
             self.view(cx, ids!(bg_view)).set_visible(cx, false);
             self.redraw(cx);
@@ -653,10 +654,7 @@ impl Widget for UserProfileSlidingPane {
             }
         };
         if close_pane {
-            self.cancel_scope = None;
-            self.is_animating_out = true;
-            self.animator_play(cx, ids!(panel.hide));
-            self.redraw(cx);
+            self.animate_out(cx);
             return;
         }
 
@@ -923,9 +921,9 @@ impl Widget for UserProfileSlidingPane {
 
 
 impl UserProfileSlidingPane {
-    /// Returns `true` if this pane is currently being shown.
+    /// Returns `true` if this pane is currently being shown and isn't sliding out.
     pub fn is_currently_shown(&self, _cx: &mut Cx) -> bool {
-        self.visible
+        self.visible && !self.is_animating_out
     }
 
     /// Sets the info to be displayed in this user profile sliding pane.
@@ -1007,7 +1005,10 @@ impl UserProfileSlidingPane {
     fn animate_out(&mut self, cx: &mut Cx) {
         self.cancel_scope = None;
         self.is_animating_out = true;
-        cx.revert_key_focus();
+        // give up key focus if we still had it
+        if cx.has_key_focus(self.view.area()) {
+            cx.revert_key_focus();
+        }
         self.animator_play(cx, ids!(panel.hide));
         self.redraw(cx);
     }
