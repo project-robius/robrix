@@ -42,7 +42,7 @@ script_mod! {
         leave_icon_color: (COLOR_FG_DANGER_RED)
         leave_icon_color_disabled: (COLOR_FG_DISABLED)
 
-        title := ModalTitle { margin: Inset{bottom: 4} }
+        title := ModalTitle {}
 
         body := ModalBody {}
 
@@ -93,7 +93,7 @@ script_mod! {
         rooms_view := View {
             width: Fill
             // We can't take all of the unused height, since the buttons below need some of it too.
-            height: Fit { max: FitBound.Rel{base: Base.Unused, factor: 0.7} }
+            height: Fit { max: FitBound.Rel{base: Base.Unused, factor: 0.67} }
             flow: Down
             margin: Inset{top: 8}
             // The modal has empty space around this list, so the bars go there instead of on top of the rooms.
