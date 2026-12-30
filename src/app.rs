@@ -22,7 +22,7 @@ use crate::{
         create_room_modal::{CreateRoomModalAction, CreateRoomModalWidgetRefExt}, poll_editor_modal::{PollEditorModalAction, PollEditorModalWidgetRefExt}, event_source_modal::{EventSourceModalAction, EventSourceModalWidgetRefExt}, edit_history_modal::{EditHistoryModalAction, EditHistoryModalWidgetRefExt}, home_screen::{MainViewVariantChangedAction, ScreenRestoredAction}, invite_modal::{InviteModalAction, InviteModalWidgetRefExt}, leave_space_modal::{LeaveSpaceModalAction, LeaveSpaceModalWidgetRefExt}, main_desktop_ui::MainDesktopUiAction, nav_history::{GoForwardAction, NavHistory, can_navigate_history}, nav_history_menu::{ShowNavHistoryMenuAction, show_nav_history_menu}, read_receipts_popup::{ShowReadReceiptsAction, show_read_receipts_popup}, navigation_tab_bar::{NavigationBarAction, SelectedTab}, new_message_context_menu::NewMessageContextMenuWidgetRefExt, room_context_menu::RoomContextMenuWidgetRefExt, room_screen::{DropDecodedImagesAction, InviteAction, MessageAction, clear_timeline_states, invalidate_single_timeline_state, drop_docked_pane_data}, rooms_list::{RoomsListAction, RoomsListRef, clear_all_invited_rooms}, rooms_list_header::{RoomsListHeaderAction, SyncStatusGlobal, get_last_synced_at}, space_lobby::clear_space_lobby_states, title_bar_buttons::enable_title_bar_buttons
     }, join_leave_room_modal::{
         JoinLeaveRoomModalAction, JoinLeaveRoomModalWidgetRefExt
-    }, login::login_screen::LoginAction, logout::{delete_account_modal::{DeleteAccountModalAction, DeleteAccountModalWidgetRefExt}, logout_confirm_modal::{LogoutAction, LogoutConfirmModalAction, LogoutConfirmModalWidgetRefExt}}, persistence::{self, WindowGeomTracker}, profile::{user_devices::{UserDevicesAction, clear_user_devices_cache, handle_user_devices_action}, user_profile_cache::{clear_user_profile_cache, process_user_profile_updates}, user_verification_cache::{clear_user_verification_cache, process_user_verification_updates}}, room::{BasicRoomDetails, membership::{clear_room_membership_cache, process_room_membership_updates}, room_pane::{self, PaneLayout, RoomPaneKind}}, settings::{app_preferences::{AppPreferences, AppPreferencesAction, AppearanceGlobal, UiZoom}, encryption_settings::{EncryptionModalAction, EncryptionModalWidgetRefExt}, media_preview_config::{MediaPreviewConfigAction, handle_media_preview_config_action, save_unsaved_changes}, system_theme::{self, SystemThemeAction}, text_rendering::apply_simpler_text_rendering}, shared::{confirmation_modal::{ConfirmationModalContent, ConfirmationModalWidgetRefExt}, context_menu::{ContextMenuClosed, close_context_menus, get_keyboard_height, is_context_menu_shown, menu_position_margin}, downloaded_files::{AttachmentSavedAction, DownloadedFiles}, image_viewer::{ImageViewerAction, LoadState}, inline_image::{self, clear_inline_image_cache}, popup_list::{PopupKind, enqueue_popup_notification}, recent_emojis::{RecentEmojis, RecentEmojisAction, clear_recent_emojis, handle_recent_emojis_action, restore_recent_emojis, save_recent_emojis}, speech_text_input::cancel_all_dictation}, sliding_sync::{DirectMessageRoomAction, MatrixRequest, RecoveryAction, TimelineKind, current_user_id, submit_async_request}, utils::{self, RoomNameId, explain_matrix_error}, verification::{UserVerificationRequestAction, VerificationAction}, verification_modal::{
+    }, login::login_screen::LoginAction, logout::{delete_account_modal::{DeleteAccountModalAction, DeleteAccountModalWidgetRefExt}, logout_confirm_modal::{LogoutAction, LogoutConfirmModalAction, LogoutConfirmModalWidgetRefExt}}, persistence::{self, WindowGeomTracker}, profile::{user_devices::{UserDevicesAction, clear_user_devices_cache, handle_user_devices_action}, user_profile_cache::{clear_user_profile_cache, process_user_profile_updates}, user_verification_cache::{clear_user_verification_cache, process_user_verification_updates}}, room::{BasicRoomDetails, membership::{clear_room_membership_cache, process_room_membership_updates}, room_pane::{self, PaneLayout, RoomPaneKind}}, settings::{app_preferences::{AppPreferences, AppPreferencesAction, AppearanceGlobal, UiZoom}, encryption_settings::{EncryptionModalAction, EncryptionModalWidgetRefExt}, media_preview_config::{MediaPreviewConfigAction, handle_media_preview_config_action, save_unsaved_changes}, system_theme::{self, SystemThemeAction}, text_rendering::apply_simpler_text_rendering}, shared::{confirmation_modal::{ConfirmationModalContent, ConfirmationModalWidgetRefExt}, context_menu::{ContextMenuClosed, close_context_menus, get_keyboard_height, is_context_menu_shown, menu_position_margin}, downloaded_files::{AttachmentSavedAction, DownloadedFiles}, image_viewer::{ImageViewerAction, LoadState}, inline_image::{self, clear_inline_image_cache}, popup_list::{PopupKind, enqueue_popup_notification}, recent_emojis::{RecentEmojis, RecentEmojisAction, clear_recent_emojis, handle_recent_emojis_action, restore_recent_emojis, save_recent_emojis}, speech_text_input::cancel_all_dictation}, sliding_sync::{DirectMessageRoomAction, MatrixRequest, RecoveryAction, TimelineKind, current_user_id, get_client, submit_async_request}, utils::{self, RoomNameId, explain_matrix_error}, verification::{UserVerificationRequestAction, VerificationAction}, verification_modal::{
         VerificationModalAction,
         VerificationModalWidgetRefExt,
         show_dm_room_creation_confirmation,
@@ -1485,13 +1485,22 @@ impl AppState {
     /// Sets the selected room or screen, and returns the previous one.
     pub fn set_selected_room(&mut self, cx: &mut Cx, selected_room: Option<SelectedRoom>) -> Option<SelectedRoom> {
         let old_selected_room = std::mem::replace(&mut self.selected_room, selected_room);
-        crate::notifications::on_visible_screens_changed(cx, self);
+        self.on_visible_screens_changed(cx);
         old_selected_room
     }
 
     pub fn set_visible_dock_rooms(&mut self, cx: &mut Cx, visible_dock_rooms: Vec<SelectedRoom>) {
         self.visible_dock_rooms = visible_dock_rooms;
+        self.on_visible_screens_changed(cx);
+    }
+
+    fn on_visible_screens_changed(&self, cx: &mut Cx) {
         crate::notifications::on_visible_screens_changed(cx, self);
+        // The messages that the user looks at get decrypted first.
+        if let Some(client) = get_client() {
+            let visible_rooms = self.selected_room.iter().chain(&self.visible_dock_rooms);
+            client.encryption().prioritize_rooms(visible_rooms.map(|room| room.room_id().clone()).collect());
+        }
     }
 }
 

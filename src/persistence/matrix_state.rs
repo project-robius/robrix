@@ -5,7 +5,6 @@ use anyhow::bail;
 use makepad_widgets::{error, log, warning, Cx};
 use matrix_sdk::{
     authentication::{matrix::MatrixSession, oauth::{ClientId, OAuthSession, UserSession}},
-    cross_process_lock::CrossProcessLockConfig,
     ruma::{OwnedUserId, UserId},
     sliding_sync,
     AuthSession, Client, ClientBuilder,
@@ -457,9 +456,8 @@ pub(crate) async fn build_session_client(
     customize: impl FnOnce(ClientBuilder) -> ClientBuilder,
 ) -> anyhow::Result<Client> {
     let db_path = resolve_db_path(client_session.db_path.clone());
-    let builder = crate::sliding_sync::base_client_builder(&db_path, &client_session.passphrase)
-        .homeserver_url(&client_session.homeserver)
-        .cross_process_store_config(CrossProcessLockConfig::multi_process(process_name));
+    let builder = crate::sliding_sync::base_client_builder(&db_path, &client_session.passphrase, process_name)
+        .homeserver_url(&client_session.homeserver);
     let client = customize(builder).build().await?;
     prepare_session_client(&client, process_name).await;
     client.set_sliding_sync_version(sliding_sync_version.into());

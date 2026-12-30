@@ -4,12 +4,12 @@ use mime::Mime;
 use clap::Parser;
 use eyeball::Subscriber;
 use eyeball_im::VectorDiff;
-use futures_util::{future::{Abortable, OptionFuture, join_all}, pin_mut, stream, StreamExt};
+use futures_util::{future::{Abortable, OptionFuture, join_all}, pin_mut, stream::{self, FuturesUnordered}, StreamExt};
 use imbl::Vector;
 use makepad_widgets::{error, log, warning, Cx, SignalToUI, WidgetUid};
 use matrix_sdk_base::{crypto::{DecryptionSettings, TrustRequirement}, latest_event::LatestEventValue as BaseLatestEventValue};
 use matrix_sdk::{
-    authentication::oauth::{error::{OAuthDiscoveryError, OAuthError}, registration::{ApplicationType, ClientMetadata, Localized, OAuthGrantType}, OAuthAuthorizationData}, config::RequestConfig, encryption::{identities::{Device, ManualVerifyError}, recovery::{IdentityResetHandle, RecoveryError, RecoveryState}, secret_storage::{ImportError, SecretStorageError}, CrossSigningResetAuthType, EncryptionSettings, VerificationState}, event_cache::{EventCacheDropHandles, RoomEventCache, ThreadEventCache}, event_handler::EventHandlerDropGuard, media::MediaRequestParameters, room::{edit::EditedContent, reply::Reply, Receipts, RoomMemberRole}, serde_helpers::{extract_relation, extract_thread_root}, ruma::{
+    authentication::oauth::{error::{OAuthDiscoveryError, OAuthError}, registration::{ApplicationType, ClientMetadata, Localized, OAuthGrantType}, OAuthAuthorizationData}, config::RequestConfig, cross_process_lock::CrossProcessLockConfig, encryption::{identities::{Device, ManualVerifyError}, recovery::{IdentityResetHandle, RecoveryError, RecoveryState}, secret_storage::{ImportError, SecretStorageError}, CrossSigningResetAuthType, EncryptionSettings, VerificationState}, event_cache::{EventCacheDropHandles, RoomEventCache, ThreadEventCache}, event_handler::EventHandlerDropGuard, media::MediaRequestParameters, room::{edit::EditedContent, reply::Reply, Receipts, RoomMemberRole}, serde_helpers::{extract_relation, extract_thread_root}, ruma::{
         api::{client::{alias::get_alias, authenticated_media::get_media_preview, discovery::get_authorization_server_metadata::v1::{AccountManagementAction, AccountManagementActionData, Prompt}, membership::joined_rooms, profile::{AvatarUrl, DisplayName}, receipt::create_receipt::v3::ReceiptType, session::get_login_types::v3::LoginType, state::get_state_event_for_key, uiaa::{self, AuthData, AuthType, MatrixUserIdentifier, UserIdentifier}}, error::{ErrorKind, RetryAfter}}, events::{
             media_preview_config::MediaPreviewConfigEventContent,
             receipt::{ReceiptThread, ReceiptType as ReceiptEventType},
@@ -36,12 +36,12 @@ use tokio::{
     sync::{broadcast, mpsc::{Sender, UnboundedReceiver, UnboundedSender}, oneshot, watch, Notify}, task::JoinHandle, time::{Instant, error::Elapsed},
 };
 use url::Url;
-use std::{borrow::Cow, cmp::{max, min}, future::Future, iter::Peekable, ops::{Deref, DerefMut, Not}, path::{Path, PathBuf}, sync::{Arc, LazyLock, Mutex, atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering}}, time::{Duration, SystemTime}};
+use std::{borrow::Cow, cmp::{Reverse, max, min}, future::Future, iter::Peekable, ops::{Deref, DerefMut, Not}, path::{Path, PathBuf}, sync::{Arc, LazyLock, Mutex, atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering}}, time::{Duration, SystemTime}};
 use std::io;
 use hashbrown::{HashMap, HashSet};
 use crate::deep_links::{LOGIN_REDIRECT_SCHEME, LOGIN_REDIRECT_URI};
 use crate::{
-    app::AppStateAction, app_data_dir, cache_dir, avatar_cache::AvatarUpdate, background_time::{BackgroundTime, resume_database_writes}, event_preview::{BeforeText, TextPreview, text_preview_of_poll_with_votes, text_preview_of_raw_timeline_event, text_preview_of_timeline_item}, home::{
+    app::AppStateAction, app_data_dir, cache_dir, is_app_data_shared, avatar_cache::AvatarUpdate, background_time::{BackgroundTime, resume_database_writes}, event_preview::{BeforeText, TextPreview, text_preview_of_poll_with_votes, text_preview_of_raw_timeline_event, text_preview_of_timeline_item}, home::{
         add_room::KnockResultAction, create_room_modal::{CreateRoomAction, NewRoomDetails, create_room}, editing_pane::MessageEdit, event_reaction_list::get_reaction_name, invite_screen::{JoinRoomResultAction, LeaveRoomResultAction}, keyword_highlights::observe_keyword_rules, link_preview::LinkPreviewData, main_desktop_ui::MainDesktopUiAction, navigation_tab_bar::NavigationBarAction, poll::{ChosenPollVote, PollData, PollVoteStatus, poll_end_fallback_text}, poll_editor_modal::{PollEditError, PollEditorModalAction, PollVoters}, room_screen::{InviteResultAction, RoomLink, RoomLinkDestination, RoomLinkResolved, TimelineUpdate}, rooms_list::{self, InvitedRoomInfo, InviterInfo, JoinedRoomInfo, LatestEventPreview, RoomsListUpdate, enqueue_rooms_list_update}, rooms_list_header::{RoomListSyncStatus, RoomsListHeaderAction}, send_status_indicator::{stringify_send_error, stringify_timeline_send_error, upload_percent}, timeline_items::index_of_event, tombstone_footer::SuccessorRoomDetails
     }, image_utils::get_media_upload_info, join_leave_room_modal::{JoinLeaveModalKind, JoinLeaveRoomModalAction}, leftover_rooms_sync::leftover_rooms_handler, login::login_screen::LoginAction, logout::{delete_account_modal::DeleteAccountModalAction, logout_confirm_modal::LogoutAction, logout_state_machine::{AccountDeletion, LogoutConfig, delete_account_with_state_machine, is_logout_in_progress, is_logout_past_point_of_no_return, logout_with_state_machine}}, media_cache::{MediaCacheEntry, MediaCacheEntryRef}, moderation::{self, MemberModeration, ReportTarget, UserMessage}, notifications::{self, ExecutorRequest, ExecutorSender, NotificationKey, NotificationPrefs, NotificationsRequestSender, NotificationsTask, OwnReceipt, PendingAction, PinChanges, RoomAction, SessionEnd, SessionState}, persistence::{self, ClientSessionPersisted, load_app_state}, profile::{
         user_profile::UserProfile,
@@ -134,13 +134,23 @@ fn use_android_tls_roots(builder: matrix_sdk::ClientBuilder) -> matrix_sdk::Clie
 }
 
 /// Creates and returns a `ClientBuilder` configured with every setting Robrix needs.
-pub(crate) fn base_client_builder(db_path: &Path, passphrase: &str) -> matrix_sdk::ClientBuilder {
+///
+/// `process_name` names this process in the SDK's cross-process locks.
+pub(crate) fn base_client_builder(db_path: &Path, passphrase: &str, process_name: &str) -> matrix_sdk::ClientBuilder {
+    // The only other process that uses this data is the notification service extension.
+    // Without it, we don't need a lock, which the SDK would keep renewing on disk. That's very slow on a hard drive.
+    let lock_config = if is_app_data_shared() {
+        CrossProcessLockConfig::multi_process(process_name)
+    } else {
+        CrossProcessLockConfig::SingleProcess
+    };
     let store_config = build_sqlite_store_config(db_path, passphrase);
     // Store event and media cache content in the platform's intended cache dir.
     let cache_path = db_path.file_name().map(|name| cache_dir().join(name));
 
     let builder = Client::builder()
         .sqlite_store_with_config_and_cache_path(store_config, cache_path)
+        .cross_process_store_config(lock_config)
         .with_threading_support(matrix_sdk::ThreadingSupport::Enabled {
             with_subscriptions: true,
         })
@@ -203,11 +213,10 @@ async fn build_client(
         .or(user_id_homeserver.as_deref())
         .unwrap_or("https://matrix-client.matrix.org/");
 
-    let mut builder = base_client_builder(&db_path, &passphrase)
+    let mut builder = base_client_builder(&db_path, &passphrase, persistence::MAIN_PROCESS_NAME)
         .server_name_or_homeserver_url(homeserver_url)
         // The sliding sync proxy has now been deprecated in favor of native sliding sync.
-        .sliding_sync_version_builder(VersionBuilder::DiscoverUnstable)
-        .cross_process_store_config(matrix_sdk::cross_process_lock::CrossProcessLockConfig::multi_process(persistence::MAIN_PROCESS_NAME));
+        .sliding_sync_version_builder(VersionBuilder::DiscoverUnstable);
 
     if let Some(proxy) = cli.proxy.as_ref() {
         builder = builder.proxy(proxy.clone());
@@ -6665,13 +6674,15 @@ fn describe_recovery_error(what_failed: &str, error: &RecoveryError) -> String {
     format!("{what_failed}: {reason}")
 }
 
-/// Downloads all backed-up keys, one room at a time and the most recent ones first, whenever this device
-/// gets access to an existing key backup.
+/// Downloads all backed-up keys whenever this device gets access to an existing key backup.
+/// The rooms that the user looks at come first, and then the most recent ones.
 ///
 /// The SDK's own `OneShot` strategy requests the keys of all rooms at once, which is too slow for bigger accounts,
 /// and if that fails, encrypted messages stay unreadable without any error.
 fn handle_key_backup_subscriber(client: Client) -> JoinHandle<()> {
     use matrix_sdk::{encryption::backups::BackupState, EncryptionState};
+    /// How many rooms' keys we download at the same time, at most.
+    const MAX_DOWNLOADS: usize = 10;
     /// How often we try to download a room's keys if the connection fails.
     const MAX_ATTEMPTS: usize = 3;
 
@@ -6686,20 +6697,46 @@ fn handle_key_backup_subscriber(client: Client) -> JoinHandle<()> {
             if !has_new_access { continue }
 
             log!("Downloading the backed-up keys of all rooms.");
-            let mut done = HashSet::new();
-            // Right after logging in, more rooms are still coming in, so this looks for the next one each time.
-            while let Some(room) = client.joined_rooms().into_iter()
-                .filter(|room| !matches!(room.encryption_state(), EncryptionState::NotEncrypted) && !done.contains(room.room_id()))
-                .max_by_key(|room| room.recency_stamp())
-            {
-                done.insert(room.room_id().to_owned());
-                for _ in 0..MAX_ATTEMPTS {
-                    let Err(e) = client.encryption().backups().download_room_keys_for_room(room.room_id()).await else { break };
-                    error!("Failed to download the backed-up keys of {}: {e:?}", room.room_id());
-                    if !wait_to_retry_if_offline(&e).await { break }
+            let backups = &client.encryption().backups();
+            let mut started = HashSet::new();
+            let mut downloads = FuturesUnordered::new();
+            let mut max_downloads = 1;
+            let mut shortest_time = Duration::MAX;
+            loop {
+                // The SDK also downloads the keys of all loaded messages, one by one, and those are more important.
+                let max_downloads_now = if backups.is_downloading_missing_room_keys() { 1 } else { max_downloads };
+                while downloads.len() < max_downloads_now {
+                    let prioritized_rooms = client.encryption().prioritized_rooms();
+                    // Right after logging in, more rooms are still coming in, so this looks for the next one each time.
+                    let Some(room) = client.joined_rooms().into_iter()
+                        .filter(|room| !matches!(room.encryption_state(), EncryptionState::NotEncrypted) && !started.contains(room.room_id()))
+                        .max_by_key(|room| {
+                            let priority = prioritized_rooms.iter().position(|room_id| room_id == room.room_id());
+                            (priority.map(Reverse), room.recency_stamp())
+                        })
+                    else { break };
+                    let room_id = room.room_id().to_owned();
+                    started.insert(room_id.clone());
+                    downloads.push(async move {
+                        let started_at = Instant::now();
+                        for _ in 0..MAX_ATTEMPTS {
+                            let Err(e) = backups.download_room_keys_for_room(&room_id).await else { break };
+                            error!("Failed to download the backed-up keys of {room_id}: {e:?}");
+                            if !wait_to_retry_if_offline(&e).await { break }
+                        }
+                        started_at.elapsed()
+                    });
                 }
+                let Some(time) = downloads.next().await else { break };
+                // We only download more of them at the same time as long as that doesn't slow them down.
+                shortest_time = min(shortest_time, time);
+                max_downloads = if time < shortest_time * 2 {
+                    min(max_downloads_now + 1, MAX_DOWNLOADS)
+                } else {
+                    max(max_downloads_now - 1, 1)
+                };
             }
-            log!("Finished downloading the backed-up keys of {} rooms.", done.len());
+            log!("Finished downloading the backed-up keys of {} rooms.", started.len());
         }
     })
 }
