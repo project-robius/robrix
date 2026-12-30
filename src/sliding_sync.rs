@@ -4,7 +4,7 @@ use mime::Mime;
 use clap::Parser;
 use eyeball::Subscriber;
 use eyeball_im::VectorDiff;
-use futures_util::{future::{Abortable, OptionFuture, join_all}, pin_mut, stream, StreamExt};
+use futures_util::{future::{Abortable, OptionFuture, join_all}, pin_mut, stream::{self, FuturesUnordered}, StreamExt};
 use imbl::Vector;
 use makepad_widgets::{error, log, warning, Cx, SignalToUI, WidgetUid};
 use matrix_sdk_base::{crypto::{DecryptionSettings, TrustRequirement}, latest_event::LatestEventValue as BaseLatestEventValue};
@@ -36,7 +36,7 @@ use tokio::{
     sync::{broadcast, mpsc::{Sender, UnboundedReceiver, UnboundedSender}, oneshot, watch, Notify}, task::JoinHandle, time::{Instant, error::Elapsed},
 };
 use url::Url;
-use std::{borrow::Cow, cmp::{max, min}, future::Future, iter::Peekable, ops::{Deref, DerefMut, Not}, path::{Path, PathBuf}, sync::{Arc, LazyLock, Mutex, atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering}}, time::{Duration, SystemTime}};
+use std::{borrow::Cow, cmp::{Reverse, max, min}, future::Future, iter::Peekable, ops::{Deref, DerefMut, Not}, path::{Path, PathBuf}, sync::{Arc, LazyLock, Mutex, atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering}}, time::{Duration, SystemTime}};
 use std::io;
 use hashbrown::{HashMap, HashSet};
 use crate::deep_links::{LOGIN_REDIRECT_SCHEME, LOGIN_REDIRECT_URI};
@@ -6674,13 +6674,15 @@ fn describe_recovery_error(what_failed: &str, error: &RecoveryError) -> String {
     format!("{what_failed}: {reason}")
 }
 
-/// Downloads all backed-up keys, one room at a time and the most recent ones first, whenever this device
-/// gets access to an existing key backup.
+/// Downloads all backed-up keys whenever this device gets access to an existing key backup.
+/// The rooms that the user looks at come first, and then the most recent ones.
 ///
 /// The SDK's own `OneShot` strategy requests the keys of all rooms at once, which is too slow for bigger accounts,
 /// and if that fails, encrypted messages stay unreadable without any error.
 fn handle_key_backup_subscriber(client: Client) -> JoinHandle<()> {
     use matrix_sdk::{encryption::backups::BackupState, EncryptionState};
+    /// How many rooms' keys we download at the same time, at most.
+    const MAX_DOWNLOADS: usize = 10;
     /// How often we try to download a room's keys if the connection fails.
     const MAX_ATTEMPTS: usize = 3;
 
@@ -6695,20 +6697,46 @@ fn handle_key_backup_subscriber(client: Client) -> JoinHandle<()> {
             if !has_new_access { continue }
 
             log!("Downloading the backed-up keys of all rooms.");
-            let mut done = HashSet::new();
-            // Right after logging in, more rooms are still coming in, so this looks for the next one each time.
-            while let Some(room) = client.joined_rooms().into_iter()
-                .filter(|room| !matches!(room.encryption_state(), EncryptionState::NotEncrypted) && !done.contains(room.room_id()))
-                .max_by_key(|room| room.recency_stamp())
-            {
-                done.insert(room.room_id().to_owned());
-                for _ in 0..MAX_ATTEMPTS {
-                    let Err(e) = client.encryption().backups().download_room_keys_for_room(room.room_id()).await else { break };
-                    error!("Failed to download the backed-up keys of {}: {e:?}", room.room_id());
-                    if !wait_to_retry_if_offline(&e).await { break }
+            let backups = &client.encryption().backups();
+            let mut started = HashSet::new();
+            let mut downloads = FuturesUnordered::new();
+            let mut max_downloads = 1;
+            let mut shortest_time = Duration::MAX;
+            loop {
+                // The SDK also downloads the keys of all loaded messages, one by one, and those are more important.
+                let max_downloads_now = if backups.is_downloading_missing_room_keys() { 1 } else { max_downloads };
+                while downloads.len() < max_downloads_now {
+                    let prioritized_rooms = client.encryption().prioritized_rooms();
+                    // Right after logging in, more rooms are still coming in, so this looks for the next one each time.
+                    let Some(room) = client.joined_rooms().into_iter()
+                        .filter(|room| !matches!(room.encryption_state(), EncryptionState::NotEncrypted) && !started.contains(room.room_id()))
+                        .max_by_key(|room| {
+                            let priority = prioritized_rooms.iter().position(|room_id| room_id == room.room_id());
+                            (priority.map(Reverse), room.recency_stamp())
+                        })
+                    else { break };
+                    let room_id = room.room_id().to_owned();
+                    started.insert(room_id.clone());
+                    downloads.push(async move {
+                        let started_at = Instant::now();
+                        for _ in 0..MAX_ATTEMPTS {
+                            let Err(e) = backups.download_room_keys_for_room(&room_id).await else { break };
+                            error!("Failed to download the backed-up keys of {room_id}: {e:?}");
+                            if !wait_to_retry_if_offline(&e).await { break }
+                        }
+                        started_at.elapsed()
+                    });
                 }
+                let Some(time) = downloads.next().await else { break };
+                // We only download more of them at the same time as long as that doesn't slow them down.
+                shortest_time = min(shortest_time, time);
+                max_downloads = if time < shortest_time * 2 {
+                    min(max_downloads_now + 1, MAX_DOWNLOADS)
+                } else {
+                    max(max_downloads_now - 1, 1)
+                };
             }
-            log!("Finished downloading the backed-up keys of {} rooms.", done.len());
+            log!("Finished downloading the backed-up keys of {} rooms.", started.len());
         }
     })
 }
