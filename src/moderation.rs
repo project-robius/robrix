@@ -55,6 +55,7 @@ impl MemberAbilities {
     /// Returns what `own_user_id` can do to `target_user_id`.
     ///
     /// The target's `membership` should be `None` if they've never been in the room.
+    /// Users can't moderate themselves.
     fn from_power_levels(
         power_levels: &RoomPowerLevels,
         own_user_id: &UserId,
@@ -63,6 +64,7 @@ impl MemberAbilities {
         message_type: MessageLikeEventType,
     ) -> Self {
         let mut abilities = Self::empty();
+        if own_user_id == target_user_id { return abilities }
         let is_banned = matches!(membership, Some(MembershipState::Ban));
         let is_in_room = matches!(membership, Some(MembershipState::Join | MembershipState::Invite));
         let is_knocking = matches!(membership, Some(MembershipState::Knock));

@@ -1,13 +1,15 @@
 //! Widgets and types related to displaying info about a user profile.
 
-use std::{borrow::Cow, ops::{Deref, DerefMut}};
+use std::{borrow::Cow, collections::hash_map::Entry, ops::{Deref, DerefMut}};
 use makepad_widgets::*;
-use matrix_sdk::{room::{RoomMember, RoomMemberRole}, ruma::{events::room::member::MembershipState, OwnedRoomId, OwnedUserId}};
+use matrix_sdk::{room::{RoomMember, RoomMemberRole}, ruma::{events::room::member::{MembershipState, SyncRoomMemberEvent}, MilliSecondsSinceUnixEpoch, OwnedEventId, OwnedRoomId, OwnedUserId}};
+use rustc_hash::FxHashMap;
 use crate::{
     block_user_modal::{BlockUserModalAction, BlockUserRequest}, moderation::{MemberAbilities, MemberAbilitiesFetched, MemberAction, MemberModeration, ReportTarget}, moderation_modal::{ModerationModalAction, ModerationRequest}, remove_messages_modal::{RemoveMessagesModalAction, RemoveMessagesRequest}, room::room_members_list::RoomMembersChanged, shared::{avatar::{AvatarState, AvatarWidgetExt}, popup_list::{PopupKind, enqueue_popup_notification}, styles::set_view_bg_color, verification_badge::UserVerificationBadgeWidgetExt}, sliding_sync::{MatrixRequest, current_user_id, is_user_blocked, submit_async_request}, utils, verification::UserVerificationRequestAction
 };
 use super::{
     user_devices::UserDevicesSectionWidgetExt,
+    user_join_date::{UserJoinDate, UserJoinDateFetched},
     user_profile_cache::{self, UserProfilesUpdated},
     user_verification_cache::{UserVerificationState, UserVerificationStatesUpdated, get_or_fetch_user_verification_state},
 };
@@ -509,16 +511,25 @@ impl RoomMembershipInfo {
         }
     }
 
-    fn membership_status(&self) -> &str {
+    /// Returns the user's latest member event in this room.
+    fn member_event(&self) -> Option<&SyncRoomMemberEvent> {
+        self.room_member.as_ref()?.event().as_sync()
+    }
+
+    /// Returns the user's membership in this room, and the date they joined if that's given.
+    fn membership_status(&self, joined_at: Option<MilliSecondsSinceUnixEpoch>) -> Cow<'_, str> {
         self.room_member.as_ref().map_or(
-            "Not a Member",
+            "Not a Member".into(),
             |member| match member.membership() {
-                MembershipState::Join => "Status: Joined",
-                MembershipState::Leave => "Status: Left",
-                MembershipState::Ban => "Status: Banned",
-                MembershipState::Invite => "Status: Invited",
-                MembershipState::Knock => "Status: Knocking",
-                _ => "Status: Unknown",
+                MembershipState::Join => match joined_at.and_then(utils::unix_time_millis_to_datetime) {
+                    Some(joined_at) => format!("Status: Joined on {}", joined_at.format("%b %-d, %Y")).into(),
+                    None => "Status: Joined".into(),
+                },
+                MembershipState::Leave => "Status: Left".into(),
+                MembershipState::Ban => "Status: Banned".into(),
+                MembershipState::Invite => "Status: Invited".into(),
+                MembershipState::Knock => "Status: Knocking".into(),
+                _ => "Status: Unknown".into(),
             }
         )
     }
@@ -570,6 +581,10 @@ pub struct UserProfileSlidingPane {
     #[rust] sending_verification_request_to: Option<OwnedUserId>,
     /// What the current user can do to the shown user in the shown room, which is empty until it's fetched.
     #[rust] member_abilities: MemberAbilities,
+    /// When users joined the room, for those whose latest member event isn't the one of them joining.
+    ///
+    /// The key is the ID of that latest event, and the value is `None` until we've found out.
+    #[rust] join_dates: FxHashMap<OwnedEventId, Option<MilliSecondsSinceUnixEpoch>>,
     /// Held while this pane is shown such that `Escape` closes this pane.
     /// This scope is dropped when the pane starts animating out or is reset.
     #[rust] cancel_scope: Option<CancelScope>,
@@ -586,6 +601,14 @@ impl Widget for UserProfileSlidingPane {
         {
             self.sending_verification_request_to = None;
             self.redraw(cx);
+        }
+        if let Event::Actions(actions) = event {
+            for fetched in actions.iter().filter_map(|a| a.downcast_ref::<UserJoinDateFetched>()) {
+                if let Some(joined_at) = self.join_dates.get_mut(&fetched.event_id) {
+                    *joined_at = fetched.joined_at;
+                    self.redraw(cx);
+                }
+            }
         }
 
         if !self.visible {
@@ -676,8 +699,11 @@ impl Widget for UserProfileSlidingPane {
             )
         {
             our_info.user_profile = new_profile;
-            // Use the avatar URI from the `room_member`, as it will be the most up-to-date
+            // Use the name and avatar URI from the `room_member`, as they will be the most up-to-date
             // and specific to the room that this user profile sliding pane is currently being shown for.
+            if let Some(name) = room_member.as_ref().and_then(|rm| rm.display_name()) {
+                our_info.username = Some(name.to_owned());
+            }
             if let Some(avatar_uri) = room_member.as_ref()
                 .and_then(|rm| rm.avatar_url().map(|u| u.to_owned()))
             {
@@ -686,6 +712,7 @@ impl Widget for UserProfileSlidingPane {
             if let Some(room) = our_info.room.as_mut() {
                 room.room_member = room_member;
             }
+            self.request_join_date();
             self.redraw(cx);
         }
 
@@ -870,7 +897,7 @@ impl Widget for UserProfileSlidingPane {
         self.view(cx, ids!(membership_divider)).set_visible(cx, info.room.is_some());
         if let Some(room) = info.room.as_ref() {
             self.label(cx, ids!(membership_title_label)).set_text(cx, &room.membership_title());
-            self.label(cx, ids!(membership_status_label)).set_text(cx, room.membership_status());
+            self.label(cx, ids!(membership_status_label)).set_text(cx, &room.membership_status(self.joined_at(room)));
             self.label(cx, ids!(role_info_label)).set_text(cx, room.role_in_room().as_ref());
         }
 
@@ -988,17 +1015,45 @@ impl UserProfileSlidingPane {
         self.info = Some(info);
         self.member_abilities = MemberAbilities::empty();
         self.request_member_abilities();
+        // If we couldn't find someone's join date the last time, try again.
+        self.join_dates.retain(|_, joined_at| joined_at.is_some());
+        self.request_join_date();
     }
 
-    /// Requests what the current user can do to the shown user in the shown room, if there is one.
+    /// Requests what the current user can do to the shown user in the shown room, if there is one,
+    /// along with the shown user's latest member info.
     fn request_member_abilities(&self) {
-        if self.is_showing_current_account { return }
         if let Some(info) = self.info.as_ref()
             && let Some(room) = info.room.as_ref()
         {
             submit_async_request(MatrixRequest::GetMemberAbilities {
                 room_id: room.room_id.clone(),
                 user_id: info.user_id.clone(),
+            });
+        }
+    }
+
+    /// Returns when the shown user joined the given room, if we know.
+    fn joined_at(&self, room: &RoomMembershipInfo) -> Option<MilliSecondsSinceUnixEpoch> {
+        let member_event = room.member_event()?;
+        match UserJoinDate::from(member_event) {
+            UserJoinDate::Known(joined_at) => Some(joined_at),
+            UserJoinDate::SeeReplacedEvent(_) => self.join_dates.get(member_event.event_id()).copied().flatten(),
+            UserJoinDate::Unknown => None,
+        }
+    }
+
+    /// Requests when the shown user joined the shown room, unless their latest member event already says so.
+    fn request_join_date(&mut self) {
+        if let Some(room) = self.info.as_ref().and_then(|info| info.room.as_ref())
+            && let Some(member_event) = room.member_event()
+            && matches!(UserJoinDate::from(member_event), UserJoinDate::SeeReplacedEvent(_))
+            && let Entry::Vacant(entry) = self.join_dates.entry(member_event.event_id().to_owned())
+        {
+            entry.insert(None);
+            submit_async_request(MatrixRequest::GetUserJoinDate {
+                room_id: room.room_id.clone(),
+                member_event: member_event.clone(),
             });
         }
     }
