@@ -66,6 +66,21 @@ The following table shows which host systems can currently be used to build Robr
 > Robrix only works with Matrix homeservers that support native Sliding Sync, just like other modern clients (e.g., Element X).
 
 
+## Push notifications
+
+Robrix will discover and use any push notification service that's available on your platform. Here are the details you need to know:
+* macOS, iOS, iPadOS: push notifications work automatically through Apple.
+* Android: push notifications work automatically through Google.
+  * If you have a de-Googled Android phone or want to use non-Google alternatives, we recommend using [Sunup]((https://f-droid.org/packages/org.unifiedpush.distributor.sunup/)), but you can also use [ntfy](https://f-droid.org/packages/io.heckel.ntfy/), [NextPush](https://unifiedpush.org/users/distributors/nextpush/), or others.
+* Linux: install **KUnifiedPush** with the following commands, and then it'll work automatically:
+  ```sh
+  sudo apt install kunifiedpush
+  systemctl --user daemon-reload
+  systemctl --user start kunifiedpush-distributor
+  ```
+* Windows: push notifications aren't yet supported, we're waiting on a Microsoft cert. But you can just leave Robrix minimized and you'll still receive notifications, just like most desktop apps.
+
+
 ## Building & Running Robrix on Desktop
 1. First, [install Rust](https://www.rust-lang.org/tools/install).
 
@@ -318,70 +333,7 @@ The following table shows which host systems can currently be used to build Robr
      run-device -p robrix --release
    ```
 
-# Feature status tracker
-
-These are generally sorted in order of priority. If you're interested in helping out with anything here, please reach out via a GitHub issue or on our Robius matrix channel.
-
-### Basic room views and fundamental actions
-- [x] View list of joined rooms
-- [x] View timeline of events in a single room
-- [x] Fetch and display room avatars
-- [x] Fetch user profiles (displayable names)
-- [x] Cache user profiles and avatars
-- [x] Cache fetched media on a per-room basis 
-- [x] Fetch and display user profile avatars
-- [x] Backwards pagination to view a room's older history
-- [x] Dynamic backwards pagination based on scroll position/movement: https://github.com/project-robius/robrix/issues/109
-- [x] Loading animation while waiting for pagination request: https://github.com/project-robius/robrix/issues/109
-- [x] Stable vertical position of events during timeline update
-- [x] Display simple plaintext messages
-- [x] Display image messages (PNG, JPEG)
-- [x] HTML (rich text) formatting for message bodies
-- [x] Display reactions (annotations)
-- [x] Handle opening links on click
-- [x] Linkify plaintext hyperlinks
-- [x] Show reply previews above messages: https://github.com/project-robius/robrix/issues/82
-- [x] Send standalone messages
-- [x] Interactive reaction button, send reactions: https://github.com/project-robius/robrix/issues/115
-- [x] Show reply button, send reply: https://github.com/project-robius/robrix/issues/83
-- [x] Edit existing messages
-- [x] E2EE device verification, decrypt message content: https://github.com/project-robius/robrix/issues/116
-
-
-
-### Auxiliary features, login, registration, settings
-- [x] Persistence of app session to disk: https://github.com/project-robius/robrix/issues/112
-- [x] Username/password login screen: https://github.com/project-robius/robrix/issues/113
-- [x] SSO, other 3rd-party auth providers login screen: https://github.com/project-robius/robrix/issues/114
-- [x] Client logout, with server-side logout and app state reset: https://github.com/project-robius/robrix/pull/432
-- [x] Side panel showing detailed user profile info (click on their Avatar)
-- [x] Ignore (block) and unignore (unblock) users
-- [x] Display read receipts besides messages: https://github.com/project-robius/robrix/pull/162
-- [x] Mention users within a room (or the whole `@room`): https://github.com/project-robius/robrix/issues/452
-- [x] Dedicated view of direct messages (DMs): https://github.com/project-robius/robrix/issues/139
-- [x] Keyword filters for the list of all rooms: https://github.com/project-robius/robrix/issues/123
-- [x] Collapsible/expandable view of contiguous "small" events: https://github.com/project-robius/robrix/issues/118
-- [ ] Display multimedia (audio/video) messages: https://github.com/project-robius/robrix/issues/120
-- [x] Display animated image/gif formats: https://github.com/project-robius/robrix/issues/1133
-- [x] User settings screen
-- [x] Dedicated view of spaces: https://github.com/project-robius/robrix/pull/636
-- [x] Link previews beneath messages: https://github.com/project-robius/robrix/issues/81, https://github.com/project-robius/robrix/pull/585
-- [ ] Search messages within a room: https://github.com/project-robius/robrix/issues/122
-- [ ] Room browser, search for public rooms
-- [x] Accept/reject room invites
-- [x] Join room by accepting invite
-- [x] Join room by searching for room address, room ID, or via a Matrix link
-- [x] Knock on room (request to join)
-- [x] Leave joined and invited rooms
-- [x] Room settings/info screen (https://github.com/project-robius/robrix/pull/1239)
-- [x] List of members within a room (https://github.com/project-robius/robrix/pull/1094)
-- [x] List of pinned messages within a room (https://github.com/project-robius/robrix/pull/1096)
-- [x] List of threads within a room (https://github.com/project-robius/robrix/pull/1101)
-- [x] Administrative abilities: ban, kick, mass delete messages, etc
-- [x] Offline mode with persistent event cache: https://github.com/project-robius/robrix/pull/445
-
-
-## Packaging Robrix for Distribution on Desktop Platforms
+# Packaging Robrix for Distribution on Desktop Platforms
 
 > [!TIP]
 > We already have [pre-built releases of Robrix](https://github.com/project-robius/robrix/releases) available for download.
