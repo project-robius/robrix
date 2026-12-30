@@ -58,7 +58,7 @@ script_mod! {
             flow: Down, spacing: 10
             margin: Inset{top: 15}
 
-            ModalBody { text: "Select any rooms that you also want to leave:" }
+            ModalBody { text: "Select any rooms to leave as well:" }
 
             View {
                 width: Fill, height: Fit
@@ -93,7 +93,7 @@ script_mod! {
         rooms_view := View {
             width: Fill
             // We can't take all of the unused height, since the buttons below need a big part of it on small phones.
-            height: Fit { max: FitBound.Rel{base: Base.Unused, factor: 0.6} }
+            height: Fit { max: FitBound.Rel{base: Base.Unused, factor: 0.58} }
             flow: Down
             // Most of the space above the buttons is part of this list, so if it has to scroll,
             // it runs down to just above them.
