@@ -245,7 +245,11 @@ impl Widget for FailedImage {
         }
         // This must come before our buttons handle the event, else they'd claim the hover first.
         let buttons = self.view.child(id!(contents)).child(id!(buttons));
-        self.tooltip.handle_event(cx, event, BUTTONS.iter().map(|(id, tooltip)| (buttons.child(*id), *tooltip)), TooltipPosition::Bottom);
+        let buttons_with_tooltips = BUTTONS.iter()
+            // A long press on the download button does something else, see `SaveTo::from_clicked()`.
+            .filter(|(id, _)| *id != id!(download_button) || !matches!(event, Event::Actions(_)))
+            .map(|(id, tooltip)| (buttons.child(*id), *tooltip));
+        self.tooltip.handle_event(cx, event, buttons_with_tooltips, TooltipPosition::Bottom);
         self.view.handle_event(cx, event, scope);
     }
 

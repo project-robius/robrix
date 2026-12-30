@@ -1,18 +1,21 @@
 //! Download a Matrix media attachment and save it to storage.
 
-use std::{borrow::Cow, path::{Path, PathBuf}, sync::Arc, time::Duration};
-use makepad_widgets::{SignalToUI, error};
+use std::{borrow::Cow, ffi::OsStr, io, path::{Path, PathBuf}, sync::{Arc, mpsc}, time::Duration};
+use makepad_widgets::{Actions, ButtonRef, Cx, Event, SignalToUI, error, event::TouchState};
 use matrix_sdk::ruma::{MxcUri, OwnedMxcUri, api::error::ErrorKind, events::room::MediaSource};
+use robius_file_picker::{FileDialog, PickedFile, PickedFolder, StartLocation};
 use robius_share::ShareSheet;
+use serde::{Deserialize, Serialize};
 use crate::{
     home::room_screen::TimelineUpdate,
+    settings::app_preferences::{AppPreferences, AppPreferencesGlobal},
     shared::{
         downloaded_files::{DownloadedFiles, remember_downloaded_file},
         popup_list::{PopupKind, enqueue_popup_notification},
     },
     sliding_sync::{MatrixRequest, submit_async_request},
     temp_storage::get_temp_dir_path,
-    utils::{UNKNOWN_ERROR_TEXT, explain_matrix_error, stringify_file_picker_error, stringify_io_error},
+    utils::{UNKNOWN_ERROR_TEXT, explain_matrix_error, long_press_feedback, stringify_file_picker_error, stringify_io_error},
 };
 
 pub type TimelineUpdateSenderOption = Option<crossbeam_channel::Sender<TimelineUpdate>>;
@@ -161,6 +164,151 @@ impl DownloadKind {
     }
 }
 
+/// A folder that the user chose for their downloads, instead of their Downloads folder.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DownloadsFolder {
+    /// What it takes to access the folder again, see [`PickedFolder::to_bookmark()`].
+    bookmark: String,
+    /// The folder's full path on desktop, or just its name on mobile.
+    name: String,
+}
+
+impl DownloadsFolder {
+    fn new(folder: &PickedFolder) -> robius_file_picker::Result<Self> {
+        Ok(Self { bookmark: folder.to_bookmark()?, name: folder.to_string() })
+    }
+
+    /// Returns the folder's full path on desktop, or just its name on mobile.
+    pub fn name(&self) -> &str {
+        &self.name
+    }
+
+    /// Gets access to the folder again. This can be slow, so don't call it on the main UI thread.
+    ///
+    /// Some platforms still find the folder after the user moved or renamed it, in which case this updates `self`.
+    fn restore(&mut self) -> robius_file_picker::Result<PickedFolder> {
+        let folder = PickedFolder::from_bookmark(&self.bookmark)?;
+        if let Ok(new) = Self::new(&folder) && new != *self {
+            let old = std::mem::replace(self, new.clone());
+            Cx::post_action(DownloadsFolderAction::Moved { old, new });
+        }
+        Ok(folder)
+    }
+}
+
+/// Posted from another thread when the folder for the user's downloads should change.
+#[derive(Debug)]
+pub enum DownloadsFolderAction {
+    /// The user chose this folder in the settings.
+    Chosen(DownloadsFolder),
+    /// The user moved or renamed the `old` folder, which is now the `new` one.
+    Moved { old: DownloadsFolder, new: DownloadsFolder },
+}
+
+/// Applies the given action to the user's preferences.
+pub fn handle_downloads_folder_action(cx: &mut Cx, prefs: &mut AppPreferences, action: &DownloadsFolderAction) {
+    let new_folder = match action {
+        DownloadsFolderAction::Chosen(folder) => {
+            enqueue_popup_notification("Updated downloads folder.", PopupKind::Success, Some(3.0));
+            folder
+        }
+        DownloadsFolderAction::Moved { old, new } if prefs.downloads_folder.as_ref() == Some(old) => new,
+        // The user chose another folder in the meantime.
+        DownloadsFolderAction::Moved { .. } => return,
+    };
+    prefs.downloads_folder = Some(new_folder.clone());
+    prefs.on_downloads_folder_changed(cx);
+}
+
+/// Shows the native dialog for choosing a folder for the user's downloads, starting in the `current` one.
+pub fn choose_downloads_folder(current: Option<DownloadsFolder>) {
+    fn on_error(e: robius_file_picker::Error) {
+        error!("Failed to choose a downloads folder: {e:?}");
+        enqueue_popup_notification(
+            format!("Couldn't choose that folder: {}", stringify_file_picker_error(&e)),
+            PopupKind::Error,
+            None,
+        );
+    }
+    std::thread::spawn(move || {
+        let result = new_file_dialog(current).pick_folder(|result| {
+            // This is `None` if the user dismissed the dialog.
+            match result.and_then(|folder| folder.as_ref().map(DownloadsFolder::new).transpose()) {
+                Ok(folder) => if let Some(folder) = folder {
+                    Cx::post_action(DownloadsFolderAction::Chosen(folder));
+                }
+                Err(e) => on_error(e),
+            }
+        });
+        if let Err(e) = result {
+            on_error(e);
+        }
+    });
+}
+
+/// Returns a new native dialog that starts in the given folder, or else in the user's Downloads folder.
+///
+/// This can be slow, so don't call it on the main UI thread.
+fn new_file_dialog(mut start_folder: Option<DownloadsFolder>) -> FileDialog {
+    let dialog = FileDialog::new().set_start_location(StartLocation::Downloads);
+    match start_folder.as_mut().map(DownloadsFolder::restore) {
+        Some(Ok(folder)) => dialog.set_start_folder(&folder),
+        _ => dialog,
+    }
+}
+
+/// Where to save an attachment.
+#[derive(Clone, Debug)]
+pub struct SaveTo {
+    /// The folder that the user chose for their downloads, or `None` for their Downloads folder.
+    folder: Option<DownloadsFolder>,
+    /// Whether to ask the user where to save it, starting in that folder, instead of saving it straight there.
+    ask: bool,
+}
+
+impl SaveTo {
+    /// Returns what the user's settings say, or the opposite of whether they say to ask the user.
+    pub fn new(cx: &mut Cx, do_opposite: bool) -> Self {
+        let prefs = &cx.global::<AppPreferencesGlobal>().0;
+        Self {
+            folder: prefs.downloads_folder.clone(),
+            ask: prefs.ask_where_to_save_downloads != do_opposite,
+        }
+    }
+
+    /// Returns where to save an attachment if the user just clicked (or tapped) its `download_button`.
+    ///
+    /// Alt/Option + click or a long press does the opposite of the user's settings for just this one download.
+    /// For a long press, the button's events must also go through [`track_long_press()`].
+    pub fn from_clicked(cx: &mut Cx, download_button: &ButtonRef, actions: &Actions) -> Option<Self> {
+        if let Some(modifiers) = download_button.clicked_modifiers(actions) {
+            Some(Self::new(cx, modifiers.alt))
+        } else if download_button.long_pressed(actions) {
+            long_press_feedback(cx);
+            Some(Self::new(cx, true))
+        } else {
+            None
+        }
+    }
+}
+
+/// Lets the user long-press a download button, see [`SaveTo::from_clicked()`].
+///
+/// Call this for every event before the button handles it.
+pub fn track_long_press(event: &Event, get_download_button: impl FnOnce() -> ButtonRef) {
+    // A button that takes long presses ignores slow clicks and taps that move a little,
+    // so ours only takes them from the moment of a long press until the next press.
+    let is_long_press = match event {
+        Event::LongPress(_) => true,
+        Event::MouseDown(_) => false,
+        Event::TouchUpdate(e) if e.touches.iter().all(|touch| touch.state == TouchState::Start) => false,
+        _ => return,
+    };
+    if let Some(mut button) = get_download_button().borrow_mut() {
+        button.enable_long_press = is_long_press;
+    }
+}
+
 /// Fetches the attachment via the media cache and then calls `on_downloaded`.
 fn download_media(
     info: DownloadableAttachment,
@@ -189,52 +337,91 @@ fn download_media(
     });
 }
 
-/// Downloads the attachment and saves it into the user's Downloads directory,
-/// unless an earlier share already downloaded it.
+/// Saves the attachment, downloading it first unless an earlier share already did.
 pub fn start_attachment_download(
     info: DownloadableAttachment,
+    save_to: SaveTo,
     update_sender: TimelineUpdateSenderOption,
 ) {
-    save_attachment(info, update_sender, false);
+    save_attachment(info, save_to, update_sender, false);
 }
 
 /// Like [`start_attachment_download()`], and then opens the file that the attachment was saved to.
 pub fn start_attachment_download_and_open(
     info: DownloadableAttachment,
+    save_to: SaveTo,
     update_sender: TimelineUpdateSenderOption,
 ) {
-    save_attachment(info, update_sender, true);
+    save_attachment(info, save_to, update_sender, true);
 }
 
-/// Saves the attachment into the user's Downloads directory, downloading it first
-/// unless an earlier share already did, and then opens the saved file if `open` is true.
-fn save_attachment(info: DownloadableAttachment, update_sender: TimelineUpdateSenderOption, open: bool) {
+/// Saves the attachment, downloading it first unless an earlier share already did,
+/// and then opens the saved file if `open` is true.
+fn save_attachment(info: DownloadableAttachment, save_to: SaveTo, update_sender: TimelineUpdateSenderOption, open: bool) {
+    let SaveTo { folder, ask } = save_to;
+    if ask {
+        let mxc = media_source_mxc(&info.media_source).clone();
+        let file_name = sanitize_file_name(&info.filename);
+        let sender = update_sender.clone();
+        // The user can already choose where to save it before we have it.
+        let get_data = || get_attachment(info, sender).map_err(io::Error::other);
+        show_save_dialog(file_name, get_data, folder, Some(mxc), update_sender, open);
+        return;
+    }
     let Some(path) = existing_share_file(&info) else {
-        download_and_save(info, update_sender, open);
+        download_and_save(info, folder, update_sender, open);
         return;
     };
     // Don't read a large attachment file on the main UI thread.
     std::thread::spawn(move || match std::fs::read(&path) {
         Ok(bytes) => {
             let mxc = media_source_mxc(&info.media_source).clone();
-            save_to_downloads(info.filename, bytes.into(), Some(mxc), update_sender, open);
+            save_to_folder(info.filename, bytes.into(), folder, Some(mxc), update_sender, open);
         }
-        Err(_) => download_and_save(info, update_sender, open),
+        Err(_) => download_and_save(info, folder, update_sender, open),
     });
 }
 
-/// Downloads the attachment and saves it into the user's Downloads directory,
+/// Downloads the attachment and saves it straight to the given folder, or else to the user's Downloads folder,
 /// and then opens the saved file if `open` is true.
-fn download_and_save(info: DownloadableAttachment, update_sender: TimelineUpdateSenderOption, open: bool) {
+fn download_and_save(
+    info: DownloadableAttachment,
+    folder: Option<DownloadsFolder>,
+    update_sender: TimelineUpdateSenderOption,
+    open: bool,
+) {
     download_media(info, update_sender, move |filename, mxc, bytes, sender| {
-        save_to_downloads(filename, bytes.into(), Some(mxc), sender, open);
+        std::thread::spawn(move || save_to_folder(filename, bytes.into(), folder, Some(mxc), sender, open));
     });
 }
 
-/// Saves an attachment already in memory directly into the user's Downloads directory.
-pub fn save_loaded_attachment(info: &DownloadableAttachment, bytes: Arc<[u8]>) {
+/// Returns the attachment's contents, downloading it first unless an earlier share already did.
+///
+/// This blocks until the download is done, so don't call it on the main UI thread.
+/// It only fails if the download did or if it was cancelled, which [`download_media()`] already dealt with.
+fn get_attachment(info: DownloadableAttachment, update_sender: TimelineUpdateSenderOption) -> Result<Vec<u8>, mpsc::RecvError> {
+    if let Some(path) = existing_share_file(&info)
+        && let Ok(bytes) = std::fs::read(path)
+    {
+        return Ok(bytes);
+    }
+    let (sender, receiver) = mpsc::channel();
+    download_media(info, update_sender, move |_, _, bytes, _| {
+        let _ = sender.send(bytes);
+    });
+    receiver.recv()
+}
+
+/// Saves an attachment that's already in memory.
+pub fn save_loaded_attachment(info: &DownloadableAttachment, save_to: SaveTo, bytes: Arc<[u8]>) {
     let mxc = media_source_mxc(&info.media_source).clone();
-    save_to_downloads(info.filename.clone(), bytes, Some(mxc), None, false);
+    let SaveTo { folder, ask } = save_to;
+    if ask {
+        show_save_dialog(sanitize_file_name(&info.filename), || Ok(bytes), folder, Some(mxc), None, false);
+    } else {
+        let filename = info.filename.clone();
+        std::thread::spawn(move || save_to_folder(filename, bytes, folder, Some(mxc), None, false));
+    }
 }
 
 /// Opens the native share sheet for the attachment, downloading it first
@@ -382,41 +569,67 @@ enum DownloadOutcome {
     Cancelled,
 }
 
-/// Saves `data` as a new file in the user's Downloads directory, without showing any dialog,
-/// and then opens that file if `open` is true.
+/// Saves `data` as a new file in the given folder, or else in the user's Downloads folder,
+/// without showing any dialog, and then opens that file if `open` is true.
 ///
-/// If that fails (e.g., because the user denied Robrix access to their Downloads folder),
-/// this falls back to the native save dialog so the user can choose where to save it.
+/// If that fails (e.g., because the folder is gone, or because the user denied Robrix access
+/// to their Downloads folder), this falls back to the native save dialog so the user can choose
+/// where to save it.
+///
 /// iOS has no shared Downloads directory, so there we save it into the Downloads folder
 /// within Robrix's own folder in the Files app (see `packaging/ios/Info.additions.plist`).
-fn save_to_downloads(
+///
+/// Getting access to the folder can be slow, so don't call this on the main UI thread.
+fn save_to_folder(
     filename: String,
     data: Arc<[u8]>,
+    mut folder: Option<DownloadsFolder>,
     mxc: Option<OwnedMxcUri>,
     update_sender: TimelineUpdateSenderOption,
     open: bool,
 ) {
-    use robius_file_picker::{FileDialog, PickedFile};
     // The attachment's sender chose its name, so we can't save it to a file as-is.
     let file_name = sanitize_file_name(&filename);
+    let picked_folder = folder.as_mut().map(DownloadsFolder::restore).transpose();
+    let folder_name = match &folder {
+        Some(folder) => {
+            let path = Path::new(&folder.name);
+            format!("your \"{}\" folder", path.file_name().and_then(OsStr::to_str).unwrap_or(&folder.name))
+        }
+        None if cfg!(target_os = "ios") => "Robrix's Downloads folder in the Files app".to_owned(),
+        None => "your Downloads folder".to_owned(),
+    };
+
+    let on_failure = {
+        let (file_name, folder_name, data) = (file_name.clone(), folder_name.clone(), data.clone());
+        let (mxc, update_sender) = (mxc.clone(), update_sender.clone());
+        move |e: robius_file_picker::Error| {
+            error!("Failed to save {file_name:?} to {folder_name}: {e:?}");
+            enqueue_popup_notification(
+                format!(
+                    "Couldn't save \"{file_name}\" to {folder_name}: {}\n\nPlease choose where to save it.",
+                    stringify_file_picker_error(&e),
+                ),
+                PopupKind::Warning,
+                Some(10.0),
+            );
+            show_save_dialog(file_name, || Ok(data), None, mxc, update_sender, open);
+        }
+    };
+    let on_failure2 = on_failure.clone();
     let dialog = FileDialog::new().set_file_name(&file_name);
-    let file_name2 = file_name.clone();
-    let mxc2 = mxc.clone();
-    let sender2 = update_sender.clone();
-    let fallback_data = Arc::clone(&data);
     let on_done = move |result: robius_file_picker::Result<Option<PickedFile>>| {
         match result {
             Ok(Some(saved_file)) => {
                 // This differs from `file_name` if a file with that name already existed.
                 let saved_name = saved_file.file_name().unwrap_or(&file_name);
-                let message = if cfg!(target_os = "ios") {
-                    format!("Saved \"{saved_name}\" to Robrix's Downloads folder in the Files app.")
-                } else {
-                    format!("Saved \"{saved_name}\" to your Downloads folder.")
-                };
-                enqueue_popup_notification(message, PopupKind::Success, Some(DOWNLOAD_RESULT_DURATION_SECS));
+                enqueue_popup_notification(
+                    format!("Saved \"{saved_name}\" to {folder_name}."),
+                    PopupKind::Success,
+                    Some(DOWNLOAD_RESULT_DURATION_SECS),
+                );
                 if let Some(mxc) = &mxc {
-                    remember_downloaded_file(mxc, &saved_file, &filename, open);
+                    remember_downloaded_file(mxc, saved_file, &filename, open);
                 }
                 finish_download_indicator(&update_sender, mxc.as_ref(), DownloadOutcome::Succeeded);
             }
@@ -425,29 +638,16 @@ fn save_to_downloads(
             Ok(None) => {
                 finish_download_indicator(&update_sender, mxc.as_ref(), DownloadOutcome::Cancelled);
             }
-            Err(e) => {
-                error!("Failed to save {file_name:?} to the Downloads folder: {e:?}");
-                enqueue_popup_notification(
-                    format!(
-                        "Couldn't save \"{file_name}\" to your Downloads folder: {}\n\nPlease choose where to save it.",
-                        stringify_file_picker_error(&e),
-                    ),
-                    PopupKind::Warning,
-                    Some(10.0),
-                );
-                show_save_dialog(file_name, fallback_data, mxc, update_sender, open);
-            }
+            Err(e) => on_failure(e),
         }
     };
 
-    if let Err(e) = dialog.save_data_to_downloads(data, on_done) {
-        error!("Failed to save {file_name2:?}: {e:?}");
-        enqueue_popup_notification(
-            format!("Failed to save \"{file_name2}\": {}", stringify_file_picker_error(&e)),
-            PopupKind::Error,
-            None,
-        );
-        finish_download_indicator(&sender2, mxc2.as_ref(), DownloadOutcome::Failed);
+    let result = picked_folder.and_then(|folder| match folder {
+        Some(folder) => dialog.save_data_to_folder(data, &folder, on_done),
+        None => dialog.save_data_to_downloads(data, on_done),
+    });
+    if let Err(e) = result {
+        on_failure2(e);
     }
 }
 
@@ -463,29 +663,35 @@ fn sanitize_file_name(filename: &str) -> String {
     }
 }
 
-/// Shows the native save-file dialog and writes `data` to the user-chosen location,
+/// Shows the native save-file dialog, writes the data from `get_data` to the user-chosen location,
 /// and then opens that file if `open` is true.
+///
+/// The dialog starts in the given folder, or else in the user's Downloads folder.
+/// `get_data` can block, as it's called on another thread. If the attachment has to be downloaded,
+/// it returns the error from [`get_attachment()`] if that fails.
 fn show_save_dialog<D: AsRef<[u8]> + Send + 'static>(
-    filename: String,
-    data: D,
+    file_name: String,
+    get_data: impl FnOnce() -> io::Result<D> + Send + 'static,
+    start_folder: Option<DownloadsFolder>,
     mxc: Option<OwnedMxcUri>,
     update_sender: TimelineUpdateSenderOption,
     open: bool,
 ) {
-    use robius_file_picker::{PickedFile, FileDialog, StartLocation};
-    let filename2 = filename.clone();
+    let file_name2 = file_name.clone();
     let mxc2 = mxc.clone();
     let sender2 = update_sender.clone();
     let on_done = move |result: robius_file_picker::Result<Option<PickedFile>>| {
         match result {
             Ok(Some(saved_file)) => {
+                // The user can change the file's name in the dialog.
+                let saved_name = saved_file.file_name().unwrap_or(&file_name).to_owned();
                 enqueue_popup_notification(
-                    format!("Downloaded \"{filename2}\"."),
+                    format!("Downloaded \"{saved_name}\"."),
                     PopupKind::Success,
                     Some(DOWNLOAD_RESULT_DURATION_SECS),
                 );
                 if let Some(mxc) = &mxc {
-                    remember_downloaded_file(mxc, &saved_file, &filename2, open);
+                    remember_downloaded_file(mxc, saved_file, &saved_name, open);
                 }
                 finish_download_indicator(&update_sender, mxc.as_ref(), DownloadOutcome::Succeeded);
             }
@@ -495,10 +701,12 @@ fn show_save_dialog<D: AsRef<[u8]> + Send + 'static>(
             Ok(None) => {
                 finish_download_indicator(&update_sender, mxc.as_ref(), DownloadOutcome::Cancelled);
             }
+            // The download failed or was cancelled, which was already dealt with.
+            Err(robius_file_picker::Error::Io(e)) if e.get_ref().is_some_and(|e| e.is::<mpsc::RecvError>()) => {}
             Err(e) => {
-                error!("Failed to save {filename2:?}: {e:?}");
+                error!("Failed to save {file_name:?}: {e:?}");
                 enqueue_popup_notification(
-                    format!("Failed to save \"{filename2}\": {}", stringify_file_picker_error(&e)),
+                    format!("Failed to save \"{file_name}\": {}", stringify_file_picker_error(&e)),
                     PopupKind::Error,
                     None,
                 );
@@ -507,19 +715,21 @@ fn show_save_dialog<D: AsRef<[u8]> + Send + 'static>(
         }
     };
 
-    let res = FileDialog::new()
-        .set_file_name(&filename)
-        .set_start_location(StartLocation::Downloads)
-        .save_data(data, on_done);
-    if let Err(e) = res {
-        error!("Failed to open the save dialog for {filename:?}: {e:?}");
-        enqueue_popup_notification(
-            format!("Failed to open save dialog: {}", stringify_file_picker_error(&e)),
-            PopupKind::Error,
-            None,
-        );
-        finish_download_indicator(&sender2, mxc2.as_ref(), DownloadOutcome::Failed);
-    }
+    // Getting access to the folder can be slow, so don't do that on the main UI thread.
+    std::thread::spawn(move || {
+        let res = new_file_dialog(start_folder)
+            .set_file_name(&file_name2)
+            .save_data_with(get_data, on_done);
+        if let Err(e) = res {
+            error!("Failed to open the save dialog for {file_name2:?}: {e:?}");
+            enqueue_popup_notification(
+                format!("Failed to open save dialog: {}", stringify_file_picker_error(&e)),
+                PopupKind::Error,
+                None,
+            );
+            finish_download_indicator(&sender2, mxc2.as_ref(), DownloadOutcome::Failed);
+        }
+    });
 }
 
 /// Handles the completion of a download, whether success, failure, or cancelled.
