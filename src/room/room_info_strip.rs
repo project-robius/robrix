@@ -82,7 +82,7 @@ script_mod! {
 
     let RotationButton = RobrixIconButton {
         grab_key_focus: false
-        width: 27, height: 22
+        width: 27, height: Fill
         margin: 0
         padding: 0
         spacing: 0
@@ -107,7 +107,7 @@ script_mod! {
         width: Fill
         height: #(INPUT_BAR_GLOW_HEIGHT)
         flow: Overlay
-        padding: Inset{top: 3}
+        padding: Inset{top: 11}
 
         color: (SMALL_STATE_TEXT_COLOR)
         color_hover: (COLOR_TEXT_MUTED)
@@ -116,12 +116,12 @@ script_mod! {
         // `fit_info()` sets how it's aligned.
         info_row := View {
             width: Fill, height: Fill
-            align: Align{x: 0.5, y: 0.5}
+            align: Align{x: 0.5}
             padding: Inset{left: #(INFO_MIN_LEFT), right: #(SIDE_MARGIN)}
 
             // If there's a pane with more about the current info, clicking this opens it.
             info := View {
-                width: Fit, height: 22
+                width: Fit, height: Fill
                 flow: Right
                 align: Align{y: 0.5}
                 padding: Inset{left: #(INFO_PADDING), right: #(INFO_PADDING)}
@@ -174,7 +174,6 @@ script_mod! {
 
         buttons := View {
             width: Fit, height: Fill
-            align: Align{y: 0.5}
             margin: Inset{left: #(SIDE_MARGIN)}
             pause_button := RotationButton { draw_icon.svg: (ICON_PAUSE) }
             play_button := RotationButton { visible: false, draw_icon.svg: (ICON_PLAY) }
