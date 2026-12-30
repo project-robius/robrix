@@ -9,6 +9,8 @@ use tokio::{runtime::Handle, time::timeout};
 
 use crate::{room_info_sync::num_joined_members, sliding_sync::is_offline, utils::{RoomNameId, has_only_soft_keyboard, human_readable_list}};
 
+/// The smallest font size of a warning's headline, so that it's still easy to read.
+const MIN_HEADLINE_FONT_SIZE: f64 = 10.0;
 /// How many rooms we list by name for each role that the user has in the rooms within a space.
 const MAX_LISTED_ROOMS: usize = 3;
 /// How long the user might have to wait for a dialog while we find out who else is in the room.
@@ -20,7 +22,9 @@ script_mod! {
     use mod.prelude.widgets.*
     use mod.widgets.*
 
-    let LeaveBanner = RoundedView {
+    mod.widgets.LeaveBanner = set_type_default() do #(LeaveBanner::register_widget(vm)) {
+        ..mod.widgets.RoundedView
+
         visible: false
         width: Fill, height: Fit
         flow: Right
@@ -37,13 +41,13 @@ script_mod! {
             border_radius: 4.0
         }
 
+        icon_width: 24
         icon := Icon {
             width: Fit, height: Fit
             draw_icon +: {
                 svg: (ICON_WARNING)
                 color: (COLOR_FG_DANGER_RED)
             }
-            icon_walk: Walk{width: 24, height: Fit}
         }
 
         texts := View {
@@ -75,20 +79,18 @@ script_mod! {
         width: Fill, height: Fit
         flow: Down
 
-        banner := LeaveBanner {}
+        banner := mod.widgets.LeaveBanner {}
 
         // Shown instead of the regular banner if the user created what they're about to leave.
-        creator_banner := LeaveBanner {
+        creator_banner := mod.widgets.LeaveBanner {
             spacing: 16
             padding: Inset{left: 16, right: 16, top: 16, bottom: 16}
             draw_bg +: {
                 color: (COLOR_BG_DANGER_RED_SOLID)
                 border_size: 0.0
             }
-            icon +: {
-                draw_icon +: { color: (COLOR_TEXT_ON_ACCENT) }
-                icon_walk: Walk{width: 38, height: Fit}
-            }
+            icon_width: 38
+            icon +: { draw_icon +: { color: (COLOR_TEXT_ON_ACCENT) } }
             texts +: {
                 headline +: {
                     draw_text +: {
@@ -237,6 +239,55 @@ async fn might_be_joined(room: &Room, user_id: &UserId) -> bool {
     }
 }
 
+/// The box with an icon, a headline, and details that a [`LeaveWarning`] shows.
+#[derive(Script, ScriptHook, Widget)]
+struct LeaveBanner {
+    #[deref] view: View,
+    /// How wide the icon is if there's enough space.
+    #[live] icon_width: f64,
+}
+
+impl Widget for LeaveBanner {
+    fn handle_event(&mut self, cx: &mut Cx, event: &Event, scope: &mut Scope) {
+        self.view.handle_event(cx, event, scope);
+    }
+
+    fn draw_walk(&mut self, cx: &mut Cx2d, scope: &mut Scope, walk: Walk) -> DrawStep {
+        if self.view.visible {
+            let width = cx.peek_walk_turtle(walk).size.x;
+            self.scale_to_fit(cx, width);
+        }
+        self.view.draw_walk(cx, scope, walk)
+    }
+}
+
+impl LeaveBanner {
+    /// Shrinks the icon and headline together if the headline takes up fewer lines that way.
+    fn scale_to_fit(&mut self, cx: &mut Cx2d, width: f64) {
+        let headline = self.view.label(cx, ids!(headline));
+        let Some(mut headline) = headline.borrow_mut() else { return };
+        let text = headline.text();
+        let Layout { padding, spacing, .. } = self.view.layout;
+        let row_width = width - padding.left - padding.right - spacing;
+        let mut num_lines_at = |scale: f64| {
+            let headline_width = row_width / scale - self.icon_width;
+            headline.draw_text.layout(cx, 0.0, 0.0, Some(headline_width as f32), true, Align::default(), &text).rows.len()
+        };
+        let min_scale = MIN_HEADLINE_FONT_SIZE / headline.draw_text.text_style.font_size as f64;
+        let fewest_lines = num_lines_at(min_scale);
+        // Out of all sizes with that few lines, we pick the largest one.
+        let scale = (0..20)
+            .map(|step| 1.0 - (1.0 - min_scale) * step as f64 / 20.0)
+            .find(|scale| num_lines_at(*scale) == fewest_lines)
+            .unwrap_or(min_scale);
+
+        headline.draw_text.font_scale = scale as f32;
+        let icon_width = self.icon_width * scale;
+        let mut icon = self.view.widget(cx, ids!(icon));
+        script_apply_eval!(cx, icon, { icon_walk +: { width: #(icon_width) } });
+    }
+}
+
 /// Warns the user about leaving a room or space that they help run, and asks them to confirm that.
 ///
 /// This is part of the dialogs for leaving a room or space, which show it above their buttons.
@@ -277,7 +328,7 @@ impl LeaveWarning {
         self.phrase = highest_role.needs_typed_phrase()
             .then(|| format!("leave this {}", if is_space { "space" } else { "room" }));
         let (headline, details) = warning_text(impact, is_space, rooms_within);
-        let banner = self.view.view(cx, if self.phrase.is_some() { ids!(creator_banner) } else { ids!(banner) });
+        let banner = self.view.widget(cx, if self.phrase.is_some() { ids!(creator_banner) } else { ids!(banner) });
         banner.set_visible(cx, true);
         banner.label(cx, ids!(headline)).set_text(cx, &headline);
         banner.label(cx, ids!(details)).set_text(cx, &details);
@@ -290,7 +341,7 @@ impl LeaveWarning {
             cx.set_key_focus(Area::Empty);
         }
         for view in [ids!(banner), ids!(creator_banner), ids!(phrase_view)] {
-            self.view.view(cx, view).set_visible(cx, false);
+            self.view.widget(cx, view).set_visible(cx, false);
         }
         self.phrase = None;
         self.is_phrase_focus_pending = false;
@@ -393,7 +444,7 @@ fn warning_text(impact: LeaveImpact, is_space: bool, rooms_within: &[(RoomNameId
         (OwnRole::CoCreator, _) => format!("You're a creator of this {noun}!"),
         // A warning about the rooms that the user created matters more than their role in the space.
         (_, Some(rooms)) => format!("You're also leaving {rooms} that you created!"),
-        (OwnRole::Admin, _) if impact.who_stays == WhoStays::NoAdmins => format!("You're the only admin of this {noun}."),
+        (OwnRole::Admin, _) if impact.who_stays == WhoStays::NoAdmins => "You're the only admin.".to_string(),
         (OwnRole::Admin, _) => format!("You're an admin of this {noun}."),
         (OwnRole::Moderator, _) => format!("You're a moderator of this {noun}."),
         (OwnRole::Member, _) => format!(
@@ -402,14 +453,18 @@ fn warning_text(impact: LeaveImpact, is_space: bool, rooms_within: &[(RoomNameId
         ),
     };
 
+    // If the headline is about rooms within the space, "it" wouldn't be clear.
+    let it = if impact.own_role < OwnRole::CoCreator && rooms_with(OwnRole::CoCreator).is_some() {
+        format!("this {noun}")
+    } else {
+        "it".to_string()
+    };
     let own_details = match (impact.who_stays, impact.own_role) {
         (_, OwnRole::Member) => None,
-        (WhoStays::Nobody, _) => Some(format!(
-            "Nobody else is in this {noun}, so once you leave, nobody can ever join it again, not even you."
-        )),
-        (WhoStays::NoAdmins, _) => Some(format!("Once you leave, nobody will be able to manage this {noun}.")),
-        (WhoStays::Admins, OwnRole::Moderator) => Some(format!("Once you leave, it'll be up to others to moderate this {noun}.")),
-        (WhoStays::Admins, _) => Some(format!("Once you leave, it'll be up to others to manage this {noun}.")),
+        (WhoStays::Nobody, _) => Some(format!("You're alone in {it}. Nobody can ever re-join it, not even you.")),
+        (WhoStays::NoAdmins, _) => Some(format!("Nobody else can manage {it}.")),
+        (WhoStays::Admins, OwnRole::Moderator) => Some(format!("Others will have to moderate {it}.")),
+        (WhoStays::Admins, _) => Some(format!("Others will have to manage {it}.")),
     };
     let list_rooms = |is_listed: &dyn Fn(LeaveImpact) -> bool| {
         let names: Vec<_> = rooms_within.iter()
@@ -425,9 +480,9 @@ fn warning_text(impact: LeaveImpact, is_space: bool, rooms_within: &[(RoomNameId
         list_rooms(&|impact| impact.own_role == OwnRole::Admin).map(|rooms| format!("You're an admin of {rooms}.")),
         list_rooms(&|impact| impact.own_role == OwnRole::Moderator).map(|rooms| format!("You're a moderator of {rooms}.")),
         list_rooms(&|impact| impact.who_stays == WhoStays::NoAdmins)
-            .map(|rooms| format!("Once you leave, nobody will be able to manage {rooms}.")),
+            .map(|rooms| format!("Nobody else can manage {rooms}.")),
         list_rooms(&|impact| impact.who_stays == WhoStays::Nobody)
-            .map(|rooms| format!("Nobody else is in {rooms}, so once you leave, nobody can ever join again, not even you.")),
+            .map(|rooms| format!("You're alone in {rooms}. Nobody can ever re-join, not even you.")),
     ].into_iter().flatten().collect();
 
     (headline, details.join("\n"))
