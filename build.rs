@@ -2,9 +2,15 @@ fn main() {
     // Detect packaging builds: `cargo packager` sets the `CARGO_PACKAGER_FORMAT` env var.
     // Our Android release builds use `cargo makepad` instead, so they set `ROBRIX_PACKAGING_BUILD`.
     println!("cargo::rustc-check-cfg=cfg(packaging_build)");
-    println!("cargo:rerun-if-env-changed=CARGO_PACKAGER_FORMAT");
     println!("cargo:rerun-if-env-changed=ROBRIX_PACKAGING_BUILD");
-    if std::env::var_os("CARGO_PACKAGER_FORMAT").is_some() || std::env::var_os("ROBRIX_PACKAGING_BUILD").is_some() {
+    let mut is_packaging_build = std::env::var_os("ROBRIX_PACKAGING_BUILD").is_some();
+    // `build-macos-dmg.sh` sets that too, since `CARGO_PACKAGER_FORMAT` changes from "app" to "dmg" partway through,
+    // and cargo would rebuild Robrix for that if we looked at it.
+    if !is_packaging_build {
+        println!("cargo:rerun-if-env-changed=CARGO_PACKAGER_FORMAT");
+        is_packaging_build = std::env::var_os("CARGO_PACKAGER_FORMAT").is_some();
+    }
+    if is_packaging_build {
         println!("cargo:rustc-cfg=packaging_build");
     }
 
