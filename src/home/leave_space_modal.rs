@@ -47,7 +47,7 @@ script_mod! {
         body := ModalBody {}
 
         warning := ModalWarning {
-            text: "This is a private space, so you won't be able to join it again without being re-invited."
+            text: "This is a private space. You can't re-join it without an invite."
         }
 
         leave_warning := LeaveWarning {}
@@ -92,10 +92,13 @@ script_mod! {
 
         rooms_view := View {
             width: Fill
-            // We can't take all of the unused height, since the buttons below need some of it too.
-            height: Fit { max: FitBound.Rel{base: Base.Unused, factor: 0.67} }
+            // We can't take all of the unused height, since the buttons below need a big part of it on small phones.
+            height: Fit { max: FitBound.Rel{base: Base.Unused, factor: 0.6} }
             flow: Down
-            margin: Inset{top: 8}
+            // Most of the space above the buttons is part of this list, so if it has to scroll,
+            // it runs down to just above them.
+            margin: Inset{top: 8, bottom: -28}
+            padding: Inset{bottom: 28}
             // The modal has empty space around this list, so the bars go there instead of on top of the rooms.
             scroll_bars: ScrollBars {
                 show_scroll_x: true, show_scroll_y: true,
