@@ -29,6 +29,7 @@ makepad-widgets = { git = "https://github.com/kevinaboos/makepad", branch = "and
 makepad-code-editor = { git = "https://github.com/kevinaboos/makepad", branch = "android_shown_passwords_robrix" }
 
 
+robius-device-info = { git = "https://github.com/project-robius/robius" }
 robius-directories = { git = "https://github.com/project-robius/robius" }
 robius-file-picker = { git = "https://github.com/project-robius/robius" }
 robius-haptics     = { git = "https://github.com/project-robius/robius" }

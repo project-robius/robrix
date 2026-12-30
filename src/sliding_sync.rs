@@ -41,7 +41,7 @@ use std::io;
 use hashbrown::{HashMap, HashSet};
 use crate::deep_links::{LOGIN_REDIRECT_SCHEME, LOGIN_REDIRECT_URI};
 use crate::{
-    app::AppStateAction, app_data_dir, cache_dir, is_app_data_shared, avatar_cache::AvatarUpdate, background_time::{BackgroundTime, resume_database_writes}, event_preview::{BeforeText, TextPreview, text_preview_of_poll_with_votes, text_preview_of_raw_timeline_event, text_preview_of_timeline_item}, home::{
+    app::AppStateAction, app_data_dir, cache_dir, is_app_data_shared, avatar_cache::AvatarUpdate, background_time::{BackgroundTime, resume_database_writes}, device_name::{device_name, replace_old_device_name, set_device_name, user_agent}, event_preview::{BeforeText, TextPreview, text_preview_of_poll_with_votes, text_preview_of_raw_timeline_event, text_preview_of_timeline_item}, home::{
         add_room::KnockResultAction, create_room_modal::{CreateRoomAction, NewRoomDetails, create_room}, editing_pane::MessageEdit, event_reaction_list::get_reaction_name, invite_screen::{JoinRoomResultAction, LeaveRoomResultAction}, keyword_highlights::observe_keyword_rules, link_preview::LinkPreviewData, main_desktop_ui::MainDesktopUiAction, navigation_tab_bar::NavigationBarAction, poll::{ChosenPollVote, PollData, PollVoteStatus, poll_end_fallback_text}, poll_editor_modal::{PollEditError, PollEditorModalAction, PollVoters}, room_screen::{InviteResultAction, RoomLink, RoomLinkDestination, RoomLinkResolved, TimelineUpdate}, rooms_list::{self, InvitedRoomInfo, InviterInfo, JoinedRoomInfo, LatestEventPreview, RoomsListUpdate, enqueue_rooms_list_update}, rooms_list_header::{RoomListSyncStatus, RoomsListHeaderAction}, send_status_indicator::{stringify_send_error, stringify_timeline_send_error, upload_percent}, timeline_items::index_of_event, tombstone_footer::SuccessorRoomDetails
     }, image_utils::get_media_upload_info, join_leave_room_modal::{JoinLeaveModalKind, JoinLeaveRoomModalAction}, leftover_rooms_sync::leftover_rooms_handler, login::login_screen::LoginAction, logout::{delete_account_modal::DeleteAccountModalAction, logout_confirm_modal::LogoutAction, logout_state_machine::{AccountDeletion, LogoutConfig, delete_account_with_state_machine, is_logout_in_progress, is_logout_past_point_of_no_return, logout_with_state_machine}}, media_cache::{MediaCacheEntry, MediaCacheEntryRef}, moderation::{self, MemberModeration, ReportTarget, UserMessage}, notifications::{self, ExecutorRequest, ExecutorSender, NotificationKey, NotificationPrefs, NotificationsRequestSender, NotificationsTask, OwnReceipt, PendingAction, PinChanges, RoomAction, SessionEnd, SessionState}, persistence::{self, ClientSessionPersisted, load_app_state}, profile::{
         user_join_date,
@@ -167,6 +167,7 @@ pub(crate) fn base_client_builder(db_path: &Path, passphrase: &str, process_name
         .with_enable_share_history_on_invite(true)
         .with_enable_automatic_back_pagination(persistence::load_automatic_back_pagination())
         .handle_refresh_tokens()
+        .user_agent(user_agent())
         // Use a 60 second timeout for all requests to the homeserver.
         // Yes, this is a long timeout, but the standard matrix homeserver is often very slow.
         .request_config(RequestConfig::new().timeout(std::time::Duration::from_secs(60)));
@@ -264,7 +265,7 @@ async fn login(
             client
                 .matrix_auth()
                 .login_username(&cli.user_id, &cli.password)
-                .initial_device_display_name("robrix-un-pw")
+                .initial_device_display_name(&device_name("password"))
                 .send()
                 .await?;
             if client.matrix_auth().logged_in() {
@@ -5225,6 +5226,7 @@ async fn start_matrix_client_login_and_sync(rt: Handle, requests: UnboundedRecei
             // especially for pending messages that were not yet sent.
             handle_send_queue_subscriber(client.clone(), executor.clone()),
             handle_key_backup_subscriber(client.clone()),
+            rt.spawn(replace_old_device_name(client.clone())),
             // The SDK lets only one caller wait on its e2ee setup, so we tell everyone else when it's done.
             rt.spawn({
                 let (client, e2ee_ready_sender) = (client.clone(), e2ee_ready_sender.clone());
@@ -9021,6 +9023,8 @@ async fn oauth_login(
     };
 
     oauth.finish_login(callback).await?;
+    // An OAuth login can't include the device's name, so the homeserver came up with one.
+    tokio::spawn(set_device_name(client.clone(), "OAuth"));
     Ok(true)
 }
 
@@ -9038,12 +9042,12 @@ async fn legacy_sso_login(
             let callback_url = wait_for_login_redirect(redirects, None).await?;
             auth.login_with_sso_callback(callback_url.into())
                 .map_err(|e| browser_login_error(BAD_LOGIN_REDIRECT_TEXT, e))?
-                .initial_device_display_name("robrix-sso")
+                .initial_device_display_name(&device_name("SSO"))
                 .await?;
         } else {
             // Without a way back through our scheme's URLs, this redirects to a local web server.
             auth.login_sso(|sso_url: String| async move { open_login_url(&format!("{sso_url}&action=login")) })
-                .initial_device_display_name("robrix-sso")
+                .initial_device_display_name(&device_name("SSO"))
                 .await?;
         }
     }
@@ -9055,7 +9059,7 @@ async fn legacy_sso_login(
         };
         auth.login_with_sso_callback(callback_url.into())
             .map_err(|e| browser_login_error(BAD_LOGIN_REDIRECT_TEXT, e))?
-            .initial_device_display_name("robrix-sso")
+            .initial_device_display_name(&device_name("SSO"))
             .await?;
     }
 
