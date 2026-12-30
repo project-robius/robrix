@@ -18,6 +18,7 @@ use crate::{
     home::{
         link_preview::{LinkPreviewRef, LinkPreviewWidgetExt},
         message_footer::{MessageFooterRef, link_footer_to_message},
+        message_highlight::{HighlightShape, HighlightedPart},
         poll::{PollView, PollViewRef, PollViewWidgetRefExt},
     },
     room::reply_preview::CollapsiblePreviewWidgetRefExt,
@@ -106,13 +107,13 @@ script_mod! {
             return min(a, b) - overlap * overlap * smoothness * 0.25
         }
 
-        pixel: fn() {
-            let size = self.rect_size
+        // How far a point is outside of a bubble that has the given size, including the room for its tail.
+        outside_of_bubble: fn(point: vec2, size: vec2, tail_height: float) -> float {
             // The sender is on the left here. The user's own bubble is a mirror image of that.
-            let x = mix(self.pos.x, 1.0 - self.pos.x, self.is_own) * size.x
-            let y = self.pos.y * size.y
+            let x = mix(point.x, size.x - point.x, self.is_own)
+            let y = point.y
 
-            // How far we are outside of the bubble's body, a box whose corners can all have a different radius.
+            // The bubble's body is a box whose corners can all have a different radius.
             let half_size = vec2(size.x - self.tail_width, size.y) * 0.5
             let from_center = vec2(x - self.tail_width - half_size.x, y - half_size.y)
             let sender_side_radius = mix(self.sender_top_radius, self.sender_bottom_radius, step(0.0, from_center.y))
@@ -122,26 +123,27 @@ script_mod! {
                 + length(max(from_corner, vec2(0.0, 0.0)))
                 - radius
 
-            if self.tail_height > 0.0 {
+            if tail_height > 0.0 {
                 // The tail continues the bubble's top edge. From its tip, its other edge goes down to the bubble's side.
-                let edge_length = length(vec2(self.tail_width, self.tail_height))
-                let below_edge = (y * self.tail_width - x * self.tail_height) / edge_length
+                let edge_length = length(vec2(self.tail_width, tail_height))
+                let below_edge = (y * self.tail_width - x * tail_height) / edge_length
                 let left_of_side = self.tail_width - x
                 let left_of_both = self.smooth_min(below_edge, left_of_side, 4.0)
                 // Rounds off the tip a bit.
                 let outside_of_tail = 0.0 - self.smooth_min(0.0 - left_of_both, y, 2.5)
                 // The tail has nothing to do with the other corners.
-                let away_from_tail = max(x - self.tail_width, y - self.tail_height) - 8.0
+                let away_from_tail = max(x - self.tail_width, y - tail_height) - 8.0
                 outside = min(outside, max(outside_of_tail, away_from_tail))
             }
+            return outside
+        }
 
+        pixel: fn() {
+            let outside = self.outside_of_bubble(self.pos * self.rect_size, self.rect_size, self.tail_height)
             let pixels = self.draw_pass.dpi_factor
             let in_border = clamp(0.5 + (outside + self.border_size) * pixels, 0.0, 1.0) * step(0.01, self.border_size)
-            let color = mix(mix(self.color, self.color_hover, max(self.hover, self.highlight)), self.border_color, in_border)
-            // A highlighted bubble has a ring around it.
-            let in_ring = clamp(0.5 + (outside + 2.0) * pixels, 0.0, 1.0)
-            let with_highlight = mix(vec4(color.rgb * color.a, color.a), self.highlight_color, in_ring * self.highlight)
-            return with_highlight * clamp(0.5 - outside * pixels, 0.0, 1.0)
+            let color = mix(mix(self.color, self.color_hover, self.hover), self.border_color, in_border)
+            return vec4(color.rgb * color.a, color.a) * clamp(0.5 - outside * pixels, 0.0, 1.0)
         }
     }
 
@@ -155,7 +157,6 @@ script_mod! {
         color_mention: (COLOR_SPEECH_BUBBLE_BG_MENTION)
         color_mention_hover: (COLOR_SPEECH_BUBBLE_BG_MENTION_HOVER)
         border_color_mention: (COLOR_MENTION_HIGHLIGHT_BAR)
-        highlight_color: (COLOR_ACTIVE_PRIMARY)
         timestamp_color: (COLOR_SPEECH_BUBBLE_TIMESTAMP)
         box_color: (COLOR_SPEECH_BUBBLE_BOX_BG)
         box_color_own: (COLOR_SPEECH_BUBBLE_BOX_BG_OWN)
@@ -191,9 +192,6 @@ pub struct DrawSpeechBubble {
     #[live] pub hover: f32,
     #[live] pub border_color: Vec4f,
     #[live] pub border_size: f32,
-    #[live] pub highlight_color: Vec4f,
-    /// How strong the highlight is that a message gets after the user jumped to it, from 0 to 1.
-    #[live] pub highlight: f32,
     /// The radius of the two corners away from the sender.
     #[live] pub radius: f32,
     /// The radius of the two corners on the sender's side. The top one has to be zero if there's a tail.
@@ -219,6 +217,12 @@ impl DrawSpeechBubble {
         self.tail_width = (scale * TAIL_WIDTH) as f32;
         self.tail_height = if is_continuation { 0.0 } else { (scale * TAIL_HEIGHT) as f32 };
         self.is_own = if is_own { 1.0 } else { 0.0 };
+    }
+
+    /// Sets the shape of a box whose corners have the given radius, without a tail.
+    pub fn set_box_shape(&mut self, radius: f32) {
+        (self.radius, self.sender_top_radius, self.sender_bottom_radius) = (radius, radius, radius);
+        (self.tail_width, self.tail_height, self.is_own) = (0.0, 0.0, 0.0);
     }
 }
 
@@ -365,7 +369,6 @@ pub struct SpeechBubble {
     #[live] color_mention: Vec4f,
     #[live] color_mention_hover: Vec4f,
     #[live] border_color_mention: Vec4f,
-    #[live] highlight_color: Vec4f,
     #[live] timestamp_color: Vec4f,
     #[live] box_color: Vec4f,
     #[live] box_color_own: Vec4f,
@@ -478,12 +481,11 @@ impl SpeechBubble {
             (self.color, self.color_hover, self.box_color)
         };
         (self.draw_bubble.color, self.draw_bubble.color_hover) = if is_bare {
-            // This message only gets a bubble while it's hovered over or highlighted.
+            // This message only gets a bubble while it's hovered over.
             (Vec4f { w: 0.0, ..color }, color)
         } else {
             (color, color_hover)
         };
-        self.draw_bubble.highlight_color = self.highlight_color;
         self.draw_bubble.border_color = self.border_color_mention;
         self.draw_bubble.border_size = if is_mention { 1.0 } else { 0.0 };
         self.draw_bubble.set_shape(is_own, is_continuation, is_continued, 1.0);
@@ -696,17 +698,42 @@ impl SpeechBubbleRef {
         inner.style = style;
     }
 
-    /// Sets how much the bubble shows that it's hovered over and that it's highlighted (see [`DrawSpeechBubble`]).
+    /// Sets how much the bubble shows that it's hovered over (see [`DrawSpeechBubble`]).
     ///
     /// Like an animator, this changes what's already drawn, so nothing has to be drawn again.
-    pub fn set_hover_and_highlight(&self, cx: &mut Cx, hover: f32, highlight: f32) {
+    pub fn set_hover(&self, cx: &mut Cx, hover: f32) {
         let Some(mut inner) = self.borrow_mut() else { return };
         let draw_bubble = &mut inner.draw_bubble;
-        if (draw_bubble.hover, draw_bubble.highlight) != (hover, highlight) {
-            (draw_bubble.hover, draw_bubble.highlight) = (hover, highlight);
+        if draw_bubble.hover != hover {
+            draw_bubble.hover = hover;
             draw_bubble.draw_vars.update_instance_area_value(cx, ids!(hover));
-            draw_bubble.draw_vars.update_instance_area_value(cx, ids!(highlight));
         }
+    }
+
+    /// Returns where the bubble was drawn, and what else belongs to its message.
+    pub fn get_highlight_shape(&self, cx: &mut Cx) -> Option<HighlightShape> {
+        /// How round the corners of a reaction and of a thread summary are, including their borders.
+        const REACTION_RADIUS: f64 = 7.5;
+        const THREAD_SUMMARY_RADIUS: f64 = 9.5;
+
+        let inner = self.borrow()?;
+        let style = inner.style;
+        let mut shape = HighlightShape {
+            rect: inner.draw_bubble.area().rect(cx),
+            bubble_style: Some(style),
+            parts: Vec::new(),
+        };
+        if let Some(parts) = &inner.parts {
+            if !style.is_own && !style.is_continuation {
+                let rect = parts.avatar.area().rect(cx);
+                shape.parts.push(HighlightedPart { rect, radius: rect.size.x * 0.5 });
+            }
+            shape.parts.extend(parts.footer.reaction_rects(cx).into_iter().map(|rect| HighlightedPart { rect, radius: REACTION_RADIUS }));
+            if parts.thread_root_summary.visible() {
+                shape.parts.push(HighlightedPart { rect: parts.thread_root_summary.area().rect(cx), radius: THREAD_SUMMARY_RADIUS });
+            }
+        }
+        Some(shape)
     }
 
     /// Returns where the bubble is, without its tail.

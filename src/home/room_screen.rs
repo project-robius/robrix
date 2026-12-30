@@ -64,6 +64,7 @@ use crate::room::{
 use crate::home::failed_send_banner::{BlockedSend, FailedSendBannerWidgetExt};
 use crate::home::identity_reset_banner::{IdentityReset, IdentityResetBannerWidgetExt};
 use crate::home::message_action_bar::{ActionBarButton, AVOID_GAP, BAR_HEIGHT as ACTION_BAR_HEIGHT, MESSAGE_RIGHT_INSET, MessageActionBarLayer, MessageActionBarRef, MessageActionBarWidgetRefExt};
+use crate::home::message_highlight::{HighlightShape, MessageHighlight};
 use crate::home::message_swipe::{MessageSwipe, ReplyOrEdit, SwipeUpdate};
 use crate::home::speech_bubble::{BubbleStyle, SpeechBubbleRef, SpeechBubbleWidgetRefExt};
 use crate::home::message_footer::{MessageFooterRef, link_footer_to_message};
@@ -98,9 +99,6 @@ const READ_RECEIPT_SEND_DELAY: f64 = 0.5;
 
 /// How far the user has to scroll back the other way before it counts, since a finger can slip a bit as it's lifted off.
 const TURN_AROUND_DISTANCE: f64 = 10.0;
-
-/// How long a message's highlight stays at almost full strength before it visibly fades out (see `animator.highlight`).
-const HIGHLIGHT_HOLD_DURATION: Duration = Duration::from_millis(2500);
 
 /// How many seconds we wait for a sync to bring in the message of a tapped notification before we search
 /// older messages for it, or check again if we're still syncing.
@@ -384,7 +382,6 @@ script_mod! {
 
         show_bg: true
         draw_bg +: {
-            highlight: instance(0.0)
             hover: instance(0.0)
             mention: instance(0.0)
             // Whether this message is in a speech bubble, which shows all of these itself.
@@ -393,7 +390,6 @@ script_mod! {
             color_hover: instance(COLOR_LIST_ITEM_BG_HOVER)
             color_mention: uniform(COLOR_MENTION_HIGHLIGHT_BG)
             color_mention_hover: uniform(COLOR_MENTION_HIGHLIGHT_BG_HOVER)
-            color_highlight: uniform((COLOR_TIMELINE_ITEM_BG_HIGHLIGHT))
 
             mentions_bar_color: uniform(COLOR_MENTION_HIGHLIGHT_BAR)
             mentions_bar_width: instance(4.0)
@@ -401,7 +397,7 @@ script_mod! {
             border_inset: uniform(vec4(4.0, 0.0, 4.0, 0.0))
 
             pixel: fn() {
-                if (self.hover + self.highlight + self.mention) * (1.0 - self.in_bubble) <= 0.0 {
+                if (self.hover + self.mention) * (1.0 - self.in_bubble) <= 0.0 {
                     return vec4(0.0);
                 }
                 let mut fill_color = self.color;
@@ -410,21 +406,15 @@ script_mod! {
                     fill_color = self.color_mention;
                     fill_color_hover = self.color_mention_hover;
                 }
-                let base_color = mix(
+                let with_hover = mix(
                     fill_color,
                     fill_color_hover,
                     self.hover
                 );
 
-                let with_highlight = mix(
-                    base_color,
-                    self.color_highlight,
-                    self.highlight
-                );
-
                 let sdf = Sdf2d.viewport(self.pos * self.rect_size);
 
-                // A mention's highlight covers the full width, while other highlights are inset.
+                // A mention's background covers the full width, while other backgrounds are inset.
                 let inset = self.border_inset * (1.0 - self.mention);
 
                 // draw bg
@@ -435,7 +425,7 @@ script_mod! {
                     self.rect_size.y - (inset.y + inset.w),
                     self.border_radius
                 );
-                sdf.fill_keep(with_highlight);
+                sdf.fill_keep(with_hover);
 
                 // draw the left vertical line
                 sdf.rect(inset.x, 0., self.mentions_bar_width, self.rect_size.y);
@@ -447,21 +437,6 @@ script_mod! {
         }
 
         animator: Animator{
-            highlight: {
-                default: @off
-                off: AnimatorState{
-                    redraw: true,
-                    from: { all: Forward {duration: 4.5} }
-                    ease: InQuart
-                    apply: { draw_bg: {highlight: 0.0} }
-                }
-                on: AnimatorState{
-                    redraw: true,
-                    from: { all: Forward {duration: 0.5} }
-                    ease: ExpDecay {d1: 0.80, d2: 0.97}
-                    apply: { draw_bg: {highlight: 1.0} }
-                }
-            }
             bg_hover: {
                 default: @off
                 off: AnimatorState{
@@ -1388,8 +1363,10 @@ impl Widget for RoomScreen {
             portal_list.redraw(cx);
         }
 
-        // Draw the next step of the read marker's animation.
-        if self.tl_state.as_ref().is_some_and(|tl| tl.read_marker.is_next_frame(event)) {
+        // Draw the next step of the read marker's animation, or of a message's highlight.
+        if self.tl_state.as_ref().is_some_and(|tl| tl.read_marker.is_next_frame(event)
+            || tl.message_highlight.as_ref().is_some_and(|highlight| highlight.is_next_frame(event)))
+        {
             portal_list.redraw(cx);
         }
 
@@ -1843,22 +1820,13 @@ impl Widget for RoomScreen {
                     continue;
                 }
 
-                // Handle the highlight animation for a message.
+                // Once a jump is done scrolling to its target, highlight that.
                 let Some(tl) = self.tl_state.as_mut() else { continue };
-                if let MessageHighlightAnimationState::Pending { item_id, timeline_event_id, .. } = &tl.message_highlight_animation_state {
-                    if portal_list.smooth_scroll_reached(actions) {
-                        self.unread_target = None;
-                        tl.unread_jumps.mark_on_screen_as_seen();
-                        cx.widget_action(
-                            room_screen_widget_uid, 
-                            MessageAction::HighlightMessage(*item_id),
-                        );
-                        tl.message_highlight_animation_state = MessageHighlightAnimationState::Triggered {
-                            item_id: *item_id,
-                            timeline_event_id: timeline_event_id.clone(),
-                            at: Instant::now(),
-                        };
-                    }
+                if let Some(jump) = tl.ongoing_jump.take_if(|_| portal_list.smooth_scroll_reached(actions)) {
+                    self.unread_target = None;
+                    tl.unread_jumps.mark_on_screen_as_seen();
+                    tl.message_highlight = Some(MessageHighlight::new(jump.timeline_event_id, tl.message_highlight.take()));
+                    portal_list.redraw(cx);
                 }
             }
 
@@ -2067,10 +2035,12 @@ impl Widget for RoomScreen {
 
         let room_screen_widget_uid = self.widget_uid();
         let mut is_list_drawn = false;
+        // The highlighted message (or another kind of event), if it's on screen.
+        let mut highlighted_event = None;
         let mut unsent_changes = Vec::new();
         while let Some(subview) = self.view.draw_walk(cx, scope, walk).step() {
-            // Now that the list has placed its messages, we can draw the action bar over the hovered one,
-            // and the icon beside the one that's being swiped. The pills that jump to unread messages get drawn after this.
+            // Now that the list has placed its messages, we can draw the action bar over the hovered one, the icon beside the one
+            // that's being swiped, and the highlight around another. The pills that jump to unread messages get drawn after this.
             if let Some(mut layer) = subview.borrow_mut::<MessageActionBarLayer>() {
                 // Once scrolling stops, the read receipt timer determines which events are
                 // actually visible and sends read receipts for them.
@@ -2078,6 +2048,10 @@ impl Widget for RoomScreen {
                 self.update_unread_pills(cx, &portal_list, did_scroll_down);
                 let drawn_bars = if is_list_drawn {
                     draw_message_swipe_icons(cx, &portal_list);
+                    if let Some(highlight) = self.tl_state.as_mut().and_then(|tl| tl.message_highlight.as_mut()) {
+                        let shape = highlighted_event.take().and_then(|event| highlight_shape(cx, &event));
+                        highlight.draw(cx, &mut layer.draw_highlight, portal_list.area().rect(cx), shape);
+                    }
                     draw_message_action_bars(cx, scope, &portal_list, &jump_to_bottom_button, &unread_pills)
                 } else {
                     Vec::new()
@@ -2124,6 +2098,7 @@ impl Widget for RoomScreen {
             list.set_skipped_ranges(tl_state.state_event_groups.collapsed_ranges());
             list.bounce_at_start = tl_state.backwards_pagination.is_fully_paginated();
             tl_state.read_marker.prepare_for_draw();
+            tl_state.message_highlight.take_if(|highlight| !highlight.prepare_for_draw());
 
             while let Some(item_id) = list.next_visible_item(cx) {
                 if item_id == bottom_space_id {
@@ -2294,19 +2269,22 @@ impl Widget for RoomScreen {
                     }
                     item
                 };
-                // If the highlighted message just moved to another list item, e.g., since the read marker before it went away,
-                // the highlight moves with it. Once it's fading out, we let it go instead of starting over.
-                if let MessageHighlightAnimationState::Triggered { item_id: highlighted_item_id, timeline_event_id, at } = &mut tl_state.message_highlight_animation_state
-                    && *highlighted_item_id != item_id
-                    && at.elapsed() < HIGHLIGHT_HOLD_DURATION
-                    && tl_items.get(item_id).is_some_and(|item| is_timeline_event(item, timeline_event_id))
+                if let Some(highlight) = &tl_state.message_highlight
+                    && tl_items.get(item_id).is_some_and(|item| highlight.is_on(item))
+                    && let Some((template, list_item)) = list.get_item(item_id)
                 {
-                    *highlighted_item_id = item_id;
-                    if let Some((template, list_item)) = list.get_item(item_id) {
-                        message_in_list_item(cx, template, &list_item).as_message().show_highlight(cx);
-                    }
+                    let event = event_in_list_item(cx, template, &list_item);
+                    // It jumps toward the middle of the timeline.
+                    let is_on_right = event.borrow::<Message>().is_some_and(|message| message.is_on_right_side());
+                    let offset = if is_on_right { -highlight.offset() } else { highlight.offset() };
+                    let mut walk = item.walk(cx);
+                    walk.margin.left += offset;
+                    walk.margin.right -= offset;
+                    item.draw_walk_all(cx, scope, walk);
+                    highlighted_event = Some(event);
+                } else {
+                    item.draw_all(cx, scope);
                 }
-                item.draw_all(cx, scope);
                 tl_state.read_marker.draw_outgoing_marker_after(cx, scope, tl_items, item_id);
             }
 
@@ -2615,9 +2593,7 @@ impl RoomScreen {
                     let anchors_moved = anchors.refind(&tl.items, &new_items, added_at_front);
 
                     // New items shouldn't put the list at its end while a jump is already happening.
-                    let jumping = matches!(tl.message_highlight_animation_state,
-                        MessageHighlightAnimationState::Pending { scroll_target, .. } if portal_list.is_smooth_scrolling() == Some(scroll_target)
-                    );
+                    let jumping = tl.ongoing_jump.as_ref().is_some_and(|jump| portal_list.is_smooth_scrolling() == Some(jump.scroll_target));
                     if is_append {
                         // If the last event in the timeline was even partially visible, we auto-tail it to the end.
                         if tl.is_at_bottom && !jumping {
@@ -3065,12 +3041,11 @@ impl RoomScreen {
         // If older items came in during a jump, its target is now at a different index,
         // so re-start the jump procedure that targets it (unless another jump is already waiting).
         if self.deferred_jump.is_none()
-            && let MessageHighlightAnimationState::Pending { item_id, scroll_target, timeline_event_id } = &tl.message_highlight_animation_state
-            && portal_list.is_smooth_scrolling() == Some(*scroll_target)
-            && !tl.items.get(*item_id).is_some_and(|item| is_timeline_event(item, timeline_event_id))
+            && let Some(OngoingJump { timeline_event_id, .. }) = tl.ongoing_jump.take_if(|jump|
+                portal_list.is_smooth_scrolling() == Some(jump.scroll_target)
+                && !tl.items.get(jump.item_id).is_some_and(|item| is_timeline_event(item, &jump.timeline_event_id))
+            )
         {
-            let timeline_event_id = timeline_event_id.clone();
-            tl.message_highlight_animation_state = MessageHighlightAnimationState::Off;
             self.deferred_jump = Some(DeferredJump::new(DeferredJumpKind::ScrollTo { timeline_event_id }));
         }
 
@@ -3856,8 +3831,6 @@ impl RoomScreen {
                         portal_list.redraw(cx);
                     }
                 }
-                // This is handled within the Message widget itself.
-                MessageAction::HighlightMessage(..) => { }
                 // This is handled by the top-level App itself.
                 MessageAction::OpenMessageContextMenu { .. } => { }
                 MessageAction::None => { }
@@ -3968,7 +3941,7 @@ impl RoomScreen {
         // On a far jump, the list first moves close to the target, so redraw it there right away:
         // the scroll animation needs those items drawn to know their real heights.
         portal_list.redraw(cx);
-        tl.message_highlight_animation_state = MessageHighlightAnimationState::Pending { item_id: index, scroll_target, timeline_event_id };
+        tl.ongoing_jump = Some(OngoingJump { item_id: index, scroll_target, timeline_event_id });
     }
 
     /// If the timeline has been drawn with the reaction that the user just sent, but it's (partly) below
@@ -4044,7 +4017,7 @@ impl RoomScreen {
         self.is_awaiting_unreads = false;
         self.reaction_to_reveal = None;
         let Some(tl) = self.tl_state.as_mut() else { return };
-        tl.message_highlight_animation_state = MessageHighlightAnimationState::Off;
+        tl.ongoing_jump = None;
         // A jump from outside of the timeline (e.g., from a pinned message or an unread mention)
         // has no item to start from, and often goes much further back than a reply does,
         // so we look through all loaded items rather than briefly showing the loading pane.
@@ -4379,7 +4352,8 @@ impl RoomScreen {
                         room_input_bar_state: self.rejoin_input_bar_state.take().unwrap_or_default(),
                         ..Default::default()
                     },
-                    message_highlight_animation_state: MessageHighlightAnimationState::default(),
+                    ongoing_jump: None,
+                    message_highlight: None,
                     paginate_again_when_done: false,
                     last_pagination_error_at: None,
                     last_sent_read_receipt: None,
@@ -5845,14 +5819,10 @@ struct TimelineUiState {
     /// a `Hide` action and restored upon a `Show` action.
     saved_state: SavedState,
 
-    /// The state of the message highlight animation.
-    ///
-    /// We need to run the animation once the scrolling, triggered by the click of of a
-    /// a reply preview, ends. so we keep a small state for it.
-    /// By default, it starts in Off.
-    /// Once the scrolling is started, the state becomes Pending.
-    /// Once the animation is triggered, the state becomes Triggered, so the highlight can move with its message.
-    message_highlight_animation_state: MessageHighlightAnimationState,
+    /// The jump that's still scrolling, e.g., after a click on a reply preview.
+    ongoing_jump: Option<OngoingJump>,
+    /// The highlight of the message that the latest jump went to, while it's shown.
+    message_highlight: Option<MessageHighlight>,
 
     /// Whether another backwards pagination was asked for while one was already in progress.
     ///
@@ -6203,20 +6173,14 @@ impl TimelineUiState {
     }
 }
 
-#[derive(Default, Debug)]
-enum MessageHighlightAnimationState {
-    /// Highlight the item at `item_id` once the list's done scrolling to it.
-    ///
-    /// `scroll_target` is the item that the list is actually scrolling to, which is a later one
-    /// if the item is already on screen (see `TimelineUiState::scroll_down_by()`).
-    /// `timeline_event_id` tells us if older items came in during the scroll and moved that item to a different index.
-    Pending { item_id: usize, scroll_target: usize, timeline_event_id: TimelineEventItemId },
-    /// The item at `item_id` got highlighted at the given time.
-    ///
-    /// `timeline_event_id` tells us if that item moved to a different index since, which its highlight then moves to as well.
-    Triggered { item_id: usize, timeline_event_id: TimelineEventItemId, at: Instant },
-    #[default]
-    Off,
+/// A jump whose target gets highlighted once the list is done scrolling to it.
+struct OngoingJump {
+    item_id: usize,
+    /// The item that the list is actually scrolling to, which is a later one
+    /// if the target is already on screen (see `TimelineUiState::scroll_down_by()`).
+    scroll_target: usize,
+    /// This tells us if older items came in during the scroll and moved the target to a different index.
+    timeline_event_id: TimelineEventItemId,
 }
 
 /// An unread message that the user wants to see, from a tapped notification or the pill that jumps to mentions.
@@ -7135,6 +7099,40 @@ fn message_in_list_item(cx: &Cx, template: LiveId, list_item: &WidgetRef) -> Wid
     } else {
         list_item.clone()
     }
+}
+
+/// Returns the message or state event in a timeline list item that was created from the given `template`,
+/// without anything that comes along with it, like the header of its group.
+fn event_in_list_item(cx: &Cx, template: LiveId, list_item: &WidgetRef) -> WidgetRef {
+    if template == id!(SmallStateEventItem) {
+        list_item.widget(cx, ids!(event))
+    } else if template == id!(GroupSummaryItem) {
+        list_item.widget(cx, ids!(first_event))
+    } else {
+        message_in_list_item(cx, template, list_item)
+    }
+}
+
+/// Returns what the highlight goes around for the given message (or state event), which must have already been drawn.
+fn highlight_shape(cx: &mut Cx, event: &WidgetRef) -> Option<HighlightShape> {
+    /// The space on both sides of an event's background, except for a message that mentions the user.
+    const BG_INSET: f64 = 4.0;
+
+    let message = event.borrow::<Message>();
+    if let Some(message) = &message
+        && message.bubble_style.is_some()
+        && let Some(bubble) = &message.speech_bubble_ref
+    {
+        return bubble.get_highlight_shape(cx);
+    }
+    let is_mention = message.is_some_and(|message| message.details.as_ref().is_some_and(|details| details.should_be_highlighted));
+    let inset = if is_mention { 0.0 } else { BG_INSET };
+    let rect = event.area().rect(cx);
+    Some(HighlightShape {
+        rect: Rect { pos: rect.pos + dvec2(inset, 0.0), size: rect.size - dvec2(2.0 * inset, 0.0) },
+        bubble_style: None,
+        parts: Vec::new(),
+    })
 }
 
 /// Draws the Html or plaintext body of the given Text, Notice, or Emote message, or an image's caption, into the `message_content_widget`.
@@ -8139,8 +8137,6 @@ pub enum MessageAction {
     ShareAttachment(DownloadableAttachment),
     /// User clicked the cancel × next to the in-progress spinner.
     CancelDownload(OwnedMxcUri),
-    /// The message at the given item index in the timeline should be highlighted.
-    HighlightMessage(usize),
     /// The user requested that we show a context menu with actions
     /// that can be performed on a given message.
     OpenMessageContextMenu {
@@ -8252,12 +8248,6 @@ impl Widget for Message {
     fn handle_event(&mut self, cx: &mut Cx, event: &Event, scope: &mut Scope) {
         if self.animator_handle_event(cx, event).must_redraw() {
             self.redraw(cx);
-        }
-
-        if !self.animator.is_track_animating(id!(highlight))
-            && self.animator_in_state(cx, ids!(highlight.on))
-        {
-            self.animator_play(cx, ids!(highlight.off));
         }
 
         let Some(d) = self.details.as_ref() else { return };
@@ -8461,20 +8451,7 @@ impl Widget for Message {
 
         if let Event::Actions(actions) = event {
             for action in actions {
-                if self.context_menu_trigger.handle_menu_closed(action) {
-                    continue;
-                }
-
-                match action.as_widget_action().widget_uid_eq(room_screen_widget_uid).cast_ref() {
-                    MessageAction::HighlightMessage(id) if id == &self.details.as_ref().unwrap().item_id => { // guaranteed to be Some()
-                        // Always start the highlight animation sequence from the beginning.
-                        self.animator_cut(cx, ids!(highlight.off)); // stop it first
-                        self.animator_play(cx, ids!(highlight.on)); // then start it over
-                        self.redraw(cx);
-                        continue;
-                    }
-                    _ => {}
-                }
+                self.context_menu_trigger.handle_menu_closed(action);
             }
 
             // Handle clicks on the reply preview's "show more" or "show less" buttons,
@@ -8617,17 +8594,21 @@ impl Message {
         step
     }
 
-    /// Makes our speech bubble show whether we're hovered over or highlighted, if we're in one.
+    /// Makes our speech bubble show whether we're hovered over, if we're in one.
     fn update_bubble(&self, cx: &mut Cx) {
         if self.bubble_style.is_some()
             && let Some(bubble) = &self.speech_bubble_ref
         {
-            // Our animator changes these values of our own background, which isn't visible then.
-            let [mut hover, mut highlight] = [[0.0]; 2];
+            // Our animator changes this value of our own background, which isn't visible then.
+            let mut hover = [0.0];
             self.view.draw_bg.get_instance(cx, id!(hover), &mut hover);
-            self.view.draw_bg.get_instance(cx, id!(highlight), &mut highlight);
-            bubble.set_hover_and_highlight(cx, hover[0], highlight[0]);
+            bubble.set_hover(cx, hover[0]);
         }
+    }
+
+    /// Whether we're on the right side of the timeline, in whichever layout.
+    fn is_on_right_side(&self) -> bool {
+        self.is_on_right || self.bubble_style.is_some_and(|style| style.is_own)
     }
 
     /// Returns the reply preview, or an empty ref if this message has never shown one.
@@ -9014,7 +8995,6 @@ impl Message {
             self.double_tap = MessageDoubleTap::default();
             self.cancel_pending_mention(cx);
             self.animator_cut(cx, ids!(bg_hover.off));
-            self.animator_cut(cx, ids!(highlight.off));
             self.set_action_bar_shown(cx, false);
             self.swipe.reset();
         }
@@ -9194,13 +9174,6 @@ impl Widget for DownloadStatusLabel {
 }
 
 impl MessageRef {
-    /// Shows this message's highlight right away and starts fading it out as usual.
-    fn show_highlight(&self, cx: &mut Cx) {
-        let Some(mut inner) = self.borrow_mut() else { return };
-        inner.animator_cut(cx, ids!(highlight.on));
-        inner.animator_play(cx, ids!(highlight.off));
-    }
-
     fn set_data(
         &self,
         cx: &mut Cx,

@@ -19,7 +19,6 @@ use crate::{
     home::{
         new_message_context_menu::{ContextMenuTrigger, MessageAbilities, MessageDetails},
         room_read_receipt::{AvatarRowRef, AvatarRowWidgetExt, AvatarRowWidgetRefExt},
-        room_screen::MessageAction,
     },
     shared::{avatar::{AvatarRef, AvatarWidgetRefExt, draw_stacked_avatars}, expand_arrow::ExpandArrow, hover_highlight::handle_hover_hit},
     sliding_sync::TimelineKind,
@@ -124,19 +123,17 @@ script_mod! {
         spacing: 0.0
         cursor: MouseCursor.Default
 
-        // See-through, except for a gray hover and a blue flash after a jump to it, like a message's.
+        // See-through, except for a gray hover, like a message's.
         show_bg: true
         draw_bg +: {
             hover: instance(0.0)
-            highlight: instance(0.0)
             color: instance((COLOR_PRIMARY))
             color_hover: instance(COLOR_LIST_ITEM_BG_HOVER)
-            color_highlight: instance((COLOR_TIMELINE_ITEM_BG_HIGHLIGHT))
             border_radius: uniform(4.0)
             border_inset: uniform(vec4(4.0, 0.0, 4.0, 0.0))
 
             pixel: fn() {
-                if self.hover + self.highlight <= 0.0 {
+                if self.hover <= 0.0 {
                     return vec4(0.0)
                 }
                 let sdf = Sdf2d.viewport(self.pos * self.rect_size)
@@ -147,27 +144,12 @@ script_mod! {
                     self.rect_size.y - (self.border_inset.y + self.border_inset.w),
                     self.border_radius
                 )
-                sdf.fill(mix(mix(self.color, self.color_hover, self.hover), self.color_highlight, self.highlight))
+                sdf.fill(mix(self.color, self.color_hover, self.hover))
                 return sdf.result
             }
         }
 
         animator: Animator{
-            highlight: {
-                default: @off
-                off: AnimatorState{
-                    redraw: true,
-                    from: { all: Forward {duration: 4.5} }
-                    ease: InQuart
-                    apply: { draw_bg: {highlight: 0.0} }
-                }
-                on: AnimatorState{
-                    redraw: true,
-                    from: { all: Forward {duration: 0.5} }
-                    ease: ExpDecay {d1: 0.80, d2: 0.97}
-                    apply: { draw_bg: {highlight: 1.0} }
-                }
-            }
             bg_hover: {
                 default: @off
                 off: AnimatorState{
@@ -1348,8 +1330,7 @@ impl GroupToggleLineRef {
 
 /// A small state event in the timeline, e.g., a membership, profile, or room setting change.
 ///
-/// Like a message, it opens a context menu when right-clicked or long-pressed,
-/// and it can flash a highlight, e.g., after a jump to it.
+/// Like a message, it opens a context menu when right-clicked or long-pressed.
 #[derive(Script, ScriptHook, Widget, Animator)]
 pub struct SmallStateEvent {
     #[source] source: ScriptObjectRef,
@@ -1364,10 +1345,6 @@ impl Widget for SmallStateEvent {
     fn handle_event(&mut self, cx: &mut Cx, event: &Event, scope: &mut Scope) {
         if self.animator_handle_event(cx, event).must_redraw() {
             self.redraw(cx);
-        }
-        // Once the highlight is fully on, fade it back out.
-        if !self.animator.is_track_animating(id!(highlight)) && self.animator_in_state(cx, ids!(highlight.on)) {
-            self.animator_play(cx, ids!(highlight.off));
         }
         if !self.view.visible && event.requires_visibility() {
             return;
@@ -1394,26 +1371,13 @@ impl Widget for SmallStateEvent {
 
         if let Event::Actions(actions) = event {
             for action in actions {
-                if self.context_menu_trigger.handle_menu_closed(action) {
-                    continue;
-                }
-                if let Some(details) = self.details.as_ref()
-                    && let MessageAction::HighlightMessage(item_id) = action.as_widget_action()
-                        .widget_uid_eq(details.room_screen_widget_uid)
-                        .cast_ref()
-                    && *item_id == details.item_id
-                {
-                    // Always start the highlight animation sequence from the beginning.
-                    self.animator_cut(cx, ids!(highlight.off));
-                    self.animator_play(cx, ids!(highlight.on));
-                    self.redraw(cx);
-                }
+                self.context_menu_trigger.handle_menu_closed(action);
             }
         }
     }
 
     fn draw_walk(&mut self, cx: &mut Cx2d, scope: &mut Scope, walk: Walk) -> DrawStep {
-        // Resume a highlight that got stuck mid-way while its RoomScreen was hidden (see `Message::draw_walk`).
+        // Resume an animation that got stuck mid-way while its RoomScreen was hidden (see `Message::draw_walk`).
         if self.animator.is_animating() {
             self.animator.next_frame = cx.new_next_frame();
         }
@@ -1447,7 +1411,7 @@ impl SmallStateEventRef {
         }
     }
 
-    /// Sets the details of the event shown here, which its context menu and highlight need.
+    /// Sets the details of the event shown here, which its context menu needs.
     pub fn set_details(&self, cx: &mut Cx, mut details: MessageDetails) {
         let Some(mut inner) = self.borrow_mut() else { return };
         // A small event doesn't show reactions or a thread summary.
@@ -1456,7 +1420,6 @@ impl SmallStateEventRef {
         if inner.details.as_ref().is_none_or(|d| d.timeline_event_id != details.timeline_event_id) {
             inner.context_menu_trigger = ContextMenuTrigger::default();
             inner.animator_cut(cx, ids!(bg_hover.off));
-            inner.animator_cut(cx, ids!(highlight.off));
         }
         inner.details = Some(details);
     }

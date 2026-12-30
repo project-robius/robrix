@@ -247,7 +247,8 @@ script_mod! {
     mod.widgets.COLOR_SCROLL_BAR_HANDLE_HOVER = #xFFFFFF60
     mod.widgets.COLOR_SCROLL_BAR_HANDLE_DRAG = #xFFFFFF80
 
-    mod.widgets.COLOR_TIMELINE_ITEM_BG_HIGHLIGHT = #x1F2A43
+    mod.widgets.COLOR_MESSAGE_HIGHLIGHT = #x4DA6FF
+    mod.widgets.COLOR_MESSAGE_HIGHLIGHT_BACKDROP = #x00000099
     mod.widgets.COLOR_TIMELINE_LOADING_BG = #x192A1EF0
     mod.widgets.COLOR_READ_MARKER = #xFF6670
     mod.widgets.COLOR_MESSAGE_CODE_BG = #xFFFFFF12
@@ -379,6 +380,7 @@ script_mod! {
     mod.widgets.COLOR_SETTINGS_LIST_BG = #x242424
     mod.widgets.COLOR_SETTINGS_CARD_BG = #x252525
     mod.widgets.COLOR_SETTINGS_CARD_BORDER = #x444444
+    mod.widgets.COLOR_SETTINGS_ITEM_HIGHLIGHT = #x1F2A43
 
     // Code view syntax colors, one per kind of code token.
     mod.widgets.COLOR_CODE_TEXT = #xE1E4E8

@@ -403,7 +403,9 @@ script_mod! {
     mod.widgets.COLOR_SCROLL_BAR_HANDLE_HOVER = #x00000060
     mod.widgets.COLOR_SCROLL_BAR_HANDLE_DRAG = #x00000080
 
-    mod.widgets.COLOR_TIMELINE_ITEM_BG_HIGHLIGHT = #xC5D6FA
+    // The ring and the glow around a message that the user jumped to, and what makes the rest of the timeline darker.
+    mod.widgets.COLOR_MESSAGE_HIGHLIGHT = #x0A7EEE
+    mod.widgets.COLOR_MESSAGE_HIGHLIGHT_BACKDROP = #x0000005F
     mod.widgets.COLOR_TIMELINE_LOADING_BG = #xDAF5E5F0
     mod.widgets.COLOR_READ_MARKER = #xD41E29
     mod.widgets.COLOR_MESSAGE_CODE_BG = #x00000012
@@ -543,6 +545,7 @@ script_mod! {
     // The lines around each card and between its settings, and beneath each category's title,
     // dark enough to see against the card.
     mod.widgets.COLOR_SETTINGS_CARD_BORDER = #xC9CED6
+    mod.widgets.COLOR_SETTINGS_ITEM_HIGHLIGHT = #xC5D6FA
 
     // Code view syntax colors, one per kind of code token.
     mod.widgets.COLOR_CODE_TEXT = #x24292E

@@ -466,6 +466,11 @@ impl ReactionListRef {
         Some(button.area().rect(cx)).filter(|rect| rect.size.y > 0.0)
     }
 
+    /// Returns where each of the reaction buttons was in the last draw.
+    pub fn button_rects(&self, cx: &Cx) -> Vec<Rect> {
+        self.borrow().map_or_else(Vec::new, |inner| inner.children.iter().map(|(button, _)| button.area().rect(cx)).collect())
+    }
+
     /// Returns `true` if the `abs` coord is within one of the reaction buttons.
     pub fn contains_button(&self, cx: &Cx, abs: DVec2) -> bool {
         let Some(inner) = self.borrow() else { return false };

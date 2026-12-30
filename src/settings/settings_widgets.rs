@@ -448,7 +448,7 @@ script_mod! {
             highlight: instance(0.0)
             highlight_top: instance(0.0)
             highlight_bottom: instance(0.0)
-            color_highlight: uniform((COLOR_TIMELINE_ITEM_BG_HIGHLIGHT))
+            color_highlight: uniform((COLOR_SETTINGS_ITEM_HIGHLIGHT))
             pixel: fn() {
                 let sdf = Sdf2d.viewport(self.pos * self.rect_size)
                 sdf.box(

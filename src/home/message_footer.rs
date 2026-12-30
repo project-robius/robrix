@@ -185,6 +185,11 @@ impl MessageFooterRef {
         }
     }
 
+    /// Returns where each of the reactions in this footer was drawn.
+    pub fn reaction_rects(&self, cx: &mut Cx) -> Vec<Rect> {
+        self.borrow_mut().map_or_else(Vec::new, |mut inner| inner.child_refs(cx).reaction_list.button_rects(cx))
+    }
+
     /// Returns the read receipts in this footer.
     pub fn read_receipts(&self, cx: &mut Cx) -> AvatarRowRef {
         self.borrow_mut().map_or_else(AvatarRowRef::default, |mut inner| inner.child_refs(cx).avatar_row)

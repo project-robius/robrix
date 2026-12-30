@@ -7,7 +7,7 @@
 use makepad_widgets::*;
 
 use crate::{
-    home::new_message_context_menu::MessageAbilities,
+    home::{new_message_context_menu::MessageAbilities, speech_bubble::DrawSpeechBubble},
     room::room_action_bar::RoomActionTooltip,
     shared::{attachment_download::DownloadDisplayState, icon_button::set_icon_button_enabled},
 };
@@ -35,6 +35,7 @@ script_mod! {
 
     mod.widgets.MessageActionBarLayer = #(MessageActionBarLayer::register_widget(vm)) {
         width: Fill, height: Fill
+        draw_highlight: mod.widgets.DrawMessageHighlight {}
     }
 
     // An icon-only button in a message's action bar, whose tooltip says what it does.
@@ -346,7 +347,8 @@ impl MessageActionBarRef {
 }
 
 /// The place in the timeline where the room screen draws the action bar of the message that the mouse hovers over,
-/// and the icon beside a message that a finger is swiping (see `MessageSwipe`).
+/// the icon beside a message that a finger is swiping (see `MessageSwipe`), and the highlight around a message
+/// that the user jumped to (see `MessageHighlight`).
 ///
 /// This comes right after the timeline's list, so the room screen draws the action bar
 /// only once the list has placed all of its messages, and beneath the timeline's other overlays.
@@ -361,6 +363,7 @@ pub struct MessageActionBarLayer {
     #[walk] walk: Walk,
     #[layout] layout: Layout,
     #[redraw] #[rust] area: Area,
+    #[live] pub draw_highlight: DrawSpeechBubble,
     #[rust] draw_state: DrawStateWrap<()>,
     /// The action bars that were drawn within us the last time that we were drawn.
     #[rust] drawn_bars: Vec<MessageActionBarRef>,
