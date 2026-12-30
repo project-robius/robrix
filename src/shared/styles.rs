@@ -64,6 +64,7 @@ script_mod! {
     mod.widgets.ICON_SIDEBAR_HIDE     = crate_resource("self://resources/icons/sidebar_chevron_left.svg")
     mod.widgets.ICON_SIDEBAR_SHOW     = crate_resource("self://resources/icons/sidebar_chevron_right.svg")
     mod.widgets.ICON_SQUARES          = crate_resource("self://resources/icons/squares_filled.svg")
+    mod.widgets.ICON_SQUARES_BADGED   = crate_resource("self://resources/icons/squares_filled_badged.svg")
     mod.widgets.ICON_TOMBSTONE        = crate_resource("self://resources/icons/tombstone.svg")
     mod.widgets.ICON_TRASH            = crate_resource("self://resources/icons/trash.svg")
     mod.widgets.ICON_TROPHY           = crate_resource("self://resources/icons/trophy.svg")

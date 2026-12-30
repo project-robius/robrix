@@ -166,12 +166,12 @@ script_mod! {
                 show: AnimatorState{
                     redraw: true
                     from: { all: Forward { duration: (mod.widgets.SPACES_BAR_ANIMATION_DURATION_SECS) } }
-                    apply: { height: (NAVIGATION_TAB_BAR_SIZE),  draw_bg: { shadow_color: (COLOR_SHADOW) } }
+                    apply: { height: (NAVIGATION_TAB_BAR_SIZE),  shown_fraction: 1.0,  draw_bg: { shadow_color: (COLOR_SHADOW) } }
                 }
                 hide: AnimatorState{
                     redraw: true
                     from: { all: Forward { duration: (mod.widgets.SPACES_BAR_ANIMATION_DURATION_SECS) } }
-                    apply: { height: 0,  draw_bg: { shadow_color: (COLOR_TRANSPARENT) } }
+                    apply: { height: 0,  shown_fraction: 0.0,  draw_bg: { shadow_color: (COLOR_TRANSPARENT) } }
                 }
             }
         }
@@ -418,8 +418,12 @@ pub struct SpacesBarWrapper {
     #[source] source: ScriptObjectRef,
     #[deref] view: View,
     #[apply_default] animator: Animator,
+    /// How far the spaces bar has been animated in, from 0 (hidden) to 1.
+    #[live] shown_fraction: f64,
     /// Whether we drew the spaces bar last time (it's not drawn while hidden).
     #[rust] was_drawn: bool,
+    /// The tab that was selected when the spaces bar was last shown, once it has been drawn.
+    #[rust] shown_in_tab: Option<SelectedTab>,
     /// The room that the spaces bar keeps taking up while it replays its show animation.
     #[rust] held_height: f64,
 }
@@ -438,6 +442,13 @@ impl Widget for SpacesBarWrapper {
     }
 
     fn draw_walk(&mut self, cx: &mut Cx2d, scope: &mut Scope, walk: Walk) -> DrawStep {
+        // If the user went to another tab in the Desktop view mode, we only find out now, and hide.
+        if self.animator_in_state(cx, ids!(spaces_bar_animator.show))
+            && let Some(app_state) = scope.data.get::<AppState>()
+            && *self.shown_in_tab.get_or_insert_with(|| app_state.selected_tab.clone()) != app_state.selected_tab
+        {
+            self.animator_cut(cx, ids!(spaces_bar_animator.hide));
+        }
         // don't draw anything if we're hidden (and also not animating in)
         if self.animator_in_state(cx, ids!(spaces_bar_animator.hide))
             && !self.animator.is_track_animating(live_id!(spaces_bar_animator))
@@ -475,6 +486,19 @@ impl SpacesBarWrapperRef {
         self.borrow().is_some_and(|inner| inner.animator_in_state(cx, ids!(spaces_bar_animator.show)))
     }
 
+    /// How far the spaces bar has been animated in, from 0 (hidden) to 1, even if it's out of view.
+    pub fn shown_fraction(&self) -> f64 {
+        self.borrow().map_or(0.0, |inner| inner.shown_fraction)
+    }
+
+    /// Hides the spaces bar if it's shown, optionally by animating it out.
+    pub fn hide(&self, cx: &mut Cx, animate: Animate) {
+        if self.is_shown(cx) && let Some(mut inner) = self.borrow_mut() {
+            inner.animator_toggle(cx, false, animate, ids!(spaces_bar_animator.show), ids!(spaces_bar_animator.hide));
+            inner.redraw(cx);
+        }
+    }
+
     /// Shows the spaces bar by animating it in from fully hidden, even if it was already shown but out of view.
     pub fn show_from_hidden(&self, cx: &mut Cx) {
         if let Some(mut inner) = self.borrow_mut() {
@@ -490,6 +514,7 @@ impl SpacesBarWrapperRef {
     fn show_or_hide(&self, cx: &mut Cx, show: bool) {
         let Some(mut inner) = self.borrow_mut() else { return };
         if show {
+            inner.shown_in_tab = None;
             inner.animator_play(cx, ids!(spaces_bar_animator.show));
         } else {
             inner.animator_play(cx, ids!(spaces_bar_animator.hide));

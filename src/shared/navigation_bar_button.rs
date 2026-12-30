@@ -27,9 +27,8 @@
 //! is responsible for ensuring radio-button-like mutual exclusion: when one
 //! button is clicked, the parent should call [`NavigationBarButtonRef::set_selected`]
 //! on each of the buttons in the group as appropriate. This makes the widget
-//! flexible enough to also be used as a non-exclusive toggle (e.g. for the
-//! "show/hide spaces bar" button), where the parent simply never marks it as
-//! selected.
+//! flexible enough to also be used for a button whose clicks don't select it
+//! (e.g. the "show/hide spaces bar" button, which is selected while a space is).
 
 use makepad_widgets::*;
 
