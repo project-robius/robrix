@@ -8,7 +8,10 @@ use crate::{
         room_read_receipt::{AvatarRowRef, AvatarRowWidgetExt},
         send_status_indicator::{SendStatusIndicatorRef, SendStatusIndicatorWidgetExt},
     },
-    shared::html_or_plaintext::{HtmlOrPlaintextRef, HtmlOrPlaintextWidgetExt},
+    shared::{
+        html_or_plaintext::{HtmlOrPlaintextRef, HtmlOrPlaintextWidgetExt},
+        lazy_view::{LazyViewRef, LazyViewWidgetExt},
+    },
     utils,
 };
 
@@ -50,6 +53,18 @@ pub struct MessageFooter {
 struct MessageAbove {
     message: WidgetRef,
     text: HtmlOrPlaintextRef,
+    /// The download buttons, which go between the message and the footer.
+    download_section: LazyViewRef,
+}
+
+impl MessageAbove {
+    /// Returns whether there's something between this message and the footer, whose top is at `footer_top`,
+    /// i.e., link previews or download buttons.
+    fn has_something_below(&self, cx: &mut Cx, footer_top: f64) -> bool {
+        let rect = self.message.area().rect(cx);
+        let bottom = rect.pos.y + rect.size.y + self.message.walk(cx).margin.bottom;
+        (bottom - footer_top).abs() > 0.5
+    }
 }
 
 #[derive(Clone)]
@@ -122,35 +137,44 @@ impl MessageFooter {
 
     /// Returns where our read receipts go at the left edge of the timeline, if we have any:
     /// on the message's last line of text, or else at its bottom, e.g., if it's an image or it ends in a code block.
+    ///
+    /// If link previews or download buttons follow the message, the read receipts are level with our reactions instead.
+    /// Without any reactions, they're at the bottom of the link previews, but never beside the download buttons,
+    /// which can take up that room themselves.
     fn get_place_at_left_edge(&mut self, cx: &mut Cx2d) -> Option<DVec2> {
-        let receipts_height = self.child_refs(cx).avatar_row.get_one_line_size(cx)?.y;
-        let MessageAbove { message, text } = self.message_above.as_ref()?;
-        let top = if let Some(last_line) = text.last_line_free_space(cx) {
+        let child_refs = self.child_refs(cx);
+        let receipts_height = child_refs.avatar_row.get_one_line_size(cx)?.y;
+        let message_above = self.message_above.as_ref()?;
+        let our_pos = cx.turtle().origin();
+        let has_something_below = message_above.has_something_below(cx, our_pos.y);
+        let top = if has_something_below && !child_refs.reaction_list.is_empty() {
+            our_pos.y + child_refs.avatar_row.walk(cx).margin.top
+        } else if has_something_below && !message_above.download_section.visible() {
+            our_pos.y - receipts_height
+        } else if let Some(last_line) = message_above.text.last_line_free_space(cx) {
             last_line.pos.y + (last_line.size.y - receipts_height) / 2.0
         } else {
-            let rect = message.area().rect(cx);
+            let rect = message_above.message.area().rect(cx);
             rect.pos.y + rect.size.y - receipts_height
         };
-        Some(dvec2(cx.turtle().origin().x - self.left_gutter, top))
+        Some(dvec2(our_pos.x - self.left_gutter, top))
     }
 
     /// Returns how far up we move to put our read receipts at the end of the text's last line,
     /// and how tall we are there, or `None` if they stay on their own line under it.
     fn get_place_on_last_line(&mut self, cx: &mut Cx2d) -> Option<(f64, f64)> {
-        let text_above = self.message_above.as_ref()?.text.clone();
         let child_refs = self.child_refs(cx);
         if !child_refs.reaction_list.is_empty() || child_refs.send_status_indicator.is_shown() {
             return None;
         }
         let receipts_size = child_refs.avatar_row.get_one_line_size(cx)?;
         let receipts_margin_top = child_refs.avatar_row.walk(cx).margin.top;
-        // The text has to be right above us, not above something like a link preview.
+        let message_above = self.message_above.as_ref()?;
         let top = cx.turtle().pos().y;
-        let text_rect = text_above.area().rect(cx);
-        if (text_rect.pos.y + text_rect.size.y - top).abs() > 0.5 {
+        if message_above.has_something_below(cx, top) {
             return None;
         }
-        let free_space = text_above.last_line_free_space(cx)?;
+        let free_space = message_above.text.last_line_free_space(cx)?;
         if free_space.size.x < receipts_size.x + MIN_GAP_AFTER_TEXT {
             return None;
         }
@@ -182,6 +206,7 @@ pub fn link_footer_to_message(cx: &mut Cx, message_view: &View) -> MessageFooter
         inner.message_above = Some(MessageAbove {
             message: message_view.widget(cx, ids!(content.message)),
             text: message_view.html_or_plaintext(cx, ids!(content.message)),
+            download_section: message_view.lazy_view(cx, ids!(content.download_section)),
         });
     }
     footer
