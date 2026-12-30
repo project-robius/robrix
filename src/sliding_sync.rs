@@ -6810,6 +6810,9 @@ fn handle_session_changes(client: &Client, expiry_message: oneshot::Sender<&'sta
     Handle::current().spawn(async move {
         loop {
             match receiver.recv().await {
+                // Logging out revokes the token too, so any request that's still going then gets rejected.
+                // If the logout fails, the next request tells us whether the token is really invalid.
+                Ok(SessionChange::UnknownToken(_)) if is_logout_in_progress() => {}
                 Ok(SessionChange::UnknownToken(data)) => {
                     let soft_logout = data.soft_logout;
                     let msg = if soft_logout {
@@ -7071,6 +7074,8 @@ fn handle_sync_service_state_subscriber(
                 sync_service::State::Error(e) => {
                     SYNC_SERVICE_ASSUMED_RUNNING.store(false, Ordering::Release);
                     if is_invalid_token_error(&e) {
+                        // That's expected during a logout, see `handle_session_changes()`.
+                        if is_logout_in_progress() { continue }
                         // The access token is invalid; the login task posts a LoginAction::LoginFailure
                         // once it has torn down this session, so just log here.
                         // Stop the sync service and exit this loop to prevent further
