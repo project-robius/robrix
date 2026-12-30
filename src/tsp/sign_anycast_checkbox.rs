@@ -4,8 +4,6 @@
 use makepad_widgets::*;
 
 script_mod! {
-    link tsp_enabled
-
     use mod.prelude.widgets.*
     use mod.widgets.*
 

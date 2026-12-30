@@ -6,8 +6,6 @@ use crate::{settings::is_settings_screen_shown, shared::popup_list::{enqueue_pop
 const REPUBLISH_IDENTITY_BUTTON_TEXT: &str = "Republish Current Identity to DID Server";
 
 script_mod! {
-    link tsp_enabled
-
     use mod.prelude.widgets.*
     use mod.widgets.*
 
