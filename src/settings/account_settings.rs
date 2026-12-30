@@ -286,7 +286,9 @@ script_mod! {
                     user_id := Label {
                         width: Fill, height: Fit
                         flow: Flow.Right{wrap: true},
-                        margin: Inset{top: 9}
+                        // The right makes up for the label's padding, which would make the text wider
+                        // than this row and cut off long lines.
+                        margin: Inset{top: 9, right: 3}
                         draw_text +: {
                             color: (MESSAGE_TEXT_COLOR),
                             text_style: MESSAGE_TEXT_STYLE { font_size: 11.5 },

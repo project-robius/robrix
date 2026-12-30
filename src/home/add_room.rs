@@ -274,7 +274,9 @@ script_mod! {
 
                 room_name := Label {
                     width: Fill, height: Fit,
-                    margin: Inset{top: 3} // align it with the above room_avatar
+                    // The top aligns it with the above room_avatar. The right makes up for the label's padding,
+                    // which would make the text wider than this row and cut off long lines.
+                    margin: Inset{top: 3, right: 3}
                     flow: Flow.Right{wrap: true},
                     draw_text +: {
                         text_style: TITLE_TEXT { font_size: 16 }
