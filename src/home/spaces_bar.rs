@@ -423,6 +423,10 @@ pub struct SpacesBar {
     /// Only one space can be selected at once.
     #[rust] selected_space: Option<OwnedRoomId>,
 
+    /// The space that was selected before the user went to another tab, e.g., Home,
+    /// such that they can quickly go back to it.
+    #[rust] previously_selected_space: Option<OwnedRoomId>,
+
     /// The most recently applied view-mode override.
     #[rust] applied_view_mode: ViewModeOverride,
 
@@ -483,7 +487,9 @@ impl Widget for SpacesBar {
                             self.redraw(cx);
                         }
                         _ => {
-                            self.selected_space = None;
+                            if let Some(space_id) = self.selected_space.take() {
+                                self.previously_selected_space = Some(space_id);
+                            }
                             self.redraw(cx);
                         }
                     }
@@ -506,6 +512,7 @@ impl Widget for SpacesBar {
                     self.displayed_invited_spaces.clear();
                     self.display_filter = Default::default();
                     self.selected_space = None;
+                    self.previously_selected_space = None;
                     self.is_filtered = false;
                     self.redraw(cx);
                     continue;
@@ -708,6 +715,10 @@ impl SpacesBar {
                     // Use `shift_remove` instead of `remove` to preserve the spaces' relative ordering
                     self.all_joined_spaces.shift_remove(&space_id);
                     should_regenerate_displayed_spaces = true;
+                    // The mobile nav bar's button can no longer go back to this space.
+                    if self.previously_selected_space.as_ref() == Some(&space_id) {
+                        cx.redraw_all();
+                    }
                 }
 
                 SpacesListUpdate::ClearSpaces => {
@@ -800,6 +811,13 @@ impl SpacesBarRef {
     /// Returns the avatar of the given space, if it's a joined top-level space in this bar.
     pub fn get_space_avatar(&self, space_id: &OwnedRoomId) -> Option<RoomAvatar> {
         self.borrow()?.all_joined_spaces.get(space_id).map(|space| space.space_avatar.clone())
+    }
+
+    /// Returns the space that was selected before the user went to another tab, if it's still joined.
+    pub fn get_previously_selected_space(&self) -> Option<RoomNameId> {
+        let inner = self.borrow()?;
+        let space_id = inner.previously_selected_space.as_ref()?;
+        inner.all_joined_spaces.get(space_id).map(|space| space.space_name_id.clone())
     }
 
     /// Returns whether the given space is a joined top-level space in this bar.
