@@ -9075,14 +9075,16 @@ impl Message {
 
     /// Sets whether the given download or share button can be clicked, and makes it look that way too.
     fn set_transfer_button_enabled(&self, cx: &mut Cx, button: &ButtonRef, is_enabled: bool) {
+        let icon_color = if is_enabled { self.transfer_icon_color } else { self.transfer_icon_color_disabled };
         // This runs on every draw, and changing a button redraws it, so only change it when needed.
-        if button.borrow().is_none_or(|inner| inner.enabled() == is_enabled) {
+        // A theme switch or a rotation resets the icon of a disabled button, so check that too.
+        if button.borrow().is_none_or(|inner| inner.enabled() == is_enabled && inner.draw_icon.color == icon_color) {
             return;
         }
         button.set_enabled(cx, is_enabled);
         button.set_disabled(cx, !is_enabled);
         if let Some(mut button) = button.borrow_mut() {
-            button.draw_icon.color = if is_enabled { self.transfer_icon_color } else { self.transfer_icon_color_disabled };
+            button.draw_icon.color = icon_color;
         }
     }
 }
