@@ -66,6 +66,9 @@ impl DerefMut for UserProfileAndRoomId {
     }
 }
 
+/// The maximum width of the panel that shows the user's profile, which is narrower if there's less space.
+const MAX_PANEL_WIDTH: f64 = 300.0;
+
 script_mod! {
     use mod.prelude.widgets.*
     use mod.widgets.*
@@ -100,9 +103,11 @@ script_mod! {
             flow: Down
 
             avatar_box := View {
-                width: 150,
-                height: 150,
-                margin: 10.0,
+                // The avatar is up to 150 wide, since `max` includes the margins.
+                // They keep it and its badge out from under the close button in a narrow pane.
+                width: Fill{max: 208}, height: Fit
+                aspect: 1.0
+                margin: Inset{left: 29, right: 29, top: 10, bottom: 10}
                 flow: Overlay,
                 align: Align{x: 1.0, y: 0.0}
                 // The badge sticks out a bit above the avatar, so don't clip it.
@@ -410,22 +415,22 @@ script_mod! {
         }
 
         main_content := SolidView {
-            width: 300,
+            width: Fill{max: #(MAX_PANEL_WIDTH)},
             height: Fill
             flow: Overlay,
-            align: Align{x: 0}
+            align: Align{x: 1.0}
 
             show_bg: true,
             draw_bg.color: (COLOR_BG_FLOATING)
 
             user_profile_view := UserProfileView { }
 
-            // The "X" close button on the top left
+            // The "X" close button on the top right
             close_button := RobrixNeutralIconButton {
                 width: Fit,
                 height: Fit,
                 spacing: 0,
-                margin: 7,
+                margin: 10,
                 padding: 15,
                 draw_icon.svg: (ICON_CLOSE)
                 icon_walk: Walk{width: 14, height: 14}
@@ -857,10 +862,11 @@ impl Widget for UserProfileSlidingPane {
 
         // Use the `slide` value to position main_content.
         // slide=0.0 means fully shown; slide=1.0 means fully hidden (off-screen right).
-        let panel_width = 300.0;
-        let right_margin = -(self.slide * panel_width);
+        // We change both margins, since changing only the right one would also change the width while sliding.
+        let offset = self.slide as f64 * MAX_PANEL_WIDTH;
         if let Some(mut main_content) = self.view(cx, ids!(main_content)).borrow_mut() {
-            main_content.walk.margin.right = right_margin as f64;
+            main_content.walk.margin.left = offset;
+            main_content.walk.margin.right = -offset;
         }
         // Also derive the bg_view overlay alpha from `slide`.
         // The animator can only interpolate struct fields, not child view properties,
