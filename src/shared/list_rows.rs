@@ -2,6 +2,8 @@
 
 use makepad_widgets::*;
 
+use crate::settings::app_preferences::AppPreferencesGlobal;
+
 /// The height of each of the rows below, though a status row grows if its text wraps.
 pub const LIST_ROW_HEIGHT: f64 = 52.0;
 
@@ -87,18 +89,44 @@ script_mod! {
 ///
 /// Updates `hovered` to the key of the hovered (or pressed) row, and returns the key of the tapped row, if any,
 /// and whether `hovered` changed.
+///
+/// If the user turned off highlighting items on hover, only a touch sets `hovered`.
 pub fn handle_row_actions<K: Copy + PartialEq>(
+    cx: &mut Cx,
     items: impl IntoIterator<Item = (K, WidgetRef)>,
     is_scrolling: bool,
     actions: &Actions,
     hovered: &mut Option<K>,
+) -> (Option<K>, bool) {
+    let highlight_on_hover = cx.global::<AppPreferencesGlobal>().0.highlight_on_hover;
+    handle_row_actions_inner(items, is_scrolling, actions, hovered, highlight_on_hover)
+}
+
+/// Same as [`handle_row_actions()`], but for the rows of a menu, which a mouse always highlights.
+pub fn handle_menu_row_actions<K: Copy + PartialEq>(
+    items: impl IntoIterator<Item = (K, WidgetRef)>,
+    is_scrolling: bool,
+    actions: &Actions,
+    hovered: &mut Option<K>,
+) -> (Option<K>, bool) {
+    handle_row_actions_inner(items, is_scrolling, actions, hovered, true)
+}
+
+fn handle_row_actions_inner<K: Copy + PartialEq>(
+    items: impl IntoIterator<Item = (K, WidgetRef)>,
+    is_scrolling: bool,
+    actions: &Actions,
+    hovered: &mut Option<K>,
+    highlight_on_hover: bool,
 ) -> (Option<K>, bool) {
     let mut tapped = None;
     let mut hover_changed = false;
     for (key, item) in items {
         let row = item.as_view();
         // A touch has no hover, so we highlight the row it presses until the finger lifts.
-        if row.finger_down(actions).is_some() && *hovered != Some(key) {
+        if row.finger_down(actions).is_some_and(|fe| highlight_on_hover || fe.device.is_touch())
+            && *hovered != Some(key)
+        {
             *hovered = Some(key);
             hover_changed = true;
         }
@@ -113,7 +141,7 @@ pub fn handle_row_actions<K: Copy + PartialEq>(
                 hover_changed = true;
             }
         }
-        if row.finger_hover_in(actions).is_some() {
+        if highlight_on_hover && row.finger_hover_in(actions).is_some() {
             *hovered = Some(key);
             hover_changed = true;
         }

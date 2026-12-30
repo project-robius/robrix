@@ -225,7 +225,7 @@ impl Widget for RoomMembersList {
         }
 
         let list = self.members_list();
-        let (clicked, hover_changed) = handle_row_actions(list.items_with_actions(actions), list.was_scrolling(), actions, &mut self.hovered_index);
+        let (clicked, hover_changed) = handle_row_actions(cx, list.items_with_actions(actions), list.was_scrolling(), actions, &mut self.hovered_index);
         if hover_changed {
             self.redraw(cx);
         }

@@ -38,6 +38,9 @@ pub struct AppPreferences {
     /// Whether a text message that only contains a few emoji shows them in a larger font.
     #[serde(default = "default_true", deserialize_with = "deserialize_or_true")]
     pub enlarge_emoji_only_messages: bool,
+    /// Whether a mouse highlights the message, room, or other item that it hovers over.
+    #[serde(default = "default_true", deserialize_with = "deserialize_or_true")]
+    pub highlight_on_hover: bool,
     /// Whether a mouse or trackpad can scroll views by clicking and dragging them.
     #[serde(default = "default_true", deserialize_with = "deserialize_or_true")]
     pub mouse_drag_scrolling: bool,
@@ -133,6 +136,7 @@ impl Default for AppPreferences {
             swipe_gestures_on_messages: true,
             sync_recent_emojis: true,
             enlarge_emoji_only_messages: true,
+            highlight_on_hover: true,
             mouse_drag_scrolling: true,
             hide_header_on_scroll: true,
             hide_bottom_bars_on_scroll: false,
@@ -223,6 +227,13 @@ impl AppPreferences {
         cx.global::<AppPreferencesGlobal>().0.enlarge_emoji_only_messages = self.enlarge_emoji_only_messages;
         // This makes every timeline re-populate its messages, which redraws them at the new size.
         cx.request_script_reapply();
+    }
+
+    /// Applies the current `highlight_on_hover` value.
+    pub fn on_highlight_on_hover_changed(&self, cx: &mut Cx) {
+        cx.global::<AppPreferencesGlobal>().0.highlight_on_hover = self.highlight_on_hover;
+        // The buttons in the Room Info pane check this pref at draw time, so redraw everything.
+        cx.redraw_all();
     }
 
     /// Applies the current `mouse_drag_scrolling` value.
@@ -417,6 +428,7 @@ impl AppPreferences {
         self.on_swipe_gestures_on_messages_changed(cx);
         self.on_sync_recent_emojis_changed(cx);
         self.on_enlarge_emoji_only_messages_changed(cx);
+        self.on_highlight_on_hover_changed(cx);
         self.on_mouse_drag_scrolling_changed(cx);
         self.on_hide_header_on_scroll_changed(cx);
         self.on_hide_bottom_bars_on_scroll_changed(cx);

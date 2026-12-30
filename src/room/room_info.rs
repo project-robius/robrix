@@ -11,6 +11,7 @@ use crate::{
     moderation_modal::{ModerationModalAction, ModerationRequest},
     profile::user_verification_cache::{UserVerificationStatesUpdated, get_or_fetch_dm_user_verification_state},
     room::pane_dock::FRAME_PADDING,
+    settings::app_preferences::AppPreferencesGlobal,
     shared::{avatar::AvatarWidgetExt, verification_badge::UserVerificationBadgeWidgetExt},
     sliding_sync::{MatrixRequest, RoomDataKind, TimelineEndpointsRecreated, UserPowerLevels, UserPowerLevelsUpdated, submit_async_request},
     utils::RoomNameId,
@@ -26,12 +27,14 @@ script_mod! {
         label_walk: Walk{width: Fill, height: Fit}
         draw_text +: { max_lines: 1, text_overflow: TextOverflow.Ellipsis }
         draw_bg +: {
+            // This is 0.0 if the user turned off highlighting items on hover.
+            highlight_on_hover: instance(1.0)
             // We fade the hover color by its own alpha, since mix()ing it with a transparent
             // background pulls it toward black, which flashes darker as it fades out.
             pixel: fn() {
                 let sdf = Sdf2d.viewport(self.pos * self.rect_size)
                 sdf.box(0.0, 0.0, self.rect_size.x, self.rect_size.y, self.border_radius)
-                let hover_color = vec4(self.color_hover.xyz, self.color_hover.w * self.hover)
+                let hover_color = vec4(self.color_hover.xyz, self.color_hover.w * self.hover * self.highlight_on_hover)
                 sdf.fill(mix(hover_color, self.color_down, self.down))
                 return sdf.result
             }
@@ -301,12 +304,15 @@ pub struct RoomInfoView {
     #[rust] subscription: Option<RoomDataSubscription>,
     #[rust] details: Option<RoomInfoDetails>,
     #[rust] notification_modes: Option<RoomNotificationModes>,
+    /// Whether our buttons were last told to highlight on hover, or `None` if they weren't since our last reload.
+    #[rust] highlight_on_hover: Option<bool>,
 }
 
 impl ScriptHook for RoomInfoView {
     fn on_after_apply(&mut self, vm: &mut ScriptVm, apply: &Apply, _scope: &mut Scope, _value: ScriptValue) {
         // A reload resets everything we set on our children back to its DSL default, so we set it all again.
         if apply.is_reload() {
+            self.highlight_on_hover = None;
             vm.with_cx_mut(|cx| {
                 if let Some(details) = self.details.take() {
                     self.set_details(cx, details);
@@ -411,6 +417,18 @@ impl Widget for RoomInfoView {
         let dm_verification_state = self.room_name_id.as_ref()
             .and_then(|room_name_id| get_or_fetch_dm_user_verification_state(cx, room_name_id.room_id()));
         self.view.user_verification_badge(cx, ids!(dm_verification_badge)).show_state(cx, dm_verification_state);
+
+        let highlight_on_hover = cx.global::<AppPreferencesGlobal>().0.highlight_on_hover;
+        if self.highlight_on_hover != Some(highlight_on_hover) {
+            self.highlight_on_hover = Some(highlight_on_hover);
+            let scroll = self.view.child(id!(room_info_scroll));
+            for id in [id!(members), id!(pinned_messages), id!(threads)] {
+                let mut button = scroll.child(id).child(id!(button));
+                script_apply_eval!(cx, button, {
+                    draw_bg +: { highlight_on_hover: #(if highlight_on_hover { 1.0 } else { 0.0 }) }
+                });
+            }
+        }
         self.view.draw_walk(cx, scope, walk)
     }
 }

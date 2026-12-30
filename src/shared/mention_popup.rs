@@ -15,7 +15,7 @@ use emojis::Emoji;
 use makepad_widgets::*;
 use crate::{
     room::RoomAvatar,
-    shared::{avatar::{TextAvatarBgColor, AvatarWidgetRefExt}, context_menu::{get_keyboard_height, get_popup_bounds}, list_rows::{LIST_ROW_HEIGHT, handle_row_actions, status_row}, slash_commands::SlashCommand, styles::set_view_bg_color},
+    shared::{avatar::{TextAvatarBgColor, AvatarWidgetRefExt}, context_menu::{get_keyboard_height, get_popup_bounds}, list_rows::{LIST_ROW_HEIGHT, handle_menu_row_actions, status_row}, slash_commands::SlashCommand, styles::set_view_bg_color},
     utils::{self, RoomNameId},
 };
 use matrix_sdk::ruma::{OwnedMxcUri, OwnedRoomAliasId, OwnedUserId};
@@ -224,7 +224,7 @@ impl Widget for MentionablePopup {
             let items = list.items_with_actions(actions);
             // A touch pressing an item highlights it like a hover does, but it shouldn't move the keyboard focus.
             let is_pressed = items.iter().any(|(_, item)| item.as_view().finger_down(actions).is_some());
-            let (clicked_item_idx, should_redraw) = handle_row_actions(items, list.was_scrolling(), actions, &mut self.pointer_hover_index);
+            let (clicked_item_idx, should_redraw) = handle_menu_row_actions(items, list.was_scrolling(), actions, &mut self.pointer_hover_index);
             // Hovering over an item also focuses it for keyboard navigation.
             if should_redraw && !is_pressed && let Some(index) = self.pointer_hover_index {
                 self.keyboard_focus_index = Some(index);

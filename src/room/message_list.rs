@@ -180,7 +180,7 @@ impl Widget for MessageListRow {
             .then(|| self.view.child(id!(message)).child(id!(button_view)))
             .filter(|button_view| button_view.visible())
             .map_or_else(Rect::default, |button_view| button_view.area().rect(cx));
-        let hit = handle_hover_hit_with_test(self, cx, event, area, claim_before, false, |abs, rect, inset|
+        let (hit, _) = handle_hover_hit_with_test(self, cx, event, area, claim_before, false, |abs, rect, inset|
             Inset::rect_contains_with_inset(abs, rect, inset) && !button_rect.contains(abs)
         );
         match hit {

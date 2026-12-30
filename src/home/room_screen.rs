@@ -35,7 +35,7 @@ use crate::{
     },
     room::{input_bar_glow::{INPUT_BAR_GLOW_HEIGHT, update_input_bar_glow}, reply_preview::{CollapsiblePreviewRef, CollapsiblePreviewWidgetRefExt}, room_info_strip::{RoomInfoStripAction, RoomInfoStripRef, RoomInfoStripWidgetExt, RoomInfoSource}, room_input_bar::{RoomInputBarRef, RoomInputBarState, RoomInputBarWidgetRefExt}, typing_notice::{TypingNoticeRef, TypingNoticeWidgetExt}},
     shared::{
-        attachment_download::{enqueue_already_downloading_notification, download_display_state, DownloadDisplayState, DownloadKind, DownloadStatus, DownloadableAttachment, PendingDownload, PendingDownloadState, TimelineUpdateSenderOption, TransferKind, media_source_mxc, start_attachment_download, start_attachment_download_and_open, start_attachment_share}, avatar::{AvatarState, AvatarWidgetRefExt}, confirmation_modal::ConfirmationModalContent, downloaded_files::DownloadedFiles, emoji_picker_popup::get_emoji_picker_popup, file_upload_modal::FileUploadAttemptId, hover_highlight::handle_hover_hit, html_or_plaintext::{HtmlOrPlaintextRef, HtmlOrPlaintextWidgetRefExt, RobrixHtmlLinkAction}, image_viewer::{ImageViewerAction, ImageViewerError, ImageViewerMetaData, LoadState}, inline_image::hide_inline_images, jump_to_bottom_button::{JumpToBottomButtonRef, JumpToBottomButtonWidgetExt, UnreadMessageCount, JUMP_TO_BOTTOM_BUTTON_HEIGHT, JUMP_TO_BOTTOM_BUTTON_WIDTH, SCROLL_TO_BOTTOM_SPEED}, lazy_view::{LazyViewRef, LazyViewWidgetExt, LazyViewWidgetRefExt}, popup_list::{PopupKind, enqueue_popup_notification}, restore_status_view::RestoreStatusViewWidgetExt, room_input_popup_menu::{RoomInputPopupMenuAction, RoomInputPopupMenuRef, RoomInputPopupMenuWidgetExt}, styles::set_view_bg_color, text_or_image::{TextOrImageAction, TextOrImageRef, TextOrImageWidgetRefExt}, timestamp::TimestampWidgetRefExt, username_label::{UsernameLabelRef, UsernameLabelWidgetExt, UsernameLabelWidgetRefExt}, verification_badge::UserVerificationBadgeWidgetRefExt
+        attachment_download::{enqueue_already_downloading_notification, download_display_state, DownloadDisplayState, DownloadKind, DownloadStatus, DownloadableAttachment, PendingDownload, PendingDownloadState, TimelineUpdateSenderOption, TransferKind, media_source_mxc, start_attachment_download, start_attachment_download_and_open, start_attachment_share}, avatar::{AvatarState, AvatarWidgetRefExt}, confirmation_modal::ConfirmationModalContent, downloaded_files::DownloadedFiles, emoji_picker_popup::get_emoji_picker_popup, file_upload_modal::FileUploadAttemptId, hover_highlight::{can_highlight, handle_hover_hit, is_highlighted_after_press}, html_or_plaintext::{HtmlOrPlaintextRef, HtmlOrPlaintextWidgetRefExt, RobrixHtmlLinkAction}, image_viewer::{ImageViewerAction, ImageViewerError, ImageViewerMetaData, LoadState}, inline_image::hide_inline_images, jump_to_bottom_button::{JumpToBottomButtonRef, JumpToBottomButtonWidgetExt, UnreadMessageCount, JUMP_TO_BOTTOM_BUTTON_HEIGHT, JUMP_TO_BOTTOM_BUTTON_WIDTH, SCROLL_TO_BOTTOM_SPEED}, lazy_view::{LazyViewRef, LazyViewWidgetExt, LazyViewWidgetRefExt}, popup_list::{PopupKind, enqueue_popup_notification}, restore_status_view::RestoreStatusViewWidgetExt, room_input_popup_menu::{RoomInputPopupMenuAction, RoomInputPopupMenuRef, RoomInputPopupMenuWidgetExt}, styles::set_view_bg_color, text_or_image::{TextOrImageAction, TextOrImageRef, TextOrImageWidgetRefExt}, timestamp::TimestampWidgetRefExt, username_label::{UsernameLabelRef, UsernameLabelWidgetExt, UsernameLabelWidgetRefExt}, verification_badge::UserVerificationBadgeWidgetRefExt
     },
     sliding_sync::{BackwardsPaginateUntilEventRequest, MatrixRequest, MessageToSend, PaginationDirection, TimelineEndpoints, TimelineKind, TimelineRequestSender, UserPowerLevels, current_user_id, is_offline, submit_async_request, take_timeline_endpoints, TimelineEndpointsRecreated}, utils::{self, ANIMATED_MEDIA_THUMBNAIL_FORMAT, MEDIA_THUMBNAIL_FORMAT, RoomNameId, unix_time_millis_to_datetime}
 };
@@ -8305,10 +8305,9 @@ impl Widget for Message {
         };
         let reply_hit = event.hits(cx, reply_content_area);
         match reply_hit {
-            Hit::FingerHoverIn(..) => {
-                self.animator_play(cx, ids!(bg_hover.on));
-            }
-            Hit::FingerDown(_) => {
+            Hit::FingerHoverIn(FingerHoverEvent { device, .. }) | Hit::FingerDown(FingerDownEvent { device, .. })
+                if can_highlight(cx, &device) =>
+            {
                 self.animator_play(cx, ids!(bg_hover.on));
             }
             Hit::FingerUp(fe) => {
@@ -8326,7 +8325,8 @@ impl Widget for Message {
                 // since we already captured this finger-up, the hit test on the message body itself
                 // won't result in anything, so we have to un-set the hover here.
                 if !self.context_menu_trigger.is_menu_open {
-                    self.animator_toggle(cx, fe.device.has_hovers() && fe.is_over, Animate::Yes, ids!(bg_hover.on), ids!(bg_hover.off));
+                    let still_hovered = is_highlighted_after_press(cx, &fe);
+                    self.animator_toggle(cx, still_hovered, Animate::Yes, ids!(bg_hover.on), ids!(bg_hover.off));
                 }
             }
             _ => { }
@@ -8342,11 +8342,9 @@ impl Widget for Message {
             };
             let summary_hit = event.hits(cx, thread_root_summary.area());
             match summary_hit {
-                Hit::FingerDown(_) => {
-                    self.animator_play(cx, ids!(bg_hover.on));
-                    apply_hover(cx, true);
-                }
-                Hit::FingerHoverIn(_) => {
+                Hit::FingerHoverIn(FingerHoverEvent { device, .. }) | Hit::FingerDown(FingerDownEvent { device, .. })
+                    if can_highlight(cx, &device) =>
+                {
                     self.animator_play(cx, ids!(bg_hover.on));
                     apply_hover(cx, true);
                 }
@@ -8356,11 +8354,11 @@ impl Widget for Message {
                 Hit::FingerMove(fe) if !fe.is_over => {
                     apply_hover(cx, false);
                 }
-                Hit::FingerLongPress(_) => {
+                Hit::FingerLongPress(fe) if can_highlight(cx, &fe.device) => {
                     apply_hover(cx, true);
                 }
                 Hit::FingerUp(fe) => {
-                    let still_hovered = fe.device.has_hovers() && fe.is_over;
+                    let still_hovered = is_highlighted_after_press(cx, &fe);
                     apply_hover(cx, still_hovered);
                     // Same as the reply preview: this press never reaches the body's
                     // hit test, so settle the message highlight here too.

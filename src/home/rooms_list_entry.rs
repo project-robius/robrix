@@ -300,7 +300,7 @@ pub struct RoomsListEntryContent {
     #[rust] room_name: String,
     #[rust] is_name_tooltip_shown: bool,
 
-    /// `true` while a context menu that we opened is being shown.
+    /// `true` while a context menu that we opened is being shown, which keeps us highlighted.
     #[rust] is_context_menu_open: bool,
     /// Whether this entry currently shows an invited (not joined) room.
     #[rust] is_invited: bool,
@@ -389,6 +389,7 @@ impl Widget for RoomsListEntryContent {
                     }
                     if !self.is_invited && fe.device.mouse_button().is_some_and(|b| b.is_secondary()) {
                         self.is_context_menu_open = true;
+                        self.animator_play(cx, ids!(bg_hover.on));
                         cx.widget_action(
                             uid,
                             RoomsListEntryAction::SecondaryClicked(room_id, fe.abs),
@@ -400,6 +401,7 @@ impl Widget for RoomsListEntryContent {
                     // and closing the menu gives it back to us instead of to the rooms filter.
                     cx.set_key_focus(area);
                     self.is_context_menu_open = true;
+                    self.animator_play(cx, ids!(bg_hover.on));
                     utils::long_press_feedback(cx);
                     cx.widget_action(
                         uid,

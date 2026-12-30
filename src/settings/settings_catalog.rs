@@ -202,6 +202,7 @@ define_settings! {
     Theme => Appearance, theme_setting, "theme", "Theme", "Display", "appearance dark mode light mode night color colour system";
     ViewMode => Appearance, view_mode_setting, "view-mode", "View mode", "Display", "force desktop mobile wide narrow layout tablet phone";
     UiZoom => Appearance, ui_zoom_setting, "zoom", "UI zoom", "Display", "scale size bigger smaller larger font text size magnify";
+    HighlightOnHover => Appearance, highlight_on_hover_setting, "highlight-on-hover", "Highlight items on hover", "Display", "mouse hovering hovers over highlighted highlighting background messages rooms list side panes";
     SimplerTextRendering => Appearance, text_rendering_setting, "text-rendering", "Simpler text rendering", "Display", "font text blurry sharp faster performance older devices";
     TimelineLayout => Appearance, timeline_layout_setting, "timeline-layout", "Layout of messages", "Timeline", "timeline speech bubbles bubble chat own my messages right left side align alignment view mode style";
     ShowReadReceipts => Appearance, show_read_receipts_setting, "show-read-receipts", "Show who has read a message", "Timeline", "read receipts seen avatars";

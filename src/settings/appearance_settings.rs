@@ -1,5 +1,5 @@
-//! The Appearance category of the settings screen: the theme, layout and zoom, how the timeline shows messages,
-//! whether it shows read receipts and typing notices, and scrolling behavior.
+//! The Appearance category of the settings screen: the theme, layout and zoom, highlighting items on hover,
+//! how the timeline shows messages, whether it shows read receipts and typing notices, and scrolling behavior.
 
 use makepad_widgets::*;
 
@@ -29,6 +29,10 @@ const VIEW_MODE_DESC_FORCE_NARROW: &str =
     "Currently: Robrix always uses the narrow (mobile) layout.";
 
 // The descriptions beneath each on/off toggle, as `(on, off)` pairs.
+const HIGHLIGHT_ON_HOVER_DESC: (&str, &str) = (
+    "Currently: messages, rooms, and other items are highlighted when you hover over them.",
+    "Currently: messages, rooms, and other items aren't highlighted when you hover over them.",
+);
 const SHOW_READ_RECEIPTS_DESC: (&str, &str) = (
     "Currently: each message shows the avatars of people who have read it.",
     "Currently: messages don't show who has read them.",
@@ -122,6 +126,17 @@ script_mod! {
                 }
                 ui_zoom_description := mod.widgets.SettingsItemDescription {
                     body: "" // see UI_ZOOM_DESCRIPTION
+                }
+            }
+
+            // Hidden where a mouse acts like a touch, which never hovers over anything.
+            highlight_on_hover_setting := mod.widgets.SettingsItem {
+                highlight_on_hover_toggle := mod.widgets.RobrixSettingsToggle {
+                    active: true,
+                    text: "Highlight items on hover"
+                }
+                highlight_on_hover_description := mod.widgets.SettingsSectionDescription {
+                    body: "" // set dynamically, see `HIGHLIGHT_ON_HOVER_DESC`
                 }
             }
 
@@ -332,6 +347,20 @@ impl AppearanceSettings {
         }
 
         if is_shown
+            && let Some(enabled) = self.view.check_box(cx, ids!(highlight_on_hover_toggle)).changed(actions)
+            && enabled != app_state.app_prefs.highlight_on_hover
+        {
+            app_state.app_prefs.highlight_on_hover = enabled;
+            update_toggle_description(cx, &self.view, ids!(highlight_on_hover_description), enabled, HIGHLIGHT_ON_HOVER_DESC);
+            app_state.app_prefs.on_highlight_on_hover_changed(cx);
+            enqueue_popup_notification(
+                "Updated highlighting on hover.",
+                PopupKind::Success,
+                Some(3.0),
+            );
+        }
+
+        if is_shown
             && let Some(enabled) = self.view.check_box(cx, ids!(simpler_text_rendering_toggle)).changed(actions)
             && enabled != is_simpler_text_rendering_enabled(cx)
         {
@@ -437,6 +466,8 @@ impl AppearanceSettings {
         // The animator setup below uses `set_active(Animate::No)` →
         // `animator_cut` → `cx.with_vm`, which would panic from
         // `on_after_apply`. Fine here cuz we're outside any apply walk.
+        self.view.check_box(cx, ids!(highlight_on_hover_toggle))
+            .set_active(cx, prefs.highlight_on_hover, Animate::No);
         self.view.check_box(cx, ids!(show_read_receipts_toggle))
             .set_active(cx, prefs.show_read_receipts, Animate::No);
         self.view.check_box(cx, ids!(show_typing_notices_toggle))
@@ -466,6 +497,7 @@ impl AppearanceSettings {
             .set_selected_item(cx, prefs.view_mode.to_index());
         Self::update_view_mode_description(cx, view, prefs.view_mode);
 
+        update_toggle_description(cx, view, ids!(highlight_on_hover_description), prefs.highlight_on_hover, HIGHLIGHT_ON_HOVER_DESC);
         view.timeline_layout_picker(cx, ids!(timeline_layout_picker)).set_selected(cx, prefs.timeline_layout);
         update_toggle_description(cx, view, ids!(show_read_receipts_description), prefs.show_read_receipts, SHOW_READ_RECEIPTS_DESC);
         update_toggle_description(cx, view, ids!(show_typing_notices_description), prefs.show_typing_notices, SHOW_TYPING_NOTICES_DESC);
@@ -476,9 +508,10 @@ impl AppearanceSettings {
         view.html(cx, ids!(ui_zoom_description))
             .set_text(cx, UI_ZOOM_DESCRIPTION);
 
-        // A mouse on iOS/Android acts like a touch, which can always drag to scroll.
-        view.widget(cx, ids!(mouse_drag_scrolling_setting))
-            .set_visible(cx, !cfg!(any(target_os = "ios", target_os = "android")));
+        // A mouse on iOS/Android acts like a touch, which can always drag to scroll and never hovers over anything.
+        let is_mouse_like_touch = cfg!(any(target_os = "ios", target_os = "android"));
+        view.widget(cx, ids!(mouse_drag_scrolling_setting)).set_visible(cx, !is_mouse_like_touch);
+        view.widget(cx, ids!(highlight_on_hover_setting)).set_visible(cx, !is_mouse_like_touch);
         // Linux and Windows already draw small text from the atlas, so there's nothing simpler to switch to.
         view.widget(cx, ids!(text_rendering_setting))
             .set_visible(cx, !cfg!(any(target_os = "linux", target_os = "windows")));

@@ -16,7 +16,7 @@ use crate::{
     home::room_screen::TimelineUpdate,
     media_cache::{MediaCache, MediaCacheEntry},
     settings::app_preferences::{AppPreferencesGlobal, LinkPreviewStyle},
-    shared::{lazy_view::{LazyViewWidgetExt, LazyViewWidgetRefExt}, styles::set_view_bg_color, text_or_image::{TextOrImageAction, TextOrImageRef, TextOrImageWidgetRefExt}},
+    shared::{hover_highlight::can_highlight, lazy_view::{LazyViewWidgetExt, LazyViewWidgetRefExt}, styles::set_view_bg_color, text_or_image::{TextOrImageAction, TextOrImageRef, TextOrImageWidgetRefExt}},
     sliding_sync::{submit_async_request, MatrixRequest, UrlPreviewError},
 };
 
@@ -497,7 +497,9 @@ impl Widget for LinkPreview {
 
         for card in self.cards.iter() {
             match event.hits(cx, card.view.area()) {
-                Hit::FingerHoverIn(_) | Hit::FingerDown(_) => {
+                Hit::FingerHoverIn(FingerHoverEvent { device, .. }) | Hit::FingerDown(FingerDownEvent { device, .. })
+                    if can_highlight(cx, &device) =>
+                {
                     set_view_bg_color(cx, &card.view, self.card_bg_color_hover);
                 }
                 Hit::FingerHoverOut(_) => {
