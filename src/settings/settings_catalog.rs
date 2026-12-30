@@ -224,8 +224,8 @@ define_settings! {
     HideRoomAvatars => Media, hide_room_avatars_setting, "hide-room-avatars", "Hide room avatars", "Avatars", "pictures photos images";
     HideSpaceAvatars => Media, hide_space_avatars_setting, "hide-space-avatars", "Hide space avatars", "Avatars", "spaces pictures photos images";
     HideInviteAvatars => Media, hide_invite_avatars_setting, "hide-invite-avatars", "Hide avatars in invites", "Avatars", "invites invitations pictures photos images";
-    AskWhereToSaveDownloads => Media, downloads_setting, "ask-where-to-save", "Ask where to save each download", "Downloads", "save as file attachment name location prompt dialog picker";
-    DownloadsFolder => Media, downloads_setting, "downloads-folder", "Downloads folder", "Downloads", "save file attachment directory location path choose change";
+    AskWhereToSaveDownloads => Media, ask_where_to_save_downloads_setting, "ask-where-to-save", "Ask where to save each download", "Downloads", "save as file attachment name location prompt dialog picker";
+    DownloadsFolder => Media, downloads_folder_setting, "downloads-folder", "Downloads folder", "Downloads", "save file attachment directory location path choose change";
 
     ShowNotifications => Notifications, show_notifications_setting, "show-notifications", "Show notifications", "This device", "notifications alerts system banners desktop push new messages";
     NotificationContent => Notifications, notification_content_setting, "notification-content", "Show message content in notifications", "This device", "notifications preview text privacy";
