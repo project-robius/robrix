@@ -329,8 +329,18 @@ jobs:
       fail-fast: false
       matrix: ${{ fromJson(needs.determine_matrices.outputs.linux_matrix) }}
     runs-on: ${{ matrix.os }}
+    env:
+      ## Fat LTO makes Robrix a lot smaller, like on the other platforms.
+      CARGO_PROFILE_RELEASE_LTO: fat
+      CARGO_PROFILE_RELEASE_CODEGEN_UNITS: 1
+      ## Lets package formats that need the same build of Robrix share it.
+      ROBRIX_PACKAGING_BUILD: 1
     steps:
       - uses: actions/checkout@v5
+
+      ## Optimizing the whole app at once (fat LTO) takes up to 19 GB of memory.
+      - name: Add swap space
+        uses: ./.github/actions/add-swap
 
       - name: Install Linux necessary dependencies
         if: matrix.os == 'ubuntu-22.04' || matrix.os == 'ubuntu-22.04-arm' || matrix.os == 'ubuntu-24.04' || matrix.os == 'ubuntu-24.04-arm'
@@ -387,55 +397,6 @@ jobs:
       - name: Clear packaged .deb before the next pass
         if: matrix.os == 'ubuntu-22.04' || matrix.os == 'ubuntu-22.04-arm'
         run: rm -f dist/*.deb
-
-      ## cargo-packager fetches its AppImage tools with a single un-retried GET, and a
-      ## truncated response fails the whole release, which bites us in the ass all the time...
-      ## It skips any tool already in its cache, so we fetch them here with curl + retries.
-      ## Note the plugin's local name has no arch suffix even though its URL does.
-      - name: Pre-seed cargo-packager's AppImage tools
-        if: matrix.os == 'ubuntu-22.04' || matrix.os == 'ubuntu-22.04-arm'
-        run: |
-          set -euo pipefail
-          arch="$(uname -m)"
-          tools="${XDG_CACHE_HOME:-$HOME/.cache}/.cargo-packager/AppImage"
-          mkdir -p "$tools"
-          fetch() {
-            ## Download to .part first so an interrupted run can't leave a truncated
-            ## file that cargo-packager would then happily accept.
-            curl -fL --retry 8 --retry-all-errors --retry-delay 3 \
-                 --connect-timeout 20 --max-time 900 -o "$2.part" "$1"
-            mv "$2.part" "$2"
-            chmod 0764 "$2"
-          }
-          ## AppImageKit's AppRun puts our bundled libs on `LD_LIBRARY_PATH` for every program
-          ## Robrix launches (like `xdg-open`), so we ship our own instead.
-          install -m 0755 packaging/appimage/AppRun "$tools/AppRun-$arch"
-          fetch "https://github.com/tauri-apps/binary-releases/releases/download/linuxdeploy/linuxdeploy-$arch.AppImage" \
-                "$tools/linuxdeploy-$arch.AppImage"
-          fetch "https://github.com/linuxdeploy/linuxdeploy-plugin-appimage/releases/download/continuous/linuxdeploy-plugin-appimage-$arch.AppImage" \
-                "$tools/linuxdeploy-plugin-appimage.AppImage"
-          ls -l "$tools"
-
-      ## AppImages aren't tied to a distro, so we build one per arch on 22.04,
-      ## our oldest glibc, which gets them running on the widest range of systems.
-      - name: Package AppImage (desktop)
-        if: matrix.os == 'ubuntu-22.04' || matrix.os == 'ubuntu-22.04-arm'
-        uses: project-robius/makepad-packaging-action@v1.8.0
-        env:
-          CARGO_PACKAGER_SIGNING_KEY: ${{ secrets.CARGO_PACKAGER_SIGNING_KEY }}
-          CARGO_PACKAGER_SIGNING_PASSWORD: ${{ secrets.CARGO_PACKAGER_SIGNING_PASSWORD }}
-        with:
-          github_token: ${{ secrets.ROBRIX_RELEASE }}
-          packager_formats: appimage
-          releaseId: ${{ needs.create_release.outputs.release_id }}
-          ## No distro in the name, unlike the .deb above, since an AppImage
-          ## isn't built against a specific one.
-          asset_name_template: __APP__-__VERSION__-__ARCH__.__EXT__
-          uploadUpdaterJson: false
-
-      - name: Clear packaged .AppImage before the next pass
-        if: matrix.os == 'ubuntu-22.04' || matrix.os == 'ubuntu-22.04-arm'
-        run: rm -f dist/*.AppImage
 
       ## This tarball isn't installable on its own, it's the payload an Arch PKGBUILD
       ## unpacks. We turn it into a real package below, and the AUR package fetches it
@@ -522,6 +483,56 @@ jobs:
           pkg="$(ls "$build_dir"/*.pkg.tar.zst)"
           echo "Built $(basename "$pkg")"
           gh release upload "$TAG" "$pkg" --clobber --repo "${{ github.repository }}"
+
+      - name: Clear the pacman payload before the next pass
+        if: matrix.os == 'ubuntu-22.04' || matrix.os == 'ubuntu-22.04-arm'
+        run: rm -f dist/*.tar.gz
+
+      ## cargo-packager fetches its AppImage tools with a single un-retried GET, and a
+      ## truncated response fails the whole release, which bites us in the ass all the time...
+      ## It skips any tool already in its cache, so we fetch them here with curl + retries.
+      ## Note the plugin's local name has no arch suffix even though its URL does.
+      - name: Pre-seed cargo-packager's AppImage tools
+        if: matrix.os == 'ubuntu-22.04' || matrix.os == 'ubuntu-22.04-arm'
+        run: |
+          set -euo pipefail
+          arch="$(uname -m)"
+          tools="${XDG_CACHE_HOME:-$HOME/.cache}/.cargo-packager/AppImage"
+          mkdir -p "$tools"
+          fetch() {
+            ## Download to .part first so an interrupted run can't leave a truncated
+            ## file that cargo-packager would then happily accept.
+            curl -fL --retry 8 --retry-all-errors --retry-delay 3 \
+                 --connect-timeout 20 --max-time 900 -o "$2.part" "$1"
+            mv "$2.part" "$2"
+            chmod 0764 "$2"
+          }
+          ## AppImageKit's AppRun puts our bundled libs on `LD_LIBRARY_PATH` for every program
+          ## Robrix launches (like `xdg-open`), so we ship our own instead.
+          install -m 0755 packaging/appimage/AppRun "$tools/AppRun-$arch"
+          fetch "https://github.com/tauri-apps/binary-releases/releases/download/linuxdeploy/linuxdeploy-$arch.AppImage" \
+                "$tools/linuxdeploy-$arch.AppImage"
+          fetch "https://github.com/linuxdeploy/linuxdeploy-plugin-appimage/releases/download/continuous/linuxdeploy-plugin-appimage-$arch.AppImage" \
+                "$tools/linuxdeploy-plugin-appimage.AppImage"
+          ls -l "$tools"
+
+      ## AppImages aren't tied to a distro, so we build one per arch on 22.04,
+      ## our oldest glibc, which gets them running on the widest range of systems.
+      ## This goes last, since it needs a build of its own, while the other two can share one.
+      - name: Package AppImage (desktop)
+        if: matrix.os == 'ubuntu-22.04' || matrix.os == 'ubuntu-22.04-arm'
+        uses: project-robius/makepad-packaging-action@v1.8.0
+        env:
+          CARGO_PACKAGER_SIGNING_KEY: ${{ secrets.CARGO_PACKAGER_SIGNING_KEY }}
+          CARGO_PACKAGER_SIGNING_PASSWORD: ${{ secrets.CARGO_PACKAGER_SIGNING_PASSWORD }}
+        with:
+          github_token: ${{ secrets.ROBRIX_RELEASE }}
+          packager_formats: appimage
+          releaseId: ${{ needs.create_release.outputs.release_id }}
+          ## No distro in the name, unlike the .deb above, since an AppImage
+          ## isn't built against a specific one.
+          asset_name_template: __APP__-__VERSION__-__ARCH__.__EXT__
+          uploadUpdaterJson: false
 
   for_macos:
     name: Release Robrix for macOS (${{ matrix.os }}, ${{ matrix.arch }})
