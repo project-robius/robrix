@@ -18,7 +18,7 @@ use crate::{
     block_user_modal::{BlockUserModalAction, BlockUserModalWidgetRefExt},
     moderation_modal::{ModerationModalAction, ModerationModalWidgetRefExt},
     remove_messages_modal::{RemoveMessagesModalAction, RemoveMessagesModalWidgetRefExt},
-    avatar_cache::{self, clear_avatar_cache, process_avatar_updates}, room_preview_cache::{clear_room_preview_cache, process_room_preview_updates}, home::{
+    avatar_cache::{self, clear_avatar_cache, process_avatar_updates}, background_time::BackgroundTime, room_preview_cache::{clear_room_preview_cache, process_room_preview_updates}, home::{
         create_room_modal::{CreateRoomModalAction, CreateRoomModalWidgetRefExt}, poll_editor_modal::{PollEditorModalAction, PollEditorModalWidgetRefExt}, event_source_modal::{EventSourceModalAction, EventSourceModalWidgetRefExt}, edit_history_modal::{EditHistoryModalAction, EditHistoryModalWidgetRefExt}, home_screen::{MainViewVariantChangedAction, ScreenRestoredAction}, invite_modal::{InviteModalAction, InviteModalWidgetRefExt}, leave_space_modal::{LeaveSpaceModalAction, LeaveSpaceModalWidgetRefExt}, main_desktop_ui::MainDesktopUiAction, nav_history::{GoForwardAction, NavHistory, can_navigate_history}, nav_history_menu::{ShowNavHistoryMenuAction, show_nav_history_menu}, read_receipts_popup::{ShowReadReceiptsAction, show_read_receipts_popup}, navigation_tab_bar::{NavigationBarAction, SelectedTab}, new_message_context_menu::NewMessageContextMenuWidgetRefExt, room_context_menu::RoomContextMenuWidgetRefExt, room_screen::{DropDecodedImagesAction, InviteAction, MessageAction, clear_timeline_states, invalidate_single_timeline_state, drop_docked_pane_data}, rooms_list::{RoomsListAction, RoomsListRef, clear_all_invited_rooms}, rooms_list_header::{RoomsListHeaderAction, SyncStatusGlobal, get_last_synced_at}, space_lobby::clear_space_lobby_states, title_bar_buttons::enable_title_bar_buttons
     }, join_leave_room_modal::{
         JoinLeaveRoomModalAction, JoinLeaveRoomModalWidgetRefExt
@@ -1281,6 +1281,8 @@ impl App {
                     log!("App entered background; persisting state and stopping Matrix sync.");
                     self.lifecycle.is_foreground = false;
                 }
+                // It ends below, once sync was told to stop.
+                let _background_time = BackgroundTime::begin_for_databases();
                 crate::notifications::on_background(cx);
                 self.persist_runtime_state(cx, "background");
                 crate::sliding_sync::set_sync_service_desired_running(false, "app background");
@@ -1355,6 +1357,8 @@ impl App {
             return;
         }
         self.lifecycle.shutdown_started = true;
+        // iOS quits an app after it went to the background, and this still has to save something.
+        let _background_time = BackgroundTime::begin_for_databases();
         crate::deep_links::on_shutdown();
         // A process without a UI, like one started for a push, takes a later launch's hand-off until this,
         // which would be lost while it shuts down, so that launch starts on its own instead.
@@ -1367,8 +1371,9 @@ impl App {
 
         self.persist_runtime_state(cx, "shutdown");
 
-        if let Err(_e) = crate::sliding_sync::stop_sync_service_for_shutdown(Duration::from_secs(3)) {
-            error!("Failed to stop Matrix sync service before shutdown. Error: Timed out.");
+        // We only wait briefly, so quitting stays quick: what sync can't save by then, the homeserver sends again.
+        if let Err(_e) = crate::sliding_sync::stop_sync_service_for_shutdown(Duration::from_millis(100)) {
+            log!("Shutting down while Matrix sync is still saving something.");
         }
 
         #[cfg(feature = "tsp")] {

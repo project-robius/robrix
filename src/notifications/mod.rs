@@ -2,12 +2,12 @@
 
 use matrix_sdk::Client;
 use matrix_sdk_ui::timeline::TimelineEventItemId;
-use robius_notifications::{Completion, Notification, ReplyUpdate};
+use robius_notifications::{Notification, ReplyUpdate};
 use ruma::{OwnedEventId, OwnedRoomId, OwnedTransactionId, OwnedUserId, UserId, api::client::receipt::create_receipt::v3::ReceiptType};
 use serde::{Deserialize, Serialize};
 use tokio::{sync::{mpsc::UnboundedSender, oneshot}, task::JoinHandle, time::Instant};
 use uuid::Uuid;
-use crate::{home::poll::ChosenPollVote, push::PushSubject, settings::app_preferences::AutoShowMedia, shared::popup_list::PopupItem, sliding_sync::TimelineKind};
+use crate::{background_time::BackgroundTime, home::poll::ChosenPollVote, push::PushSubject, settings::app_preferences::AutoShowMedia, shared::popup_list::PopupItem, sliding_sync::TimelineKind};
 use self::journal::JournalEntry;
 
 mod actions;
@@ -236,12 +236,12 @@ pub(crate) enum OwnReceipt {
 }
 
 pub(crate) enum ExecutorRequest {
-    Submit { action: PendingAction, completion: Completion },
-    Replay { completion: Option<Completion> },
+    Submit { action: PendingAction, completion: BackgroundTime },
+    Replay { completion: Option<BackgroundTime> },
     /// From the replay task: what the journal holds for the signed-in user (empty when signed out).
     ReplayLoaded { entries: Vec<JournalEntry> },
     Finished { entry_id: Uuid, keep_entry: bool },
-    Dismissed { key: NotificationKey, completion: Completion },
+    Dismissed { key: NotificationKey, completion: BackgroundTime },
     /// From the matrix worker: what the user did in a room, in the order in which their homeserver should hear about it.
     RoomActions { user_id: OwnedUserId, room_id: OwnedRoomId, actions: Vec<RoomAction> },
     /// From the UI's session: we're up to date with the homeserver again, or for the first time.
@@ -251,7 +251,7 @@ pub(crate) enum ExecutorRequest {
     SetNotificationsTask(Option<NotificationsRequestSender>),
     SetPrefs(NotificationPrefs),
     /// From the UI, see `NotificationsRequest::SetInForeground`.
-    SetInForeground { is_in_foreground: bool, hold: Option<Completion> },
+    SetInForeground { is_in_foreground: bool, hold: Option<BackgroundTime> },
     /// From the notifications task, which knows whether the user is using Robrix right now.
     SetAppActive { is_app_active: bool },
     /// Shows a popup that says that a message in this room was rejected, unless a notification says the same.
@@ -325,7 +325,7 @@ pub(crate) enum NotificationsRequest {
     SetAppActive { is_app_active: bool },
     /// Whether the app is in the foreground, outside of which the OS may stop it at any time.
     /// The `hold` is what keeps it running until everything is sent.
-    SetInForeground { is_in_foreground: bool, hold: Option<Completion> },
+    SetInForeground { is_in_foreground: bool, hold: Option<BackgroundTime> },
     /// Takes over what the notification service extension showed, before sync starts again.
     ImportPushed,
     SetVisibleScreens(VisibleScreens),
@@ -354,7 +354,7 @@ pub(crate) enum NotificationsRequest {
         ack: oneshot::Sender<()>,
     },
     /// Dropping `completion` tells the OS that we're done with the dismissal.
-    Dismissed { key: NotificationKey, completion: Completion },
+    Dismissed { key: NotificationKey, completion: BackgroundTime },
     /// The user has read something, so what that covers goes without waiting for sync to bring back their receipt.
     OwnReceiptAdded { user_id: OwnedUserId, receipt: OwnReceipt },
     EndSession { end: SessionEnd, ack: oneshot::Sender<()> },

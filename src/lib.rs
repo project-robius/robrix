@@ -80,6 +80,7 @@ pub mod tsp_dummy;
 
 // Matrix stuff
 pub mod sliding_sync;
+pub mod background_time;
 pub mod space_service_sync;
 pub mod threads_list_sync;
 pub mod room_info_sync;

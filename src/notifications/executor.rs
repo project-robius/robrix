@@ -6,7 +6,7 @@ use matrix_sdk::{
     Client, HttpError, QueueWedgeError, Room, RoomState,
     send_queue::{LocalEcho, LocalEchoContent, RoomSendQueueError, RoomSendQueueUpdate},
 };
-use robius_notifications::{Completion, ReplyUpdate};
+use robius_notifications::ReplyUpdate;
 use ruma::{MilliSecondsSinceUnixEpoch, OwnedRoomId, OwnedUserId, RoomId, TransactionId, UserId, api::error::ErrorKind};
 use rustc_hash::{FxHashMap, FxHashSet};
 use tokio::{
@@ -15,7 +15,7 @@ use tokio::{
     time::{Instant, sleep, sleep_until},
 };
 use uuid::Uuid;
-use crate::{persistence, sliding_sync::{SEND_QUEUE_RETRY_DELAY, get_send_retry_delay}};
+use crate::{background_time::BackgroundTime, persistence, sliding_sync::{SEND_QUEUE_RETRY_DELAY, get_send_retry_delay, is_foreground_sync_desired}};
 use super::{
     ExecutorRequest, ExecutorSender, NotificationPrefs, NotificationsRequest, NotificationsRequestSender,
     PendingAction, SessionEnd, SessionState, ThreadReadTarget,
@@ -69,7 +69,7 @@ struct Executor {
     /// Entries that finished in this process, so a replay that loaded one just before can't rerun it.
     finished: FxHashSet<Uuid>,
     /// The time that the OS gave us, held until nothing needs it anymore.
-    held: Vec<Completion>,
+    held: Vec<BackgroundTime>,
     /// How many replays are still loading what the journal holds, which can need that time too.
     num_loading_replays: usize,
     /// Each room's latest reply job, so the next one goes into the room's send queue after it.
@@ -151,6 +151,10 @@ impl Executor {
     }
 
     async fn handle_request(&mut self, request: ExecutorRequest) {
+        // In the background, we can't save anything without some time from the OS.
+        if self.held.is_empty() && !is_foreground_sync_desired() {
+            self.held.extend(BackgroundTime::begin_for_databases());
+        }
         match request {
             ExecutorRequest::Submit { action, completion } => self.submit(action, completion).await,
             ExecutorRequest::Replay { completion } => {
@@ -244,7 +248,7 @@ impl Executor {
     }
 
     /// Journals an action that just arrived, before anything waits on it, then runs it.
-    async fn submit(&mut self, action: PendingAction, completion: Completion) {
+    async fn submit(&mut self, action: PendingAction, completion: BackgroundTime) {
         if let PendingAction::Reply { text, .. } = &action && text.is_empty() {
             // There's nothing to send, but this still stops the notification's reply spinner.
             let notification_id = action.to_notification_key().to_notification_id();
@@ -301,7 +305,7 @@ impl Executor {
     /// Runs `entry` in its own task, which reports back with `Finished`.
     ///
     /// Each room's replies go into its send queue one at a time, in the order we spawn their jobs.
-    fn spawn_job(&mut self, entry: JournalEntry, completion: Option<Completion>) {
+    fn spawn_job(&mut self, entry: JournalEntry, completion: Option<BackgroundTime>) {
         self.in_flight.insert(entry.id);
         if let (PendingAction::Reply { room_id, .. }, Some(transaction_id)) = (&entry.action, &entry.transaction_id) {
             self.unsent_messages.add_quick_reply(entry.id, room_id.clone(), transaction_id.clone());
@@ -381,7 +385,7 @@ impl Executor {
 /// A reply waits for `after` before it's queued, and then sends on `queued`.
 async fn run_job(
     mut entry: JournalEntry,
-    completion: Option<Completion>,
+    completion: Option<BackgroundTime>,
     mut after: Option<oneshot::Receiver<()>>,
     mut queued: Option<oneshot::Sender<()>>,
     mut session: watch::Receiver<SessionState>,
@@ -443,7 +447,7 @@ async fn run_job(
 /// Once the reply is sent, `entry` becomes the Mark as read for those receipts.
 async fn run_reply(
     entry: &mut JournalEntry,
-    completion: Option<&Completion>,
+    completion: Option<&BackgroundTime>,
     after: &mut Option<oneshot::Receiver<()>>,
     queued: &mut Option<oneshot::Sender<()>>,
     session: &mut watch::Receiver<SessionState>,

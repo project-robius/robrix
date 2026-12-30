@@ -9,7 +9,7 @@ use matrix_sdk::{
     serde_helpers::{extract_thread_root, extract_thread_root_from_content},
     store::SerializableEventContent,
 };
-use robius_notifications::{Completion, LockScreenVisibility, Notification, SettingsScope};
+use robius_notifications::{LockScreenVisibility, Notification, SettingsScope};
 use ruma::{
     EventId, MilliSecondsSinceUnixEpoch, OwnedEventId, OwnedRoomId, OwnedTransactionId, RoomId, TransactionId, UserId,
     events::{AnyMessageLikeEventContent, AnySyncMessageLikeEvent, AnySyncTimelineEvent, room::message::{MessageType, Relation}},
@@ -20,6 +20,7 @@ use serde::{Deserialize, Serialize};
 use tokio::{sync::{broadcast::{self, error::RecvError}, oneshot, watch}, time::Instant};
 use uuid::Uuid;
 use crate::{
+    background_time::BackgroundTime,
     home::{
         event_reaction_list::get_reaction_name,
         send_status_indicator::{stringify_deletion_error, stringify_send_error},
@@ -101,7 +102,7 @@ struct UnsentRoom {
     /// Set once sending fails in a way that can pass, until something gets sent.
     failure: Option<SendFailure>,
     /// The time that the OS gives us to empty the queue in the background.
-    hold: Option<Completion>,
+    hold: Option<BackgroundTime>,
 }
 
 /// A message, an edit or a deletion that hasn't been sent.
@@ -115,7 +116,7 @@ struct UnsentRequest {
     /// The latest status that the user knows about, which the SDK's store keeps for when Robrix gets restarted.
     told: Option<UnsentStatus>,
     /// Time from the OS whose notice is about this request, and shows if the OS takes that time back too early.
-    notice_hold: Option<Completion>,
+    notice_hold: Option<BackgroundTime>,
 }
 
 struct SendFailure {
@@ -575,7 +576,7 @@ impl UnsentMessages {
         self.background_since = now;
         for room in self.rooms.values_mut() {
             // The OS took back what it gave us earlier, so we ask for more.
-            if room.hold.as_ref().is_some_and(Completion::has_expired) {
+            if room.hold.as_ref().is_some_and(|hold| hold.has_expired()) {
                 room.end_hold(&client).await;
             }
             if let Some(failure) = &mut room.failure {
@@ -736,11 +737,11 @@ impl UnsentMessages {
 
     /// Asks the OS for time to empty the room's queue, with a notice about each request in case that's not enough.
     async fn hold_room(&self, room: &Room, unsent_room: &mut UnsentRoom) {
-        if unsent_room.hold.get_or_insert_with(robius_notifications::begin_work).has_expired() { return }
+        if unsent_room.hold.get_or_insert_with(BackgroundTime::begin).has_expired() { return }
         for request in &mut unsent_room.requests {
             if request.notice_hold.is_some() || request.told >= Some(UnsentStatus::Paused) { continue }
             let Some(notice) = request.build_notification(room, UnsentStatus::Paused, None, &self.link).await else { return };
-            let notice_hold = robius_notifications::begin_work();
+            let notice_hold = BackgroundTime::begin();
             if let Err(e) = notice_hold.set_unfinished_notice(notice) {
                 warning!("Couldn't set the notice about what hasn't been sent in room {}: {e}", room.room_id());
                 return;

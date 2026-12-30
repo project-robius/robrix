@@ -11,6 +11,7 @@ use tokio::{
     time::{Instant, sleep_until, timeout},
 };
 use crate::{
+    background_time::BackgroundTime,
     notifications::{NotificationsRequestSender, SessionState},
     sliding_sync::{BackgroundSyncHold, BackgroundSyncRequest},
 };
@@ -69,6 +70,8 @@ pub(super) async fn process_push(
     background_syncs: UnboundedSender<BackgroundSyncRequest>,
 ) {
     let ReceivedPush { subject, instance, hold, .. } = push;
+    // The push's own time doesn't let us write to the databases where our extension shares them.
+    let background_time = BackgroundTime::begin_for_databases();
     let deadline = Instant::now() + PUSH_WORK_TIMEOUT;
     let (expiring_sender, expiring) = oneshot::channel();
     hold.on_expiring(move || { let _ = expiring_sender.send(()); });
@@ -92,6 +95,7 @@ pub(super) async fn process_push(
     }
     // Sync stops now unless a UI in the foreground or another push wants it, and then the OS gets its time back.
     drop(sync_hold);
+    drop(background_time);
     drop(hold);
 }
 
