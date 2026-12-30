@@ -1,11 +1,11 @@
-//! The Media category of the settings screen: when to show media, thumbnail sizes, link previews and avatars.
+//! The Media category of the settings screen: when to show media, thumbnail sizes, link previews, avatars, and downloads.
 
 use makepad_widgets::*;
 
 use crate::{
     app::AppState,
-    settings::{is_settings_screen_shown, select_radio, set_input_enabled, set_toggle_enabled, app_preferences::{AppPreferences, AppPreferencesGlobal, AutoShowMedia, LinkPreviewStyle, ThumbnailMaxHeight}, media_preview_config::{MediaPreviewConfigAction, set_auto_show_media, set_hide_invite_avatars}},
-    shared::popup_list::{enqueue_popup_notification, PopupKind},
+    settings::{is_settings_screen_shown, select_radio, set_input_enabled, set_toggle_enabled, update_toggle_description, app_preferences::{AppPreferences, AppPreferencesGlobal, AutoShowMedia, LinkPreviewStyle, ThumbnailMaxHeight}, media_preview_config::{MediaPreviewConfigAction, set_auto_show_media, set_hide_invite_avatars}},
+    shared::{attachment_download::{DownloadsFolderAction, choose_downloads_folder}, icon_button::set_icon_button_enabled, popup_list::{enqueue_popup_notification, PopupKind}},
 };
 
 const AUTO_SHOW_MEDIA_DESC_ALWAYS: &str =
@@ -34,6 +34,23 @@ const LINK_PREVIEW_STYLE_DESC_LARGE: &str =
 const LINK_PREVIEW_STYLE_DESC_OFF: &str =
     "Currently: links in messages don't fetch or show previews.";
 
+/// The descriptions of the toggle for asking where to save each download, when it's on and off.
+#[cfg(any(target_os = "ios", target_os = "android"))]
+const ASK_WHERE_TO_SAVE_DOWNLOADS_DESC: (&str, &str) = (
+    "Currently: you choose the file name and location of each download.<br>Long-press a download button to save the file straight to the folder below.",
+    "Currently: downloads go straight to the folder below.<br>Long-press a download button to choose its file name and location.",
+);
+#[cfg(target_os = "macos")]
+const ASK_WHERE_TO_SAVE_DOWNLOADS_DESC: (&str, &str) = (
+    "Currently: you choose the file name and location of each download.<br>Option⌥ + click on a download button to save the file straight to the folder below.",
+    "Currently: downloads go straight to the folder below.<br>Option⌥ + click on a download button to choose its file name and location.",
+);
+#[cfg(not(any(target_vendor = "apple", target_os = "android")))]
+const ASK_WHERE_TO_SAVE_DOWNLOADS_DESC: (&str, &str) = (
+    "Currently: you choose the file name and location of each download.<br>Alt + click on a download button to save the file straight to the folder below.",
+    "Currently: downloads go straight to the folder below.<br>Alt + click on a download button to choose its file name and location.",
+);
+
 const DEFAULT_CUSTOM_THUMB_HEIGHT: u32 = 300;
 
 script_mod! {
@@ -43,6 +60,8 @@ script_mod! {
     mod.widgets.MediaSettings = #(MediaSettings::register_widget(vm)) {
         width: Fill, height: Fit
         flow: Down,
+        reset_button_icon_color: (COLOR_TEXT)
+        reset_button_icon_color_disabled: (COLOR_FG_DISABLED)
 
         mod.widgets.SettingsGroupTitle { text: "Media within Messages" }
         mod.widgets.SettingsGroupDescription {
@@ -178,6 +197,53 @@ script_mod! {
                 }
             }
         }
+
+        mod.widgets.SettingsGroupTitle { text: "Downloads" }
+        mod.widgets.SettingsCard {
+            downloads_setting := mod.widgets.SettingsItem {
+                padding: Inset{left: 16.5, right: 16.5, top: 4, bottom: 11.5}
+                ask_where_to_save_downloads_toggle := mod.widgets.RobrixSettingsToggle {
+                    active: false,
+                    text: "Ask where to save each download"
+                }
+                ask_where_to_save_downloads_description := mod.widgets.SettingsSectionDescription {
+                    body: "" // set dynamically, see `ASK_WHERE_TO_SAVE_DOWNLOADS_DESC`
+                }
+
+                mod.widgets.SettingsItemLabel {
+                    margin: Inset{top: 8, bottom: 5}
+                    text: "Downloads folder:"
+                }
+                downloads_folder_description := mod.widgets.SettingsItemDescription {
+                    body: "" // set dynamically, see `update_downloads_folder`
+                }
+                View {
+                    width: Fill, height: Fit
+                    flow: Flow.Right{wrap: true},
+                    align: Align{y: 0.5},
+                    spacing: 15,
+                    wrap_spacing: 2
+
+                    choose_downloads_folder_button := RobrixIconButton {
+                        height: mod.widgets.SETTINGS_BUTTON_HEIGHT,
+                        padding: Inset{left: 12, right: 15}
+                        margin: Inset{top: 5, bottom: 5}
+                        draw_icon.svg: (ICON_FOLDER)
+                        icon_walk: Walk{width: 16, height: 16}
+                        text: "Choose Folder"
+                    }
+                    // Disabled while there's nothing to reset.
+                    reset_downloads_folder_button := RobrixNeutralIconButton {
+                        height: mod.widgets.SETTINGS_BUTTON_HEIGHT,
+                        padding: Inset{left: 12, right: 15}
+                        margin: Inset{top: 5, bottom: 5}
+                        draw_icon.svg: (ICON_DOWNLOAD)
+                        icon_walk: Walk{width: 16, height: 16}
+                        text: "Use Downloads"
+                    }
+                }
+            }
+        }
     }
 }
 
@@ -186,6 +252,8 @@ script_mod! {
 #[derive(Script, Widget)]
 pub struct MediaSettings {
     #[deref] view: View,
+    #[live] reset_button_icon_color: Vec4f,
+    #[live] reset_button_icon_color_disabled: Vec4f,
 }
 
 impl ScriptHook for MediaSettings {
@@ -203,6 +271,7 @@ impl ScriptHook for MediaSettings {
         vm.with_cx_mut(|cx| {
             let prefs = cx.global::<AppPreferencesGlobal>().0.clone();
             Self::populate_safe(cx, &self.view, &prefs);
+            self.update_downloads_folder(cx, &prefs);
         });
     }
 }
@@ -338,6 +407,34 @@ impl MediaSettings {
             }
         }
 
+        let prefs = &mut app_state.app_prefs;
+        if is_shown
+            && let Some(ask) = self.view.check_box(cx, ids!(ask_where_to_save_downloads_toggle)).changed(actions)
+            && ask != prefs.ask_where_to_save_downloads
+        {
+            prefs.ask_where_to_save_downloads = ask;
+            prefs.on_ask_where_to_save_downloads_changed(cx);
+            update_toggle_description(cx, &self.view, ids!(ask_where_to_save_downloads_description), ask, ASK_WHERE_TO_SAVE_DOWNLOADS_DESC);
+            enqueue_popup_notification(
+                "Updated how downloads are saved.",
+                PopupKind::Success,
+                Some(3.0),
+            );
+        }
+        if self.view.button(cx, ids!(choose_downloads_folder_button)).clicked(actions) {
+            choose_downloads_folder(prefs.downloads_folder.clone());
+        }
+        if self.view.button(cx, ids!(reset_downloads_folder_button)).clicked(actions) {
+            prefs.downloads_folder = None;
+            prefs.on_downloads_folder_changed(cx);
+            self.update_downloads_folder(cx, prefs);
+            enqueue_popup_notification("Updated downloads folder.", PopupKind::Success, Some(3.0));
+        }
+        // The app itself handles this action by changing the preference.
+        if actions.iter().any(|action| action.downcast_ref::<DownloadsFolderAction>().is_some()) {
+            self.update_downloads_folder(cx, prefs);
+        }
+
         // Only process the custom thumbnail input when the user presses Enter
         // or moves key focus away from the input, not on every keypress.
         if custom_input.returned(actions).is_some() || custom_input.key_focus_lost(actions) {
@@ -390,6 +487,9 @@ impl MediaSettings {
             .set_active(cx, prefs.hide_space_avatars, Animate::No);
         self.view.check_box(cx, ids!(hide_invite_avatars_toggle))
             .set_active(cx, prefs.hide_invite_avatars, Animate::No);
+        self.view.check_box(cx, ids!(ask_where_to_save_downloads_toggle))
+            .set_active(cx, prefs.ask_where_to_save_downloads, Animate::No);
+        self.update_downloads_folder(cx, prefs);
 
         let (small, medium, large, custom, custom_text) = match prefs.thumbnail_max_height {
             ThumbnailMaxHeight::Small => (true, false, false, false, String::new()),
@@ -417,6 +517,7 @@ impl MediaSettings {
         Self::update_auto_show_media_description(cx, view, prefs.auto_show_media);
         set_toggle_enabled(cx, view, ids!(hide_invite_avatars_setting), ids!(hide_invite_avatars_toggle), !prefs.hides_all_avatars(), Animate::No);
         Self::update_hide_invite_avatars_description(cx, view, prefs);
+        update_toggle_description(cx, view, ids!(ask_where_to_save_downloads_description), prefs.ask_where_to_save_downloads, ASK_WHERE_TO_SAVE_DOWNLOADS_DESC);
 
         let custom_active = matches!(prefs.thumbnail_max_height, ThumbnailMaxHeight::Custom(_));
         set_input_enabled(cx, view, ids!(thumb_custom_input), custom_active, Animate::No);
@@ -440,6 +541,18 @@ impl MediaSettings {
             HIDE_INVITE_AVATARS_DESC_OFF
         };
         view.html(cx, ids!(hide_invite_avatars_description)).set_text(cx, text);
+    }
+
+    /// Shows which folder downloads are saved to.
+    fn update_downloads_folder(&self, cx: &mut Cx, prefs: &AppPreferences) {
+        let text = match &prefs.downloads_folder {
+            Some(folder) => format!("Currently: {}", htmlize::escape_text(folder.name())),
+            None if cfg!(target_os = "ios") => "Currently: Robrix's Downloads folder in the Files app".to_owned(),
+            None => "Currently: Downloads (default)".to_owned(),
+        };
+        self.view.html(cx, ids!(downloads_folder_description)).set_text(cx, &text);
+        let reset_button = self.view.button(cx, ids!(reset_downloads_folder_button));
+        set_icon_button_enabled(cx, &reset_button, prefs.downloads_folder.is_some(), self.reset_button_icon_color, self.reset_button_icon_color_disabled);
     }
 
     fn update_link_preview_style_description(cx: &mut Cx, view: &View, style: LinkPreviewStyle) {

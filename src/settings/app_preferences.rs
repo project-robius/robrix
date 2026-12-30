@@ -7,7 +7,7 @@ use matrix_sdk::ruma::api::client::receipt::create_receipt::v3::ReceiptType;
 use robius_theme::Theme;
 use serde::{Deserialize, Serialize};
 
-use crate::{directory_search::RoomDirectories, home::quick_reaction::QuickReaction, notifications::NotificationPrefs, persistence, room::room_info_strip::RoomInfoKind, settings::system_theme};
+use crate::{directory_search::RoomDirectories, home::quick_reaction::QuickReaction, notifications::NotificationPrefs, persistence, room::room_info_strip::RoomInfoKind, settings::system_theme, shared::attachment_download::DownloadsFolder};
 
 /// App-wide user preferences controlled by the App Settings UI.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -78,6 +78,12 @@ pub struct AppPreferences {
     /// How the previews of links in messages look, if they're shown at all.
     #[serde(default, deserialize_with = "crate::utils::deserialize_or_default")]
     pub link_preview_style: LinkPreviewStyle,
+    /// Whether to ask the user where to save each download, instead of saving it straight to the `downloads_folder`.
+    #[serde(default, deserialize_with = "crate::utils::deserialize_or_default")]
+    pub ask_where_to_save_downloads: bool,
+    /// The folder that the user chose for their downloads, or `None` (default) for their Downloads folder.
+    #[serde(default, deserialize_with = "crate::utils::deserialize_or_default")]
+    pub downloads_folder: Option<DownloadsFolder>,
     /// UI-wide zoom level, which scaled the entire UI (not just text).
     #[serde(default, deserialize_with = "crate::utils::deserialize_or_default")]
     pub ui_zoom: UiZoom,
@@ -147,6 +153,8 @@ impl Default for AppPreferences {
             hide_invite_avatars: false,
             thumbnail_max_height: ThumbnailMaxHeight::default(),
             link_preview_style: LinkPreviewStyle::default(),
+            ask_where_to_save_downloads: false,
+            downloads_folder: None,
             ui_zoom: UiZoom::default(),
             read_receipts_privacy: ReadReceiptsPrivacy::default(),
             mark_as_read_behavior: MarkAsReadBehavior::default(),
@@ -297,6 +305,16 @@ impl AppPreferences {
         cx.request_script_reapply();
     }
 
+    /// Applies the current `ask_where_to_save_downloads` value.
+    pub fn on_ask_where_to_save_downloads_changed(&self, cx: &mut Cx) {
+        cx.global::<AppPreferencesGlobal>().0.ask_where_to_save_downloads = self.ask_where_to_save_downloads;
+    }
+
+    /// Applies the current `downloads_folder` value.
+    pub fn on_downloads_folder_changed(&self, cx: &mut Cx) {
+        cx.global::<AppPreferencesGlobal>().0.downloads_folder = self.downloads_folder.clone();
+    }
+
     /// Applies the current `ui_zoom` value by overriding the window's dpi factor.
     pub fn on_ui_zoom_changed(&self, cx: &mut Cx) {
         cx.global::<AppPreferencesGlobal>().0.ui_zoom = self.ui_zoom;
@@ -437,6 +455,8 @@ impl AppPreferences {
         self.on_hide_invite_avatars_changed(cx);
         self.on_thumbnail_max_height_changed(cx);
         self.on_link_preview_style_changed(cx);
+        self.on_ask_where_to_save_downloads_changed(cx);
+        self.on_downloads_folder_changed(cx);
         self.on_ui_zoom_changed(cx);
         self.on_read_receipts_privacy_changed(cx);
         self.on_mark_as_read_behavior_changed(cx);

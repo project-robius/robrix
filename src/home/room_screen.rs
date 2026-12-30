@@ -35,7 +35,7 @@ use crate::{
     },
     room::{input_bar_glow::{INPUT_BAR_GLOW_HEIGHT, update_input_bar_glow}, reply_preview::{CollapsiblePreviewRef, CollapsiblePreviewWidgetRefExt}, room_info_strip::{RoomInfoStripAction, RoomInfoStripRef, RoomInfoStripWidgetExt, RoomInfoSource}, room_input_bar::{RoomInputBarRef, RoomInputBarState, RoomInputBarWidgetRefExt}, typing_notice::{TypingNoticeRef, TypingNoticeWidgetExt}},
     shared::{
-        attachment_download::{enqueue_already_downloading_notification, download_display_state, DownloadDisplayState, DownloadKind, DownloadStatus, DownloadableAttachment, PendingDownload, PendingDownloadState, TimelineUpdateSenderOption, TransferKind, media_source_mxc, start_attachment_download, start_attachment_download_and_open, start_attachment_share}, avatar::{AvatarState, AvatarWidgetRefExt}, confirmation_modal::ConfirmationModalContent, downloaded_files::DownloadedFiles, emoji_picker_popup::get_emoji_picker_popup, file_upload_modal::FileUploadAttemptId, hover_highlight::{can_highlight, handle_hover_hit, is_highlighted_after_press}, html_or_plaintext::{HtmlOrPlaintextRef, HtmlOrPlaintextWidgetRefExt, RobrixHtmlLinkAction}, image_viewer::{ImageViewerAction, ImageViewerError, ImageViewerMetaData, LoadState}, inline_image::hide_inline_images, jump_to_bottom_button::{JumpToBottomButtonRef, JumpToBottomButtonWidgetExt, UnreadMessageCount, JUMP_TO_BOTTOM_BUTTON_HEIGHT, JUMP_TO_BOTTOM_BUTTON_WIDTH, SCROLL_TO_BOTTOM_SPEED}, lazy_view::{LazyViewRef, LazyViewWidgetExt, LazyViewWidgetRefExt}, popup_list::{PopupKind, enqueue_popup_notification}, restore_status_view::RestoreStatusViewWidgetExt, room_input_popup_menu::{RoomInputPopupMenuAction, RoomInputPopupMenuRef, RoomInputPopupMenuWidgetExt}, styles::set_view_bg_color, text_or_image::{TextOrImageAction, TextOrImageRef, TextOrImageWidgetRefExt}, timestamp::TimestampWidgetRefExt, username_label::{UsernameLabelRef, UsernameLabelWidgetExt, UsernameLabelWidgetRefExt}, verification_badge::UserVerificationBadgeWidgetRefExt
+        attachment_download::{enqueue_already_downloading_notification, download_display_state, DownloadDisplayState, DownloadKind, DownloadStatus, DownloadableAttachment, PendingDownload, PendingDownloadState, SaveTo, TimelineUpdateSenderOption, TransferKind, media_source_mxc, start_attachment_download, start_attachment_download_and_open, start_attachment_share, track_long_press}, avatar::{AvatarState, AvatarWidgetRefExt}, confirmation_modal::ConfirmationModalContent, downloaded_files::DownloadedFiles, emoji_picker_popup::get_emoji_picker_popup, file_upload_modal::FileUploadAttemptId, hover_highlight::{can_highlight, handle_hover_hit, is_highlighted_after_press}, html_or_plaintext::{HtmlOrPlaintextRef, HtmlOrPlaintextWidgetRefExt, RobrixHtmlLinkAction}, image_viewer::{ImageViewerAction, ImageViewerError, ImageViewerMetaData, LoadState}, inline_image::hide_inline_images, jump_to_bottom_button::{JumpToBottomButtonRef, JumpToBottomButtonWidgetExt, UnreadMessageCount, JUMP_TO_BOTTOM_BUTTON_HEIGHT, JUMP_TO_BOTTOM_BUTTON_WIDTH, SCROLL_TO_BOTTOM_SPEED}, lazy_view::{LazyViewRef, LazyViewWidgetExt, LazyViewWidgetRefExt}, popup_list::{PopupKind, enqueue_popup_notification}, restore_status_view::RestoreStatusViewWidgetExt, room_input_popup_menu::{RoomInputPopupMenuAction, RoomInputPopupMenuRef, RoomInputPopupMenuWidgetExt}, styles::set_view_bg_color, text_or_image::{TextOrImageAction, TextOrImageRef, TextOrImageWidgetRefExt}, timestamp::TimestampWidgetRefExt, username_label::{UsernameLabelRef, UsernameLabelWidgetExt, UsernameLabelWidgetRefExt}, verification_badge::UserVerificationBadgeWidgetRefExt
     },
     sliding_sync::{BackwardsPaginateUntilEventRequest, MatrixRequest, MessageToSend, PaginationDirection, TimelineEndpoints, TimelineKind, TimelineRequestSender, UserPowerLevels, current_user_id, is_offline, submit_async_request, take_timeline_endpoints, TimelineEndpointsRecreated}, utils::{self, ANIMATED_MEDIA_THUMBNAIL_FORMAT, MEDIA_THUMBNAIL_FORMAT, RoomNameId, unix_time_millis_to_datetime}
 };
@@ -3389,7 +3389,7 @@ impl RoomScreen {
         portal_list: &PortalListRef,
         info: &DownloadableAttachment,
         kind: TransferKind,
-        start: fn(DownloadableAttachment, TimelineUpdateSenderOption),
+        start: impl FnOnce(DownloadableAttachment, TimelineUpdateSenderOption),
     ) {
         let Some(tl) = self.tl_state.as_mut() else { return };
         let mxc = media_source_mxc(&info.media_source);
@@ -3811,16 +3811,27 @@ impl RoomScreen {
                     };
                     cx.action(ModerationModalAction::Open(ModerationRequest::Report(target)));
                 }
-                MessageAction::DownloadAttachment(info) => {
-                    self.begin_media_transfer(cx, portal_list, info, TransferKind::Download, start_attachment_download);
+                MessageAction::DownloadAttachment(info, save_to) => {
+                    let save_to = save_to.clone();
+                    self.begin_media_transfer(cx, portal_list, info, TransferKind::Download, |info, update_sender| {
+                        start_attachment_download(info, save_to, update_sender);
+                    });
                 }
+                // This action is repeated once we can access the file that the attachment was downloaded to.
+                action @ (MessageAction::OpenAttachment(info) | MessageAction::ShareAttachment(info))
+                    if scope.data.get::<AppState>().is_some_and(|app_state| {
+                        app_state.downloaded_files.restore_access(info, room_screen_widget_uid, action)
+                    }) => { }
                 MessageAction::OpenAttachment(info) => {
                     let opened_downloaded_file = scope.data.get_mut::<AppState>()
                         .is_some_and(|app_state| app_state.downloaded_files.open(info));
                     if !opened_downloaded_file {
                         // The file that the attachment was downloaded to was moved or deleted,
                         // so download it again and then open it. This also redraws the message.
-                        self.begin_media_transfer(cx, portal_list, info, TransferKind::Download, start_attachment_download_and_open);
+                        let save_to = SaveTo::new(cx, false);
+                        self.begin_media_transfer(cx, portal_list, info, TransferKind::Download, |info, update_sender| {
+                            start_attachment_download_and_open(info, save_to, update_sender);
+                        });
                     }
                 }
                 MessageAction::ShareAttachment(info) => {
@@ -8141,7 +8152,7 @@ pub enum MessageAction {
     /// The user clicked the "report" button on a message.
     Report(MessageDetails),
     /// The user clicked the "Download" button on a media/file message.
-    DownloadAttachment(DownloadableAttachment),
+    DownloadAttachment(DownloadableAttachment, SaveTo),
     /// The user clicked the "Open" button on a media/file message that they already downloaded.
     OpenAttachment(DownloadableAttachment),
     /// The user clicked the "Share" button on a media/file message.
@@ -8379,6 +8390,10 @@ impl Widget for Message {
             }
         }
 
+        if self.is_download_section_shown {
+            track_long_press(event, || self.download_section(cx).button(cx, ids!(download_button)));
+        }
+
         // Next, we forward the event to the child view such that it has the chance
         // to handle it before the Message widget handles it.
         // This ensures that events like right-clicking/long-pressing a reaction button
@@ -8486,10 +8501,11 @@ impl Widget for Message {
             // Handle clicks on the media-related buttons (download, open, share, cancel) beneath media messages.
             let section = self.is_download_section_shown.then(|| self.download_section(cx));
             if let Some((section, info)) = section.zip(self.download_info.as_ref()) {
-                if section.button(cx, ids!(download_button)).clicked(actions) {
+                let download_button = section.button(cx, ids!(download_button));
+                if let Some(save_to) = SaveTo::from_clicked(cx, &download_button, actions) {
                     cx.widget_action(
                         room_screen_widget_uid,
-                        MessageAction::DownloadAttachment(info.clone()),
+                        MessageAction::DownloadAttachment(info.clone(), save_to),
                     );
                 }
                 if section.button(cx, ids!(open_button)).clicked(actions) {
@@ -8547,9 +8563,9 @@ impl Widget for Message {
 
             // Handle clicks on the buttons in our action bar.
             if let Some(action_bar) = self.action_bar_ref.clone()
-                && let Some((button, popup_anchor)) = action_bar.clicked(cx, actions)
+                && let Some((button, modifiers, popup_anchor)) = action_bar.clicked(cx, actions)
             {
-                self.handle_action_bar_click(cx, button, popup_anchor);
+                self.handle_action_bar_click(cx, button, modifiers, popup_anchor);
             }
         }
 
@@ -8726,10 +8742,10 @@ impl Message {
         action_bar.show_buttons(cx, details.abilities, attachment);
     }
 
-    /// Takes the action of the given `button` in our action bar.
+    /// Takes the action of the given `button` in our action bar, which was clicked with the given `modifiers`.
     ///
     /// A menu or emoji picker that the button opens goes at `popup_anchor`, just beneath the button.
-    fn handle_action_bar_click(&mut self, cx: &mut Cx, button: ActionBarButton, popup_anchor: Rect) {
+    fn handle_action_bar_click(&mut self, cx: &mut Cx, button: ActionBarButton, modifiers: KeyModifiers, popup_anchor: Rect) {
         let Some(details) = self.details.clone() else { return };
         let room_screen_widget_uid = details.room_screen_widget_uid;
         let attachment = || self.download_info.clone();
@@ -8740,7 +8756,7 @@ impl Message {
             ActionBarButton::Edit => MessageAction::Edit(details),
             ActionBarButton::Download => {
                 let Some(info) = attachment() else { return };
-                MessageAction::DownloadAttachment(info)
+                MessageAction::DownloadAttachment(info, SaveTo::new(cx, modifiers.alt))
             }
             ActionBarButton::Open => {
                 let Some(info) = attachment() else { return };
