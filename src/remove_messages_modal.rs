@@ -374,6 +374,7 @@ impl WidgetMatchEvent for RemoveMessagesModal {
 
         let list = self.view.portal_list(cx, ids!(messages_list));
         let (tapped_row, hover_changed) = handle_row_actions(
+            cx,
             list.items_with_actions(actions),
             list.was_scrolling(),
             actions,

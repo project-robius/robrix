@@ -18,7 +18,7 @@ use ruma::{api::error::ErrorKind, room::JoinRuleSummary};
 use rustc_hash::{FxHashMap, FxHashSet};
 use tokio::sync::mpsc::UnboundedSender;
 use crate::shared::expand_arrow::ExpandArrow;
-use crate::shared::hover_highlight::handle_hover_hit_with_test;
+use crate::shared::hover_highlight::{can_highlight, handle_hover_hit_with_test, is_highlighted_after_press};
 /// The horizontal indent width (in pixels) per tree level.
 const TREE_INDENT_WIDTH: f64 = 44.0;
 
@@ -45,7 +45,7 @@ use crate::{
         avatar::{AvatarWidgetExt, AvatarWidgetRefExt},
         collapsible_html::handle_link_clicked,
         room_filter_input_bar::{RoomFilterInputBarWidgetExt, contains_keywords},
-        styles::apply_lavender_button_style,
+        styles::{apply_lavender_button_style, set_view_bg_color},
     },
     sliding_sync::{MatrixRequest, UserPowerLevelsUpdated, get_client, is_in_allowed_room, submit_async_request},
     space_service_sync::{SpaceRequest, SpaceRoomListAction},
@@ -691,7 +691,7 @@ impl Widget for SpaceLobbyEntry {
 
         let area = self.draw_bg.area();
         match event.hits(cx, area) {
-            Hit::FingerHoverIn(_) => {
+            Hit::FingerHoverIn(fe) if can_highlight(cx, &fe.device) => {
                 self.animator_play(cx, ids!(bg_hover.on));
             }
             Hit::FingerHoverOut(_) => {
@@ -711,7 +711,8 @@ impl Widget for SpaceLobbyEntry {
                     cx.action(SpaceLobbyAction::SpaceLobbyEntryClicked);
                 }
                 // A finger-up clears all hovers unless the mouse is still over us.
-                self.animator_toggle(cx, fe.device.has_hovers() && fe.is_over, Animate::Yes, ids!(bg_hover.on), ids!(bg_hover.off));
+                let still_hovered = is_highlighted_after_press(cx, &fe);
+                self.animator_toggle(cx, still_hovered, Animate::Yes, ids!(bg_hover.on), ids!(bg_hover.off));
             }
             _ => {}
         }
@@ -832,7 +833,7 @@ impl Widget for SubspaceEntry {
         let claim_before = event.pointer_claimed_area();
 
         // We exclude the buttons from the hit test so that they can handle their own hits.
-        let hit = handle_hover_hit_with_test(
+        let (hit, hover_change) = handle_hover_hit_with_test(
             self,
             cx,
             event,
@@ -843,15 +844,14 @@ impl Widget for SubspaceEntry {
         );
 
         // Show buttons based on the mouse hover (if they're not shown via a prior touch tap).
-        if matches!(event, Event::MouseMove(_) | Event::ClearHover)
+        if let Some(is_hovered) = hover_change
+            && matches!(event, Event::MouseMove(_) | Event::ClearHover)
             && !self.buttons_shown_by_tap
+            && is_hovered != self.show_buttons_view
         {
-            let is_hovered = self.animator_in_state(cx, ids!(bg_hover.on));
-            if is_hovered != self.show_buttons_view {
-                self.show_buttons_view = is_hovered;
-                self.view.child_by_path(ids!(buttons_view)).set_visible(cx, is_hovered);
-                self.redraw(cx);
-            }
+            self.show_buttons_view = is_hovered;
+            self.view.child_by_path(ids!(buttons_view)).set_visible(cx, is_hovered);
+            self.redraw(cx);
         }
 
         match hit {
@@ -915,7 +915,8 @@ impl Widget for SubspaceEntry {
                 // A finger-up clears all hovers, unless the mouse is still over us (including the button view).
                 if !self.buttons_shown_by_tap {
                     let still_over = fe.is_over || is_within_buttons_view;
-                    self.animator_toggle(cx, fe.device.has_hovers() && still_over, Animate::Yes, ids!(bg_hover.on), ids!(bg_hover.off));
+                    let still_hovered = fe.device.has_hovers() && still_over && can_highlight(cx, &fe.device);
+                    self.animator_toggle(cx, still_hovered, Animate::Yes, ids!(bg_hover.on), ids!(bg_hover.off));
                 }
             }
             _ => {}
@@ -962,6 +963,14 @@ impl Widget for SubspaceEntry {
     }
 
     fn draw_walk(&mut self, cx: &mut Cx2d, scope: &mut Scope, walk: Walk) -> DrawStep {
+        if self.show_buttons_view {
+            // The buttons hide the text beneath them by having the same background as the rest of this entry.
+            let color_id = if self.animator_in_state(cx, ids!(bg_hover.on)) { id!(color_hover) } else { id!(color) };
+            let mut color = [0.0; 4];
+            self.view.draw_bg.get_instance(cx, color_id, &mut color);
+            let [r, g, b, a] = color;
+            set_view_bg_color(cx, &self.view.child_by_path(ids!(buttons_view)).as_view(), vec4(r, g, b, a));
+        }
         self.view.draw_walk(cx, scope, walk)
     }
 }

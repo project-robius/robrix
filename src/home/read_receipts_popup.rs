@@ -164,6 +164,7 @@ impl Widget for ReadReceiptsPopup {
 
         let list = self.view.portal_list(cx, ids!(list));
         let (clicked_index, hover_changed) = handle_row_actions(
+            cx,
             list.items_with_actions(actions),
             list.was_scrolling(),
             actions,

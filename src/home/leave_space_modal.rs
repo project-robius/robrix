@@ -460,7 +460,7 @@ impl WidgetMatchEvent for LeaveSpaceModal {
                 self.redraw(cx);
             }
         }
-        let (tapped_row, hover_changed) = handle_row_actions(items, false, actions, &mut self.hovered_row);
+        let (tapped_row, hover_changed) = handle_row_actions(cx, items, false, actions, &mut self.hovered_row);
         if let Some(index) = tapped_row.map(|key| key.0 as usize)
             && let Some(TreeEntry::Item { info, .. }) = self.tree_entries.get(index)
         {

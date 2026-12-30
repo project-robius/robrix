@@ -7,7 +7,7 @@ use makepad_widgets::{image_cache::ImageCacheImpl, *};
 use matrix_sdk::ruma::events::room::MediaSource;
 use crate::{
     settings::app_preferences::AppPreferencesGlobal,
-    shared::{attachment_download::media_source_mxc, failed_image::FailedImageWidgetRefExt, lazy_view::{LazyViewWidgetExt, LazyViewWidgetRefExt}, styles::set_view_bg_color},
+    shared::{attachment_download::media_source_mxc, failed_image::FailedImageWidgetRefExt, hover_highlight::can_highlight, lazy_view::{LazyViewWidgetExt, LazyViewWidgetRefExt}, styles::set_view_bg_color},
 };
 
 /// The least height of an image's space, which is just enough for everything that its placeholder can show.
@@ -138,9 +138,11 @@ impl Widget for TextOrImage {
                 set_view_bg_color(cx, &hidden_view, self.hidden_bg_color);
             }
             match event.hits(cx, hidden_view.area()) {
-                Hit::FingerHoverIn(_) | Hit::FingerDown(_) => {
+                Hit::FingerHoverIn(FingerHoverEvent { device, .. }) | Hit::FingerDown(FingerDownEvent { device, .. }) => {
                     cx.set_cursor(MouseCursor::Hand);
-                    set_view_bg_color(cx, &hidden_view, self.hidden_bg_color_hover);
+                    if can_highlight(cx, &device) {
+                        set_view_bg_color(cx, &hidden_view, self.hidden_bg_color_hover);
+                    }
                 }
                 Hit::FingerHoverOut(_) => {
                     cx.set_cursor(MouseCursor::Default);

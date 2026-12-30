@@ -627,7 +627,7 @@ impl WidgetMatchEvent for CreateRoomModal {
         }
 
         let result_items = self.view.flat_list(cx, ids!(invite_results)).items_with_actions(actions);
-        let (tapped_result, is_hover_changed) = handle_row_actions(result_items, false, actions, &mut self.hovered_result);
+        let (tapped_result, is_hover_changed) = handle_row_actions(cx, result_items, false, actions, &mut self.hovered_result);
         if let Some(key) = tapped_result
             && let Some(user_profile) = self.invite_search.results.iter()
                 .flat_map(|results| &results.users)

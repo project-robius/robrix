@@ -12,7 +12,7 @@ use crate::{
     room::room_action_bar::RoomActionTooltip,
     shared::{
         emoji_catalog::{get_emoji_catalog, get_shortcode, group_title, with_skin_tone, without_skin_tone},
-        list_rows::handle_row_actions,
+        list_rows::handle_menu_row_actions,
         recent_emojis::{get_frequently_used_emojis, get_pick_counts, get_skin_tone, set_skin_tone},
         room_filter_input_bar::{RoomFilterInputBarRef, RoomFilterInputBarWidgetExt},
         styles::set_view_bg_color,
@@ -681,7 +681,7 @@ impl EmojiPicker {
             .map(|(_, item)| item.clone())
             .collect();
         let mut hovered_text_reaction = self.is_text_reaction_hovered.then_some(());
-        let (_, hover_changed) = handle_row_actions(text_reaction_items.iter().map(|item| ((), item.clone())), grid.was_scrolling(), actions, &mut hovered_text_reaction);
+        let (_, hover_changed) = handle_menu_row_actions(text_reaction_items.iter().map(|item| ((), item.clone())), grid.was_scrolling(), actions, &mut hovered_text_reaction);
         self.is_text_reaction_hovered = hovered_text_reaction.is_some();
         if hover_changed {
             self.redraw(cx);

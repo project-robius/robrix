@@ -1080,7 +1080,7 @@ impl Widget for AddRoomScreen {
                     self.load_more_results(cx, section);
                 }
             }
-            let (tapped_room, is_room_hover_changed) = handle_row_actions(room_items, false, actions, &mut self.result_rows.hovered_key);
+            let (tapped_room, is_room_hover_changed) = handle_row_actions(cx, room_items, false, actions, &mut self.result_rows.hovered_key);
             if let Some(key) = tapped_room {
                 self.open_room_result(cx, key);
             }
@@ -1091,7 +1091,7 @@ impl Widget for AddRoomScreen {
                     self.load_more_results(cx, ResultSection::People);
                 }
             }
-            let (tapped_user, is_user_hover_changed) = handle_row_actions(user_items, false, actions, &mut self.result_rows.hovered_key);
+            let (tapped_user, is_user_hover_changed) = handle_row_actions(cx, user_items, false, actions, &mut self.result_rows.hovered_key);
             if let Some(key) = tapped_user {
                 self.open_user_result(cx, key);
             }
