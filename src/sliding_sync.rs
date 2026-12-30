@@ -134,6 +134,15 @@ fn use_android_tls_roots(builder: matrix_sdk::ClientBuilder) -> matrix_sdk::Clie
     builder
 }
 
+/// Returns the proxy that the system's settings choose for `url`, if any.
+fn system_proxy(url: &Url) -> Option<robius_proxy::Proxy> {
+    // This can take a few seconds if the settings refer to a script, so let another thread take over our tasks.
+    tokio::task::block_in_place(|| robius_proxy::proxy_for_url(url.as_str())).unwrap_or_else(|e| {
+        warning!("Couldn't get the system's proxy for {url}: {e}.");
+        None
+    })
+}
+
 /// Creates and returns a `ClientBuilder` configured with every setting Robrix needs.
 ///
 /// `process_name` names this process in the SDK's cross-process locks.
@@ -167,6 +176,12 @@ pub(crate) fn base_client_builder(db_path: &Path, passphrase: &str, process_name
         .with_enable_share_history_on_invite(true)
         .with_enable_automatic_back_pagination(persistence::load_automatic_back_pagination())
         .handle_refresh_tokens()
+        // The settings can change at any time, so this is called for each new connection.
+        .custom_proxy(|url| {
+            let proxy = system_proxy(url)?;
+            log!("Connecting to {url} through the system's proxy, {proxy}.");
+            Url::parse(&proxy.url()).ok()
+        })
         // Use a 60 second timeout for all requests to the homeserver.
         // Yes, this is a long timeout, but the standard matrix homeserver is often very slow.
         .request_config(RequestConfig::new().timeout(std::time::Duration::from_secs(60)));
@@ -8901,7 +8916,13 @@ async fn browser_login_task(
 /// Returns an error message explaining why we couldn't connect to a homeserver to log in to it.
 fn stringify_client_build_error(error: &ClientBuildError) -> String {
     let reason = match error {
-        ClientBuildError::Http(HttpError::Reqwest(e)) if !e.is_timeout() => "please check its address and your internet connection.",
+        ClientBuildError::Http(HttpError::Reqwest(e)) if !e.is_timeout() => {
+            if e.url().and_then(system_proxy).is_some() {
+                "please check its address, your internet connection, and your system's proxy settings."
+            } else {
+                "please check its address and your internet connection."
+            }
+        }
         ClientBuildError::Http(e) => stringify_http_error(e),
         // Something at that address answered us, but not like a homeserver does.
         ClientBuildError::AutoDiscovery(_) => "there's no Matrix homeserver at that address.",
