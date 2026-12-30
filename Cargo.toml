@@ -356,12 +356,17 @@ resources = [
 ## (e.g., it sets the `MAKEPAD`/`MAKEPAD_PACKAGE_DIR` env vars to the appropriate value).
 ## Note: `geoclue-2.0` has to be declared by hand. It's a D-Bus service that `robius-location`
 ## talks to over a socket, so there's no linked library or dlopen'd soname for the tool to find.
+## So do the libraries that Makepad dlopens, since the tool can't find their names in a build with fat LTO.
 before-each-package-command = """
 robius-packaging-commands before-each-package \
     --force-makepad \
     --binary-name robrix \
     --path-to-binary ./target/release/robrix \
-    --add-deb-dep geoclue-2.0
+    --add-deb-dep geoclue-2.0 \
+    --add-deb-dep libegl1 \
+    --add-deb-dep libva2 \
+    --add-deb-dep libva-drm2 \
+    --add-deb-dep libvulkan1
 """
 
 ## The URL schemes that open in Robrix: Matrix links (`matrix:u/alice:example.org`), Robrix's own links
