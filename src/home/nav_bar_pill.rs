@@ -8,7 +8,7 @@ use makepad_widgets::{animator::Ease, *};
 use crate::{
     home::{
         home_screen::effective_is_desktop,
-        navigation_tab_bar::{ProfileIconRef, ProfileIconWidgetExt},
+        navigation_tab_bar::{ProfileIconRef, ProfileIconWidgetExt, ToggleSpacesBarButtonRef, ToggleSpacesBarButtonWidgetExt},
     },
     shared::navigation_bar_button::{NavigationBarButtonRef, NavigationBarButtonWidgetExt},
 };
@@ -150,11 +150,13 @@ impl NavBarPill {
 /// The widgets that shrink along with the bar.
 struct PillWidgets {
     pill: ViewRef,
-    buttons: [NavigationBarButtonRef; 3],
+    buttons: [NavigationBarButtonRef; 2],
+    toggle_spaces_bar_button: ToggleSpacesBarButtonRef,
     profile_icon: ProfileIconRef,
     /// The views whose sizes, margins and padding all scale down along with the icons.
-    scaled_views: [ViewRef; 7],
-    avatar_text: LabelRef,
+    scaled_views: [ViewRef; 9],
+    /// The text shown in the selected space's avatar and in the user's own.
+    avatar_texts: [LabelRef; 2],
 }
 
 /// What the bar's widgets looked like before they shrank for one draw.
@@ -163,8 +165,8 @@ struct DockedSizes {
     pill: (Walk, Inset),
     /// Each button's walk and highlight radius.
     buttons: [(Walk, f32); 4],
-    scaled_views: [(Walk, Inset); 7],
-    avatar_font_scale: f32,
+    scaled_views: [(Walk, Inset); 9],
+    avatar_font_scales: [f32; 2],
 }
 
 impl PillWidgets {
@@ -174,31 +176,39 @@ impl PillWidgets {
             buttons: [
                 nav_bar.navigation_bar_button(cx, ids!(home_button)),
                 nav_bar.navigation_bar_button(cx, ids!(add_room_button)),
-                nav_bar.navigation_bar_button(cx, ids!(toggle_spaces_bar_button)),
             ],
+            toggle_spaces_bar_button: nav_bar.toggle_spaces_bar_button(cx, ids!(toggle_spaces_bar_button)),
             profile_icon: nav_bar.profile_icon(cx, ids!(profile_icon)),
             scaled_views: [
                 nav_bar.view(cx, ids!(home_button.icon_box)),
                 nav_bar.view(cx, ids!(add_room_button.icon_box)),
-                nav_bar.view(cx, ids!(toggle_spaces_bar_button.icon_box)),
+                nav_bar.view(cx, ids!(toggle_spaces_bar_button.icon_with_badge)),
+                nav_bar.view(cx, ids!(toggle_spaces_bar_button.badge_box)),
+                nav_bar.view(cx, ids!(toggle_spaces_bar_button.caret)),
                 nav_bar.view(cx, ids!(profile_icon.avatar_with_badge)),
                 nav_bar.view(cx, ids!(profile_icon.avatar_box)),
                 nav_bar.view(cx, ids!(profile_icon.badge_box)),
                 nav_bar.view(cx, ids!(profile_icon.verification_icons)),
             ],
-            avatar_text: nav_bar.label(cx, ids!(profile_icon.our_own_avatar.text_view.text)),
+            avatar_texts: [
+                nav_bar.label(cx, ids!(toggle_spaces_bar_button.space_avatar.text_view.text)),
+                nav_bar.label(cx, ids!(profile_icon.our_own_avatar.text_view.text)),
+            ],
         }
     }
 
-    /// Calls `f` with each button's view, the profile icon's included.
+    /// Calls `f` with each button's view, those of the spaces button and the profile icon included.
     fn for_each_button(&self, mut f: impl FnMut(usize, &mut View)) {
         for (i, button) in self.buttons.iter().enumerate() {
             if let Some(mut button) = button.borrow_mut() {
                 f(i, &mut button.view);
             }
         }
+        if let Some(mut toggle) = self.toggle_spaces_bar_button.borrow_mut() {
+            f(self.buttons.len(), &mut toggle.inner.view);
+        }
         if let Some(mut profile) = self.profile_icon.borrow_mut() {
-            f(self.buttons.len(), &mut profile.inner.view);
+            f(self.buttons.len() + 1, &mut profile.inner.view);
         }
     }
 
@@ -255,9 +265,11 @@ impl PillWidgets {
                 view.layout.padding = scale_inset(view.layout.padding);
             }
         }
-        if let Some(mut text) = self.avatar_text.borrow_mut() {
-            docked.avatar_font_scale = text.draw_text.font_scale;
-            text.draw_text.font_scale *= scale as f32;
+        for (text, docked_font_scale) in self.avatar_texts.iter().zip(&mut docked.avatar_font_scales) {
+            if let Some(mut text) = text.borrow_mut() {
+                *docked_font_scale = text.draw_text.font_scale;
+                text.draw_text.font_scale *= scale as f32;
+            }
         }
         docked
     }
@@ -277,8 +289,10 @@ impl PillWidgets {
                 view.layout.padding = padding;
             }
         }
-        if let Some(mut text) = self.avatar_text.borrow_mut() {
-            text.draw_text.font_scale = docked.avatar_font_scale;
+        for (text, font_scale) in self.avatar_texts.iter().zip(docked.avatar_font_scales) {
+            if let Some(mut text) = text.borrow_mut() {
+                text.draw_text.font_scale = font_scale;
+            }
         }
     }
 }

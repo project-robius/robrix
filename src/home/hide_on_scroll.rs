@@ -4,13 +4,15 @@
 //! The bars move along with the content as it scrolls, then finish sliding in or out (whichever is closer)
 //! once it stops. Blank spaces in the content make room for the bars, so sliding them never moves the content.
 //! If the user keeps the bottom bars shown, the nav bar shrinks into a floating pill instead (see `nav_bar_pill`).
+//!
+//! The spaces bar above the nav bar also hides whenever the user goes anywhere, e.g., to a space or another tab.
 
 use makepad_widgets::{animator::Ease, makepad_platform::event::finger::TouchState, *};
 
 use crate::{
     app::AppState,
     home::{
-        home_screen::{SPACES_BAR_SHADOW_RADIUS, SpacesBarWrapperRef, SpacesBarWrapperWidgetExt},
+        home_screen::{SPACES_BAR_SHADOW_RADIUS, ScreenRestoredAction, SpacesBarWrapperRef, SpacesBarWrapperWidgetExt},
         nav_bar_pill::{PillMotion, PillState, ShowSpacesBarFromPillAction},
         navigation_tab_bar::{NavigationBarAction, NavigationTabBarRef, NavigationTabBarWidgetExt, SelectedTab},
         rooms_list::{SIDE_PADDING, RoomsListRef, RoomsListWidgetExt},
@@ -245,7 +247,15 @@ impl Widget for HideOnScrollView {
                 VirtualKeyboardEvent::WillShow { .. } | VirtualKeyboardEvent::DidShow { .. }
             );
         }
+        let prefs = &cx.global::<AppPreferencesGlobal>().0;
+        let (hides_header, hides_bottom_bars) = (prefs.hide_header_on_scroll, prefs.hide_bottom_bars_on_scroll);
         if let Event::Actions(actions) = event {
+            if actions.iter().any(is_navigation) {
+                // A spaces bar that's out of view must not show up again just to animate out.
+                let is_in_view = self.spaces_bar_slide_fraction() == 0.0 && (self.hidden_fraction == 0.0 || !hides_bottom_bars);
+                spaces_bar_wrapper.hide(cx, if is_in_view { Animate::Yes } else { Animate::No });
+                self.is_spaces_bar_waiting_to_show = false;
+            }
             if actions.iter().any(|action|
                 matches!(action.downcast_ref(), Some(NavigationBarAction::TabSelected(_)))
                     || matches!(action.downcast_ref(), Some(LogoutAction::ClearAppState { .. }))
@@ -275,8 +285,6 @@ impl Widget for HideOnScrollView {
             }
         }
 
-        let prefs = &cx.global::<AppPreferencesGlobal>().0;
-        let (hides_header, hides_bottom_bars) = (prefs.hide_header_on_scroll, prefs.hide_bottom_bars_on_scroll);
         let scroller = match self.drawn_page {
             Some(Page::RoomsList) => self.rooms_list(cx).map(|(_, list)| Scroller::RoomsList(list)),
             Some(page) => self.page_refs(cx, page).map(|refs| Scroller::Page(refs.scroll_view)),
@@ -594,14 +602,7 @@ impl Widget for HideOnScrollView {
         }
         // The nav bar draws its pill from this, so a rebuilt mobile layout can't leave it out of date.
         navigation_tab_bar.set_pill_state(self.pill.state);
-        // The spaces bar slides down behind the nav bar while the nav bar shrinks into its pill,
-        // and it stays down there while it waits for the nav bar to fully expand again.
-        let out_of_view_offset = self.bottom_bars_height + SPACES_BAR_SHADOW_RADIUS;
-        spaces_bar_wrapper.set_slide_offset(if self.is_spaces_bar_waiting_to_show {
-            out_of_view_offset
-        } else {
-            self.pill.state.shrunk_fraction.clamp(0.0, 1.0) * out_of_view_offset
-        });
+        spaces_bar_wrapper.set_slide_offset(self.spaces_bar_slide_fraction() * (self.bottom_bars_height + SPACES_BAR_SHADOW_RADIUS));
         if self.header_height > 0.0
             && let Some((rooms_list, _)) = self.rooms_list(cx)
         {
@@ -649,6 +650,7 @@ impl Widget for HideOnScrollView {
                 }
             }
             self.drawn_page = page;
+            navigation_tab_bar.set_spaces_bar_shown_fraction(cx, spaces_bar_wrapper.shown_fraction() * (1.0 - self.spaces_bar_slide_fraction()));
             let header_height = if is_rooms_list_shown { header.area().rect(cx).size.y } else { self.header_height };
             let page_header_height = page_refs.as_ref().map_or(self.page_header_height, |refs| refs.header.area().rect(cx).size.y);
             let bottom_bars_height = bottom_bars.area().rect(cx).size.y;
@@ -711,6 +713,14 @@ impl HideOnScrollView {
         page_refs.clone()
     }
 
+    /// How far the spaces bar has slid down behind the nav bar, from 0 to 1 (out of view).
+    ///
+    /// It slides down while the nav bar shrinks into its pill,
+    /// and it stays down there while it waits for the nav bar to fully expand again.
+    fn spaces_bar_slide_fraction(&self) -> f64 {
+        if self.is_spaces_bar_waiting_to_show { 1.0 } else { self.pill.state.shrunk_fraction.clamp(0.0, 1.0) }
+    }
+
     /// Starts sliding the bars to the given hidden fraction, optionally along with the content's scroll position.
     fn slide_to(&mut self, cx: &mut Cx, to_fraction: f64, content_scroll: Option<(f64, f64)>) {
         self.snap.stop(cx);
@@ -723,6 +733,19 @@ impl HideOnScrollView {
             duration_secs: SNAP_DURATION_SECS * (1.0 + (to_fraction - self.hidden_fraction).abs()),
             next_frame: cx.new_next_frame(),
         });
+    }
+}
+
+/// Returns whether the given action takes the user somewhere, even if they're already there,
+/// e.g., to another tab or space, or to a room that opens atop the root view.
+fn is_navigation(action: &Action) -> bool {
+    match action.downcast_ref() {
+        Some(NavigationBarAction::ToggleSpacesBar | NavigationBarAction::PrepareSettings) => false,
+        Some(_) => true,
+        None => action.downcast_ref::<ScreenRestoredAction>().is_some()
+            // A trackpad swipe went forwards to a screen in the nav history.
+            || matches!(action.as_widget_action().cast(), StackNavigationTransitionAction::InteractivePushCommitted)
+            || matches!(action.downcast_ref(), Some(LogoutAction::ClearAppState { .. })),
     }
 }
 

@@ -375,7 +375,8 @@ impl ActionDefaultRef for RoomsListAction {
     }
 }
 
-/// Posted when the rooms list has a new avatar for the given joined room.
+/// Posted when the rooms list has a new avatar for the given joined room,
+/// or the spaces bar has one for the given joined space.
 ///
 /// This is NOT a widget action.
 #[derive(Debug)]
