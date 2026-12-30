@@ -658,7 +658,7 @@ impl PollAnswerInputsRef {
 /// A poll can be edited even after people have voted in it, which MSC3381 allows.
 /// The editor says what the user's changes would do to their votes, and asks the user to confirm
 /// any changes that would clear other people's votes or change what they mean.
-#[derive(Script, ScriptHook, Widget)]
+#[derive(Script, Widget)]
 pub struct PollEditorModal {
     #[source] source: ScriptObjectRef,
     #[deref] view: View,
@@ -676,6 +676,17 @@ pub struct PollEditorModal {
     /// Where the form was scrolled to when the user was asked to confirm what saving would do to the votes,
     /// to return to if the user goes back to the form.
     #[rust] form_scroll_pos: Vec2d,
+}
+
+impl ScriptHook for PollEditorModal {
+    fn on_after_reload(&mut self, vm: &mut ScriptVm) {
+        // A theme switch or a rotation resets the icon of a disabled button, so we set it again.
+        vm.with_cx_mut(|cx| {
+            if self.view.button(cx, ids!(submit_button)).disabled(cx) {
+                self.set_submit_button_enabled(cx, false);
+            }
+        });
+    }
 }
 
 /// The poll that a [`PollEditorModal`] is editing.
