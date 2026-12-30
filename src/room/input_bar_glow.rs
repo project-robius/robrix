@@ -16,16 +16,23 @@ script_mod! {
         height: #(INPUT_BAR_GLOW_HEIGHT)
         show_bg: true
         draw_bg +: {
+            // If this isn't transparent, it covers whatever is behind the glow.
             color: instance((COLOR_TRANSPARENT))
             glow_color: instance((COLOR_SECONDARY))
+            glow_height: uniform(#(INPUT_BAR_GLOW_HEIGHT))
             opacity: instance(1.0)
             // How much of the glow has slid down beneath the input bar, from 0.0 to 1.0.
             offset: instance(0.0)
+            // How far above the glow the `color` starts to fade in, compared to the glow's height.
+            // It's solid from right above the text in the glow.
+            fade: instance(0.0)
             pixel: fn() {
+                // Where we are in the glow, from 0.0 at its top to 1.0 at its bottom, which is also our own bottom.
+                let y = 1.0 - (1.0 - self.pos.y) * self.rect_size.y / self.glow_height
+                let cover = smoothstep(-self.fade, 0.38, y)
                 // This must match `get_strength_at_bottom()`.
-                let rise = clamp((self.pos.y - self.offset) * 1.02, 0.0, 1.0)
-                // If there's a `color`, whatever is behind us fades out toward our top edge, instead of being cut off there.
-                return mix(self.color, self.glow_color, rise * rise) * self.opacity * smoothstep(0.0, 0.25, rise)
+                let rise = clamp((y - self.offset) * 1.02, 0.0, 1.0)
+                return mix(self.color * cover, self.glow_color, rise * rise) * self.opacity
             }
         }
     }

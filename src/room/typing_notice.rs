@@ -2,7 +2,7 @@
 
 use makepad_widgets::*;
 
-use crate::{shared::text_with_names::TextWithNames, utils::unwrapped_text_width};
+use crate::{room::input_bar_glow::INPUT_BAR_GLOW_HEIGHT, shared::text_with_names::TextWithNames, utils::unwrapped_text_width};
 
 script_mod! {
     use mod.prelude.widgets.*
@@ -30,9 +30,13 @@ script_mod! {
         ..mod.widgets.InputBarGlow
 
         visible: false
+        // While the timeline is scrolled up, there are messages beneath us. So we also reach above the glow,
+        // where they softly fade out instead of being cut off right above our text.
+        height: #(2.0 * INPUT_BAR_GLOW_HEIGHT)
+        margin: Inset{top: #(-INPUT_BAR_GLOW_HEIGHT)}
         flow: Right
         align: Align{x: 0.5}
-        padding: Inset{left: 12.0, top: 9.0, bottom: 6.5, right: 12.0}
+        padding: Inset{left: 12.0, top: #(INPUT_BAR_GLOW_HEIGHT + 13.0), bottom: 2.5, right: 12.0}
         draw_bg +: {
             color: (COLOR_PRIMARY_DARKER) // the timeline's background
             opacity: 0.0
@@ -195,6 +199,18 @@ impl TypingNoticeRef {
         if let Some(mut inner) = self.borrow_mut() {
             inner.show_or_hide(cx, typing_users, animate);
         }
+    }
+
+    /// Sets how far the messages in the timeline reach down into the glow beneath us, from 0.0 to 1.0,
+    /// even if we've already been drawn.
+    ///
+    /// The further they do, the further above the glow they start to fade out.
+    /// So if the timeline is at its end, we don't cover any of the latest message, which is right above the glow then.
+    pub fn set_overlap(&self, cx: &mut Cx, overlap: f64) {
+        let Some(mut inner) = self.borrow_mut() else { return };
+        let draw_bg = &mut inner.view.draw_bg;
+        draw_bg.set_dyn_instance(cx, id!(fade), &[overlap as f32]);
+        draw_bg.draw_vars.update_instance_area_value(cx, &[id!(fade)]);
     }
 
     /// Returns how much our background hides what's beneath us right now, from 0.0 to 1.0.

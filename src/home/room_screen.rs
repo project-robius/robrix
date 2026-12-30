@@ -2360,6 +2360,8 @@ impl Widget for RoomScreen {
         // Now that the room info strip has been drawn, have the glow follow it.
         let input_bar_rect = room_input_bar.area().rect(cx);
         update_input_bar_glow(cx, &input_bar_glow, &background, input_bar_rect, room_info_strip.offset(), typing_notice.bg_opacity());
+        // The messages above the strip have moved into the glow as far as the strip has moved out of it.
+        typing_notice.set_overlap(cx, room_info_strip.offset());
 
         let room_rect = self.view.area().rect(cx);
         self.view.room_action_bar(cx, ids!(room_actions)).draw_shadow(cx, room_rect);
