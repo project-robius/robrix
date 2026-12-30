@@ -617,6 +617,9 @@ jobs:
         env:
           CARGO_PACKAGER_SIGNING_KEY: ${{ secrets.CARGO_PACKAGER_SIGNING_KEY }}
           CARGO_PACKAGER_SIGNING_PASSWORD: ${{ secrets.CARGO_PACKAGER_SIGNING_PASSWORD }}
+          ## Fat LTO makes Robrix a lot smaller, like on the other platforms.
+          CARGO_PROFILE_RELEASE_LTO: fat
+          CARGO_PROFILE_RELEASE_CODEGEN_UNITS: 1
         with:
           github_token: ${{ secrets.ROBRIX_RELEASE }}
           packager_formats: nsis
