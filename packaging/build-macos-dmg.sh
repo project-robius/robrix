@@ -22,13 +22,14 @@
 # Flow:
 #   1. Comment out signing_identity in Cargo.toml so cargo-packager
 #      skips both codesign and notarize entirely.
-#   2. Run `cargo packager --release` with APPLE_* unset. Produces an
+#   2. Build the app and its notification service extension with fat LTO,
+#      then run `cargo packager --release` with APPLE_* unset. Produces an
 #      unsigned .app and unsigned DMG.
 #   3. Codesign the standalone .app (binary first, then bundle) with
 #      hardened runtime + entitlements + timestamp, retrying on
 #      timestamp-service transient failures. With the extension's profile,
-#      the notification service extension is built, bundled into
-#      Contents/PlugIns, and signed first.
+#      the notification service extension is bundled into
+#      Contents/PlugIns and signed first.
 #   4. Apply the Applications-folder icon fix to the DMG.
 #   5. Mount the fixed DMG read-write, replace the unsigned .app inside
 #      with our signed copy, recompress.
@@ -276,6 +277,17 @@ echo "==> Info.plist version set to $PRODUCT_VERSION (build $(/usr/libexec/Plist
 
 trap 'mv "$CARGO_TOML.bak" "$CARGO_TOML" 2>/dev/null && echo "Restored Cargo.toml"; mv "$INFO_PLIST.bak" "$INFO_PLIST" 2>/dev/null && echo "Restored Info.plist"' EXIT
 
+# Fat LTO makes the app a lot smaller, like in our iOS and Android releases.
+export CARGO_PROFILE_RELEASE_LTO=fat CARGO_PROFILE_RELEASE_CODEGEN_UNITS=1
+
+# Each binary needs a lot of memory for that, so we build them one at a time before `cargo packager` builds both.
+# It won't rebuild them as long as the MAKEPAD vars are the ones that `robius-packaging-commands` sets.
+export ROBRIX_PACKAGING_BUILD=1 MAKEPAD=apple_bundle MAKEPAD_BUILD=apple_bundle MAKEPAD_PACKAGE_DIR=.
+for bin in robrix "$NSE_BIN"; do
+    echo "==> Building $bin..."
+    env -u APPLE_ID -u APPLE_PASSWORD -u APPLE_TEAM_ID cargo build --release --bin "$bin"
+done
+
 TS_MARKER=$(mktemp)
 
 # On GitHub's Intel Macs, `hdiutil create` sometimes fails with "Resource busy". cargo-packager
@@ -323,8 +335,6 @@ fi
 # The notification service extension, which cargo-packager doesn't know about, goes in first.
 NSE_PATH="$APP_PATH/Contents/PlugIns/$NSE_NAME.appex"
 if [[ -n "$NSE_ENTITLEMENTS" ]]; then
-    echo "==> Building the notification service extension..."
-    cargo build --release --bin "$NSE_BIN"
     mkdir -p "$NSE_PATH/Contents/MacOS"
     cp "$PROJECT_DIR/target/release/$NSE_BIN" "$NSE_PATH/Contents/MacOS/$NSE_BIN"
     cp "$NSE_PROFILE" "$NSE_PATH/Contents/embedded.provisionprofile"
