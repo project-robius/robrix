@@ -66,6 +66,7 @@ script_mod! {
             visible: false
             width: Fill,
             height: Fit,
+            flow: Down
             align: Align{x: 0.5, y: 0.0}
 
             status_label := Label {
@@ -73,7 +74,7 @@ script_mod! {
                 height: Fit,
                 flow: Flow.Right{wrap: true},
                 align: Align{x: 0.5, y: 0.0}
-                margin: Inset{top: 10}
+                margin: Inset{top: 3.5}
                 draw_text +: {
                     text_style: REGULAR_TEXT {font_size: 11},
                     color: (COLOR_TEXT_BODY)

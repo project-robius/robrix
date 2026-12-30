@@ -153,7 +153,7 @@ script_mod! {
             width: Fill, height: Fit
             flow: Flow.Right{wrap: false}
             align: Align{y: 0.5}
-            margin: Inset{top: 5, bottom: 5}
+            margin: Inset{top: 8, bottom: 11, left: 6, right: 6}
             spacing: 8
 
             busy_spinner := LoadingSpinner {
@@ -163,7 +163,8 @@ script_mod! {
             }
 
             body := ModalBody {
-                margin: 0
+                // Padding would make the text wider than this row, which cuts off long lines.
+                padding: 0
                 text: ""
             }
         }

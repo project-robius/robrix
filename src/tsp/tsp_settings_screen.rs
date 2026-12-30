@@ -43,7 +43,9 @@ script_mod! {
                     current_identity_label := Label {
                         width: Fill, height: Fit
                         flow: Flow.Right{wrap: true},
-                        margin: Inset{top: 8}
+                        // The right makes up for the label's padding, which would make the text wider
+                        // than this row and cut off long lines.
+                        margin: Inset{top: 8, right: 3}
                         draw_text +: {
                             text_style: MESSAGE_TEXT_STYLE { font_size: 11 },
                         }
