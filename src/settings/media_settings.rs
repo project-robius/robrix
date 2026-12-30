@@ -200,8 +200,7 @@ script_mod! {
 
         mod.widgets.SettingsGroupTitle { text: "Downloads" }
         mod.widgets.SettingsCard {
-            downloads_setting := mod.widgets.SettingsItem {
-                padding: Inset{left: 16.5, right: 16.5, top: 4, bottom: 11.5}
+            ask_where_to_save_downloads_setting := mod.widgets.SettingsItem {
                 ask_where_to_save_downloads_toggle := mod.widgets.RobrixSettingsToggle {
                     active: false,
                     text: "Ask where to save each download"
@@ -209,7 +208,10 @@ script_mod! {
                 ask_where_to_save_downloads_description := mod.widgets.SettingsSectionDescription {
                     body: "" // set dynamically, see `ASK_WHERE_TO_SAVE_DOWNLOADS_DESC`
                 }
+            }
 
+            downloads_folder_setting := mod.widgets.SettingsItem {
+                padding: Inset{left: 16.5, right: 16.5, top: 4, bottom: 11.5}
                 mod.widgets.SettingsItemLabel {
                     margin: Inset{top: 8, bottom: 5}
                     text: "Downloads folder:"
