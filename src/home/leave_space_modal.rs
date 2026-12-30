@@ -242,7 +242,7 @@ enum LeaveSpaceModalState {
     Finished,
 }
 
-#[derive(Script, ScriptHook, Widget)]
+#[derive(Script, Widget)]
 pub struct LeaveSpaceModal {
     #[deref] view: View,
 
@@ -274,6 +274,20 @@ pub struct LeaveSpaceModal {
     /// Whether we might not have found all of the rooms in this space yet.
     #[rust] is_loading_rooms: bool,
     #[rust] hovered_row: Option<LiveId>,
+}
+
+impl ScriptHook for LeaveSpaceModal {
+    fn on_after_reload(&mut self, vm: &mut ScriptVm) {
+        // A theme switch or a rotation resets our rows and the icons of disabled buttons, so we set them again.
+        self.populated_rows.clear();
+        vm.with_cx_mut(|cx| {
+            for button in [ids!(leave_button), ids!(confirm_button)] {
+                if self.view.button(cx, button).disabled(cx) {
+                    self.set_negative_button_enabled(cx, button, false);
+                }
+            }
+        });
+    }
 }
 
 impl Widget for LeaveSpaceModal {
