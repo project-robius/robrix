@@ -404,7 +404,9 @@ script_mod! {
     mod.widgets.COLOR_SCROLL_BAR_HANDLE_HOVER = #x00000060
     mod.widgets.COLOR_SCROLL_BAR_HANDLE_DRAG = #x00000080
 
-    mod.widgets.COLOR_TIMELINE_ITEM_BG_HIGHLIGHT = #xC5D6FA
+    // The ring and the glow around a message that the user jumped to, and what makes the rest of the timeline darker.
+    mod.widgets.COLOR_MESSAGE_HIGHLIGHT = #x0A7EEE
+    mod.widgets.COLOR_MESSAGE_HIGHLIGHT_BACKDROP = #x0000005F
     mod.widgets.COLOR_TIMELINE_LOADING_BG = #xDAF5E5F0
     mod.widgets.COLOR_READ_MARKER = #xD41E29
     mod.widgets.COLOR_MESSAGE_CODE_BG = #x00000012
@@ -414,6 +416,21 @@ script_mod! {
     mod.widgets.COLOR_LINK_PILL_AVATAR_BG = #xFFFFFF
 
     mod.widgets.COLOR_REACTION_HOVER_TINT = #xFEF65B
+
+    // Speech bubbles around messages: other users' ones, the user's own, ones that mention the user, and the small text in all of them.
+    mod.widgets.COLOR_SPEECH_BUBBLE_BG = #xE9ECF1
+    mod.widgets.COLOR_SPEECH_BUBBLE_BG_HOVER = #xDFE3E9
+    mod.widgets.COLOR_SPEECH_BUBBLE_BG_OWN = #xD9E9FF
+    mod.widgets.COLOR_SPEECH_BUBBLE_BG_OWN_HOVER = #xCAE0FE
+    mod.widgets.COLOR_SPEECH_BUBBLE_BG_MENTION = #xFFFFD1
+    mod.widgets.COLOR_SPEECH_BUBBLE_BG_MENTION_HOVER = #xFFF9C2
+    mod.widgets.COLOR_SPEECH_BUBBLE_TIMESTAMP = #x5C6571
+    // A box in each kind of speech bubble: around a quote, code, or the message that was replied to, whose sender stands out in the accent color.
+    mod.widgets.COLOR_SPEECH_BUBBLE_BOX_BG = #x3A557A28
+    mod.widgets.COLOR_SPEECH_BUBBLE_BOX_BG_OWN = #x0A6CCB2E
+    mod.widgets.COLOR_SPEECH_BUBBLE_BOX_BG_MENTION = #xD9A40048
+    mod.widgets.COLOR_SPEECH_BUBBLE_ACCENT = #x0A54A0
+    mod.widgets.COLOR_SPEECH_BUBBLE_ACCENT_MENTION = #x7C5500
 
     // Polls: the card around a poll, its answer options, and their result bars.
     mod.widgets.COLOR_POLL_CARD_BG = #xF7F9FB
@@ -529,6 +546,7 @@ script_mod! {
     // The lines around each card and between its settings, and beneath each category's title,
     // dark enough to see against the card.
     mod.widgets.COLOR_SETTINGS_CARD_BORDER = #xC9CED6
+    mod.widgets.COLOR_SETTINGS_ITEM_HIGHLIGHT = #xC5D6FA
 
     // Code view syntax colors, one per kind of code token.
     mod.widgets.COLOR_CODE_TEXT = #x24292E

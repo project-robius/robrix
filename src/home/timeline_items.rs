@@ -12,7 +12,7 @@ use imbl::Vector;
 use matrix_sdk_ui::timeline::{
     self, EncryptedMessage, EventTimelineItem, MemberProfileChange, MsgLikeContent, MsgLikeKind, OtherMessageLike, RoomMembershipChange, TimelineEventItemId, TimelineItem, TimelineItemContent, TimelineItemKind, VirtualTimelineItem,
 };
-use ruma::{EventId, MilliSecondsSinceUnixEpoch, OwnedEventId, OwnedTransactionId, OwnedUserId, UserId, uint, events::{StateEventContentChange, StateEventType, room::member::{MembershipState, RoomMemberEventContent}}};
+use ruma::{EventId, MilliSecondsSinceUnixEpoch, OwnedEventId, OwnedTransactionId, OwnedUserId, UserId, uint, events::{StateEventContentChange, StateEventType, room::{member::{MembershipState, RoomMemberEventContent}, message::MessageType}}};
 use crate::{
     event_preview::{membership_and_reason, membership_of, membership_transition_of, plaintext_body_of_timeline_item, text_preview_of_encrypted_message, text_preview_of_member_profile_change, text_preview_of_membership_transition, text_preview_of_other_message_like, text_preview_of_other_state},
     home::{
@@ -188,6 +188,32 @@ pub(super) fn uses_compact_view(
         && event_tl_item.timestamp().0
             .checked_sub(prev_event_tl_item.timestamp().0)
             .is_some_and(|d| d < uint!(600000)) // 10 mins in millis
+}
+
+/// Returns whether the item at `index` is a message that gets the compact view (see [`uses_compact_view()`]).
+pub(super) fn is_compact_message(items: &Vector<Arc<TimelineItem>>, groups: &StateEventGroups, index: usize) -> bool {
+    items.get(index).and_then(|item| item.as_event()).is_some_and(|event|
+        matches!(event.content(), TimelineItemContent::MsgLike(_))
+            && uses_compact_view(items, groups, index, event)
+    )
+}
+
+/// Returns whether the message right after the one at `index` continues it, i.e., doesn't show the same sender again.
+pub(super) fn is_continued_by_next_message(items: &Vector<Arc<TimelineItem>>, groups: &StateEventGroups, index: usize) -> bool {
+    let next = match items.get(index + 1) {
+        Some(item) if is_read_marker(item) => index + 2,
+        _ => index + 1,
+    };
+    // Some kinds of messages always show their sender, or aren't shown like a message at all.
+    let can_be_compact = items.get(next)
+        .and_then(|item| item.as_event())
+        .and_then(|event| event.content().as_msglike())
+        .is_some_and(|msg_like| match &msg_like.kind {
+            MsgLikeKind::Message(msg) => !matches!(msg.msgtype(), MessageType::ServerNotice(_) | MessageType::VerificationRequest(_)),
+            MsgLikeKind::Sticker(_) | MsgLikeKind::Poll(_) | MsgLikeKind::Redacted => true,
+            _ => false,
+        });
+    can_be_compact && is_compact_message(items, groups, next)
 }
 
 /// A series of timeline items that were replaced by an update.

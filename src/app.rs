@@ -1067,6 +1067,8 @@ impl AppMain for App {
         #[cfg(not(feature = "tsp"))]
         crate::tsp_dummy::script_mod(vm);
 
+        // The settings show previews of the timeline, which need its speech bubbles.
+        crate::home::speech_bubble::script_mod(vm);
         crate::settings::script_mod(vm);
         // RoomInputBar depends on these Home widgets; preload them before room::script_mod.
         crate::home::location_preview::script_mod(vm);

@@ -247,7 +247,8 @@ script_mod! {
     mod.widgets.COLOR_SCROLL_BAR_HANDLE_HOVER = #xFFFFFF60
     mod.widgets.COLOR_SCROLL_BAR_HANDLE_DRAG = #xFFFFFF80
 
-    mod.widgets.COLOR_TIMELINE_ITEM_BG_HIGHLIGHT = #x1F2A43
+    mod.widgets.COLOR_MESSAGE_HIGHLIGHT = #x4DA6FF
+    mod.widgets.COLOR_MESSAGE_HIGHLIGHT_BACKDROP = #x00000099
     mod.widgets.COLOR_TIMELINE_LOADING_BG = #x192A1EF0
     mod.widgets.COLOR_READ_MARKER = #xFF6670
     mod.widgets.COLOR_MESSAGE_CODE_BG = #xFFFFFF12
@@ -257,6 +258,19 @@ script_mod! {
     mod.widgets.COLOR_LINK_PILL_AVATAR_BG = #xFFFFFF
 
     mod.widgets.COLOR_REACTION_HOVER_TINT = #xC9A23F
+
+    mod.widgets.COLOR_SPEECH_BUBBLE_BG = #x3A3C40
+    mod.widgets.COLOR_SPEECH_BUBBLE_BG_HOVER = #x46484D
+    mod.widgets.COLOR_SPEECH_BUBBLE_BG_OWN = #x0F4F96
+    mod.widgets.COLOR_SPEECH_BUBBLE_BG_OWN_HOVER = #x175CA9
+    mod.widgets.COLOR_SPEECH_BUBBLE_BG_MENTION = #x473A14
+    mod.widgets.COLOR_SPEECH_BUBBLE_BG_MENTION_HOVER = #x54451A
+    mod.widgets.COLOR_SPEECH_BUBBLE_TIMESTAMP = #xC2C9D1
+    mod.widgets.COLOR_SPEECH_BUBBLE_BOX_BG = #x00000073
+    mod.widgets.COLOR_SPEECH_BUBBLE_BOX_BG_OWN = #x00000073
+    mod.widgets.COLOR_SPEECH_BUBBLE_BOX_BG_MENTION = #x00000073
+    mod.widgets.COLOR_SPEECH_BUBBLE_ACCENT = #x7ABDFF
+    mod.widgets.COLOR_SPEECH_BUBBLE_ACCENT_MENTION = #xFFD54F
 
     mod.widgets.COLOR_POLL_CARD_BG = #x242424
     mod.widgets.COLOR_POLL_CARD_BORDER = #x3E3E3E
@@ -366,6 +380,7 @@ script_mod! {
     mod.widgets.COLOR_SETTINGS_LIST_BG = #x242424
     mod.widgets.COLOR_SETTINGS_CARD_BG = #x252525
     mod.widgets.COLOR_SETTINGS_CARD_BORDER = #x444444
+    mod.widgets.COLOR_SETTINGS_ITEM_HIGHLIGHT = #x1F2A43
 
     // Code view syntax colors, one per kind of code token.
     mod.widgets.COLOR_CODE_TEXT = #xE1E4E8

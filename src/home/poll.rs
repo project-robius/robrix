@@ -1014,6 +1014,16 @@ impl PollView {
 }
 
 impl PollViewRef {
+    /// Draws this poll without the card that's usually around it, e.g., in a speech bubble.
+    pub fn draw_without_card(&self, cx: &mut Cx2d, scope: &mut Scope, walk: Walk) {
+        let Some(mut inner) = self.borrow_mut() else { return };
+        let had_card = std::mem::replace(&mut inner.view.show_bg, false);
+        let old_padding = std::mem::take(&mut inner.view.layout.padding);
+        inner.draw_walk_all(cx, scope, walk);
+        inner.view.show_bg = had_card;
+        inner.view.layout.padding = old_padding;
+    }
+
     /// Shows the given poll, which is the timeline item `poll_id`.
     pub fn set_poll(&self, cx: &mut Cx, poll_id: &TimelineEventItemId, poll: PollData) {
         let Some(mut inner) = self.borrow_mut() else { return };

@@ -84,9 +84,9 @@ pub struct AppPreferences {
     /// When rooms get automatically marked as read.
     #[serde(default, deserialize_with = "crate::utils::deserialize_or_default")]
     pub mark_as_read_behavior: MarkAsReadBehavior,
-    /// Whether to show the messages that the user sent on the right side of the timeline.
+    /// How messages are laid out in the timeline.
     #[serde(default, deserialize_with = "crate::utils::deserialize_or_default")]
-    pub show_own_messages_on_right: bool,
+    pub timeline_layout: TimelineLayout,
     /// Whether to show other users' read receipts beneath timeline events.
     #[serde(default = "default_true", deserialize_with = "deserialize_or_true")]
     pub show_read_receipts: bool,
@@ -146,7 +146,7 @@ impl Default for AppPreferences {
             ui_zoom: UiZoom::default(),
             read_receipts_privacy: ReadReceiptsPrivacy::default(),
             mark_as_read_behavior: MarkAsReadBehavior::default(),
-            show_own_messages_on_right: false,
+            timeline_layout: TimelineLayout::default(),
             show_read_receipts: true,
             show_typing_notices: true,
             send_typing_notices: true,
@@ -334,9 +334,9 @@ impl AppPreferences {
         cx.global::<AppPreferencesGlobal>().0.mark_as_read_behavior = self.mark_as_read_behavior;
     }
 
-    /// Applies the current `show_own_messages_on_right` value.
-    pub fn on_show_own_messages_on_right_changed(&self, cx: &mut Cx) {
-        cx.global::<AppPreferencesGlobal>().0.show_own_messages_on_right = self.show_own_messages_on_right;
+    /// Applies the current `timeline_layout` value.
+    pub fn on_timeline_layout_changed(&self, cx: &mut Cx) {
+        cx.global::<AppPreferencesGlobal>().0.timeline_layout = self.timeline_layout;
         cx.redraw_all();
     }
 
@@ -428,7 +428,7 @@ impl AppPreferences {
         self.on_ui_zoom_changed(cx);
         self.on_read_receipts_privacy_changed(cx);
         self.on_mark_as_read_behavior_changed(cx);
-        self.on_show_own_messages_on_right_changed(cx);
+        self.on_timeline_layout_changed(cx);
         self.on_show_read_receipts_changed(cx);
         self.on_show_typing_notices_changed(cx);
         self.on_send_typing_notices_changed(cx);
@@ -491,6 +491,18 @@ impl ViewModeOverride {
             Self::ForceNarrow => live_id!(Mobile),
         }
     }
+}
+
+/// How messages are laid out in the timeline.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum TimelineLayout {
+    /// Everyone's messages are on the left side, next to their avatars.
+    #[default]
+    AllOnLeft,
+    /// The messages that the user sent are on the right side instead.
+    OwnOnRight,
+    /// Each message is in a speech bubble, with the ones that the user sent on the right side.
+    SpeechBubbles,
 }
 
 /// What double-tapping (or double-clicking) a message does.

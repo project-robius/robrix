@@ -203,7 +203,7 @@ define_settings! {
     ViewMode => Appearance, view_mode_setting, "view-mode", "View mode", "Display", "force desktop mobile wide narrow layout tablet phone";
     UiZoom => Appearance, ui_zoom_setting, "zoom", "UI zoom", "Display", "scale size bigger smaller larger font text size magnify";
     SimplerTextRendering => Appearance, text_rendering_setting, "text-rendering", "Simpler text rendering", "Display", "font text blurry sharp faster performance older devices";
-    ShowOwnMessagesOnRight => Appearance, show_own_messages_on_right_setting, "own-messages-on-right", "Show messages you sent on the right side", "Timeline", "own my messages right left side bubbles align alignment layout";
+    TimelineLayout => Appearance, timeline_layout_setting, "timeline-layout", "Layout of messages", "Timeline", "timeline speech bubbles bubble chat own my messages right left side align alignment view mode style";
     ShowReadReceipts => Appearance, show_read_receipts_setting, "show-read-receipts", "Show who has read a message", "Timeline", "read receipts seen avatars";
     ShowTyping => Appearance, show_typing_notices_setting, "show-typing", "Show when others are typing", "Timeline", "typing indicator notices notifications";
     HideTopBar => Appearance, hide_header_on_scroll_setting, "hide-top-bar", "Hide top bar while scrolling", "Scrolling", "header auto hide autohide";

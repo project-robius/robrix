@@ -7,7 +7,7 @@
 use makepad_widgets::*;
 
 use crate::{
-    home::new_message_context_menu::MessageAbilities,
+    home::{new_message_context_menu::MessageAbilities, speech_bubble::DrawSpeechBubble},
     room::room_action_bar::RoomActionTooltip,
     shared::{attachment_download::DownloadDisplayState, icon_button::set_icon_button_enabled},
 };
@@ -19,15 +19,15 @@ const BUTTON_SPACING: f64 = 3.0;
 /// The space around the action bar's buttons.
 const BAR_PADDING: f64 = 3.0;
 /// The action bar's height.
-const BAR_HEIGHT: f64 = BUTTON_SIZE + 2.0 * BAR_PADDING;
+pub const BAR_HEIGHT: f64 = BUTTON_SIZE + 2.0 * BAR_PADDING;
 /// How far the action bar is from the top (or bottom) edge of its message.
 const MESSAGE_EDGE_INSET: f64 = 4.0;
 /// How far the action bar is from the right edge of its message, which keeps it clear of the timeline's scroll bar.
-const MESSAGE_RIGHT_INSET: f64 = 12.0;
+pub const MESSAGE_RIGHT_INSET: f64 = 12.0;
 /// The space between a button in the action bar and the menu or emoji picker that it opens beneath itself.
 const POPUP_GAP: f64 = 4.0;
 /// The least space between the action bar and something that it moves aside for.
-const AVOID_GAP: f64 = 4.0;
+pub const AVOID_GAP: f64 = 4.0;
 
 script_mod! {
     use mod.prelude.widgets.*
@@ -35,6 +35,7 @@ script_mod! {
 
     mod.widgets.MessageActionBarLayer = #(MessageActionBarLayer::register_widget(vm)) {
         width: Fill, height: Fill
+        draw_highlight: mod.widgets.DrawMessageHighlight {}
     }
 
     // An icon-only button in a message's action bar, whose tooltip says what it does.
@@ -346,7 +347,8 @@ impl MessageActionBarRef {
 }
 
 /// The place in the timeline where the room screen draws the action bar of the message that the mouse hovers over,
-/// and the icon beside a message that a finger is swiping (see `MessageSwipe`).
+/// the icon beside a message that a finger is swiping (see `MessageSwipe`), and the highlight around a message
+/// that the user jumped to (see `MessageHighlight`).
 ///
 /// This comes right after the timeline's list, so the room screen draws the action bar
 /// only once the list has placed all of its messages, and beneath the timeline's other overlays.
@@ -361,6 +363,7 @@ pub struct MessageActionBarLayer {
     #[walk] walk: Walk,
     #[layout] layout: Layout,
     #[redraw] #[rust] area: Area,
+    #[live] pub draw_highlight: DrawSpeechBubble,
     #[rust] draw_state: DrawStateWrap<()>,
     /// The action bars that were drawn within us the last time that we were drawn.
     #[rust] drawn_bars: Vec<MessageActionBarRef>,

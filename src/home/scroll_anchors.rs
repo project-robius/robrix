@@ -7,11 +7,11 @@ use std::{ops::Range, sync::Arc};
 use hashbrown::HashMap;
 use imbl::Vector;
 use makepad_widgets::PortalListRef;
-use matrix_sdk_ui::timeline::{TimelineItem, TimelineItemContent};
+use matrix_sdk_ui::timeline::TimelineItem;
 use ruma::{EventId, OwnedEventId};
 use crate::home::{
     state_event_group::{GroupPlacement, StateEventGroups},
-    timeline_items::{index_of_event, uses_compact_view},
+    timeline_items::{index_of_event, is_compact_message},
 };
 
 /// A timeline item that was on screen in the list's most recent draw
@@ -335,10 +335,6 @@ struct ItemLayout {
 
 impl ItemLayout {
     fn of_item_at(items: &Vector<Arc<TimelineItem>>, groups: &StateEventGroups, index: usize) -> Self {
-        let is_compact = items.get(index).and_then(|item| item.as_event()).is_some_and(|event|
-            matches!(event.content(), TimelineItemContent::MsgLike(_))
-                && uses_compact_view(items, groups, index, event)
-        );
-        Self { placement: groups.placement_of(index), is_compact }
+        Self { placement: groups.placement_of(index), is_compact: is_compact_message(items, groups, index) }
     }
 }

@@ -388,13 +388,11 @@ impl ContextMenuTrigger {
         self.pressed_touch_uid = None;
     }
 
-    /// Returns whether the given action closed the context menu that we opened.
-    pub fn handle_menu_closed(&mut self, action: &Action) -> bool {
-        let was_closed = self.is_menu_open && action.downcast_ref::<ContextMenuClosed>().is_some();
-        if was_closed {
+    /// Checks whether the given action closed the context menu that we opened.
+    pub fn handle_menu_closed(&mut self, action: &Action) {
+        if action.downcast_ref::<ContextMenuClosed>().is_some() {
             self.is_menu_open = false;
         }
-        was_closed
     }
 
     /// Remembers whether a new touch was claimed by the item or one of its children, for [`Self::handle_press()`].

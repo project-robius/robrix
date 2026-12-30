@@ -274,6 +274,8 @@ pub struct CollapsiblePreview {
     #[rust] is_on_right: bool,
     /// How much room to leave to the left of this preview.
     #[rust] left_gutter: f64,
+    /// The padding of the box that this preview is in, only while [`CollapsiblePreviewRef::draw_in_box()`] draws it.
+    #[rust] box_padding: Option<Inset>,
     #[rust] collapsible: bool,
     #[rust] last_drawn_height: f64,
     #[rust] toggle_button_rect: Rect,
@@ -409,13 +411,15 @@ impl Widget for CollapsiblePreview {
             };
             hidden.set_visible(cx, false);
             shown.set_visible(cx, true);
-            let (left, right, align_x) = if self.is_on_right {
-                (0.0, inner_rect.pos.x + inner_rect.size.x - body_rect.pos.x - body_rect.size.x, 1.0)
+            let (left, right, bottom, align_x) = if let Some(padding) = self.box_padding {
+                (padding.left + reply_preview_body.walk(cx).margin.left, 0.0, padding.bottom, 0.0)
+            } else if self.is_on_right {
+                (0.0, inner_rect.pos.x + inner_rect.size.x - body_rect.pos.x - body_rect.size.x, 0.0, 1.0)
             } else {
-                (body_rect.pos.x - inner_rect.pos.x, 0.0, 0.0)
+                (body_rect.pos.x - inner_rect.pos.x, 0.0, 0.0, 0.0)
             };
             cx.begin_turtle(
-                Walk { margin: Inset { left, right, top: REPLY_PREVIEW_TOGGLE_BUTTON_GAP, bottom: 0.0 }, ..Walk::fill_fit() },
+                Walk { margin: Inset { left, right, top: REPLY_PREVIEW_TOGGLE_BUTTON_GAP, bottom }, ..Walk::fill_fit() },
                 Layout { flow: Flow::right(), align: Align { x: align_x, y: 0.0 }, ..Layout::default() },
             );
             let button_walk = Walk {
@@ -486,6 +490,61 @@ impl CollapsiblePreview {
 }
 
 impl CollapsiblePreviewRef {
+    /// Draws this preview in a box of its own, e.g., in a speech bubble, instead of beside a bar that points at the sender.
+    ///
+    /// The box should have the given `padding`, and be at least as wide as what this returns.
+    /// The sender's name is in the given `name_color`.
+    pub fn draw_in_box(&self, cx: &mut Cx2d, scope: &mut Scope, padding: Inset, mut name_color: Vec4f) -> f64 {
+        /// The space between the sender and the text of the message.
+        const SENDER_MARGIN_BOTTOM: f64 = 2.0;
+
+        let Some(mut inner) = self.borrow_mut() else { return 0.0 };
+        let ChildRefs {
+            preview_content,
+            reply_preview_sender,
+            reply_preview_username,
+            reply_preview_body,
+            reply_preview_avatar,
+            ..
+        } = inner.child_refs(cx).clone();
+
+        // Our template is for how we're usually drawn, so we only change its spacing and color until we've been drawn.
+        let mut swap_look = {
+            let reply_preview_username = reply_preview_username.clone();
+            let mut margin = Inset::default();
+            let mut content_padding = padding;
+            let mut sender_margin = Inset { bottom: SENDER_MARGIN_BOTTOM, ..Inset::default() };
+            let mut layout_padding = Inset::default();
+            let mut show_left_bar = false;
+            let mut box_padding = Some(padding);
+            move |inner: &mut CollapsiblePreview| {
+                if let Some(mut content) = preview_content.borrow_mut() {
+                    std::mem::swap(&mut content.walk.margin, &mut margin);
+                    std::mem::swap(&mut content.layout.padding, &mut content_padding);
+                }
+                if let Some(mut sender) = reply_preview_sender.borrow_mut() {
+                    std::mem::swap(&mut sender.walk.margin, &mut sender_margin);
+                }
+                if let Some(mut username) = reply_preview_username.borrow_mut() {
+                    std::mem::swap(&mut username.draw_text.color, &mut name_color);
+                }
+                std::mem::swap(&mut inner.layout.padding, &mut layout_padding);
+                std::mem::swap(&mut inner.show_left_bar, &mut show_left_bar);
+                std::mem::swap(&mut inner.box_padding, &mut box_padding);
+            }
+        };
+        swap_look(&mut inner);
+        let text_width = reply_preview_body.draw_fitted(cx, |cx| inner.draw_walk_all(cx, scope, Walk::fill_fit()));
+        swap_look(&mut inner);
+
+        let avatar_rect = reply_preview_avatar.area().rect(cx);
+        let name_rect = reply_preview_username.area().rect(cx);
+        let sender_width = name_rect.pos.x + name_rect.size.x - avatar_rect.pos.x;
+        let body_indent = reply_preview_body.walk(cx).margin.left;
+        let button_width = inner.toggle_button_rect.size.x;
+        padding.left + sender_width.max(body_indent + text_width.max(button_width)) + padding.right
+    }
+
     /// Moves this preview to the right side, as a mirror image of its usual layout, or back to the left.
     pub fn set_on_right(&self, cx: &mut Cx, is_on_right: bool) {
         let Some(mut inner) = self.borrow_mut() else { return };
