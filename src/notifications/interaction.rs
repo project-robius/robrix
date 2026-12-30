@@ -4,7 +4,7 @@ use makepad_widgets::{Cx, error};
 use matrix_sdk_ui::timeline::TimelineEventItemId;
 use robius_notifications::{AppIdentity, Completion, Delivery, Interaction, InteractionKind, Launch};
 use ruma::{EventId, RoomId};
-use crate::sliding_sync::{MatrixRequest, start_matrix_core, submit_async_request};
+use crate::{background_time::BackgroundTime, sliding_sync::{MatrixRequest, start_matrix_core, submit_async_request}};
 use super::{
     MARK_AS_READ_ACTION_ID, META_EVENT_ID, META_READ_TARGETS, META_ROOM_ID, META_THREAD_ROOT_EVENT_ID, META_TRANSACTION_ID,
     NotificationKey, NotificationsAction, ParsedInteraction, ParsedInteractionKind, PendingAction, REPLY_ACTION_ID, ReadTargets, parse_conversation_id,
@@ -39,6 +39,8 @@ pub fn init_process() {
 /// The crate's background handler: actions go to the executor, everything else waits for a UI.
 pub(crate) fn handle_interaction(interaction: Interaction, completion: Completion) -> Delivery {
     let Some(parsed) = ParsedInteraction::parse(&interaction) else { return Delivery::Handled };
+    // Right away, since whoever handles this could still be waiting to write to a database.
+    let completion = BackgroundTime::from(completion);
     match parsed.kind {
         ParsedInteractionKind::Action(action) => {
             start_matrix_core();

@@ -26,7 +26,6 @@ use matrix_sdk::utils::local_server::{LocalServerBuilder, LocalServerResponse};
 use matrix_sdk_ui::{
     RoomListService, Timeline, encryption_sync_service, room_list_service::{self, RoomListItem, RoomListLoadingState, filters}, sync_service::{self, SyncService}, timeline::{AttachmentSource, EditError, EventSendState, LatestEventValue, Profile, RedactError, RoomExt, TimelineEventItemId, TimelineFocus, TimelineItem, TimelineItemContent, TimelineReadReceiptTracking, TimelineDetails}
 };
-use robius_notifications::Completion;
 #[cfg(not(target_os = "ios"))]
 use robius_open::Uri;
 use ruma::{EventId, OwnedRoomAliasId, OwnedRoomOrAliasId, RoomId, events::{fully_read::FullyReadEventContent, tag::{TagName, Tags}}, room::JoinRuleSummary};
@@ -42,7 +41,7 @@ use std::io;
 use hashbrown::{HashMap, HashSet};
 use crate::deep_links::{LOGIN_REDIRECT_SCHEME, LOGIN_REDIRECT_URI};
 use crate::{
-    app::AppStateAction, app_data_dir, cache_dir, avatar_cache::AvatarUpdate, event_preview::{BeforeText, TextPreview, text_preview_of_poll_with_votes, text_preview_of_raw_timeline_event, text_preview_of_timeline_item}, home::{
+    app::AppStateAction, app_data_dir, cache_dir, avatar_cache::AvatarUpdate, background_time::{BackgroundTime, resume_database_writes}, event_preview::{BeforeText, TextPreview, text_preview_of_poll_with_votes, text_preview_of_raw_timeline_event, text_preview_of_timeline_item}, home::{
         add_room::KnockResultAction, create_room_modal::{CreateRoomAction, NewRoomDetails, create_room}, editing_pane::MessageEdit, event_reaction_list::get_reaction_name, invite_screen::{JoinRoomResultAction, LeaveRoomResultAction}, keyword_highlights::observe_keyword_rules, link_preview::LinkPreviewData, main_desktop_ui::MainDesktopUiAction, navigation_tab_bar::NavigationBarAction, poll::{ChosenPollVote, PollData, PollVoteStatus, poll_end_fallback_text}, poll_editor_modal::{PollEditError, PollEditorModalAction, PollVoters}, room_screen::{InviteResultAction, RoomLink, RoomLinkDestination, RoomLinkResolved, TimelineUpdate}, rooms_list::{self, InvitedRoomInfo, InviterInfo, JoinedRoomInfo, LatestEventPreview, RoomsListUpdate, enqueue_rooms_list_update}, rooms_list_header::{RoomListSyncStatus, RoomsListHeaderAction}, send_status_indicator::{stringify_send_error, stringify_timeline_send_error, upload_percent}, timeline_items::index_of_event, tombstone_footer::SuccessorRoomDetails
     }, image_utils::get_media_upload_info, join_leave_room_modal::{JoinLeaveModalKind, JoinLeaveRoomModalAction}, leftover_rooms_sync::leftover_rooms_handler, login::login_screen::LoginAction, logout::{delete_account_modal::DeleteAccountModalAction, logout_confirm_modal::LogoutAction, logout_state_machine::{AccountDeletion, LogoutConfig, delete_account_with_state_machine, is_logout_in_progress, is_logout_past_point_of_no_return, logout_with_state_machine}}, media_cache::{MediaCacheEntry, MediaCacheEntryRef}, moderation::{self, MemberModeration, ReportTarget, UserMessage}, notifications::{self, ExecutorRequest, ExecutorSender, NotificationKey, NotificationPrefs, NotificationsRequestSender, NotificationsTask, OwnReceipt, PendingAction, PinChanges, RoomAction, SessionEnd, SessionState}, persistence::{self, ClientSessionPersisted, load_app_state}, profile::{
         user_profile::UserProfile,
@@ -584,18 +583,18 @@ pub enum MatrixRequest {
     NotificationAction {
         action: PendingAction,
         /// Dropping this tells the OS that we're done with this action.
-        completion: Completion,
+        completion: BackgroundTime,
     },
     /// The user dismissed the given notification.
     NotificationDismissed {
         key: NotificationKey,
         /// Dropping this tells the OS that we're done with this dismissal, which we do once its state is saved.
-        completion: Completion,
+        completion: BackgroundTime,
     },
     /// Request to finish the notification work that the OS started Robrix for.
     ResumeNotificationWork {
         /// Dropping this tells the OS that we're done with this work.
-        completion: Completion,
+        completion: BackgroundTime,
     },
     /// Request from a timeline that was just loaded to get its rejected edits,
     /// each via a [`TimelineUpdate::EditRejected`], and the user's votes that haven't been sent yet,
@@ -4036,7 +4035,7 @@ pub(crate) fn build_read_receipts(event_id: OwnedEventId, receipt_type: &Receipt
 
 
 /// Returns the global Tokio runtime, creating it on first use.
-fn get_or_create_tokio_runtime() -> &'static tokio::runtime::Runtime {
+pub(crate) fn get_or_create_tokio_runtime() -> &'static tokio::runtime::Runtime {
     /// The single global Tokio runtime that is used by all async tasks.
     static TOKIO_RUNTIME: LazyLock<tokio::runtime::Runtime> = LazyLock::new(||
         tokio::runtime::Runtime::new().expect("Failed to create Tokio runtime")
@@ -4105,10 +4104,9 @@ pub fn start_matrix_core() -> Handle {
 /// Returns a handle to the Tokio runtime that is used to run async background tasks.
 pub fn start_matrix_tokio() -> Result<Handle> {
     let rt = start_matrix_core();
-    // A sync that ran only for pushes starts again for the first UI, which wants it running.
-    if !HAS_UI_STARTED.swap(true, Ordering::AcqRel) {
-        request_sync_service_lifecycle("UI started");
-    }
+    // So far, sync may have run only for pushes, or an earlier UI stopped it when it went away.
+    HAS_UI_STARTED.store(true, Ordering::Release);
+    set_sync_service_desired_running(true, "UI started");
     submit_async_request(MatrixRequest::AttachUi);
     Ok(rt)
 }
@@ -4624,6 +4622,9 @@ pub fn is_foreground_sync_desired() -> bool {
 
 pub fn set_sync_service_desired_running(running: bool, reason: &'static str) {
     SYNC_SERVICE_DESIRED_RUNNING.store(running, Ordering::Release);
+    if running {
+        resume_database_writes();
+    }
     request_sync_service_lifecycle(reason);
 }
 
@@ -4665,7 +4666,7 @@ impl Drop for BackgroundSyncHold {
     }
 }
 
-async fn apply_sync_service_desired_state(reason: &'static str) {
+pub(crate) async fn apply_sync_service_desired_state(reason: &'static str) {
     let _guard = SYNC_SERVICE_LIFECYCLE_LOCK.lock().await;
     loop {
         let desired = should_sync_service_run();
@@ -4690,9 +4691,9 @@ async fn apply_sync_service_desired_state(reason: &'static str) {
 }
 
 pub fn stop_sync_service_for_shutdown(timeout: Duration) -> Result<(), Elapsed> {
-    SYNC_SERVICE_DESIRED_RUNNING.store(false, Ordering::Release);
-    // Where only the UI goes away (Android), a push that's still being handled stops sync once it's done.
-    if NUM_BACKGROUND_SYNC_HOLDS.load(Ordering::Acquire) > 0 {
+    // On mobile, sync was already told to stop when the app went to the background, so we don't wait for that here.
+    // Android only closes the UI, and can't start the next one before this is done.
+    if !SYNC_SERVICE_DESIRED_RUNNING.swap(false, Ordering::AcqRel) {
         return Ok(());
     }
     let Some(sync_service) = get_sync_service() else {

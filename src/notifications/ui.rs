@@ -7,6 +7,7 @@ use ruma::{OwnedEventId, OwnedUserId};
 use rustc_hash::{FxHashMap, FxHashSet};
 use crate::{
     app::{AppState, AppStateAction, SelectedRoom},
+    background_time::BackgroundTime,
     home::{
         home_screen::{MainViewVariantChangedAction, effective_is_desktop},
         navigation_tab_bar::{NavigationBarAction, SelectedTab},
@@ -276,7 +277,7 @@ pub fn on_background(cx: &mut Cx) {
     state.awaited_room = None;
     if state.session.is_some() {
         // We ask for that time here, since the OS could suspend us before the session finds out what's left to send.
-        let hold = Some(robius_notifications::begin_work());
+        let hold = Some(BackgroundTime::begin());
         state.send_request(NotificationsRequest::SetInForeground { is_in_foreground: false, hold });
     }
     update_app_marker(cx);
