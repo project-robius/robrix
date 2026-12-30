@@ -16,7 +16,7 @@ use ruma::{OwnedRoomAliasId, OwnedRoomId, room::JoinRuleSummary};
 use rustc_hash::FxBuildHasher;
 
 use crate::{
-    app::AppStateAction, home::{navigation_tab_bar::{NavigationBarAction, SelectedTab}, rooms_list::get_invited_rooms}, logout::logout_confirm_modal::LogoutAction, room::{RoomAvatar, room_display_filter::{FilterableRoom, RoomDisplayFilter, RoomDisplayFilterBuilder, RoomFilterCriteria, SortFn}}, settings::app_preferences::{AppPreferencesAction, ViewModeOverride}, shared::{avatar::AvatarWidgetExt, navigation_bar_button::NavigationBarButton, room_filter_input_bar::MainFilterAction, unread_badge::UnreadBadgeWidgetExt as _}, utils::RoomNameId
+    app::AppStateAction, home::{navigation_tab_bar::{NavigationBarAction, SelectedTab}, rooms_list::{RoomAvatarUpdated, get_invited_rooms}}, logout::logout_confirm_modal::LogoutAction, room::{RoomAvatar, room_display_filter::{FilterableRoom, RoomDisplayFilter, RoomDisplayFilterBuilder, RoomFilterCriteria, SortFn}}, settings::app_preferences::{AppPreferencesAction, ViewModeOverride}, shared::{avatar::AvatarWidgetExt, navigation_bar_button::NavigationBarButton, room_filter_input_bar::MainFilterAction, unread_badge::UnreadBadgeWidgetExt as _}, utils::RoomNameId
 };
 
 script_mod! {
@@ -622,6 +622,7 @@ impl SpacesBar {
             match update {
                 SpacesListUpdate::AddJoinedSpace(joined_space) => {
                     let space_id = joined_space.space_name_id.room_id().clone();
+                    cx.action(RoomAvatarUpdated { room_id: space_id.clone() });
                     self.all_joined_spaces.insert(space_id, joined_space);
                     should_regenerate_displayed_spaces = true;
                 }
@@ -657,6 +658,7 @@ impl SpacesBar {
                 SpacesListUpdate::UpdateSpaceAvatar { space_id, avatar } => {
                     if let Some(space) = self.all_joined_spaces.get_mut(&space_id) {
                         space.space_avatar = avatar;
+                        cx.action(RoomAvatarUpdated { room_id: space_id });
                     } else {
                         error!("Error: couldn't find space {space_id} to update space name");
                     }

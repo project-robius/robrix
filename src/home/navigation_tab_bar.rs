@@ -14,7 +14,11 @@
 //! 2. Add Room (plus sign icon): a separate view that allows adding (joining) existing rooms,
 //!    exploring public rooms, or creating new rooms/spaces.
 //! 3. Spaces: a button that toggles the `SpacesBar` (shows/hides it).
-//!    * This is NOT a regular radio button, it's a separate toggle.
+//!    * Its icon is badged with the avatar of the currently selected space. The caret next to it
+//!      points up or down, depending on whether tapping it shows or hides the `SpacesBar`.
+//!    * This is NOT a regular radio button. It's marked as the selected tab while
+//!      a space is shown, but tapping it never navigates anywhere by itself.
+//!    * The `SpacesBar` hides again once the user goes anywhere, e.g., to another tab or space.
 //!    * This is only shown in Mobile view mode, because the `SpacesBar` is always shown
 //!      within the NavigationTabBar itself in Desktop view mode.
 //! 4. Profile/Settings (user profile avatar): the `ProfileIcon` with a
@@ -34,13 +38,15 @@
 use makepad_widgets::*;
 use serde::{Deserialize, Serialize};
 use crate::{
+    app::{AppState, AppStateAction},
     login::login_screen::LoginAction,
     logout::logout_confirm_modal::LogoutAction,
     profile::{
         user_profile::UserProfile,
         user_profile_cache::{self, UserProfileUpdate},
     },
-    home::{home_screen::effective_is_desktop, nav_bar_pill::{NavBarPill, PillState, ShowSpacesBarFromPillAction}, rooms_list::RoomsListRef, spaces_bar::SpacesBarWidgetExt},
+    home::{home_screen::effective_is_desktop, nav_bar_pill::{NavBarPill, PillState, ShowSpacesBarFromPillAction}, rooms_list::{RoomAvatarUpdated, RoomsListRef}, spaces_bar::{SpacesBarRef, SpacesBarWidgetExt}},
+    room::RoomAvatar,
     settings::app_preferences::{AppPreferencesAction, ViewModeOverride},
     shared::{
         avatar::{AvatarState, TextAvatarBgColor, AvatarWidgetExt},
@@ -157,13 +163,75 @@ script_mod! {
         }
     }
 
-    // Built on `NavigationTabButton` so it shares the size/padding and
-    // hover animation. Its toggling is independent of navigation selection,
-    // so the parent never calls `set_selected` on it.
-    mod.widgets.ToggleSpacesBarButton = mod.widgets.NavigationTabButton {
-        tooltip_text: "Toggle Spaces"
-        icon_box := mod.widgets.NavigationTabIcon {
-            icon +: { draw_icon +: { svg: (ICON_SQUARES) } }
+    // An icon that's badged with the selected space's avatar, next to a caret that shows whether the SpacesBar is open.
+    mod.widgets.ToggleSpacesBarButton = #(ToggleSpacesBarButton::register_widget(vm)) {
+        ..mod.widgets.NavigationBarButton
+
+        // Use the same size/shape bounds as other buttons in the NavigationTabBar
+        width: Fill,
+        height: (NAVIGATION_TAB_BAR_SIZE - 4)
+        margin: 2,
+        flow: Right
+
+        icon_with_badge := View {
+            width: 30, height: 30
+            flow: Overlay
+            // The badge reaches past the icon's bottom right corner.
+            clip_x: false, clip_y: false
+
+            icon_box := mod.widgets.NavigationTabIcon {
+                width: Fill, height: Fill
+                icon +: { draw_icon +: { svg: (ICON_SQUARES) } }
+            }
+            // Shown instead while a space is selected. This icon has a round gap for the badge.
+            badged_icon_box := mod.widgets.NavigationTabIcon {
+                width: Fill, height: Fill
+                visible: false
+                icon +: { draw_icon +: { svg: (ICON_SQUARES_BADGED) } }
+            }
+            badge_box := View {
+                width: 24, height: 24
+                margin: Inset{left: 12, top: 12}
+                space_avatar := Avatar {
+                    width: Fill, height: Fill
+                    visible: false
+                    // This has the same colors as in the SpacesBar.
+                    text_view +: {
+                        draw_bg.color: (COLOR_FG_DISABLED),
+                        text +: {
+                            draw_text +: {
+                                text_style: theme.font_regular { font_size: 9.6 },
+                                color: (COLOR_TEXT_ON_ACCENT),
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        caret := View {
+            width: 11, height: 7
+            // This is level with the icon's top right square.
+            margin: Inset{left: 4, bottom: 16.4}
+            show_bg: true
+            draw_bg +: {
+                color: (COLOR_NAVIGATION_TAB_FG)
+                // How much of the SpacesBar is in view. The caret points up at 0 and down at 1.
+                shown_fraction: uniform(0.0)
+                pixel: fn() {
+                    let sdf = Sdf2d.viewport(self.pos * self.rect_size)
+                    // This scales along with the caret when the nav bar shrinks into its pill.
+                    let half_line = self.rect_size.x * 0.12
+                    let top = half_line
+                    let bottom = self.rect_size.y - half_line
+                    let ends_y = mix(bottom, top, self.shown_fraction)
+                    sdf.move_to(half_line, ends_y)
+                    sdf.line_to(self.rect_size.x * 0.5, mix(top, bottom, self.shown_fraction))
+                    sdf.line_to(self.rect_size.x - half_line, ends_y)
+                    sdf.stroke(self.color, half_line)
+                    return sdf.result
+                }
+            }
         }
     }
 
@@ -232,9 +300,9 @@ script_mod! {
                 CachedWidget {
                     add_room_button := mod.widgets.AddRoomButton {}
                 }
-
-                toggle_spaces_bar_button := mod.widgets.ToggleSpacesBarButton {}
-
+                CachedWidget {
+                    toggle_spaces_bar_button := mod.widgets.ToggleSpacesBarButton {}
+                }
                 CachedWidget {
                     profile_icon := mod.widgets.ProfileIcon {}
                 }
@@ -422,6 +490,71 @@ impl ProfileIconRef {
 }
 
 
+/// The mobile nav bar's button that shows or hides the `SpacesBar`.
+///
+/// Its icon is badged with the selected space's avatar, if a space is selected.
+/// The caret next to it points up if tapping this button shows the `SpacesBar`, or down if that hides it.
+#[derive(Script, ScriptHook, Widget)]
+pub struct ToggleSpacesBarButton {
+    #[deref] pub inner: NavigationBarButton,
+}
+
+impl Widget for ToggleSpacesBarButton {
+    fn handle_event(&mut self, cx: &mut Cx, event: &Event, scope: &mut Scope) {
+        // Another space might be selected now, or the selected space might have a new name or avatar.
+        if let Event::Actions(actions) = event
+            && actions.iter().any(|action|
+                matches!(action.downcast_ref(), Some(NavigationBarAction::TabSelected(_)))
+                    || matches!(action.downcast_ref(), Some(AppStateAction::RoomNameUpdated(_)))
+                    || action.downcast_ref::<RoomAvatarUpdated>().is_some()
+            )
+        {
+            self.redraw(cx);
+        }
+        self.inner.handle_event(cx, event, scope);
+    }
+
+    fn draw_walk(&mut self, cx: &mut Cx2d, scope: &mut Scope, walk: Walk) -> DrawStep {
+        // A space stays selected while AddRoom or Settings is shown, but then it isn't the selected tab.
+        let selected_space = cx.get_global_ref::<RoomsListRef>().and_then(|rooms_list| rooms_list.get_selected_space());
+        let is_selected_tab = scope.data.get::<AppState>()
+            .is_some_and(|app_state| matches!(app_state.selected_tab, SelectedTab::Space { .. }));
+        self.inner.set_selected(cx, is_selected_tab);
+
+        let space_avatar = self.inner.view.avatar(cx, ids!(space_avatar));
+        space_avatar.set_visible(cx, selected_space.is_some());
+        self.inner.view.view(cx, ids!(badged_icon_box)).set_visible(cx, selected_space.is_some());
+        self.inner.view.view(cx, ids!(icon_box)).set_visible(cx, selected_space.is_none());
+        if let Some(space) = selected_space {
+            let avatar = cx.get_global_ref::<SpacesBarRef>()
+                .and_then(|spaces_bar| spaces_bar.get_space_avatar(space.room_id()))
+                .unwrap_or_else(|| RoomAvatar::new(&space, None, &[]));
+            space_avatar.show_room(cx, &avatar, None);
+            self.inner.set_tooltip_text(format!("Selected space: \"{}\".\n\nClick/tap to show or hide all spaces.", space.display()));
+        } else {
+            self.inner.set_tooltip_text("Toggle Spaces");
+        }
+
+        // On a very narrow screen, there's only room for the icon.
+        let icon = self.inner.view.view(cx, ids!(icon_with_badge));
+        let caret = self.inner.view.view(cx, ids!(caret));
+        let width_of = |walk: Walk| walk.margin.left + walk.width.to_fixed().unwrap_or_default();
+        let content_width = width_of(icon.walk(cx)) + width_of(caret.walk(cx));
+        let is_caret_visible = content_width <= cx.peek_walk_turtle(walk).size.x;
+        caret.set_visible(cx, is_caret_visible);
+
+        self.inner.draw_walk(cx, scope, walk)
+    }
+}
+
+impl ToggleSpacesBarButtonRef {
+    /// See [`NavigationBarButton::clicked`].
+    pub fn clicked(&self, actions: &Actions) -> bool {
+        self.borrow().is_some_and(|inner| inner.inner.clicked(actions))
+    }
+}
+
+
 /// The tab bar with buttons that navigate through top-level app pages.
 ///
 /// * In the "desktop" (wide) layout, this is a vertical bar on the left.
@@ -531,7 +664,7 @@ impl Widget for NavigationTabBar {
                 }
             }
 
-            if self.view.navigation_bar_button(cx, ids!(toggle_spaces_bar_button)).clicked(actions) {
+            if self.view.toggle_spaces_bar_button(cx, ids!(toggle_spaces_bar_button)).clicked(actions) {
                 if self.pill.state.is_shrunk {
                     cx.action(ShowSpacesBarFromPillAction);
                 } else {
@@ -574,6 +707,17 @@ impl NavigationTabBarRef {
     pub fn set_pill_state(&self, state: PillState) {
         if let Some(mut inner) = self.borrow_mut() {
             inner.pill.state = state;
+        }
+    }
+
+    /// Flips the `ToggleSpacesBarButton`'s caret as far as the `SpacesBar` is in view, from 0 to 1.
+    ///
+    /// This only has an effect once the mobile bar has been drawn.
+    pub fn set_spaces_bar_shown_fraction(&self, cx: &mut Cx, fraction: f64) {
+        if let Some(inner) = self.borrow()
+            && let Some(mut caret) = inner.view.view(cx, ids!(toggle_spaces_bar_button.caret)).borrow_mut()
+        {
+            caret.draw_bg.set_uniform_on_area(cx, id!(shown_fraction), &[fraction as f32]);
         }
     }
 
