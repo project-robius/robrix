@@ -1,7 +1,7 @@
 //! The highlight of a message that the user just jumped to, e.g., by clicking on a reply's preview of it.
 //!
 //! It makes that message impossible to miss: the message jumps to the side and gets a ring and a glow
-//! that flashes a few times, while the rest of the timeline gets darker.
+//! that flashes twice, while the rest of the timeline gets darker.
 //!
 //! The timeline draws this rather than the message, since most of it is around the message,
 //! where nothing in the timeline's list can be drawn by one of its items.
@@ -18,14 +18,14 @@ use super::{
 };
 
 /// How many times the glow flashes.
-const NUM_FLASHES: f64 = 3.0;
+const NUM_FLASHES: f64 = 2.0;
 /// How long each of those flashes takes, in seconds.
 const FLASH_DURATION: f64 = 0.8;
 /// How long the ring and the glow take to fade out after the last flash, in seconds.
 const FADE_OUT_DURATION: f64 = 1.2;
 /// How long the rest of the timeline stays dark, in seconds, unless the user scrolls away from the message before that.
 /// It gets lighter during the last flash, so that the user can read on.
-const DIM_DURATION: f64 = 1.8;
+const DIM_DURATION: f64 = 1.0;
 /// How long it takes to get as light as usual again after that, in seconds.
 const DIM_FADE_OUT_DURATION: f64 = 0.8;
 /// When the message starts to jump, which is once the user can see that it's highlighted, in seconds.
