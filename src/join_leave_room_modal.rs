@@ -503,7 +503,7 @@ impl JoinLeaveRoomModal {
                 );
                 tip_button = "Reject";
                 warning = cx.get_global::<RoomsListRef>().is_room_private(invite.room_id())
-                    .then_some("This is a private room, so you won't be able to join it without being re-invited.");
+                    .then_some("This is a private room. You can't join it without another invite.");
             }
             JoinLeaveModalKind::JoinRoom { details, is_space, .. } => {
                 title = if *is_space {
@@ -528,7 +528,7 @@ impl JoinLeaveRoomModal {
                 // If nobody's left in the room, there's nobody to re-invite the user either.
                 let can_be_reinvited = !impact.leaves_nobody_behind();
                 warning = (can_be_reinvited && cx.get_global::<RoomsListRef>().is_room_private(details.room_id()))
-                    .then_some("This is a private room, so you won't be able to join it again without being re-invited.");
+                    .then_some("This is a private room. You can't re-join it without an invite.");
             }
         }
 
