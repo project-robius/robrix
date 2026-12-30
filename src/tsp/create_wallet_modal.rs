@@ -7,8 +7,6 @@ use crate::tsp::{self, TspWalletMetadata};
 
 
 script_mod! {
-    link tsp_enabled
-
     use mod.prelude.widgets.*
     use mod.widgets.*
 

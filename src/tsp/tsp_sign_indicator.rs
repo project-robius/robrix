@@ -5,8 +5,6 @@ use makepad_widgets::*;
 use crate::utils;
 
 script_mod! {
-    link tsp_enabled
-
     use mod.prelude.widgets.*
     use mod.widgets.*
 
