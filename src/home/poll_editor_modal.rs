@@ -148,9 +148,9 @@ script_mod! {
                 text: "Add an answer"
             }
 
-            multiple_choice_toggle := FormToggle { text: "Let people choose more than one answer" }
+            multiple_choice_toggle := FormToggle { text: "Allow more than one answer" }
 
-            disclosed_toggle := FormToggle { text: "Show the results before the poll ends" }
+            disclosed_toggle := FormToggle { text: "Show results before the poll ends" }
             FieldDescription { text: "People can see the results once they vote. Otherwise, nobody sees them until the poll ends." }
         }
 
