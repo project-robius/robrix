@@ -5536,15 +5536,27 @@ dependencies = [
 [[package]]
 name = "robius-common"
 version = "0.3.1"
-source = "git+https://github.com/project-robius/robius#6a381792753b4582fc301ef23949ac7ab47d886d"
+source = "git+https://github.com/project-robius/robius#9c655c4bd02717a80144e3a88cded86d4776cfd9"
 dependencies = [
  "windows 0.56.0",
 ]
 
 [[package]]
+name = "robius-device-info"
+version = "0.3.1"
+source = "git+https://github.com/project-robius/robius#9c655c4bd02717a80144e3a88cded86d4776cfd9"
+dependencies = [
+ "cfg-if 1.0.4 (registry+https://github.com/rust-lang/crates.io-index)",
+ "jni",
+ "objc2",
+ "objc2-foundation",
+ "robius-android-env",
+]
+
+[[package]]
 name = "robius-directories"
 version = "6.0.2"
-source = "git+https://github.com/project-robius/robius#6a381792753b4582fc301ef23949ac7ab47d886d"
+source = "git+https://github.com/project-robius/robius#9c655c4bd02717a80144e3a88cded86d4776cfd9"
 dependencies = [
  "dirs-sys",
  "jni",
@@ -5554,7 +5566,7 @@ dependencies = [
 [[package]]
 name = "robius-file-picker"
 version = "0.3.1"
-source = "git+https://github.com/project-robius/robius#6a381792753b4582fc301ef23949ac7ab47d886d"
+source = "git+https://github.com/project-robius/robius#9c655c4bd02717a80144e3a88cded86d4776cfd9"
 dependencies = [
  "android-build",
  "block2",
@@ -5576,7 +5588,7 @@ dependencies = [
 [[package]]
 name = "robius-haptics"
 version = "0.3.1"
-source = "git+https://github.com/project-robius/robius#6a381792753b4582fc301ef23949ac7ab47d886d"
+source = "git+https://github.com/project-robius/robius#9c655c4bd02717a80144e3a88cded86d4776cfd9"
 dependencies = [
  "dispatch2",
  "jni",
@@ -5596,7 +5608,7 @@ dependencies = [
 [[package]]
 name = "robius-location"
 version = "0.3.1"
-source = "git+https://github.com/project-robius/robius#6a381792753b4582fc301ef23949ac7ab47d886d"
+source = "git+https://github.com/project-robius/robius#9c655c4bd02717a80144e3a88cded86d4776cfd9"
 dependencies = [
  "android-build",
  "cfg-if 1.0.4 (registry+https://github.com/rust-lang/crates.io-index)",
@@ -5614,7 +5626,7 @@ dependencies = [
 [[package]]
 name = "robius-media-metadata"
 version = "0.3.1"
-source = "git+https://github.com/project-robius/robius#6a381792753b4582fc301ef23949ac7ab47d886d"
+source = "git+https://github.com/project-robius/robius#9c655c4bd02717a80144e3a88cded86d4776cfd9"
 dependencies = [
  "cfg-if 1.0.4 (registry+https://github.com/rust-lang/crates.io-index)",
  "jni",
@@ -5631,7 +5643,7 @@ dependencies = [
 [[package]]
 name = "robius-notifications"
 version = "0.3.1"
-source = "git+https://github.com/project-robius/robius#6a381792753b4582fc301ef23949ac7ab47d886d"
+source = "git+https://github.com/project-robius/robius#9c655c4bd02717a80144e3a88cded86d4776cfd9"
 dependencies = [
  "android-build",
  "block2",
@@ -5656,7 +5668,7 @@ dependencies = [
 [[package]]
 name = "robius-open"
 version = "0.3.1"
-source = "git+https://github.com/project-robius/robius#6a381792753b4582fc301ef23949ac7ab47d886d"
+source = "git+https://github.com/project-robius/robius#9c655c4bd02717a80144e3a88cded86d4776cfd9"
 dependencies = [
  "block2",
  "cfg-if 1.0.4 (registry+https://github.com/rust-lang/crates.io-index)",
@@ -5674,7 +5686,7 @@ dependencies = [
 [[package]]
 name = "robius-push"
 version = "0.3.1"
-source = "git+https://github.com/project-robius/robius#6a381792753b4582fc301ef23949ac7ab47d886d"
+source = "git+https://github.com/project-robius/robius#9c655c4bd02717a80144e3a88cded86d4776cfd9"
 dependencies = [
  "aes-gcm",
  "android-build",
@@ -5703,7 +5715,7 @@ dependencies = [
 [[package]]
 name = "robius-share"
 version = "0.3.1"
-source = "git+https://github.com/project-robius/robius#6a381792753b4582fc301ef23949ac7ab47d886d"
+source = "git+https://github.com/project-robius/robius#9c655c4bd02717a80144e3a88cded86d4776cfd9"
 dependencies = [
  "android-build",
  "cfg-if 1.0.4 (registry+https://github.com/rust-lang/crates.io-index)",
@@ -5722,7 +5734,7 @@ dependencies = [
 [[package]]
 name = "robius-speech"
 version = "0.3.1"
-source = "git+https://github.com/project-robius/robius#6a381792753b4582fc301ef23949ac7ab47d886d"
+source = "git+https://github.com/project-robius/robius#9c655c4bd02717a80144e3a88cded86d4776cfd9"
 dependencies = [
  "jni",
  "robius-android-env",
@@ -5732,7 +5744,7 @@ dependencies = [
 [[package]]
 name = "robius-theme"
 version = "0.3.1"
-source = "git+https://github.com/project-robius/robius#6a381792753b4582fc301ef23949ac7ab47d886d"
+source = "git+https://github.com/project-robius/robius#9c655c4bd02717a80144e3a88cded86d4776cfd9"
 dependencies = [
  "dispatch2",
  "jni",
@@ -5746,7 +5758,7 @@ dependencies = [
 [[package]]
 name = "robius-url-handler"
 version = "0.3.1"
-source = "git+https://github.com/project-robius/robius#6a381792753b4582fc301ef23949ac7ab47d886d"
+source = "git+https://github.com/project-robius/robius#9c655c4bd02717a80144e3a88cded86d4776cfd9"
 dependencies = [
  "block2",
  "cfg-if 1.0.4 (registry+https://github.com/rust-lang/crates.io-index)",
@@ -5774,7 +5786,7 @@ dependencies = [
 [[package]]
 name = "robius-web-auth-session"
 version = "0.3.1"
-source = "git+https://github.com/project-robius/robius#6a381792753b4582fc301ef23949ac7ab47d886d"
+source = "git+https://github.com/project-robius/robius#9c655c4bd02717a80144e3a88cded86d4776cfd9"
 dependencies = [
  "block2",
  "cfg-if 1.0.4 (registry+https://github.com/rust-lang/crates.io-index)",
@@ -5823,6 +5835,7 @@ dependencies = [
  "rand 0.8.5",
  "rangemap",
  "reqwest 0.12.28",
+ "robius-device-info",
  "robius-directories",
  "robius-file-picker",
  "robius-haptics",
