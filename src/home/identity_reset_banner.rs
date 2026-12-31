@@ -101,6 +101,13 @@ impl Widget for IdentityResetBanner {
     }
 
     fn draw_walk(&mut self, cx: &mut Cx2d, scope: &mut Scope, walk: Walk) -> DrawStep {
+        let border_color = if self.reset.as_ref().is_some_and(|reset| reset.was_verified) {
+            self.border_color_was_verified
+        } else {
+            self.border_color_was_not_verified
+        };
+        // Set this each time we're drawn, because a reload resets it.
+        self.view.draw_bg.set_dyn_instance(cx, id!(border_color), &[border_color.x, border_color.y, border_color.z, border_color.w]);
         self.view.draw_walk(cx, scope, walk)
     }
 }
@@ -119,15 +126,14 @@ impl IdentityResetBanner {
             Some(display_name) => format!("{display_name}'s ({})", reset.user_id),
             None => format!("{}'s", reset.user_id),
         };
-        let (text, border_color) = if reset.was_verified {
-            (format!("{name} verified identity was reset."), self.border_color_was_verified)
+        let text = if reset.was_verified {
+            format!("{name} verified identity was reset.")
         } else {
-            (format!("{name} identity was reset."), self.border_color_was_not_verified)
+            format!("{name} identity was reset.")
         };
         self.view.label(cx, ids!(message_label)).set_text(cx, &text);
         self.view.button(cx, ids!(button_row.withdraw_verification_button)).set_visible(cx, reset.was_verified);
         self.view.button(cx, ids!(button_row.dismiss_button)).set_visible(cx, !reset.was_verified);
-        self.view.draw_bg.set_dyn_instance(cx, id!(border_color), &[border_color.x, border_color.y, border_color.z, border_color.w]);
         self.reset = Some(reset);
         self.view.set_visible(cx, true);
         self.redraw(cx);
