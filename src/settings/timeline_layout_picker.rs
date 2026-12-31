@@ -4,8 +4,8 @@ use makepad_widgets::*;
 
 use crate::{
     home::speech_bubble::{
-        AVATAR_MARGIN_LEFT, AVATAR_SIZE, DrawSpeechBubble, GAP_AFTER_NAME, GROUP_SPACING,
-        JOINED_SPACING, LEFT_BUBBLE_MARGIN, RIGHT_BUBBLE_MARGIN, TAIL_WIDTH, TEXT_INSET,
+        AVATAR_OVERHANG, AVATAR_SIZE, BUBBLE_MARGIN, DrawSpeechBubble, GAP_AFTER_NAME,
+        GROUP_SPACING, JOINED_SPACING, NAME_INSET, TAIL_WIDTH, TEXT_INSET,
     },
     settings::app_preferences::TimelineLayout,
 };
@@ -259,11 +259,20 @@ impl TimelineLayoutPicker {
         const MESSAGES: [(&str, &[&str]); 2] = [("Alice", &["Lunch?"]), ("You", &["Sure!", "At noon?"])];
 
         let has_bubbles = layout == TimelineLayout::SpeechBubbles;
+        // How far the avatar and the text are from the sender's side of the timeline, how big the avatar is,
+        // and the space before and beneath the name. In a bubble, only the name is beside the avatar.
+        let (avatar_margin, text_margin, avatar_size, name_spacing) = if has_bubbles {
+            (BUBBLE_MARGIN - AVATAR_OVERHANG, BUBBLE_MARGIN + TEXT_INSET.x, AVATAR_SIZE, dvec2(NAME_INSET - TEXT_INSET.x, GAP_AFTER_NAME))
+        } else {
+            (7.0, 54.0, 36.0, dvec2(0.0, 1.0))
+        };
         let timeline_width = width / scale;
         let to_preview = |x: f64, y: f64| origin + dvec2(x, y) * scale;
-        for draw_text in [&mut self.draw_initial, &mut self.draw_name, &mut self.draw_message] {
+        for draw_text in [&mut self.draw_name, &mut self.draw_message] {
             draw_text.font_scale = scale as f32;
         }
+        let initial_scale = scale * avatar_size / 36.0;
+        self.draw_initial.font_scale = initial_scale as f32;
 
         let mut y = 0.0;
         for (sender, texts) in MESSAGES {
@@ -280,15 +289,18 @@ impl TimelineLayoutPicker {
             let mut name_size = DVec2::default();
             if shows_sender {
                 let avatar = Rect {
-                    pos: to_preview(x_of(AVATAR_MARGIN_LEFT, AVATAR_SIZE), y),
-                    size: dvec2(AVATAR_SIZE, AVATAR_SIZE) * scale,
+                    pos: to_preview(x_of(avatar_margin, avatar_size), y),
+                    size: dvec2(avatar_size, avatar_size) * scale,
                 };
                 self.draw_avatar.color = if is_own { self.avatar_color_own } else { self.avatar_color };
                 self.draw_avatar.draw_abs(cx, avatar);
                 let initial = &sender[..1];
-                let initial_size = text_size(cx, &self.draw_initial, initial, None) * scale;
+                let initial_size = text_size(cx, &self.draw_initial, initial, None) * initial_scale;
                 self.draw_initial.draw_abs(cx, avatar.pos + (avatar.size - initial_size) * 0.5, initial);
-                name_size = text_size(cx, &self.draw_name, sender, None) + dvec2(0.0, GAP_AFTER_NAME);
+                name_size = text_size(cx, &self.draw_name, sender, None) + name_spacing;
+                if has_bubbles {
+                    y += AVATAR_OVERHANG;
+                }
             }
 
             for (index, text) in texts.iter().enumerate() {
@@ -300,25 +312,19 @@ impl TimelineLayoutPicker {
                     if !is_first {
                         y += JOINED_SPACING;
                     }
-                    let size = content_size + TEXT_INSET * 2.0 + dvec2(TAIL_WIDTH, 0.0);
-                    let margin = if is_own { RIGHT_BUBBLE_MARGIN } else { LEFT_BUBBLE_MARGIN };
-                    let left = x_of(margin, size.x);
+                    let tail_width = if is_own { TAIL_WIDTH } else { 0.0 };
+                    let size = content_size + TEXT_INSET * 2.0 + dvec2(tail_width, 0.0);
+                    let left = x_of(BUBBLE_MARGIN - tail_width, size.x);
                     self.draw_bubble.color = if is_own { self.bubble_color_own } else { self.bubble_color };
                     self.draw_bubble.set_shape(is_own, !is_first, index + 1 < texts.len(), scale);
                     self.draw_bubble.draw_abs(cx, Rect { pos: to_preview(left, y), size: size * scale });
                     y += TEXT_INSET.y;
                 }
 
-                // Without a bubble, the text starts where the bubble would.
-                let margin = match (has_bubbles, is_own) {
-                    (true, true) => RIGHT_BUBBLE_MARGIN + TAIL_WIDTH + TEXT_INSET.x,
-                    (true, false) => LEFT_BUBBLE_MARGIN + TAIL_WIDTH + TEXT_INSET.x,
-                    (false, _) => LEFT_BUBBLE_MARGIN + TAIL_WIDTH,
-                };
                 if shows_sender && is_first {
-                    self.draw_name.draw_abs(cx, to_preview(x_of(margin, name_size.x), y), sender);
+                    self.draw_name.draw_abs(cx, to_preview(x_of(text_margin, name_size.x) + name_spacing.x, y), sender);
                 }
-                self.draw_message.draw_abs(cx, to_preview(x_of(margin, message_size.x), y + name_size.y), text);
+                self.draw_message.draw_abs(cx, to_preview(x_of(text_margin, message_size.x), y + name_size.y), text);
                 y += content_size.y + if has_bubbles { TEXT_INSET.y } else { 0.0 };
             }
         }
