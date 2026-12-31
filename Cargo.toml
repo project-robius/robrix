@@ -36,6 +36,7 @@ robius-haptics     = { git = "https://github.com/project-robius/robius" }
 robius-location    = { git = "https://github.com/project-robius/robius" }
 robius-media-metadata = { git = "https://github.com/project-robius/robius" }
 robius-open        = { git = "https://github.com/project-robius/robius" }
+robius-proxy       = { git = "https://github.com/project-robius/robius" }
 robius-share       = { git = "https://github.com/project-robius/robius" }
 robius-speech      = { git = "https://github.com/project-robius/robius" }
 ## a git dep until the new robius-theme crate is published.
@@ -76,6 +77,7 @@ matrix-sdk = { git = "https://github.com/matrix-org/matrix-rust-sdk", default-fe
     "sqlite",
     "bundled-sqlite",
     "sso-login",
+    "socks",
     ## The SDK no longer registers a rustls crypto provider unless we ask for one.
     "rustls-aws-lc-rs",
     ## For the account's recently used emoji, which Element and other clients share.
@@ -221,13 +223,14 @@ ruma = { git = "https://github.com/project-robius/ruma.git", branch = "tsp" }
 ## pausing all writes to the databases, and stopping sync only once its last response is saved,
 ## correct unread counts and room previews after ignoring a user, not losing messages when a timeline is cleared,
 ## and fixes for room names, the names of people who left, member counts, unread counts, read receipts, the read marker,
-## date dividers on Android and Windows, rooms that the user left elsewhere, and joining a space's rooms again
+## date dividers on Android and Windows, rooms that the user left elsewhere, joining a space's rooms again,
+## and following the system's proxy settings
 ## (including <https://github.com/matrix-org/matrix-rust-sdk/pull/7651>).
 ## Remove this once they're all merged upstream.
 [patch."https://github.com/matrix-org/matrix-rust-sdk"]
-matrix-sdk = { git = "https://github.com/project-robius/matrix-rust-sdk", branch = "robrix_fast_decryption" }
-matrix-sdk-base = { git = "https://github.com/project-robius/matrix-rust-sdk", branch = "robrix_fast_decryption" }
-matrix-sdk-ui = { git = "https://github.com/project-robius/matrix-rust-sdk", branch = "robrix_fast_decryption" }
+matrix-sdk = { git = "https://github.com/project-robius/matrix-rust-sdk", branch = "robrix_system_proxy" }
+matrix-sdk-base = { git = "https://github.com/project-robius/matrix-rust-sdk", branch = "robrix_system_proxy" }
+matrix-sdk-ui = { git = "https://github.com/project-robius/matrix-rust-sdk", branch = "robrix_system_proxy" }
 
 [build-dependencies]
 toml = "1"
