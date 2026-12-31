@@ -80,7 +80,7 @@ script_mod! {
 }
 
 /// A notice at the bottom of a timeline that says who is typing.
-#[derive(Script, ScriptHook, Widget, Animator)]
+#[derive(Script, Widget, Animator)]
 pub struct TypingNotice {
     #[source] source: ScriptObjectRef,
     #[deref] view: View,
@@ -95,6 +95,14 @@ pub struct TypingNotice {
     #[rust] typing_text: &'static str,
     /// The width that `names` was last fitted into, if it still is.
     #[rust] fitted_width: Option<f64>,
+}
+
+impl ScriptHook for TypingNotice {
+    fn on_after_reload(&mut self, vm: &mut ScriptVm) {
+        // A reload resets our child widgets, so without this, our text would stay invisible.
+        self.fitted_width = None;
+        vm.with_cx_mut(|cx| self.update_opacity(cx));
+    }
 }
 
 impl Widget for TypingNotice {
