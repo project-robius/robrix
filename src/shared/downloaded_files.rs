@@ -1,11 +1,12 @@
 //! Remembers where the user's downloaded attachments were saved, so they can open or share them later.
 
 use std::{collections::BTreeMap, io::ErrorKind, path::{Path, PathBuf}};
-use makepad_widgets::{Cx, error};
+use makepad_widgets::{Cx, WidgetUid, error, widget::WidgetActionCxExt};
 use matrix_sdk::ruma::{MxcUri, OwnedMxcUri};
 use robius_file_picker::PickedFile;
 use serde::{Deserialize, Serialize};
 use crate::{
+    home::room_screen::MessageAction,
     shared::{
         attachment_download::{
             AttachmentFile, DownloadableAttachment, enqueue_share_failed_notification,
@@ -21,20 +22,27 @@ use crate::{
 /// This is part of the `AppState`.
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 #[serde(transparent)]
-pub struct DownloadedFiles(BTreeMap<OwnedMxcUri, DownloadedFile>);
+pub struct DownloadedFiles {
+    files: BTreeMap<OwnedMxcUri, DownloadedFile>,
+    /// The attachment that was most recently saved, or whose [`DownloadedFile::Bookmark`] was most recently restored.
+    /// We can only access such a file while its `PickedFile` exists.
+    #[serde(skip)]
+    accessible_file: Option<(OwnedMxcUri, PickedFile)>,
+}
 
 impl DownloadedFiles {
     /// Returns whether the attachment with the given mxc URI was downloaded (as far as we know).
     pub fn contains(&self, mxc: &MxcUri) -> bool {
-        self.0.contains_key(mxc)
+        self.files.contains_key(mxc)
     }
 
     /// Remembers where the attachment in the given action was saved,
     /// and opens that file if the attachment was downloaded in order to open it.
     pub fn remember(&mut self, saved: &AttachmentSavedAction) {
-        self.0.insert(saved.mxc.clone(), saved.file.clone());
+        self.files.insert(saved.mxc.clone(), saved.file.clone());
+        self.accessible_file = Some((saved.mxc.clone(), saved.picked_file.clone()));
         if saved.open
-            && let Err(e) = open_file(&saved.file, &saved.filename)
+            && let Err(e) = self.open_file(&saved.mxc, &saved.filename)
         {
             enqueue_open_error(&saved.filename, &e);
         }
@@ -42,7 +50,40 @@ impl DownloadedFiles {
 
     /// Adds the given downloads to these, replacing any of these for the same attachments.
     pub fn append(&mut self, newer: Self) {
-        self.0.extend(newer.0);
+        self.files.extend(newer.files);
+        self.accessible_file = newer.accessible_file.or(self.accessible_file.take());
+    }
+
+    /// Starts to restore our access to the file that the given attachment was downloaded to,
+    /// if that's needed before we can open or share it, see [`DownloadedFile::Bookmark`].
+    ///
+    /// If this returns true, the given `action` for that room screen is repeated once that's done.
+    pub fn restore_access(&self, info: &DownloadableAttachment, room_screen_widget_uid: WidgetUid, action: &MessageAction) -> bool {
+        let mxc = media_source_mxc(&info.media_source);
+        let Some(DownloadedFile::Bookmark(bookmark)) = self.files.get(mxc) else { return false };
+        if self.accessible_file.as_ref().is_some_and(|(accessible_mxc, _)| accessible_mxc == mxc) {
+            return false;
+        }
+        let (mxc, bookmark, action) = (mxc.clone(), bookmark.clone(), action.clone());
+        // This can be slow, so don't do it on the main UI thread.
+        std::thread::spawn(move || {
+            let file = PickedFile::from_bookmark(&bookmark)
+                .inspect_err(|e| error!("Failed to restore the access to a downloaded file: {e:?}"))
+                .ok();
+            Cx::post_action(FileAccessRestoredAction { mxc, file, room_screen_widget_uid, action });
+        });
+        true
+    }
+
+    /// Handles the result of [`Self::restore_access()`].
+    pub fn on_access_restored(&mut self, cx: &mut Cx, restored: &FileAccessRestoredAction) {
+        if let Some(file) = &restored.file {
+            self.accessible_file = Some((restored.mxc.clone(), file.clone()));
+        } else {
+            // The file was moved or deleted.
+            self.files.remove(&restored.mxc);
+        }
+        cx.widget_action(restored.room_screen_widget_uid, restored.action.clone());
     }
 
     /// Opens the file that the given attachment was downloaded to, in the default app for its type.
@@ -51,11 +92,11 @@ impl DownloadedFiles {
     /// downloaded, or if that file was moved or deleted, in which case this forgets about it.
     pub fn open(&mut self, info: &DownloadableAttachment) -> bool {
         let mxc = media_source_mxc(&info.media_source);
-        let Some(file) = self.0.get(mxc) else { return false };
-        match open_file(file, &info.filename) {
+        if !self.contains(mxc) { return false }
+        match self.open_file(mxc, &info.filename) {
             Ok(()) => true,
             Err(robius_open::Error::NotFound) => {
-                self.0.remove(mxc);
+                self.files.remove(mxc);
                 false
             }
             Err(e) => {
@@ -71,9 +112,9 @@ impl DownloadedFiles {
     /// downloaded, or if that file was moved or deleted, in which case this forgets about it.
     pub fn share(&mut self, info: &DownloadableAttachment) -> bool {
         let mxc = media_source_mxc(&info.media_source);
-        let Some(file) = self.0.get(mxc) else { return false };
+        if !self.contains(mxc) { return false }
         let filename = &info.filename;
-        let result = match file.location() {
+        let result = match self.location(mxc) {
             Some(location) => share_attachment_file(filename, info.kind, location),
             // A file that we can't find a path for is as good as gone.
             None => Err(robius_share::Error::Io(ErrorKind::NotFound.into())),
@@ -81,7 +122,7 @@ impl DownloadedFiles {
         match result {
             Ok(()) => true,
             Err(robius_share::Error::Io(e)) if e.kind() == ErrorKind::NotFound => {
-                self.0.remove(mxc);
+                self.files.remove(mxc);
                 false
             }
             Err(e) => {
@@ -90,17 +131,40 @@ impl DownloadedFiles {
             }
         }
     }
-}
 
-/// Opens the given file of the attachment with the given name, in the default app for its type.
-fn open_file(file: &DownloadedFile, filename: &str) -> robius_open::Result<()> {
-    // A file that we can't make a URI for is as good as gone.
-    let Some(uri) = file.uri() else { return Err(robius_open::Error::NotFound) };
-    let on_late_failure = {
-        let (uri, filename) = (uri.clone(), filename.to_owned());
-        move || enqueue_open_failed_notification(&uri, &filename)
-    };
-    open_uri(&uri, on_late_failure)
+    /// Opens the file that the attachment with the given mxc URI and name was downloaded to,
+    /// in the default app for its type.
+    fn open_file(&self, mxc: &MxcUri, filename: &str) -> robius_open::Result<()> {
+        let uri = match self.location(mxc) {
+            Some(AttachmentFile::Path(path)) => url::Url::from_file_path(path).ok().map(String::from),
+            Some(AttachmentFile::Uri(uri)) => Some(uri),
+            None => None,
+        };
+        // A file that we can't make a URI for is as good as gone.
+        let Some(uri) = uri else { return Err(robius_open::Error::NotFound) };
+        let on_late_failure = {
+            let (uri, filename) = (uri.clone(), filename.to_owned());
+            move || enqueue_open_failed_notification(&uri, &filename)
+        };
+        open_uri(&uri, on_late_failure)
+    }
+
+    /// Returns where the file is that the attachment with the given mxc URI was downloaded to,
+    /// unless we can't find its path anymore.
+    fn location(&self, mxc: &MxcUri) -> Option<AttachmentFile> {
+        match self.files.get(mxc)? {
+            DownloadedFile::Path(path) => {
+                let path = Path::new(path);
+                let path = if path.is_relative() { std::env::home_dir()?.join(path) } else { path.to_owned() };
+                Some(AttachmentFile::Path(path))
+            }
+            DownloadedFile::Uri(uri) => Some(AttachmentFile::Uri(uri.clone())),
+            DownloadedFile::Bookmark(_) => {
+                let (_, file) = self.accessible_file.as_ref().filter(|(accessible_mxc, _)| accessible_mxc == mxc)?;
+                Some(AttachmentFile::Path(file.path()?.to_owned()))
+            }
+        }
+    }
 }
 
 /// Shows an error for a file that couldn't be opened.
@@ -132,6 +196,9 @@ enum DownloadedFile {
     Path(String),
     /// The file's URI, e.g., a `content://` URI on Android.
     Uri(String),
+    /// What it takes to access the file again, see [`PickedFile::to_bookmark()`].
+    /// This is for a file whose path isn't enough for that, i.e., one outside of Robrix's own folders on iOS.
+    Bookmark(String),
 }
 
 impl DownloadedFile {
@@ -140,30 +207,12 @@ impl DownloadedFile {
         let Some(path) = file.path() else {
             return file.uri().map(|uri| Self::Uri(uri.to_owned()));
         };
-        let relative_path = path_in_home_dir(path);
-        let path = relative_path.as_deref().unwrap_or(path);
         // We couldn't save a path that isn't valid UTF-8 as part of the `AppState`.
-        path.to_str().map(|path| Self::Path(path.to_owned()))
-    }
-
-    /// Returns where this file is, unless we can't find its path anymore.
-    fn location(&self) -> Option<AttachmentFile> {
-        match self {
-            Self::Path(path) => {
-                let path = Path::new(path);
-                let path = if path.is_relative() { std::env::home_dir()?.join(path) } else { path.to_owned() };
-                Some(AttachmentFile::Path(path))
-            }
-            Self::Uri(uri) => Some(AttachmentFile::Uri(uri.clone())),
+        if let Some(relative_path) = path_in_home_dir(path) {
+            return relative_path.to_str().map(|path| Self::Path(path.to_owned()));
         }
-    }
-
-    /// Returns the URI for opening this file.
-    fn uri(&self) -> Option<String> {
-        match self.location()? {
-            AttachmentFile::Path(path) => url::Url::from_file_path(path).ok().map(String::from),
-            AttachmentFile::Uri(uri) => Some(uri),
-        }
+        let bookmark = file.to_bookmark().ok()?;
+        Some(if Path::new(&bookmark) == path { Self::Path(bookmark) } else { Self::Bookmark(bookmark) })
     }
 }
 
@@ -180,10 +229,22 @@ fn path_in_home_dir(path: &Path) -> Option<PathBuf> {
 pub struct AttachmentSavedAction {
     mxc: OwnedMxcUri,
     file: DownloadedFile,
+    picked_file: PickedFile,
     /// The attachment's name, which is shown if opening the file fails.
     filename: String,
     /// Whether to open the file now, since the attachment was downloaded in order to open it.
     open: bool,
+}
+
+/// Posted once [`DownloadedFiles::restore_access()`] is done.
+#[derive(Debug)]
+pub struct FileAccessRestoredAction {
+    mxc: OwnedMxcUri,
+    /// `None` if the file is gone.
+    file: Option<PickedFile>,
+    room_screen_widget_uid: WidgetUid,
+    /// What the user wants to do with the file.
+    action: MessageAction,
 }
 
 /// Remembers that the attachment with the given mxc URI and name was saved to the given file,
@@ -195,11 +256,12 @@ pub struct AttachmentSavedAction {
 /// so the app has saved this by the time the timeline redraws.
 ///
 /// This does nothing if the platform didn't tell us where that file is.
-pub fn remember_downloaded_file(mxc: &OwnedMxcUri, file: &PickedFile, filename: &str, open: bool) {
-    if let Some(file) = DownloadedFile::new(file) {
+pub fn remember_downloaded_file(mxc: &OwnedMxcUri, picked_file: PickedFile, filename: &str, open: bool) {
+    if let Some(file) = DownloadedFile::new(&picked_file) {
         Cx::post_action(AttachmentSavedAction {
             mxc: mxc.clone(),
             file,
+            picked_file,
             filename: filename.to_owned(),
             open,
         });

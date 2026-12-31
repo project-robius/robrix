@@ -16,8 +16,8 @@
 //! 3. Spaces: a button that toggles the `SpacesBar` (shows/hides it).
 //!    * Its icon is badged with the avatar of the currently selected space. The caret next to it
 //!      points up or down, depending on whether tapping it shows or hides the `SpacesBar`.
-//!    * This is NOT a regular radio button. It's marked as the selected tab while
-//!      a space is shown, but tapping it never navigates anywhere by itself.
+//!    * In any other tab, it still shows the previously selected space, but without the caret,
+//!      because tapping it then goes back to that space instead.
 //!    * The `SpacesBar` hides again once the user goes anywhere, e.g., to another tab or space.
 //!    * This is only shown in Mobile view mode, because the `SpacesBar` is always shown
 //!      within the NavigationTabBar itself in Desktop view mode.
@@ -494,6 +494,9 @@ impl ProfileIconRef {
 ///
 /// Its icon is badged with the selected space's avatar, if a space is selected.
 /// The caret next to it points up if tapping this button shows the `SpacesBar`, or down if that hides it.
+///
+/// In any other tab, it shows the previously selected space instead (if any) and has no caret,
+/// because tapping it goes back to that space.
 #[derive(Script, ScriptHook, Widget)]
 pub struct ToggleSpacesBarButton {
     #[deref] pub inner: NavigationBarButton,
@@ -515,33 +518,41 @@ impl Widget for ToggleSpacesBarButton {
     }
 
     fn draw_walk(&mut self, cx: &mut Cx2d, scope: &mut Scope, walk: Walk) -> DrawStep {
-        // A space stays selected while AddRoom or Settings is shown, but then it isn't the selected tab.
-        let selected_space = cx.get_global_ref::<RoomsListRef>().and_then(|rooms_list| rooms_list.get_selected_space());
-        let is_selected_tab = scope.data.get::<AppState>()
-            .is_some_and(|app_state| matches!(app_state.selected_tab, SelectedTab::Space { .. }));
-        self.inner.set_selected(cx, is_selected_tab);
+        let selected_space = scope.data.get::<AppState>().and_then(|app_state| match &app_state.selected_tab {
+            SelectedTab::Space { space_name_id } => Some(space_name_id.clone()),
+            _ => None,
+        });
+        let is_selected = selected_space.is_some();
+        self.inner.set_selected(cx, is_selected);
 
+        let shown_space = selected_space.or_else(|| get_previously_selected_space(cx));
+        let goes_back_to_space = !is_selected && shown_space.is_some();
         let space_avatar = self.inner.view.avatar(cx, ids!(space_avatar));
-        space_avatar.set_visible(cx, selected_space.is_some());
-        self.inner.view.view(cx, ids!(badged_icon_box)).set_visible(cx, selected_space.is_some());
-        self.inner.view.view(cx, ids!(icon_box)).set_visible(cx, selected_space.is_none());
-        if let Some(space) = selected_space {
+        space_avatar.set_visible(cx, shown_space.is_some());
+        self.inner.view.view(cx, ids!(badged_icon_box)).set_visible(cx, shown_space.is_some());
+        self.inner.view.view(cx, ids!(icon_box)).set_visible(cx, shown_space.is_none());
+        if let Some(space) = shown_space {
             let avatar = cx.get_global_ref::<SpacesBarRef>()
                 .and_then(|spaces_bar| spaces_bar.get_space_avatar(space.room_id()))
                 .unwrap_or_else(|| RoomAvatar::new(&space, None, &[]));
             space_avatar.show_room(cx, &avatar, None);
-            self.inner.set_tooltip_text(format!("Selected space: \"{}\".\n\nClick/tap to show or hide all spaces.", space.display()));
+            self.inner.set_tooltip_text(if goes_back_to_space {
+                format!("Go back to \"{}\".\n\nDouble-click/tap to show all spaces.", space.display())
+            } else {
+                format!("Selected space: \"{}\".\n\nClick/tap to show or hide all spaces.", space.display())
+            });
         } else {
             self.inner.set_tooltip_text("Toggle Spaces");
         }
 
-        // On a very narrow screen, there's only room for the icon.
+        // There's no caret if a tap goes back to a space instead of showing the SpacesBar,
+        // or if a very narrow screen only has room for the icon. The icon is centered then.
         let icon = self.inner.view.view(cx, ids!(icon_with_badge));
         let caret = self.inner.view.view(cx, ids!(caret));
         let width_of = |walk: Walk| walk.margin.left + walk.width.to_fixed().unwrap_or_default();
         let content_width = width_of(icon.walk(cx)) + width_of(caret.walk(cx));
-        let is_caret_visible = content_width <= cx.peek_walk_turtle(walk).size.x;
-        caret.set_visible(cx, is_caret_visible);
+        let has_room_for_caret = content_width <= cx.peek_walk_turtle(walk).size.x;
+        caret.set_visible(cx, has_room_for_caret && !goes_back_to_space);
 
         self.inner.draw_walk(cx, scope, walk)
     }
@@ -665,7 +676,13 @@ impl Widget for NavigationTabBar {
             }
 
             if self.view.toggle_spaces_bar_button(cx, ids!(toggle_spaces_bar_button)).clicked(actions) {
-                if self.pill.state.is_shrunk {
+                // From any other tab, this button goes back to the previously selected space, as if it was that space's tab.
+                if !matches!(self.selected_tab, SelectedTab::Space { .. })
+                    && let Some(space_name_id) = get_previously_selected_space(cx)
+                {
+                    self.apply_selected_tab(cx, Some(SelectedTab::Space { space_name_id: space_name_id.clone() }));
+                    cx.action(NavigationBarAction::GoToSpace { space_name_id });
+                } else if self.pill.state.is_shrunk {
                     cx.action(ShowSpacesBarFromPillAction);
                 } else {
                     cx.action(NavigationBarAction::ToggleSpacesBar);
@@ -819,6 +836,11 @@ pub enum NavigationBarAction {
     PrepareSettings,
 }
 
+
+/// Returns the space that the user can go back to from another tab, if any.
+fn get_previously_selected_space(cx: &Cx) -> Option<RoomNameId> {
+    cx.get_global_ref::<SpacesBarRef>()?.get_previously_selected_space()
+}
 
 /// Returns the current user's profile, if available, and otherwise fetches it.
 pub fn get_own_profile(cx: &mut Cx) -> Option<UserProfile> {

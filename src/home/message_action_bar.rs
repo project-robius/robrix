@@ -279,15 +279,15 @@ impl MessageActionBarRef {
         )
     }
 
-    /// Returns which of this bar's buttons was clicked in the given `actions`, if any,
-    /// along with the window-absolute rect just beneath that button, where a menu or emoji picker that it opens should go.
-    pub fn clicked(&self, cx: &mut Cx, actions: &Actions) -> Option<(ActionBarButton, Rect)> {
+    /// Returns which of this bar's buttons was clicked in the given `actions`, if any, along with the modifier keys held during the click
+    /// and the window-absolute rect just beneath that button, where a menu or emoji picker that it opens should go.
+    pub fn clicked(&self, cx: &mut Cx, actions: &Actions) -> Option<(ActionBarButton, KeyModifiers, Rect)> {
         let inner = self.borrow()?;
         BUTTONS.iter().find_map(|(id, _, kind)| {
             let button = inner.view.button(cx, &[*id]);
-            button.clicked(actions).then(|| {
+            button.clicked_modifiers(actions).map(|modifiers| {
                 let rect = button.area().clipped_rect(cx);
-                (*kind, Rect { pos: dvec2(rect.pos.x, rect.pos.y + rect.size.y + POPUP_GAP), size: dvec2(rect.size.x, 0.0) })
+                (*kind, modifiers, Rect { pos: dvec2(rect.pos.x, rect.pos.y + rect.size.y + POPUP_GAP), size: dvec2(rect.size.x, 0.0) })
             })
         })
     }

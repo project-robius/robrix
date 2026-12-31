@@ -16,7 +16,7 @@ use crate::home::room_image_viewer::ImageViewerFetchAction;
 use crate::utils::{self, format_decimal_file_size};
 use thiserror::Error;
 use crate::{
-    shared::{attachment_download::{DownloadableAttachment, media_source_mxc, save_loaded_attachment, share_loaded_attachment, start_attachment_download, start_attachment_share}, avatar::AvatarWidgetExt, pinch_zoom::{PinchZoom, ReleasedPress}, timestamp::TimestampWidgetExt},
+    shared::{attachment_download::{DownloadableAttachment, SaveTo, media_source_mxc, save_loaded_attachment, share_loaded_attachment, start_attachment_download, start_attachment_share, track_long_press}, avatar::AvatarWidgetExt, pinch_zoom::{PinchZoom, ReleasedPress}, timestamp::TimestampWidgetExt},
     sliding_sync::TimelineKind,
 };
 
@@ -604,6 +604,7 @@ impl Widget for ImageViewer {
         let had_pointers_down = self.pinch_zoom.has_pointers_down();
         // Block all scrolling, as the image viewer modal is full-screen.
         cx.block_scrolling_except_within(Area::Empty);
+        track_long_press(event, || self.view.button(cx, ids!(download_button)));
         self.view.handle_event(cx, event, scope);
         self.match_event(cx, event);
 
@@ -943,12 +944,13 @@ impl MatchEvent for ImageViewer {
         }
 
         if let Some(info) = self.downloadable.as_ref() {
-            if self.view.button(cx, ids!(download_button)).clicked(actions) {
+            let download_button = self.view.button(cx, ids!(download_button));
+            if let Some(save_to) = SaveTo::from_clicked(cx, &download_button, actions) {
                 was_overlay_button_clicked = true;
                 if let Some(bytes) = self.loaded_bytes.clone() {
-                    save_loaded_attachment(info, bytes);
+                    save_loaded_attachment(info, save_to, bytes);
                 } else {
-                    start_attachment_download(info.clone(), None);
+                    start_attachment_download(info.clone(), save_to, None);
                 }
             }
             if self.view.button(cx, ids!(share_button)).clicked(actions) {
