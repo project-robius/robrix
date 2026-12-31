@@ -8919,10 +8919,15 @@ async fn browser_login_task(
 fn stringify_client_build_error(error: &ClientBuildError) -> String {
     let reason = match error {
         ClientBuildError::Http(HttpError::Reqwest(e)) if !e.is_timeout() => {
-            if e.url().and_then(system_proxy).is_some() {
-                "please check its address, your internet connection, and your system's proxy settings."
-            } else {
-                "please check its address and your internet connection."
+            // iOS and macOS also return this error if the user doesn't let Robrix access their local network.
+            let is_unreachable = std::iter::successors(std::error::Error::source(e), |e| e.source())
+                .filter_map(|e| e.downcast_ref::<io::Error>())
+                .any(|e| e.kind() == io::ErrorKind::HostUnreachable);
+            match (e.url().and_then(system_proxy).is_some(), is_unreachable) {
+                (true, true) => "please check your system's proxy settings, and that Robrix is allowed to access your local network.",
+                (true, false) => "please check its address, your internet connection, and your system's proxy settings.",
+                (false, true) => "please check its address, and that Robrix is allowed to access your local network.",
+                (false, false) => "please check its address and your internet connection.",
             }
         }
         ClientBuildError::Http(e) => stringify_http_error(e),

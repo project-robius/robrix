@@ -421,6 +421,10 @@ impl Widget for LoginScreen {
             self.homeserver_query_timer = Timer::empty();
             self.query_login_methods(cx);
         }
+        // The user may have just fixed the problem outside of Robrix, e.g., by letting it access their local network.
+        if let Event::AppActiveChanged(true) = event {
+            self.retry_failed_query(cx);
+        }
         self.match_event(cx, event);
     }
 
@@ -723,6 +727,17 @@ impl LoginScreen {
         self.queried_homeserver = Some(homeserver.clone());
         self.show_login_methods(cx, LoginMethodsState::Querying);
         submit_async_request(MatrixRequest::QueryLoginMethods { homeserver });
+    }
+
+    /// Repeats the last query if it failed, but keeps showing its error until there's a new result.
+    fn retry_failed_query(&mut self, cx: &mut Cx) {
+        let homeserver = self.homeserver_to_use(cx);
+        if self.view.button(cx, ids!(retry_button)).visible()
+            // We never query an invalid address, so there's nothing to repeat.
+            && self.queried_homeserver.as_deref().unwrap_or_default() == homeserver
+        {
+            submit_async_request(MatrixRequest::QueryLoginMethods { homeserver });
+        }
     }
 
     /// Updates the login screen to show the various sections that represent supported login methods.
