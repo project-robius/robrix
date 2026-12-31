@@ -135,12 +135,10 @@ fn use_android_tls_roots(builder: matrix_sdk::ClientBuilder) -> matrix_sdk::Clie
 }
 
 /// Returns the proxy that the system's settings choose for `url`, if any.
-fn system_proxy(url: &Url) -> Option<robius_proxy::Proxy> {
+fn system_proxy(url: &Url) -> robius_proxy::Result<Option<robius_proxy::Proxy>> {
     // This can take a few seconds if the settings refer to a script, so let another thread take over our tasks.
-    tokio::task::block_in_place(|| robius_proxy::proxy_for_url(url.as_str())).unwrap_or_else(|e| {
-        warning!("Couldn't get the system's proxy for {url}: {e}.");
-        None
-    })
+    tokio::task::block_in_place(|| robius_proxy::proxy_for_url(url.as_str()))
+        .inspect_err(|e| warning!("Couldn't get the system's proxy for {url}: {e}."))
 }
 
 /// Creates and returns a `ClientBuilder` configured with every setting Robrix needs.
@@ -179,7 +177,7 @@ pub(crate) fn base_client_builder(db_path: &Path, passphrase: &str, process_name
         .user_agent(user_agent())
         // The settings can change at any time, so this is called for each new connection.
         .custom_proxy(|url| {
-            let proxy = system_proxy(url)?;
+            let proxy = system_proxy(url).ok().flatten()?;
             log!("Connecting to {url} through the system's proxy, {proxy}.");
             Url::parse(&proxy.url()).ok()
         })
@@ -8919,10 +8917,17 @@ async fn browser_login_task(
 fn stringify_client_build_error(error: &ClientBuildError) -> String {
     let reason = match error {
         ClientBuildError::Http(HttpError::Reqwest(e)) if !e.is_timeout() => {
-            if e.url().and_then(system_proxy).is_some() {
-                "please check its address, your internet connection, and your system's proxy settings."
-            } else {
-                "please check its address and your internet connection."
+            // iOS and macOS also return this error if the user doesn't let Robrix access their local network.
+            let is_unreachable = std::iter::successors(std::error::Error::source(e), |e| e.source())
+                .filter_map(|e| e.downcast_ref::<io::Error>())
+                .any(|e| e.kind() == io::ErrorKind::HostUnreachable);
+            match (e.url().map(system_proxy), is_unreachable) {
+                // The settings refer to a script that can't be read. It may be on the local network, too.
+                (Some(Err(robius_proxy::Error::Unavailable(_))), _) => "please check its address, your internet connection, your system's proxy settings, and that Robrix is allowed to access your local network.",
+                (Some(Ok(Some(_))), true) => "please check your system's proxy settings, and that Robrix is allowed to access your local network.",
+                (Some(Ok(Some(_))), false) => "please check its address, your internet connection, and your system's proxy settings.",
+                (_, true) => "please check its address, and that Robrix is allowed to access your local network.",
+                (_, false) => "please check its address and your internet connection.",
             }
         }
         ClientBuildError::Http(e) => stringify_http_error(e),
