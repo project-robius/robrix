@@ -1257,6 +1257,15 @@ impl Widget for RoomScreen {
             self.focus_input_bar_on_show = false;
         }
 
+        // Our input bar can still have the key focus while another screen covers us, e.g., one that a notification opened,
+        // but nothing that the user types there should end up in this room.
+        if matches!(event, Event::KeyDown(_) | Event::TextInput(_))
+            && let Some(app_state) = scope.data.get::<AppState>()
+            && !app_state.visible_screens(cx).iter().any(|screen| screen.timeline_kind() == self.timeline_kind)
+        {
+            return;
+        }
+
         let room_screen_widget_uid = self.widget_uid();
         let RoomScreenWidgetRefs {
             portal_list,
