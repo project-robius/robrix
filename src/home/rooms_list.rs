@@ -2339,6 +2339,13 @@ impl RoomsListRef {
         }
     }
 
+    /// Returns whether the list is at its top, or already smoothly scrolling up there.
+    pub fn is_at_top(&self, cx: &Cx) -> bool {
+        let Some(inner) = self.borrow() else { return false };
+        let list = inner.view.portal_list(cx, ids!(list));
+        list.is_smooth_scrolling() == Some(0) || (list.first_id() == 0 && list.scroll_position() > -0.5)
+    }
+
     /// Smoothly scrolls the list back up to its top.
     pub fn scroll_to_top(&self, cx: &mut Cx) {
         let Some(inner) = self.borrow() else { return };

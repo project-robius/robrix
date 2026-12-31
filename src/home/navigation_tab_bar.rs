@@ -16,8 +16,10 @@
 //! 3. Spaces: a button that toggles the `SpacesBar` (shows/hides it).
 //!    * Its icon is badged with the avatar of the currently selected space. The caret next to it
 //!      points up or down, depending on whether tapping it shows or hides the `SpacesBar`.
-//!    * In any other tab, it still shows the previously selected space, but without the caret,
-//!      because tapping it then goes back to that space instead.
+//!    * In any other tab, it still shows the previously selected space. While the `SpacesBar` is hidden there,
+//!      it has no caret, because tapping it then goes back to that space instead.
+//!      Tapping Home again once its rooms list is at the top forgets that space.
+//!    * Double-tapping it always shows or hides the `SpacesBar`.
 //!    * The `SpacesBar` hides again once the user goes anywhere, e.g., to another tab or space.
 //!    * This is only shown in Mobile view mode, because the `SpacesBar` is always shown
 //!      within the NavigationTabBar itself in Desktop view mode.
@@ -35,7 +37,7 @@
 //!      SpacesBar content
 //!
 
-use makepad_widgets::*;
+use makepad_widgets::{makepad_platform::event::finger::TouchState, *};
 use serde::{Deserialize, Serialize};
 use crate::{
     app::{AppState, AppStateAction},
@@ -45,12 +47,13 @@ use crate::{
         user_profile::UserProfile,
         user_profile_cache::{self, UserProfileUpdate},
     },
-    home::{home_screen::effective_is_desktop, nav_bar_pill::{NavBarPill, PillState, ShowSpacesBarFromPillAction}, rooms_list::{RoomAvatarUpdated, RoomsListRef}, spaces_bar::{SpacesBarRef, SpacesBarWidgetExt}},
+    home::{hide_on_scroll::is_navigation, home_screen::effective_is_desktop, nav_bar_pill::{NavBarPill, PillState, ShowSpacesBarFromPillAction}, rooms_list::{RoomAvatarUpdated, RoomsListRef}, spaces_bar::{SpacesBarRef, SpacesBarWidgetExt}},
     room::RoomAvatar,
     settings::app_preferences::{AppPreferencesAction, ViewModeOverride},
     shared::{
         avatar::{AvatarState, TextAvatarBgColor, AvatarWidgetExt},
-        navigation_bar_button::{NavigationBarButton, NavigationBarButtonWidgetExt},
+        double_tap::Tap,
+        navigation_bar_button::{DoubleClickMode, NavigationBarButton, NavigationBarButtonWidgetExt},
         verification_badge::VerificationBadgeWidgetExt
     },
     sliding_sync::{current_user_id, AccountDataAction},
@@ -495,11 +498,13 @@ impl ProfileIconRef {
 /// Its icon is badged with the selected space's avatar, if a space is selected.
 /// The caret next to it points up if tapping this button shows the `SpacesBar`, or down if that hides it.
 ///
-/// In any other tab, it shows the previously selected space instead (if any) and has no caret,
-/// because tapping it goes back to that space.
+/// In any other tab, it shows the previously selected space instead (if any).
+/// It has no caret there while the `SpacesBar` is hidden, because tapping it goes back to that space.
+/// A double tap still shows the `SpacesBar`.
 #[derive(Script, ScriptHook, Widget)]
 pub struct ToggleSpacesBarButton {
     #[deref] pub inner: NavigationBarButton,
+    #[rust] is_spaces_bar_open: bool,
 }
 
 impl Widget for ToggleSpacesBarButton {
@@ -514,6 +519,10 @@ impl Widget for ToggleSpacesBarButton {
         {
             self.redraw(cx);
         }
+        // The next tap on this button isn't the second tap of a double tap if the user went somewhere in between.
+        if let Event::Actions(actions) = event && actions.iter().any(is_navigation) {
+            self.inner.forget_last_click(cx);
+        }
         self.inner.handle_event(cx, event, scope);
     }
 
@@ -526,7 +535,8 @@ impl Widget for ToggleSpacesBarButton {
         self.inner.set_selected(cx, is_selected);
 
         let shown_space = selected_space.or_else(|| get_previously_selected_space(cx));
-        let goes_back_to_space = !is_selected && shown_space.is_some();
+        let goes_back_to_space = !is_selected && !self.is_spaces_bar_open && shown_space.is_some();
+        self.inner.set_double_click_mode(if goes_back_to_space { DoubleClickMode::DoubleClick } else { DoubleClickMode::OneClick });
         let space_avatar = self.inner.view.avatar(cx, ids!(space_avatar));
         space_avatar.set_visible(cx, shown_space.is_some());
         self.inner.view.view(cx, ids!(badged_icon_box)).set_visible(cx, shown_space.is_some());
@@ -539,7 +549,8 @@ impl Widget for ToggleSpacesBarButton {
             self.inner.set_tooltip_text(if goes_back_to_space {
                 format!("Go back to \"{}\".\n\nDouble-click/tap to show all spaces.", space.display())
             } else {
-                format!("Selected space: \"{}\".\n\nClick/tap to show or hide all spaces.", space.display())
+                let label = if is_selected { "Selected" } else { "Last" };
+                format!("{label} space: \"{}\".\n\nClick/tap to show or hide all spaces.", space.display())
             });
         } else {
             self.inner.set_tooltip_text("Toggle Spaces");
@@ -563,6 +574,21 @@ impl ToggleSpacesBarButtonRef {
     pub fn clicked(&self, actions: &Actions) -> bool {
         self.borrow().is_some_and(|inner| inner.inner.clicked(actions))
     }
+
+    /// See [`NavigationBarButton::double_clicked`].
+    pub fn double_clicked(&self, actions: &Actions) -> bool {
+        self.borrow().is_some_and(|inner| inner.inner.double_clicked(actions))
+    }
+
+    /// See [`NavigationBarButton::is_click_waiting`].
+    fn is_click_waiting(&self) -> bool {
+        self.borrow().is_some_and(|inner| inner.inner.is_click_waiting())
+    }
+
+    /// Whether the `SpacesBar` is shown and in view.
+    fn is_spaces_bar_open(&self) -> bool {
+        self.borrow().is_some_and(|inner| inner.is_spaces_bar_open)
+    }
 }
 
 
@@ -582,6 +608,8 @@ pub struct NavigationTabBar {
 
     /// The floating pill that the mobile bar shrinks into while scrolling a page.
     #[rust] pill: NavBarPill,
+    /// The last press on one of the pill's buttons, with that button and where it was.
+    #[rust] last_pill_press: Option<(Tap, LiveId, Rect)>,
 }
 
 impl ScriptHook for NavigationTabBar {
@@ -640,6 +668,60 @@ impl NavigationTabBar {
             }
         }
     }
+
+    /// Handles a click on the Home button.
+    ///
+    /// If Home is already selected, this scrolls the rooms list back up to its top,
+    /// or if it's already there, forgets the previously selected space.
+    fn go_home(&mut self, cx: &mut Cx) {
+        if self.selected_tab == SelectedTab::Home && cx.has_global::<RoomsListRef>() {
+            let rooms_list = cx.get_global::<RoomsListRef>().clone();
+            let toggle_spaces_bar_button = self.view.toggle_spaces_bar_button(cx, ids!(toggle_spaces_bar_button));
+            if !rooms_list.is_at_top(cx) {
+                rooms_list.scroll_to_top(cx);
+            }
+            // We keep that space if this click only hides the open SpacesBar,
+            // or if the user was just about to go back to that space.
+            else if !toggle_spaces_bar_button.is_spaces_bar_open()
+                && !toggle_spaces_bar_button.is_click_waiting()
+                && cx.has_global::<SpacesBarRef>()
+            {
+                cx.get_global::<SpacesBarRef>().forget_previously_selected_space();
+                toggle_spaces_bar_button.redraw(cx);
+            }
+        }
+        self.apply_selected_tab(cx, Some(SelectedTab::Home));
+        cx.action(NavigationBarAction::GoToHome);
+    }
+
+    /// See [`NavigationTabBarRef::handle_second_tap_after_pill`].
+    fn handle_second_tap_after_pill(&mut self, cx: &mut Cx, event: &Event) -> bool {
+        let (abs, time, is_mouse) = match event {
+            Event::MouseDown(e) if e.button.is_primary() => (e.abs, e.time, true),
+            Event::TouchUpdate(e) => match e.touches.iter().find(|touch| touch.state == TouchState::Start) {
+                Some(touch) => (touch.abs, e.time, false),
+                None => return false,
+            },
+            _ => return false,
+        };
+        let last_press = self.last_pill_press.take();
+        if self.pill.state.is_shrunk {
+            let press = Tap { down_abs: abs, down_time: time, up_time: time };
+            self.last_pill_press = [id!(home_button), id!(add_room_button), id!(toggle_spaces_bar_button), id!(profile_icon)]
+                .into_iter()
+                .map(|button| (press, button, self.view.widget(cx, &[button]).area().rect(cx)))
+                .find(|(_, _, rect)| rect.contains(abs));
+            return false;
+        }
+        let Some((press, button, rect)) = last_press else { return false };
+        if !rect.contains(abs) || !press.is_followed_by(abs, time, is_mouse) {
+            return false;
+        }
+        if button == id!(home_button) {
+            self.go_home(cx);
+        }
+        true
+    }
 }
 
 impl Widget for NavigationTabBar {
@@ -651,12 +733,7 @@ impl Widget for NavigationTabBar {
             // Each click both updates the visual selection and emits the
             // corresponding `NavigationBarAction` for downstream handling.
             if self.view.navigation_bar_button(cx, ids!(home_button)).clicked(actions) {
-                // Tapping Home while it's already selected scrolls the rooms list back up to its top.
-                if self.selected_tab == SelectedTab::Home && cx.has_global::<RoomsListRef>() {
-                    cx.get_global::<RoomsListRef>().clone().scroll_to_top(cx);
-                }
-                self.apply_selected_tab(cx, Some(SelectedTab::Home));
-                cx.action(NavigationBarAction::GoToHome);
+                self.go_home(cx);
             }
             else if self.view.navigation_bar_button(cx, ids!(add_room_button)).clicked(actions) {
                 self.apply_selected_tab(cx, Some(SelectedTab::AddRoom));
@@ -675,14 +752,19 @@ impl Widget for NavigationTabBar {
                 }
             }
 
-            if self.view.toggle_spaces_bar_button(cx, ids!(toggle_spaces_bar_button)).clicked(actions) {
-                // From any other tab, this button goes back to the previously selected space, as if it was that space's tab.
-                if !matches!(self.selected_tab, SelectedTab::Space { .. })
-                    && let Some(space_name_id) = get_previously_selected_space(cx)
-                {
-                    self.apply_selected_tab(cx, Some(SelectedTab::Space { space_name_id: space_name_id.clone() }));
-                    cx.action(NavigationBarAction::GoToSpace { space_name_id });
-                } else if self.pill.state.is_shrunk {
+            let toggle_spaces_bar_button = self.view.toggle_spaces_bar_button(cx, ids!(toggle_spaces_bar_button));
+            let is_clicked = toggle_spaces_bar_button.clicked(actions);
+            // From any other tab, this button goes back to the previously selected space, as if it was that space's tab.
+            if is_clicked
+                && !matches!(self.selected_tab, SelectedTab::Space { .. })
+                && !toggle_spaces_bar_button.is_spaces_bar_open()
+                && let Some(space_name_id) = get_previously_selected_space(cx)
+            {
+                self.apply_selected_tab(cx, Some(SelectedTab::Space { space_name_id: space_name_id.clone() }));
+                cx.action(NavigationBarAction::GoToSpace { space_name_id });
+            }
+            else if is_clicked || toggle_spaces_bar_button.double_clicked(actions) {
+                if self.pill.state.is_shrunk {
                     cx.action(ShowSpacesBarFromPillAction);
                 } else {
                     cx.action(NavigationBarAction::ToggleSpacesBar);
@@ -727,13 +809,27 @@ impl NavigationTabBarRef {
         }
     }
 
-    /// Flips the `ToggleSpacesBarButton`'s caret as far as the `SpacesBar` is in view, from 0 to 1.
+    /// Handles the second tap of a double tap whose first tap expanded the pill, and returns whether `event` was one.
+    ///
+    /// Something else is beneath the user's finger by then, e.g., another button or a room,
+    /// but that tap still only counts for the button that got the first one, so nothing else may get it.
+    pub fn handle_second_tap_after_pill(&self, cx: &mut Cx, event: &Event) -> bool {
+        self.borrow_mut().is_some_and(|mut inner| inner.handle_second_tap_after_pill(cx, event))
+    }
+
+    /// Tells the `ToggleSpacesBarButton` whether the `SpacesBar` is open,
+    /// and flips its caret as far as the `SpacesBar` is in view, from 0 to 1.
     ///
     /// This only has an effect once the mobile bar has been drawn.
-    pub fn set_spaces_bar_shown_fraction(&self, cx: &mut Cx, fraction: f64) {
-        if let Some(inner) = self.borrow()
-            && let Some(mut caret) = inner.view.view(cx, ids!(toggle_spaces_bar_button.caret)).borrow_mut()
+    pub fn set_spaces_bar_shown(&self, cx: &mut Cx, is_open: bool, fraction: f64) {
+        let Some(inner) = self.borrow() else { return };
+        if let Some(mut button) = inner.view.toggle_spaces_bar_button(cx, ids!(toggle_spaces_bar_button)).borrow_mut()
+            && button.is_spaces_bar_open != is_open
         {
+            button.is_spaces_bar_open = is_open;
+            cx.redraw_area_in_draw(button.area());
+        }
+        if let Some(mut caret) = inner.view.view(cx, ids!(toggle_spaces_bar_button.caret)).borrow_mut() {
             caret.draw_bg.set_uniform_on_area(cx, id!(shown_fraction), &[fraction as f32]);
         }
     }
