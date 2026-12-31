@@ -97,7 +97,7 @@ Robrix will discover and use any push notification service that's available on y
      sudo apt-get update
      sudo apt-get install build-essential git libssl-dev cmake llvm clang libclang-dev \
        libsqlite3-dev pkg-config binfmt-support libxcursor-dev libx11-dev \
-       libasound2-dev libpulse-dev libwayland-dev libxkbcommon-dev
+       libasound2-dev libpulse-dev libwayland-dev libxkbcommon-dev cargo
      ```
 
      </details>
