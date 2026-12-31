@@ -1,13 +1,13 @@
 //! The highlight of a message that the user just jumped to, e.g., by clicking on a reply's preview of it.
 //!
 //! It makes that message impossible to miss: the message jumps to the side and gets a ring and a glow
-//! that flashes twice, while the rest of the timeline gets darker.
+//! that flashes once, while the rest of the timeline gets darker. All of this then fades out together.
 //!
 //! The timeline draws this rather than the message, since most of it is around the message,
 //! where nothing in the timeline's list can be drawn by one of its items.
 //! It also stays on its message that way, even if that moves to a different item in the meantime.
 
-use std::f64::consts::{PI, TAU};
+use std::f64::consts::PI;
 
 use makepad_widgets::*;
 use matrix_sdk_ui::timeline::{TimelineEventItemId, TimelineItem};
@@ -17,19 +17,16 @@ use super::{
     timeline_items::is_timeline_event,
 };
 
-/// How many times the glow flashes.
-const NUM_FLASHES: f64 = 2.0;
-/// How long each of those flashes takes, in seconds.
-const FLASH_DURATION: f64 = 0.8;
-/// How long the ring and the glow take to fade out after the last flash, in seconds.
+/// How long the flash takes to reach its brightest, in seconds.
+const FLASH_DURATION: f64 = 0.3;
+/// When the ring, the glow, and the darkness of the rest of the timeline all start to fade out, in seconds,
+/// unless the user scrolls away from the message before that.
+/// This is once the message comes to rest, so that the user can read on.
+const FADE_OUT_DELAY: f64 = 1.0;
+/// How long they take to fade out together, in seconds.
 const FADE_OUT_DURATION: f64 = 1.2;
-/// How long the rest of the timeline stays dark, in seconds, unless the user scrolls away from the message before that.
-/// It gets lighter during the last flash, so that the user can read on.
-const DIM_DURATION: f64 = 1.0;
-/// How long it takes to get as light as usual again after that, in seconds.
-const DIM_FADE_OUT_DURATION: f64 = 0.8;
-/// When the message starts to jump, which is once the user can see that it's highlighted, in seconds.
-const JUMP_DELAY: f64 = 0.1;
+/// When the message starts to jump, which is once the user has had time to look at it, in seconds.
+const JUMP_DELAY: f64 = 0.3;
 /// How far each of its jumps goes, in points, and how long it takes, in seconds. It comes to rest like a ball.
 const JUMPS: [(f64, f64); 3] = [(22.0, 0.30), (11.0, 0.24), (4.0, 0.18)];
 
@@ -106,7 +103,7 @@ struct HighlightLook {
     offset: f64,
     /// How strong the ring and the glow are, from 0 to 1.
     strength: f64,
-    /// How bright the glow is because of a flash, from 0 to 1.
+    /// How far the flash has lit up the glow, from 0 to 1.
     flash: f64,
     /// How dark the rest of the timeline is, from 0 to 1.
     dim: f64,
@@ -121,8 +118,8 @@ pub struct MessageHighlight {
     time: f64,
     /// How dark the rest of the timeline already was at the start, because of the previous highlight.
     initial_dim: f64,
-    /// When the rest of the timeline starts to get lighter again, in seconds since the start.
-    dim_end: f64,
+    /// When all of it starts to fade out, in seconds since the start.
+    fade_out_start: f64,
     /// What this looks like in the timeline's current draw.
     look: HighlightLook,
     next_frame: NextFrame,
@@ -136,7 +133,7 @@ impl MessageHighlight {
             started_at: Cx::monotonic_now(),
             time: 0.0,
             initial_dim: previous.map_or(0.0, |previous| previous.look.dim),
-            dim_end: DIM_DURATION,
+            fade_out_start: FADE_OUT_DELAY,
             look: HighlightLook::default(),
             next_frame: NextFrame::default(),
         }
@@ -156,15 +153,16 @@ impl MessageHighlight {
     pub fn prepare_for_draw(&mut self) -> bool {
         self.time = Cx::monotonic_now() - self.started_at;
         let time = self.time;
-        let flashes_end = NUM_FLASHES * FLASH_DURATION;
+        let end = self.fade_out_start + FADE_OUT_DURATION;
+        // The ring, the glow, and the darkness always fade out by the same amount.
+        let visibility = 1.0 - ease(self.fade_out_start, end, time);
         self.look = HighlightLook {
             offset: jump_offset(time - JUMP_DELAY),
-            strength: ease(0.0, 0.15, time) * (1.0 - ease(flashes_end, flashes_end + FADE_OUT_DURATION, time)),
-            flash: if time < flashes_end { 0.5 - 0.5 * (TAU * time / FLASH_DURATION).cos() } else { 0.0 },
-            dim: (self.initial_dim + (1.0 - self.initial_dim) * ease(0.0, 0.2, time))
-                * (1.0 - ease(self.dim_end, self.dim_end + DIM_FADE_OUT_DURATION, time)),
+            strength: ease(0.0, 0.15, time) * visibility,
+            flash: ease(0.0, FLASH_DURATION, time),
+            dim: (self.initial_dim + (1.0 - self.initial_dim) * ease(0.0, 0.2, time)) * visibility,
         };
-        time < flashes_end + FADE_OUT_DURATION
+        time < end
     }
 
     /// Returns how far to draw the message from where it belongs, toward the middle of the timeline.
@@ -183,7 +181,7 @@ impl MessageHighlight {
         let HighlightShape { rect, bubble_style, mut parts } = shape
             .unwrap_or(HighlightShape { rect: FAR_AWAY, bubble_style: None, parts: Vec::new() });
         if !rect.intersects(viewport) {
-            self.dim_end = self.dim_end.min(self.time);
+            self.fade_out_start = self.fade_out_start.min(self.time);
         }
         if parts.is_empty() {
             parts.push(HighlightedPart { rect: FAR_AWAY, radius: 0.0 });
