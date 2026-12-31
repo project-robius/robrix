@@ -45,6 +45,7 @@ use crate::{
     room::BasicRoomDetails,
     settings::app_preferences::AutoShowMedia,
     sliding_sync::{TimelineKind, has_unread_notifying_messages, is_listed_joined_room},
+    system_tray::SystemTrayAction,
     utils::RoomNameId,
 };
 use super::{
@@ -570,9 +571,10 @@ async fn run_notifications_task(
         state.delete_unused_images().await;
         state.check_counted_notifications();
         state.apply_badge();
-        // A UI tells us when to save, but without one the OS can stop us at any time,
-        // and the notification service extension goes by what we saved, also after a crash.
-        if !state.is_ui_attached || state.is_extension_active() || state.has_unsaved_posted_events {
+        // A UI tells us when to save, but without one, or while it's inactive (e.g., its window is closed),
+        // the OS can stop us at any time. The notification service extension also goes by what we saved,
+        // even after a crash.
+        if !state.is_ui_attached || !state.is_app_active || state.is_extension_active() || state.has_unsaved_posted_events {
             state.save_state_if_changed();
         }
         state.update_push_works().await;
@@ -778,7 +780,7 @@ impl NotificationsTaskState {
     async fn end_session(&mut self, end: SessionEnd) {
         // Crate calls take effect in order, so these also remove whatever we posted before them.
         self.handle_crate_result(robius_notifications::cancel_all());
-        self.handle_crate_result(robius_notifications::set_app_badge(0));
+        self.set_app_badge(0);
         // Nothing shows these images anymore, and a show that's still on its way just goes without them.
         delete_image_files().await;
         match end {
@@ -1097,7 +1099,13 @@ impl NotificationsTaskState {
         let count = self.badge.get_count(self.invites.pending.len(), prefs.is_enabled);
         if self.badge.shown_count == Some(count) { return }
         self.badge.shown_count = Some(count);
+        self.set_app_badge(count);
+    }
+
+    /// Shows the count on the app's badge, and whether it counts anything in the system tray.
+    fn set_app_badge(&mut self, count: u32) {
         self.handle_crate_result(robius_notifications::set_app_badge(count));
+        Cx::post_action(SystemTrayAction::HasUnreadChanged(count > 0));
     }
 
     /// Asks the user to allow notifications, where the OS asks; the answer comes back into the loop.
