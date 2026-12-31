@@ -295,6 +295,7 @@ impl Widget for HideOnScrollView {
             .then(|| self.settings_page.as_ref().and_then(|refs| refs.settings_screen.clone()))
             .flatten();
 
+        let is_second_tap_after_pill = navigation_tab_bar.handle_second_tap_after_pill(cx, event);
         // A press on the header or the bottom bars doesn't go to the content beneath them,
         // since the content would also start scrolling from that press.
         let is_pressed_on = |area: Area| match event {
@@ -307,10 +308,12 @@ impl Widget for HideOnScrollView {
         // While the nav bar is a pill, the content beside it gets the presses there.
         let bars_area = if self.pill.state.is_shrunk { navigation_tab_bar.pill_area() } else { bottom_bars.area() };
         // A page's open dropdown holds the sweep lock, and its menu can reach over the bars, so it still gets those presses.
-        let is_pressed_on_bars = cx.sweep_lock_area().is_none() && self.drawn_page.is_some_and(|page|
+        let is_pressed_on_bars = is_second_tap_after_pill || (cx.sweep_lock_area().is_none() && self.drawn_page.is_some_and(|page|
             (page == Page::RoomsList && is_pressed_on(header.area())) || is_pressed_on(bars_area)
-        );
-        if is_pressed_on_bars {
+        ));
+        if is_second_tap_after_pill {
+            // It was already handled, and nothing else gets it.
+        } else if is_pressed_on_bars {
             header.handle_event(cx, event, scope);
             bottom_bars.handle_event(cx, event, scope);
         } else {
@@ -650,7 +653,9 @@ impl Widget for HideOnScrollView {
                 }
             }
             self.drawn_page = page;
-            navigation_tab_bar.set_spaces_bar_shown_fraction(cx, spaces_bar_wrapper.shown_fraction() * (1.0 - self.spaces_bar_slide_fraction()));
+            let is_spaces_bar_open = spaces_bar_wrapper.is_shown(cx) && !self.pill.state.is_shrunk;
+            let spaces_bar_fraction = spaces_bar_wrapper.shown_fraction() * (1.0 - self.spaces_bar_slide_fraction());
+            navigation_tab_bar.set_spaces_bar_shown(cx, is_spaces_bar_open, spaces_bar_fraction);
             let header_height = if is_rooms_list_shown { header.area().rect(cx).size.y } else { self.header_height };
             let page_header_height = page_refs.as_ref().map_or(self.page_header_height, |refs| refs.header.area().rect(cx).size.y);
             let bottom_bars_height = bottom_bars.area().rect(cx).size.y;
@@ -738,7 +743,7 @@ impl HideOnScrollView {
 
 /// Returns whether the given action takes the user somewhere, even if they're already there,
 /// e.g., to another tab or space, or to a room that opens atop the root view.
-fn is_navigation(action: &Action) -> bool {
+pub fn is_navigation(action: &Action) -> bool {
     match action.downcast_ref() {
         Some(NavigationBarAction::ToggleSpacesBar | NavigationBarAction::PrepareSettings) => false,
         Some(_) => true,

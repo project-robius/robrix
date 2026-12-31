@@ -21,6 +21,8 @@
 //!   tap and [`NavigationBarButtonAction::SecondaryClicked`] on right-click /
 //!   long-press. With `long_press_needs_tooltip`, a long press does nothing
 //!   (and plays no haptic feedback) unless there's a built-in tooltip to show.
+//! * **Double clicks.** Each tap of a double tap (or click of a mouse's double click)
+//!   is a click of its own, unless [`NavigationBarButton::set_double_click_mode`] says otherwise.
 //!
 //! ## Selection model
 //! Selection is *not* enforced by this widget. The parent (e.g. `NavigationTabBar`)
@@ -32,7 +34,7 @@
 
 use makepad_widgets::*;
 
-use crate::{home::home_screen::effective_is_desktop, utils};
+use crate::{home::home_screen::effective_is_desktop, shared::double_tap::{DOUBLE_TAP_TIMEOUT, Tap}, utils};
 
 script_mod! {
     use mod.prelude.widgets.*
@@ -119,6 +121,19 @@ script_mod! {
     }
 }
 
+/// What a double tap (or a mouse's double click) on a [`NavigationBarButton`] counts as.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub enum DoubleClickMode {
+    /// Two clicks, one for each tap.
+    #[default]
+    TwoClicks,
+    /// One click, as soon as the first tap is released.
+    OneClick,
+    /// A double click, as soon as the second tap goes down.
+    /// A single click has to wait until it's too late for a second tap.
+    DoubleClick,
+}
+
 /// A unified base button widget used by the `NavigationTabBar` and `SpacesBar`.
 ///
 /// See the [module docs](self) for behavior and the selection model.
@@ -139,6 +154,12 @@ pub struct NavigationBarButton {
     /// Otherwise, a long press always plays haptic feedback and emits `SecondaryClicked`
     /// (e.g., for a space's menu) and `HoverIn` (e.g., for a wrapper's own tooltip).
     #[live] long_press_needs_tooltip: bool,
+
+    #[rust] double_click_mode: DoubleClickMode,
+    /// The last click, which could be the first tap of a double tap.
+    #[rust] last_click: Option<Tap>,
+    /// While `last_click` is waiting for a second tap, this fires once it's too late for one.
+    #[rust] single_click_timer: Timer,
 }
 
 impl Widget for NavigationBarButton {
@@ -193,6 +214,11 @@ impl Widget for NavigationBarButton {
             }
         };
 
+        if self.single_click_timer.is_event(event).is_some() {
+            self.forget_last_click(cx);
+            cx.widget_action(widget_uid, NavigationBarButtonAction::Clicked);
+        }
+
         match event.hits(cx, area) {
             Hit::FingerHoverIn(_) => {
                 self.animator_play(cx, ids!(hover.on));
@@ -203,6 +229,12 @@ impl Widget for NavigationBarButton {
                 emit_hover_out(self, cx);
             }
             Hit::FingerDown(fe) => {
+                if fe.device.is_primary_hit()
+                    && self.stop_waiting(cx)
+                    && self.is_second_tap(fe.abs, fe.time, &fe.device)
+                {
+                    cx.widget_action(widget_uid, NavigationBarButtonAction::DoubleClicked);
+                }
                 self.animator_play(cx, ids!(hover.down));
                 if fe.device.mouse_button().is_some_and(|b| b.is_secondary()) {
                     cx.widget_action(widget_uid, NavigationBarButtonAction::SecondaryClicked);
@@ -227,15 +259,26 @@ impl Widget for NavigationBarButton {
                 cx.widget_action(widget_uid, NavigationBarButtonAction::SecondaryClicked);
             }
             Hit::FingerUp(fe) => {
-                if fe.is_over && fe.is_primary_hit() && fe.was_tap() {
-                    cx.widget_action(widget_uid, NavigationBarButtonAction::Clicked);
+                if fe.is_over && fe.is_primary_hit() && fe.was_tap()
+                    && !self.is_second_tap(fe.abs_start, fe.capture_time, &fe.device)
+                {
+                    if self.double_click_mode != DoubleClickMode::TwoClicks {
+                        self.last_click = Some(Tap { down_abs: fe.abs_start, down_time: fe.capture_time, up_time: fe.time });
+                    }
+                    if self.double_click_mode == DoubleClickMode::DoubleClick {
+                        let wait = DOUBLE_TAP_TIMEOUT - (fe.time - fe.capture_time);
+                        self.single_click_timer = cx.start_timeout(wait.max(0.0));
+                    } else {
+                        cx.widget_action(widget_uid, NavigationBarButtonAction::Clicked);
+                    }
                 }
                 // Pick the resting state. On a mouse with the cursor still over
                 // the button, stay on `hover.on`. Otherwise (touch, or release
                 // off the button) reset to `hover.off`. This also catches
                 // `is_over && !was_tap()` (e.g. release after a long press),
                 // which used to leave the animator stuck in `hover.down`.
-                if fe.device.has_hovers() && fe.is_over {
+                // While a click waits for a second tap, the button stays highlighted to show that it got the first one.
+                if (fe.device.has_hovers() && fe.is_over) || self.is_click_waiting() {
                     self.animator_play(cx, ids!(hover.on));
                 } else {
                     self.animator_play(cx, ids!(hover.off));
@@ -262,6 +305,39 @@ impl NavigationBarButton {
         self.tooltip_text = text.into();
     }
 
+    /// Sets what a double tap (or a mouse's double click) on this button counts as.
+    pub fn set_double_click_mode(&mut self, mode: DoubleClickMode) {
+        self.double_click_mode = mode;
+    }
+
+    /// Returns whether a click is still waiting for a second tap.
+    pub fn is_click_waiting(&self) -> bool {
+        !self.single_click_timer.is_empty()
+    }
+
+    /// Forgets the last click, e.g., because the user went somewhere else in the meantime.
+    ///
+    /// If it's still waiting for a second tap, it won't count at all.
+    pub fn forget_last_click(&mut self, cx: &mut Cx) {
+        self.stop_waiting(cx);
+        self.last_click = None;
+    }
+
+    /// Stops waiting for a second tap, and returns whether we were.
+    fn stop_waiting(&mut self, cx: &mut Cx) -> bool {
+        if !self.is_click_waiting() {
+            return false;
+        }
+        cx.stop_timer(std::mem::take(&mut self.single_click_timer));
+        self.animator_play(cx, ids!(hover.off));
+        true
+    }
+
+    /// Returns whether a press that went down at `abs` and `time` is the second tap after our `last_click`.
+    fn is_second_tap(&self, abs: DVec2, time: f64, device: &DigitDevice) -> bool {
+        self.last_click.is_some_and(|click| click.is_followed_by(abs, time, device.is_mouse()))
+    }
+
     /// Sets whether this button is visually marked as selected.
     ///
     /// The "selected" state is drawn with a darker background
@@ -284,6 +360,15 @@ impl NavigationBarButton {
     pub fn clicked(&self, actions: &Actions) -> bool {
         if let Some(item) = actions.find_widget_action(self.widget_uid()) {
             return matches!(item.cast(), NavigationBarButtonAction::Clicked);
+        }
+        false
+    }
+
+    /// Returns `true` if this button was double-clicked in the given actions,
+    /// which only happens in [`DoubleClickMode::DoubleClick`].
+    pub fn double_clicked(&self, actions: &Actions) -> bool {
+        if let Some(item) = actions.find_widget_action(self.widget_uid()) {
+            return matches!(item.cast(), NavigationBarButtonAction::DoubleClicked);
         }
         false
     }
@@ -327,6 +412,8 @@ impl NavigationBarButtonRef {
 pub enum NavigationBarButtonAction {
     /// The user primary-clicked or tapped this button.
     Clicked,
+    /// The user double-clicked or double-tapped this button, in [`DoubleClickMode::DoubleClick`].
+    DoubleClicked,
     /// The user secondary-clicked or long-pressed this button.
     SecondaryClicked,
     /// The button has been hovered over (mouse-enter or long-press start).

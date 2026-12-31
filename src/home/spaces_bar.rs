@@ -820,6 +820,13 @@ impl SpacesBarRef {
         inner.all_joined_spaces.get(space_id).map(|space| space.space_name_id.clone())
     }
 
+    /// Forgets the space that was selected before the user went to another tab.
+    pub fn forget_previously_selected_space(&self) {
+        if let Some(mut inner) = self.borrow_mut() {
+            inner.previously_selected_space = None;
+        }
+    }
+
     /// Returns whether the given space is a joined top-level space in this bar.
     pub fn is_joined_space(&self, space_id: &OwnedRoomId) -> bool {
         self.borrow().is_some_and(|inner| inner.all_joined_spaces.contains_key(space_id))
