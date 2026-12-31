@@ -78,7 +78,8 @@ Robrix will discover and use any push notification service that's available on y
   systemctl --user daemon-reload
   systemctl --user start kunifiedpush-distributor
   ```
-* Windows: push notifications aren't yet supported, we're waiting on a Microsoft cert. But you can just leave Robrix minimized and you'll still receive notifications, just like most desktop apps.
+  * Without it, you'll still receive notifications after you close Robrix's window, as long as your desktop has a system tray. On GNOME, that needs the [AppIndicator extension](https://extensions.gnome.org/extension/615/appindicator-support/).
+* Windows: push notifications aren't yet supported, we're waiting on a Microsoft cert. But you can just close Robrix's window and you'll still receive notifications, since it keeps running in the system tray, just like most desktop apps.
 
 
 ## Building & Running Robrix on Desktop

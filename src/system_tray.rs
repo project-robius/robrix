@@ -1,0 +1,179 @@
+//! Robrix's icon in the system tray, which keeps Robrix running after its window closes,
+//! e.g., so that notifications keep coming where no push service brings them.
+
+use std::{thread, time::Duration};
+use makepad_widgets::{image_cache::ImageBuffer, *};
+use robius_notifications::{Notification, Sound};
+use robius_system_tray::{Category, Icon, MenuItem, TrayEvent, TrayIcon};
+use crate::{app::AppState, notifications::APP_ID, persistence};
+
+/// The IDs of the entries in the icon's menu.
+const OPEN_ID: &str = "open";
+const QUIT_ID: &str = "quit";
+
+/// The radius of the unread dot and the width of the gap around it, relative to the icon's size.
+const DOT_RADIUS: f32 = 0.195;
+const DOT_GAP: f32 = 0.065;
+/// The same red as the badges of unread mentions.
+const DOT_COLOR: [u8; 4] = [0xE7, 0x13, 0x36, 0xFF];
+
+/// The ID of the notification that the first closed window shows.
+const FIRST_CLOSE_NOTICE_ID: &str = "first close";
+/// Some desktops close every window as the user logs out, which ends Robrix sooner than this,
+/// so the notice waits for a close where the user can read it.
+const FIRST_CLOSE_NOTICE_DELAY: Duration = Duration::from_secs(2);
+
+/// Posted to the UI thread. This is NOT a widget action.
+#[derive(Debug)]
+pub(crate) enum SystemTrayAction {
+    /// What the user did with the icon, or whether they can see it.
+    Event(TrayEvent),
+    HasUnreadChanged(bool),
+}
+
+/// The tray icon of one UI, kept in a `cx.global`.
+#[derive(Default)]
+struct SystemTrayState {
+    /// `None` while the user doesn't want Robrix to keep running, and on platforms where it has no icon.
+    icon: Option<TrayIcon>,
+    has_unread: bool,
+}
+
+/// Call from App's Startup: shows the icon, unless the user doesn't want Robrix to keep running.
+pub fn init(cx: &mut Cx) {
+    if persistence::load_keep_running_when_closed() {
+        show_icon(cx);
+    }
+}
+
+/// Call as Robrix shuts down, so the icon doesn't outlast it.
+pub fn on_shutdown(cx: &mut Cx) {
+    cx.global::<SystemTrayState>().icon = None;
+}
+
+fn show_icon(cx: &mut Cx) {
+    let state = cx.global::<SystemTrayState>();
+    let icon = match draw_icon(state.has_unread) {
+        Ok(icon) => icon,
+        Err(e) => {
+            error!("Failed to draw the tray icon: {e}");
+            return;
+        }
+    };
+    let result = TrayIcon::builder(APP_ID, "Robrix", icon)
+        .category(Category::Communications)
+        // A Mac gets push notifications, so Robrix doesn't have to keep running there.
+        .show_on_macos(false)
+        .menu([
+            MenuItem::new(OPEN_ID, "Open Robrix"),
+            MenuItem::separator(),
+            MenuItem::new(QUIT_ID, "Quit Robrix"),
+        ])
+        .show(|event| Cx::post_action(SystemTrayAction::Event(event)));
+    match result {
+        Ok(icon) => state.icon = Some(icon),
+        Err(robius_system_tray::Error::Unsupported) => {}
+        Err(e) => error!("Failed to show the tray icon: {e}"),
+    }
+}
+
+/// Returns Robrix's logo, with a dot in its corner if `has_unread`.
+fn draw_icon(has_unread: bool) -> anyhow::Result<Icon> {
+    let logo = ImageBuffer::from_png(include_bytes!("../resources/robrix_logo_alpha.png"))?;
+    let size = logo.width as f32;
+    let dot_center = (size * (1.0 - DOT_RADIUS), size * DOT_RADIUS);
+    let mut rgba = Vec::with_capacity(logo.data.len() * 4);
+    for (index, pixel) in logo.data.iter().enumerate() {
+        let [a, r, g, b] = pixel.to_be_bytes();
+        let (x, y) = ((index % logo.width) as f32, (index / logo.width) as f32);
+        let distance_to_dot = (x - dot_center.0).hypot(y - dot_center.1) / size - DOT_RADIUS;
+        rgba.extend(if has_unread && distance_to_dot < 0.0 {
+            DOT_COLOR
+        } else if has_unread && distance_to_dot < DOT_GAP {
+            [0; 4]
+        } else {
+            [r, g, b, a]
+        });
+    }
+    Ok(Icon::from_rgba(logo.width as u32, logo.height as u32, rgba)?)
+}
+
+/// Handles tray-related actions on the UI thread; returns whether `action` was consumed.
+pub fn handle_action(cx: &mut Cx, action: &Action, ui: &WidgetRef) -> bool {
+    let Some(tray_action) = action.downcast_ref::<SystemTrayAction>() else { return false };
+    match tray_action {
+        SystemTrayAction::Event(TrayEvent::MenuItem { id, .. }) if id == QUIT_ID => {
+            cx.quit();
+        }
+        SystemTrayAction::Event(TrayEvent::Click { activation_token } | TrayEvent::MenuItem { activation_token, .. }) => {
+            ui.window(cx, ids!(main_window)).activate(cx, activation_token.clone());
+        }
+        // Without the icon, the user couldn't get back to Robrix.
+        SystemTrayAction::Event(TrayEvent::VisibilityChanged(false)) => reopen_window(cx, ui),
+        SystemTrayAction::Event(_) => {}
+        SystemTrayAction::HasUnreadChanged(has_unread) => {
+            let state = cx.global::<SystemTrayState>();
+            if state.has_unread == *has_unread { return true }
+            state.has_unread = *has_unread;
+            if let Some(icon) = &state.icon {
+                match draw_icon(*has_unread) {
+                    Ok(new_icon) => icon.set_icon(new_icon),
+                    Err(e) => error!("Failed to draw the tray icon: {e}"),
+                }
+            }
+        }
+    }
+    true
+}
+
+/// Opens the main window again if it's closed.
+pub fn reopen_window(cx: &mut Cx, ui: &WidgetRef) {
+    let main_window = ui.window(cx, ids!(main_window));
+    if main_window.window_id().is_some_and(|id| !cx.windows[id].is_created) {
+        main_window.activate(cx, None);
+    }
+}
+
+/// Returns whether the user can see the icon.
+pub fn is_icon_visible(cx: &mut Cx) -> bool {
+    cx.global::<SystemTrayState>().icon.as_ref().is_some_and(TrayIcon::is_visible)
+}
+
+/// Returns whether Robrix keeps running after its window closes, which it only does
+/// while the user is logged in and can get back to it through the icon.
+pub fn keeps_running_when_closed(cx: &mut Cx, app_state: &AppState) -> bool {
+    app_state.logged_in && is_icon_visible(cx)
+}
+
+/// Sets whether Robrix keeps running after its window closes, which also shows or removes the icon.
+pub fn set_keep_running_when_closed(cx: &mut Cx, keep_running: bool) -> anyhow::Result<()> {
+    persistence::save_keep_running_when_closed(keep_running)?;
+    if keep_running {
+        show_icon(cx);
+    } else {
+        cx.global::<SystemTrayState>().icon = None;
+        // The icon doesn't say this itself once it's dropped.
+        cx.action(SystemTrayAction::Event(TrayEvent::VisibilityChanged(false)));
+    }
+    Ok(())
+}
+
+/// Tells the user, once per device, that Robrix keeps running and how to quit it.
+pub fn show_first_close_notice() {
+    if persistence::load_is_first_close_notice_shown() { return }
+    thread::spawn(|| {
+        thread::sleep(FIRST_CLOSE_NOTICE_DELAY);
+        let result = Notification::new()
+            .set_id(FIRST_CLOSE_NOTICE_ID)
+            .set_title("Robrix is still running")
+            .set_body("To quit, right-click its icon in the system tray (it may be behind the arrow there).")
+            .set_sound(Sound::Silent)
+            .show();
+        match result {
+            Ok(_) => if let Err(e) = persistence::save_is_first_close_notice_shown() {
+                error!("Failed to save that we said that Robrix keeps running: {e}");
+            }
+            Err(e) => error!("Failed to say that Robrix keeps running: {e}"),
+        }
+    });
+}

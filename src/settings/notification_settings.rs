@@ -6,6 +6,7 @@ use std::{cell::RefCell, collections::VecDeque};
 use indexmap::IndexSet;
 use makepad_widgets::*;
 use matrix_sdk::{Client, NotificationSettingsError, ruma::{events::push_rules::PushRulesEventContent, push::RuleKind}};
+use robius_system_tray::TrayEvent;
 use tokio::{runtime::Handle, sync::{broadcast::{self, error::RecvError}, mpsc::UnboundedSender, watch}};
 
 use crate::{
@@ -15,6 +16,7 @@ use crate::{
     settings::{is_settings_screen_shown, set_input_enabled, set_toggle_enabled, update_toggle_description, app_preferences::{AppPreferences, AppPreferencesGlobal}, segmented_control::{SegmentedControlWidgetExt, SegmentedControlWidgetRefExt}, settings_widgets::SettingsItemWidgetExt},
     shared::{confirmation_modal::ConfirmationModalContent, icon_button::set_icon_button_enabled, popup_list::{PopupItem, PopupKind, enqueue_popup_item, enqueue_popup_notification}},
     sliding_sync::{MatrixRequest, is_offline, submit_async_request},
+    system_tray::{self, SystemTrayAction},
     utils::{NO_CONNECTION_TEXT, UNKNOWN_ERROR_TEXT, stringify_matrix_error},
 };
 
@@ -29,6 +31,9 @@ const SHOW_SYSTEM_NOTIFICATIONS_DESC: (&str, &str) = (
 /// The description of `show_system_notifications_toggle` while it's on and new messages are pushed to this device.
 const SHOW_SYSTEM_NOTIFICATIONS_DESC_WITH_PUSH: &str =
     "Currently: notifications are shown even while Robrix is closed (based on each room's setting).";
+/// The description of `show_system_notifications_toggle` while it's on and Robrix keeps running when its window closes.
+const SHOW_SYSTEM_NOTIFICATIONS_DESC_WITH_TRAY: &str =
+    "Currently: notifications are shown even while Robrix's window is closed (based on each room's setting).";
 const SHOW_NOTIFICATION_CONTENT_DESC: (&str, &str) = (
     "Currently: notifications show the sender and content of a new message.",
     "Currently: notifications only show who sent a new message.",
@@ -610,6 +615,10 @@ impl NotificationSettings {
                 self.is_turning_off_emails = false;
                 self.update_encrypted_mentions_note(cx, app_state.app_prefs.show_system_notifications);
             }
+            if let Some(SystemTrayAction::Event(TrayEvent::VisibilityChanged(_))) = action.downcast_ref() {
+                let push_status = push::get_push_status(cx);
+                Self::update_system_notifications_description(cx, &self.view, app_state.app_prefs.show_system_notifications, &push_status);
+            }
             if let Some(NotificationSettingsAction::RemoveKeyword(keyword)) = action.downcast_ref() {
                 self.change_account_rules(cx, AccountNotificationRulesChange::RemoveKeyword(keyword.clone()));
             }
@@ -669,11 +678,14 @@ impl NotificationSettings {
         self.show_push_status(cx, &push_status, prefs.show_system_notifications);
     }
 
-    /// Says when notifications are shown, which is even while Robrix is closed once new messages are pushed here.
+    /// Says when notifications are shown, which is even while Robrix is closed once new messages are pushed here,
+    /// or while its window is closed if it keeps running then.
     fn update_system_notifications_description(cx: &mut Cx, view: &View, show_system_notifications: bool, push_status: &PushStatus) {
         let description = ids!(show_system_notifications_description);
         if show_system_notifications && push_status.state == PushState::On {
             view.html(cx, description).set_text(cx, SHOW_SYSTEM_NOTIFICATIONS_DESC_WITH_PUSH);
+        } else if show_system_notifications && system_tray::is_icon_visible(cx) {
+            view.html(cx, description).set_text(cx, SHOW_SYSTEM_NOTIFICATIONS_DESC_WITH_TRAY);
         } else {
             update_toggle_description(cx, view, description, show_system_notifications, SHOW_SYSTEM_NOTIFICATIONS_DESC);
         }

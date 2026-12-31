@@ -283,6 +283,7 @@ impl MatchEvent for App {
         self.update_login_visibility(cx);
 
         crate::notifications::init(cx);
+        crate::system_tray::init(cx);
         crate::deep_links::init();
         log!("App::Startup: starting matrix sdk loop");
         let _tokio_rt_handle = crate::sliding_sync::start_matrix_tokio().unwrap();
@@ -328,6 +329,9 @@ impl MatchEvent for App {
                 continue;
             }
             if crate::notifications::handle_action(cx, action, &self.app_state, &self.ui) {
+                continue;
+            }
+            if crate::system_tray::handle_action(cx, action, &self.ui) {
                 continue;
             }
             if crate::deep_links::handle_action(cx, action, &self.app_state, &self.ui) {
@@ -430,6 +434,8 @@ impl MatchEvent for App {
                     self.app_state.recovery_state = RecoveryState::Unknown;
                     self.update_login_visibility(cx);
                     self.ui.redraw(cx);
+                    // Robrix only keeps running without its window while the user is logged in.
+                    crate::system_tray::reopen_window(cx, &self.ui);
                 }
                 // Do NOT continue here — let the action propagate to the LoginScreen widget,
                 // which will open the login_status_modal to show the failure message.
@@ -1305,6 +1311,14 @@ impl App {
                     log!("Main window close requested; persisting runtime state.");
                     self.persist_runtime_state(cx, "main window close request");
                 }
+            Event::WindowClosed(e)
+                if self.ui.window(cx, ids!(main_window)).window_id() == Some(e.window_id) => {
+                    let keeps_running = crate::system_tray::keeps_running_when_closed(cx, &self.app_state);
+                    cx.set_quit_on_last_window_closed(!keeps_running);
+                    if keeps_running {
+                        self.handle_closed_to_tray(cx);
+                    }
+                }
             Event::Foreground => {
                 if !self.lifecycle.is_foreground {
                     log!("App entered foreground; starting Matrix sync.");
@@ -1323,6 +1337,20 @@ impl App {
             }
             _ => {}
         }
+    }
+
+    /// Handles that the main window closed while Robrix keeps running in the system tray.
+    fn handle_closed_to_tray(&mut self, cx: &mut Cx) {
+        log!("Main window closed; Robrix keeps running in the system tray.");
+        cancel_all_dictation();
+        close_context_menus(cx, &self.ui);
+        self.persist_runtime_state(cx, "main window close");
+        // The next window opens where this one was.
+        let main_window = self.ui.window(cx, ids!(main_window));
+        if let Err(e) = self.window_geom.restore(cx, main_window) {
+            error!("Failed to load window state: {}", e);
+        }
+        crate::system_tray::show_first_close_notice();
     }
 
     fn persist_runtime_state(&mut self, cx: &mut Cx, reason: &'static str) {
@@ -1372,6 +1400,7 @@ impl App {
         self.lifecycle.shutdown_started = true;
         // iOS quits an app after it went to the background, and this still has to save something.
         let _background_time = BackgroundTime::begin_for_databases();
+        crate::system_tray::on_shutdown(cx);
         crate::deep_links::on_shutdown();
         // A process without a UI, like one started for a push, takes a later launch's hand-off until this,
         // which would be lost while it shuts down, so that launch starts on its own instead.

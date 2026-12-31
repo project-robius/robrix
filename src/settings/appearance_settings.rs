@@ -1,12 +1,16 @@
 //! The Appearance category of the settings screen: the theme, layout and zoom, highlighting items on hover,
-//! how the timeline shows messages, whether it shows read receipts and typing notices, and scrolling behavior.
+//! how the timeline shows messages, whether it shows read receipts and typing notices, scrolling behavior,
+//! and whether Robrix keeps running in the system tray.
 
 use makepad_widgets::*;
+use robius_system_tray::TrayEvent;
 
 use crate::{
     app::AppState,
+    persistence,
     settings::{is_settings_screen_shown, update_toggle_description, app_preferences::{AppPreferences, AppPreferencesAction, AppPreferencesGlobal, Appearance, AppearanceGlobal, UiZoom, ViewModeOverride, set_appearance}, text_rendering::{is_simpler_text_rendering_enabled, set_simpler_text_rendering}, timeline_layout_picker::TimelineLayoutPickerWidgetExt},
     shared::popup_list::{enqueue_popup_notification, PopupKind},
+    system_tray::{self, SystemTrayAction},
 };
 
 #[cfg(target_vendor = "apple")]
@@ -45,6 +49,13 @@ const MOUSE_DRAG_SCROLLING_DESC: (&str, &str) = (
     "Currently: scroll via mouse wheel, trackpad, or clicking and dragging.",
     "Currently: scroll via mouse wheel or trackpad swipes.",
 );
+const KEEP_RUNNING_DESC: (&str, &str) = (
+    "Currently: closing the window leaves Robrix running in the system tray.",
+    "Currently: closing the window quits Robrix.",
+);
+
+/// How long the tray icon has to show up after the user turned on `keep_running_toggle`.
+const TRAY_CHECK_DELAY_SECS: f64 = 3.0;
 
 script_mod! {
     use mod.prelude.widgets.*
@@ -208,6 +219,26 @@ script_mod! {
                 }
             }
         }
+
+        // Only shown where the desktop has a system tray.
+        system_tray_group := View {
+            visible: false
+            width: Fill, height: Fit
+            flow: Down,
+
+            mod.widgets.SettingsGroupTitle { text: "System tray" }
+            mod.widgets.SettingsCard {
+                keep_running_setting := mod.widgets.SettingsItem {
+                    keep_running_toggle := mod.widgets.RobrixSettingsToggle {
+                        active: true,
+                        text: "Keep running when closed"
+                    }
+                    keep_running_description := mod.widgets.SettingsSectionDescription {
+                        body: "" // set dynamically, see `KEEP_RUNNING_DESC`
+                    }
+                }
+            }
+        }
     }
 }
 
@@ -219,6 +250,8 @@ script_mod! {
 #[derive(Script, Widget)]
 pub struct AppearanceSettings {
     #[deref] view: View,
+    /// Runs until the tray icon should have shown up, see [`TRAY_CHECK_DELAY_SECS`].
+    #[rust] tray_check_timer: Timer,
 }
 
 impl ScriptHook for AppearanceSettings {
@@ -248,6 +281,9 @@ impl ScriptHook for AppearanceSettings {
 
 impl Widget for AppearanceSettings {
     fn handle_event(&mut self, cx: &mut Cx, event: &Event, scope: &mut Scope) {
+        if self.tray_check_timer.is_event(event).is_some() {
+            Self::update_keep_running_setting(cx, &self.view);
+        }
         if let Event::Actions(actions) = event {
             self.handle_actions(cx, actions, scope);
         }
@@ -343,6 +379,9 @@ impl AppearanceSettings {
                     app_state.app_prefs.ui_zoom = new_zoom;
                 }
                 ui_zoom_input.set_text(cx, &new_zoom.format_percent());
+            }
+            if let Some(SystemTrayAction::Event(TrayEvent::VisibilityChanged(_))) = action.downcast_ref() {
+                Self::update_keep_running_setting(cx, &self.view);
             }
         }
 
@@ -452,6 +491,30 @@ impl AppearanceSettings {
                 Some(3.0),
             );
         }
+
+        if is_shown && let Some(keep_running) = self.view.check_box(cx, ids!(keep_running_toggle)).changed(actions) {
+            match system_tray::set_keep_running_when_closed(cx, keep_running) {
+                Ok(()) => {
+                    update_toggle_description(cx, &self.view, ids!(keep_running_description), keep_running, KEEP_RUNNING_DESC);
+                    // The icon isn't there right away, so we only check later whether there's still a tray.
+                    self.tray_check_timer = cx.start_timeout(TRAY_CHECK_DELAY_SECS);
+                    enqueue_popup_notification(
+                        "Updated what closing the window does.",
+                        PopupKind::Success,
+                        Some(3.0),
+                    );
+                }
+                Err(e) => {
+                    error!("Failed to save whether Robrix keeps running when closed. Error: {e}");
+                    self.view.check_box(cx, ids!(keep_running_toggle)).set_active(cx, !keep_running, Animate::Yes);
+                    enqueue_popup_notification(
+                        "Failed to save what closing the window does.",
+                        PopupKind::Error,
+                        Some(4.0),
+                    );
+                }
+            }
+        }
     }
 
     /// Populates the widget from the given prefs. Called on initial open
@@ -481,6 +544,8 @@ impl AppearanceSettings {
         let is_simpler_text_rendering = is_simpler_text_rendering_enabled(cx);
         self.view.check_box(cx, ids!(simpler_text_rendering_toggle))
             .set_active(cx, is_simpler_text_rendering, Animate::No);
+        self.view.check_box(cx, ids!(keep_running_toggle))
+            .set_active(cx, persistence::load_keep_running_when_closed(), Animate::No);
     }
 
     /// Re-populated fields set by code, for use after an apply action reset things to DSL defaults.
@@ -515,6 +580,18 @@ impl AppearanceSettings {
         // Linux and Windows already draw small text from the atlas, so there's nothing simpler to switch to.
         view.widget(cx, ids!(text_rendering_setting))
             .set_visible(cx, !cfg!(any(target_os = "linux", target_os = "windows")));
+        Self::update_keep_running_setting(cx, view);
+    }
+
+    /// Shows whether Robrix keeps running when its window closes, if the desktop has a system tray.
+    fn update_keep_running_setting(cx: &mut Cx, view: &View) {
+        let keep_running = persistence::load_keep_running_when_closed();
+        // The icon isn't there while this is off, but the user could only turn it off where there's a tray.
+        let has_tray = !keep_running || system_tray::is_icon_visible(cx);
+        view.view(cx, ids!(system_tray_group)).set_visible(cx, has_tray);
+        // Searches and links go by the setting itself.
+        view.widget(cx, ids!(keep_running_setting)).set_visible(cx, has_tray);
+        update_toggle_description(cx, view, ids!(keep_running_description), keep_running, KEEP_RUNNING_DESC);
     }
 
     fn update_appearance_description(cx: &mut Cx, view: &View, appearance: Appearance) {

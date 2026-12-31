@@ -18,6 +18,10 @@ const SIMPLER_TEXT_RENDERING_FILE_NAME: &str = "simpler_text_rendering.json";
 
 const AUTOMATIC_BACK_PAGINATION_FILE_NAME: &str = "automatic_back_pagination.json";
 
+const KEEP_RUNNING_WHEN_CLOSED_FILE_NAME: &str = "keep_running_when_closed.json";
+
+const FIRST_CLOSE_NOTICE_SHOWN_FILE_NAME: &str = "first_close_notice_shown.json";
+
 /// Persistable state of the window's size, position, and fullscreen status.
 #[derive(Default, Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct WindowGeomState {
@@ -25,7 +29,8 @@ pub struct WindowGeomState {
     /// treats this as the size to un-maximize back to, so persisting the maximized
     /// size instead would leave the window screen-filling with no way back down.
     pub inner_size: (f64, f64),
-    /// A tuple containing the x and y position of the window's top-left corner.
+    /// A tuple containing the x and y position of the window's top-left corner
+    /// when it is *not* maximized or fullscreen, like `inner_size`.
     pub position: (f64, f64),
     /// Whether the window was maximized or fullscreen. This is makepad's legacy
     /// maximize-or-fullscreen flag; restoring it maximizes everywhere but macOS.
@@ -35,11 +40,12 @@ pub struct WindowGeomState {
 /// Loads, tracks and saves [`WindowGeomState`].
 ///
 /// The tracking exists because a window restored maximized never reports a floating
-/// size of its own until the user un-maximizes it, so there would be nothing but the
-/// maximized size left to save.
+/// size or position of its own until the user un-maximizes it, so there would be nothing
+/// but the maximized ones left to save.
 #[derive(Default, Debug)]
 pub struct WindowGeomTracker {
     floating_size: Option<Vec2d>,
+    floating_position: Option<Vec2d>,
 }
 
 impl WindowGeomTracker {
@@ -56,11 +62,13 @@ impl WindowGeomTracker {
         let geom: WindowGeomState = serde_json::from_reader(file).map_err(|e| anyhow::anyhow!(e))?;
         log!("Restoring window geometry: {geom:?}");
         let inner_size = dvec2(geom.inner_size.0, geom.inner_size.1);
+        let position = dvec2(geom.position.0, geom.position.1);
         self.floating_size = Some(inner_size);
+        self.floating_position = Some(position);
         window_ref.configure_window(
             cx,
             inner_size,
-            dvec2(geom.position.0, geom.position.1),
+            position,
             geom.is_fullscreen,
             "Robrix".to_string(),
         );
@@ -71,29 +79,39 @@ impl WindowGeomTracker {
     pub fn observe(&mut self, geom: &WindowGeom) {
         if !geom.is_fullscreen && geom.inner_size.x > 0.0 && geom.inner_size.y > 0.0 {
             self.floating_size = Some(geom.inner_size);
+            self.floating_position = Some(geom.position);
         }
     }
 
     /// Saves the window's geometry to persistent storage.
     pub fn save(&self, cx: &Cx, window_ref: WindowRef) -> anyhow::Result<()> {
         // Undo any UI-zoom override, since `configure_window` takes native points.
-        let layout_to_native = window_ref.window_id()
+        let (layout_to_native, layout_to_pixels) = window_ref.window_id()
             .map(|id| {
                 let window = &cx.windows[id];
-                window.effective_dpi_factor() / window.native_dpi_factor()
+                let dpi_factor = window.effective_dpi_factor();
+                (dpi_factor / window.native_dpi_factor(), dpi_factor)
             })
-            .unwrap_or(1.0);
+            .unwrap_or((1.0, 1.0));
         let is_fullscreen = window_ref.is_fullscreen(cx);
+        let current_size = window_ref.get_inner_size(cx);
         // While maximized/fullscreen, the current size IS the maximized size,
         // so we need to keep the previous floating (non-maximized) window size
         // so that we'll have something to go back to upon de-maximizing the window.
         let inner_size = match self.floating_size {
             Some(size) if is_fullscreen => size,
-            _ => window_ref.get_inner_size(cx),
+            _ => current_size,
         } * layout_to_native;
         // `get_position` is already in the units `configure_window` expects (physical
         // screen pixels on Windows/X11, points on macOS), so no DPI adjustment here.
-        let position = window_ref.get_position(cx);
+        let current_position = window_ref.get_position(cx);
+        let current_area = Rect { pos: current_position, size: current_size * layout_to_pixels };
+        let position = match self.floating_position {
+            // If a maximized window was moved to another monitor, its floating position
+            // is still on the old one, where the window shouldn't open again.
+            Some(position) if is_fullscreen && current_area.contains(position) => position,
+            _ => current_position,
+        };
         let geom = WindowGeomState {
             inner_size: (inner_size.x, inner_size.y),
             position: (position.x, position.y),
@@ -136,6 +154,26 @@ pub fn load_automatic_back_pagination() -> bool {
 /// Saves whether the SDK back-paginates rooms in the background on this device.
 pub fn save_automatic_back_pagination(enabled: bool) -> anyhow::Result<()> {
     save_device_setting(AUTOMATIC_BACK_PAGINATION_FILE_NAME, enabled)
+}
+
+/// Loads whether Robrix keeps running on this device after its window closes, which is on by default.
+pub fn load_keep_running_when_closed() -> bool {
+    load_device_setting::<Option<bool>>(KEEP_RUNNING_WHEN_CLOSED_FILE_NAME).unwrap_or(true)
+}
+
+/// Saves whether Robrix keeps running on this device after its window closes.
+pub fn save_keep_running_when_closed(enabled: bool) -> anyhow::Result<()> {
+    save_device_setting(KEEP_RUNNING_WHEN_CLOSED_FILE_NAME, enabled)
+}
+
+/// Loads whether we already told the user on this device that Robrix keeps running after its window closes.
+pub fn load_is_first_close_notice_shown() -> bool {
+    load_device_setting(FIRST_CLOSE_NOTICE_SHOWN_FILE_NAME)
+}
+
+/// Saves that we told the user on this device that Robrix keeps running after its window closes.
+pub fn save_is_first_close_notice_shown() -> anyhow::Result<()> {
+    save_device_setting(FIRST_CLOSE_NOTICE_SHOWN_FILE_NAME, true)
 }
 
 /// Save the current app state to persistent storage.
