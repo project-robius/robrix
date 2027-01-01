@@ -24,6 +24,7 @@ script_mod! {
         cursor: MouseCursor.Hand,
         bg_color: (COLOR_LINK_PILL_BG)
         bg_color_mention: (COLOR_LINK_PILL_BG_MENTION)
+        text_color: (COLOR_LINK_PILL_TEXT)
 
         pill_bg := RoundedView {
             width: Fit, height: Fit,
@@ -416,6 +417,27 @@ impl RobrixHtmlLink {
     }
 }
 
+/// The colors of a pill and of the text on it.
+#[derive(Clone, Copy, Debug)]
+pub struct PillColors {
+    pub background: Vec4f,
+    pub text: Vec4f,
+}
+
+/// The colors that pills have instead of their usual ones, only while [`draw_with_pill_colors()`] is drawing.
+#[derive(Default)]
+struct PillColorsOverride(Option<PillColors>);
+
+/// Calls `draw`, which draws all pills in the given colors instead of their usual ones, e.g., on a background
+/// with a color of its own. Only pills that mention the user stay red.
+///
+/// Makepad's `Html` doesn't pass our scope on to the pills in it, so they look these colors up when they're drawn.
+pub fn draw_with_pill_colors(cx: &mut Cx2d, colors: PillColors, draw: impl FnOnce(&mut Cx2d)) {
+    cx.global::<PillColorsOverride>().0 = Some(colors);
+    draw(cx);
+    cx.global::<PillColorsOverride>().0 = None;
+}
+
 /// A pill-shaped widget that shows a Matrix link as an avatar and a title.
 ///
 /// This can be a link to a user, a room, or an event in a room.
@@ -425,6 +447,7 @@ struct MatrixLinkPill {
 
     #[live] bg_color: Vec4f,
     #[live] bg_color_mention: Vec4f,
+    #[live] text_color: Vec4f,
     /// Whether this pill is part of an invite, so that the user can choose to hide its avatar.
     #[live] is_invite: bool,
 
@@ -565,11 +588,19 @@ impl MatrixLinkPill {
         let is_room_mention = link_text == "@room";
         let is_self_mention = matches!(matrix_id, MatrixId::User(uid) if current_user_id().is_some_and(|u| &u == uid));
 
-        // Reset pill bg to default black, then apply red for mentions.
-        // This prevents stale red from persisting if a cached widget is
-        // reused for a different (non-mention) link after a message edit.
+        // Always set both colors, since this pill may have been drawn in another layout before,
+        // or for a different link, e.g., before the message was edited.
+        let usual_colors = PillColors { background: self.bg_color, text: self.text_color };
+        let colors = if is_room_mention || is_self_mention {
+            PillColors { background: self.bg_color_mention, ..usual_colors }
+        } else {
+            cx.global::<PillColorsOverride>().0.unwrap_or(usual_colors)
+        };
         let pill_bg = self.view(cx, ids!(pill_bg));
-        set_view_bg_color(cx, &pill_bg, if is_room_mention || is_self_mention { self.bg_color_mention } else { self.bg_color });
+        set_view_bg_color(cx, &pill_bg, colors.background);
+        if let Some(mut title) = self.label(cx, ids!(title)).borrow_mut() {
+            title.draw_text.color = colors.text;
+        }
 
         // Handle a user ID link by querying the user profile cache.
         if let MatrixId::User(user_id) = matrix_id {
