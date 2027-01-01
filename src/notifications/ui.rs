@@ -9,7 +9,7 @@ use crate::{
     app::{AppState, AppStateAction, SelectedRoom},
     background_time::BackgroundTime,
     home::{
-        home_screen::{MainViewVariantChangedAction, effective_is_desktop},
+        home_screen::MainViewVariantChangedAction,
         navigation_tab_bar::{NavigationBarAction, SelectedTab},
         rooms_list::RoomsListAction,
     },
@@ -391,16 +391,7 @@ fn route_interaction(cx: &mut Cx, parsed: ParsedInteraction) {
 
 fn get_visible_screens(cx: &mut Cx, app_state: &AppState) -> VisibleScreens {
     let mut visible_screens = VisibleScreens::default();
-    // Settings and AddRoom cover every room screen.
-    if matches!(app_state.selected_tab, SelectedTab::Settings | SelectedTab::AddRoom) {
-        return visible_screens;
-    }
-    let shown_screens = if effective_is_desktop(cx) {
-        app_state.visible_dock_rooms.as_slice()
-    } else {
-        app_state.selected_room.as_slice()
-    };
-    for screen in shown_screens {
+    for screen in app_state.visible_screens(cx) {
         match screen {
             SelectedRoom::JoinedRoom { room_name_id } => {
                 visible_screens.timelines.push(TimelineKind::MainRoom { room_id: room_name_id.room_id().clone() });
