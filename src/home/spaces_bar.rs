@@ -305,6 +305,18 @@ struct InvitedSpaceInfo {
     space_avatar: RoomAvatar,
 }
 
+/// The length of an entry along the [`SpacesBar`], including its margins, i.e., `NAVIGATION_TAB_BAR_SIZE`.
+const ENTRY_LENGTH: f64 = 54.0;
+/// How much of the previous entry stays in view when the [`SpacesBar`] scrolls to a space.
+const SCROLL_TO_SPACE_OFFSET: f64 = 10.0;
+
+/// A space in the [`SpacesBar`], for other widgets that list the same spaces.
+pub struct ListedSpace {
+    pub space_name_id: RoomNameId,
+    pub avatar: RoomAvatar,
+    /// Whether the user was invited to this space, but hasn't joined it yet.
+    pub is_invited: bool,
+}
 
 
 /// The possible updates that should be displayed by the single list of all spaces.
@@ -415,6 +427,9 @@ pub struct SpacesBar {
     /// Spaces the user has been invited to, shown in front of `displayed_joined_spaces`.
     #[rust] displayed_invited_spaces: Vec<InvitedSpaceInfo>,
 
+    /// Whether the user has joined or been invited to any spaces, even if they're all filtered out.
+    #[rust] has_any_spaces: bool,
+
     /// Whether the list of `displayed_joined_spaces` is currently filtered:
     /// `true` if filtered, `false` if showing everything.
     #[rust] is_filtered: bool,
@@ -426,6 +441,9 @@ pub struct SpacesBar {
     /// The space that was selected before the user went to another tab, e.g., Home,
     /// such that they can quickly go back to it.
     #[rust] previously_selected_space: Option<OwnedRoomId>,
+
+    /// The space that the next draw should scroll to (see [`SpacesListUpdate::ScrollToSpace`]).
+    #[rust] space_to_scroll_to: Option<OwnedRoomId>,
 
     /// The most recently applied view-mode override.
     #[rust] applied_view_mode: ViewModeOverride,
@@ -510,9 +528,11 @@ impl Widget for SpacesBar {
                     self.all_joined_spaces.clear();
                     self.displayed_joined_spaces.clear();
                     self.displayed_invited_spaces.clear();
+                    self.has_any_spaces = false;
                     self.display_filter = Default::default();
                     self.selected_space = None;
                     self.previously_selected_space = None;
+                    self.space_to_scroll_to = None;
                     self.is_filtered = false;
                     self.redraw(cx);
                     continue;
@@ -535,6 +555,26 @@ impl Widget for SpacesBar {
 
             let num_invited = self.displayed_invited_spaces.len();
             let len = num_invited + self.displayed_joined_spaces.len();
+            if let Some(space_id) = self.space_to_scroll_to.take()
+                && let Some(index) = self.displayed_joined_spaces.iter().position(|id| *id == space_id)
+            {
+                let index = num_invited + index;
+                let viewport = cx.turtle().inner_rect().size;
+                let viewport_length = if is_desktop { viewport.y } else { viewport.x };
+                let start = list.first_scroll() + (index as f64 - list.first_id() as f64) * ENTRY_LENGTH;
+                let is_past_end = start + ENTRY_LENGTH > viewport_length;
+                if start < 0.0 || is_past_end {
+                    if is_desktop {
+                        // This does nothing if its target already starts within the viewport,
+                        // so for a space that's cut off at the end, the target is the next entry.
+                        let offset = if is_past_end { ENTRY_LENGTH } else { 0.0 };
+                        list.smooth_scroll_to(cx, index + is_past_end as usize, 40.0, Some(10), SCROLL_TO_SPACE_OFFSET + offset);
+                    } else {
+                        // The mobile layout usually shows this bar later on, already scrolled to the space.
+                        list.set_first_id_and_scroll(index, SCROLL_TO_SPACE_OFFSET);
+                    }
+                }
+            }
             // While filtering, the "Clear filter" button comes right after the status label.
             let num_status_items = 1 + self.is_filtered as usize;
             if len == 0 {
@@ -623,7 +663,6 @@ impl SpacesBar {
     fn handle_spaces_list_updates(&mut self, cx: &mut Cx, _event: &Event, _scope: &mut Scope) {
         let mut num_updates: usize = 0;
         let mut should_regenerate_displayed_spaces = false;
-        let mut scroll_to_space: Option<OwnedRoomId> = None;
         while let Some(update) = PENDING_SPACE_UPDATES.pop() {
             num_updates += 1;
             match update {
@@ -731,26 +770,23 @@ impl SpacesBar {
                 }
 
                 SpacesListUpdate::ScrollToSpace(space_id) => {
-                    // Wait until we've handled all updates such that we scroll to the
-                    // final position of the target space.
-                    scroll_to_space = Some(space_id);
+                    // Wait until the next draw, when we know the final position of the target space.
+                    self.space_to_scroll_to = Some(space_id);
                 }
             }
         }
         if should_regenerate_displayed_spaces {
             self.regenerate_displayed_joined_spaces();
         }
-        if let Some(index) = scroll_to_space.and_then(|space_id|
-            self.displayed_joined_spaces.iter().position(|s| s == &space_id)
-        ) {
-            // account for invited spaces at the beginning
-            let index = index + self.displayed_invited_spaces.len();
-            let speed = 40.0;
-            self.view.portal_list(cx, ids!(spaces_list))
-                .smooth_scroll_to(cx, index, speed, Some(10), 10.0);
-        }
         if num_updates > 0 {
             self.redraw(cx);
+            // The rooms list's title only opens the space switcher if there are any spaces.
+            let has_any_spaces = !self.all_joined_spaces.is_empty()
+                || !self.get_invited_spaces(cx, &RoomDisplayFilter::default()).is_empty();
+            if self.has_any_spaces != has_any_spaces {
+                self.has_any_spaces = has_any_spaces;
+                cx.redraw_all();
+            }
         }
     }
 
@@ -770,13 +806,18 @@ impl SpacesBar {
     /// Re-generates the invited spaces shown at the beginning of the spaces bar
     /// using the invited rooms held by the rooms list.
     fn regenerate_invited_spaces(&mut self, cx: &mut Cx) {
+        self.displayed_invited_spaces = self.get_invited_spaces(cx, &self.display_filter);
+    }
+
+    /// Returns the spaces that the user has been invited to and that the given filter lets through.
+    fn get_invited_spaces(&self, cx: &mut Cx, filter: &RoomDisplayFilter) -> Vec<InvitedSpaceInfo> {
         let invited_rooms = get_invited_rooms(cx);
         let invited_rooms = invited_rooms.borrow();
-        self.displayed_invited_spaces = invited_rooms.values()
+        let mut invited_spaces: Vec<_> = invited_rooms.values()
             .filter(|invite| invite.is_space
                 && !invite.is_invite_from_blocked_user()
                 && !self.all_joined_spaces.contains_key(invite.room_name_id.room_id())
-                && (self.display_filter)(*invite)
+                && filter(*invite)
             )
             .map(|invite| InvitedSpaceInfo {
                 space_name_id: invite.room_name_id.clone(),
@@ -784,10 +825,11 @@ impl SpacesBar {
             })
             .collect();
         // Use alphabetical ordering for invited spaces (HashMaps don't iterate predictably)
-        self.displayed_invited_spaces.sort_by(|a, b|
+        invited_spaces.sort_by(|a, b|
             a.space_name_id.display().cmp(&b.space_name_id.display())
                 .then_with(|| a.space_name_id.room_id().cmp(b.space_name_id.room_id()))
         );
+        invited_spaces
     }
 
     /// Updates the lists of displayed spaces based on the current search filter.
@@ -808,6 +850,25 @@ impl SpacesBar {
 }
 
 impl SpacesBarRef {
+    /// Returns whether the user has joined or been invited to any spaces.
+    pub fn has_any_spaces(&self) -> bool {
+        self.borrow().is_some_and(|inner| inner.has_any_spaces)
+    }
+
+    /// Returns all spaces in the same order as in this bar, even if the search filter currently hides them.
+    pub fn get_all_spaces(&self, cx: &mut Cx) -> Vec<ListedSpace> {
+        let Some(inner) = self.borrow() else { return Vec::new() };
+        let invited_spaces = inner.get_invited_spaces(cx, &RoomDisplayFilter::default()).into_iter()
+            .map(|InvitedSpaceInfo { space_name_id, space_avatar: avatar }| ListedSpace { space_name_id, avatar, is_invited: true });
+        let joined_spaces = inner.all_joined_spaces.values()
+            .map(|space| ListedSpace {
+                space_name_id: space.space_name_id.clone(),
+                avatar: space.space_avatar.clone(),
+                is_invited: false,
+            });
+        invited_spaces.chain(joined_spaces).collect()
+    }
+
     /// Returns the avatar of the given space, if it's a joined top-level space in this bar.
     pub fn get_space_avatar(&self, space_id: &OwnedRoomId) -> Option<RoomAvatar> {
         self.borrow()?.all_joined_spaces.get(space_id).map(|space| space.space_avatar.clone())

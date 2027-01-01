@@ -3,7 +3,7 @@
 use makepad_widgets::*;
 
 use crate::{
-    home::{nav_history_menu::NavHistoryMenuWidgetRefExt, new_message_context_menu::NewMessageContextMenuWidgetRefExt, read_receipts_popup::ReadReceiptsPopupWidgetRefExt, room_context_menu::RoomContextMenuWidgetRefExt},
+    home::{nav_history_menu::NavHistoryMenuWidgetRefExt, new_message_context_menu::NewMessageContextMenuWidgetRefExt, read_receipts_popup::ReadReceiptsPopupWidgetRefExt, room_context_menu::RoomContextMenuWidgetRefExt, space_switcher::SpaceSwitcherWidgetRefExt},
     shared::emoji_picker_popup::EmojiPickerPopupWidgetRefExt,
 };
 
@@ -149,6 +149,7 @@ pub fn is_context_menu_shown(cx: &mut Cx, ui: &WidgetRef) -> bool {
     ui.new_message_context_menu(cx, ids!(new_message_context_menu)).is_currently_shown(cx)
         || ui.room_context_menu(cx, ids!(room_context_menu)).is_currently_shown(cx)
         || ui.nav_history_menu(cx, ids!(nav_history_menu)).is_currently_shown()
+        || ui.space_switcher(cx, ids!(space_switcher)).is_currently_shown()
         || ui.emoji_picker_popup(cx, ids!(emoji_picker_popup)).is_currently_shown()
         || ui.read_receipts_popup(cx, ids!(read_receipts_popup)).is_currently_shown()
 }
@@ -158,6 +159,7 @@ pub fn close_context_menus(cx: &mut Cx, ui: &WidgetRef) {
     ui.new_message_context_menu(cx, ids!(new_message_context_menu)).close(cx);
     ui.room_context_menu(cx, ids!(room_context_menu)).close(cx);
     ui.nav_history_menu(cx, ids!(nav_history_menu)).close(cx);
+    ui.space_switcher(cx, ids!(space_switcher)).close(cx);
     ui.emoji_picker_popup(cx, ids!(emoji_picker_popup)).close(cx);
     ui.read_receipts_popup(cx, ids!(read_receipts_popup)).close(cx);
 }

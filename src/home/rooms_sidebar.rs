@@ -30,6 +30,7 @@ script_mod! {
             View {
                 width: Fill, height: Fit
                 padding: Inset{right: #(SIDE_PADDING)}
+                clip_y: false
                 CachedWidget {
                     rooms_list_header := RoomsListHeader {}
                 }
