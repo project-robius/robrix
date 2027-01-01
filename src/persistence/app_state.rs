@@ -20,6 +20,8 @@ const AUTOMATIC_BACK_PAGINATION_FILE_NAME: &str = "automatic_back_pagination.jso
 
 const KEEP_RUNNING_WHEN_CLOSED_FILE_NAME: &str = "keep_running_when_closed.json";
 
+const SINGLE_COLOR_TRAY_ICON_FILE_NAME: &str = "single_color_tray_icon.json";
+
 const FIRST_CLOSE_NOTICE_SHOWN_FILE_NAME: &str = "first_close_notice_shown.json";
 
 /// Persistable state of the window's size, position, and fullscreen status.
@@ -164,6 +166,16 @@ pub fn load_keep_running_when_closed() -> bool {
 /// Saves whether Robrix keeps running on this device after its window closes.
 pub fn save_keep_running_when_closed(enabled: bool) -> anyhow::Result<()> {
     save_device_setting(KEEP_RUNNING_WHEN_CLOSED_FILE_NAME, enabled)
+}
+
+/// Loads whether the tray icon has a single color on this device, which is off by default.
+pub fn load_single_color_tray_icon() -> bool {
+    load_device_setting(SINGLE_COLOR_TRAY_ICON_FILE_NAME)
+}
+
+/// Saves whether the tray icon has a single color on this device.
+pub fn save_single_color_tray_icon(enabled: bool) -> anyhow::Result<()> {
+    save_device_setting(SINGLE_COLOR_TRAY_ICON_FILE_NAME, enabled)
 }
 
 /// Loads whether we already told the user on this device that Robrix keeps running after its window closes.

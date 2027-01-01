@@ -684,7 +684,7 @@ impl NotificationSettings {
         let description = ids!(show_system_notifications_description);
         if show_system_notifications && push_status.state == PushState::On {
             view.html(cx, description).set_text(cx, SHOW_SYSTEM_NOTIFICATIONS_DESC_WITH_PUSH);
-        } else if show_system_notifications && system_tray::is_icon_visible(cx) {
+        } else if show_system_notifications && system_tray::can_run_without_window(cx) {
             view.html(cx, description).set_text(cx, SHOW_SYSTEM_NOTIFICATIONS_DESC_WITH_TRAY);
         } else {
             update_toggle_description(cx, view, description, show_system_notifications, SHOW_SYSTEM_NOTIFICATIONS_DESC);
