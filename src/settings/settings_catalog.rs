@@ -15,6 +15,7 @@ pub enum SettingsCategory {
     #[default]
     Account,
     Appearance,
+    AppBehavior,
     Messaging,
     Media,
     Notifications,
@@ -27,9 +28,10 @@ pub enum SettingsCategory {
 
 impl SettingsCategory {
     /// Every category, in the order they're shown in.
-    pub const ALL: [SettingsCategory; 10] = [
+    pub const ALL: [SettingsCategory; 11] = [
         Self::Account,
         Self::Appearance,
+        Self::AppBehavior,
         Self::Messaging,
         Self::Media,
         Self::Notifications,
@@ -55,6 +57,7 @@ impl SettingsCategory {
         match self {
             Self::Account => "Account",
             Self::Appearance => "Appearance",
+            Self::AppBehavior => "App Behavior",
             Self::Messaging => "Messaging",
             Self::Media => "Media",
             Self::Notifications => "Notifications",
@@ -71,6 +74,7 @@ impl SettingsCategory {
         match self {
             Self::Account => "account",
             Self::Appearance => "appearance",
+            Self::AppBehavior => "app-behavior",
             Self::Messaging => "messaging",
             Self::Media => "media",
             Self::Notifications => "notifications",
@@ -92,6 +96,7 @@ impl SettingsCategory {
         match self {
             Self::Account => "profile user me",
             Self::Appearance => "display look theme layout",
+            Self::AppBehavior => "general system behaviour",
             Self::Messaging => "messages chat",
             Self::Media => "images pictures photos",
             Self::Notifications => "alerts",
@@ -108,6 +113,7 @@ impl SettingsCategory {
         match self {
             Self::Account => live_id!(account_category),
             Self::Appearance => live_id!(appearance_category),
+            Self::AppBehavior => live_id!(app_behavior_category),
             Self::Messaging => live_id!(messaging_category),
             Self::Media => live_id!(media_category),
             Self::Notifications => live_id!(notifications_category),
@@ -124,6 +130,7 @@ impl SettingsCategory {
         match self {
             Self::Account => live_id!(account_button),
             Self::Appearance => live_id!(appearance_button),
+            Self::AppBehavior => live_id!(app_behavior_button),
             Self::Messaging => live_id!(messaging_button),
             Self::Media => live_id!(media_button),
             Self::Notifications => live_id!(notifications_button),
@@ -208,13 +215,14 @@ define_settings! {
     MaxTextWidth => Appearance, max_text_width_setting, "max-text-width", "Max width of text", "Timeline", "maximum line length limit unlimited wide narrow wrap column characters messages readability reading slider";
     ShowReadReceipts => Appearance, show_read_receipts_setting, "show-read-receipts", "Show who has read a message", "Timeline", "read receipts seen avatars";
     ShowTyping => Appearance, show_typing_notices_setting, "show-typing", "Show when others are typing", "Timeline", "typing indicator notices notifications";
-    HideTopBar => Appearance, hide_header_on_scroll_setting, "hide-top-bar", "Hide top bar while scrolling", "Scrolling", "header auto hide autohide";
-    HideBottomBar => Appearance, hide_bottom_bars_on_scroll_setting, "hide-bottom-bar", "Fully hide bottom bar while scrolling", "Scrolling", "tab bar navigation bar auto hide autohide";
-    MouseDragScrolling => Appearance, mouse_drag_scrolling_setting, "drag-to-scroll", "Click and drag to scroll", "Scrolling", "mouse drag scrolling trackpad";
-    OpenAtStartup => Appearance, autostart_setting, "open-at-startup", "Open Robrix when your computer starts", "Automatic Startup", "autostart auto start automatically launch run at startup boot login log in";
-    HideWindowOnLogin => Appearance, hide_window_on_login_setting, "hide-window-on-login", "Hide (minimize) app window on login", "Automatic Startup", "autostart start launch startup boot log in computer hidden minimized background system tray menu bar";
-    KeepRunning => Appearance, keep_running_setting, "keep-running", "Keep running when closed", "Menu Bar / System Tray", "system tray menu bar dock icon close window quit exit background minimize";
-    SingleColorIcon => Appearance, single_color_icon_setting, "single-color-icon", "Use a single-color icon", "Menu Bar / System Tray", "system tray menu bar icon logo color colour colored monochrome one black white template";
+
+    OpenAtStartup => AppBehavior, autostart_setting, "open-at-startup", "Open Robrix when your computer starts", "Automatic Startup", "autostart auto start automatically launch run at startup boot login log in";
+    HideWindowOnLogin => AppBehavior, hide_window_on_login_setting, "hide-window-on-login", "Hide (minimize) app window on login", "Automatic Startup", "autostart start launch startup boot log in computer hidden minimized background system tray menu bar";
+    KeepRunning => AppBehavior, keep_running_setting, "keep-running", "Keep running when closed", "Menu Bar / System Tray", "system tray menu bar dock icon close window quit exit background minimize";
+    SingleColorIcon => AppBehavior, single_color_icon_setting, "single-color-icon", "Use a single-color icon", "Menu Bar / System Tray", "system tray menu bar icon logo color colour colored monochrome one black white template";
+    HideTopBar => AppBehavior, hide_header_on_scroll_setting, "hide-top-bar", "Hide top bar while scrolling", "Scrolling", "header auto hide autohide";
+    HideBottomBar => AppBehavior, hide_bottom_bars_on_scroll_setting, "hide-bottom-bar", "Fully hide bottom bar while scrolling", "Scrolling", "tab bar navigation bar auto hide autohide";
+    MouseDragScrolling => AppBehavior, mouse_drag_scrolling_setting, "drag-to-scroll", "Click and drag to scroll", "Scrolling", "mouse drag scrolling trackpad";
 
     SendShortcut => Messaging, send_shortcut_setting, "send-shortcut", "Keyboard shortcut to send", "Sending", "enter ctrl cmd command control shift new line newline keyboard send";
     DoubleTap => Messaging, double_tap_setting, "double-tap", "Double-tap a message", "Gestures", "double click react reaction quick reaction reply edit gesture thumbs up";

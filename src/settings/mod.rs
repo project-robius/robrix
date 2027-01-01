@@ -10,6 +10,7 @@ pub mod settings_slider;
 pub mod timeline_layout_picker;
 pub mod account_settings;
 pub mod appearance_settings;
+pub mod app_behavior_settings;
 pub mod message_settings;
 pub mod media_settings;
 pub mod encryption_settings;
@@ -29,6 +30,7 @@ pub fn script_mod(vm: &mut ScriptVm) {
     timeline_layout_picker::script_mod(vm);
     settings_slider::script_mod(vm);
     appearance_settings::script_mod(vm);
+    app_behavior_settings::script_mod(vm);
     message_settings::script_mod(vm);
     media_settings::script_mod(vm);
     segmented_control::script_mod(vm);
@@ -40,6 +42,9 @@ pub fn script_mod(vm: &mut ScriptVm) {
     about_settings::script_mod(vm);
     settings_screen::script_mod(vm);
 }
+
+/// A mouse on iOS/Android acts like a touch, which can always drag to scroll and never hovers over anything.
+const IS_MOUSE_LIKE_TOUCH: bool = cfg!(any(target_os = "ios", target_os = "android"));
 
 /// How a settings sub-widget should be (re)populated. Both modes re-apply
 /// `script_apply_eval` outputs and code-derived text.
