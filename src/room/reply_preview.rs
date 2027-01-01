@@ -150,6 +150,7 @@ script_mod! {
         expandable: true
         show_left_bar: true
         padding: Inset{top: 0, right: 12, bottom: 0, left: 12}
+        preview_content +: { reply_preview_body +: { limits_line_width: true } }
     }
 
     // A reply preview shown in the RoomInputBar above the message text input,

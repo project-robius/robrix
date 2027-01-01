@@ -23,6 +23,7 @@ use crate::{
         poll::{PollView, PollViewRef, PollViewWidgetRefExt},
     },
     room::reply_preview::CollapsiblePreviewWidgetRefExt,
+    settings::app_preferences::MaxTextLineWidth,
     shared::{
         html_or_plaintext::{HtmlOrPlaintextRef, HtmlOrPlaintextWidgetExt, HtmlOrPlaintextWidgetRefExt, draw_html_fitted},
         lazy_view::{LazyViewRef, LazyViewWidgetExt},
@@ -535,8 +536,11 @@ impl SpeechBubble {
             MessageContent::Picture { picture, .. } => picture.get_fitted_width(cx, contents.max_width_within(PICTURE_INSET)),
             _ => None,
         };
+        let has_download_section = parts.download_section.visible();
         if let Some(picture_width) = picture_width {
             contents.max_width = (picture_width + 2.0 * PICTURE_INSET.x).max(MIN_WIDTH_WITH_PICTURE).min(max_width);
+        } else if !has_download_section {
+            contents.max_width = get_max_width_for_text(cx, max_width);
         }
 
         // We lay out everything with as much room as there is, and then make the bubble only as wide as it needs to be.
@@ -556,7 +560,6 @@ impl SpeechBubble {
 
         let has_quote = parts.replied_to_message.visible();
         let has_link_preview = !parts.link_preview.is_empty();
-        let has_download_section = parts.download_section.visible();
         if has_quote {
             let accent_color = if is_mention { self.accent_color_mention } else { self.accent_color };
             let walk = contents.next_walk(BOX_INSET, GAP);
@@ -604,10 +607,7 @@ impl SpeechBubble {
             let text_width = contents.width - 2.0 * TEXT_INSET.x;
             let preview_width = contents.max_width_within(TEXT_INSET).min(MAX_LINK_PREVIEW_WIDTH.max(text_width));
             let walk = Walk { width: Size::Fixed(preview_width), ..contents.next_walk(TEXT_INSET, GAP) };
-            // The size of a link preview depends on the width of this container (`cqw`).
-            cx.begin_turtle(walk, Layout { flow: Flow::Down, container_id: id!(message_content), ..Layout::default() });
-            parts.link_preview.draw_with_box_color(cx, scope, box_color);
-            cx.end_turtle();
+            parts.link_preview.draw_with_box_color(cx, scope, walk, box_color);
             contents.make_room(TEXT_INSET, preview_width);
             last_line = None;
         }
@@ -701,7 +701,11 @@ impl SpeechBubble {
             let text_view = summary.view(cx, ids!(thread_summary_latest_view));
             let text = text_view.html(cx, ids!(thread_summary_latest));
             let range_start = cx.align_list_len();
-            let walk = Walk { margin: Inset { top: JOINED_SPACING, ..margin }, ..walk };
+            let walk = Walk {
+                width: Size::Fixed(get_max_width_for_text(cx, max_width)),
+                margin: Inset { top: JOINED_SPACING, ..margin },
+                ..walk
+            };
             let text_width = draw_html_fitted(cx, &text, |cx| summary.draw_walk_all(cx, scope, walk));
             let unused_width = text_view.area().rect(cx).size.x - text_width;
             let mut rect = summary.area().rect(cx);
@@ -713,6 +717,11 @@ impl SpeechBubble {
             }
         }
     }
+}
+
+/// Returns how wide a bubble with nothing but text in it can be, which can be less than the `max_width` of any bubble.
+fn get_max_width_for_text(cx: &mut Cx, max_width: f64) -> f64 {
+    max_width.min(MaxTextLineWidth::current(cx) + 2.0 * TEXT_INSET.x)
 }
 
 impl SpeechBubbleRef {

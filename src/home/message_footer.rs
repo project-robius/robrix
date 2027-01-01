@@ -183,7 +183,9 @@ impl MessageFooter {
             return None;
         }
         let free_space = message_above.text.last_line_free_space(cx)?;
-        if free_space.size.x < receipts_size.x + MIN_GAP_AFTER_TEXT {
+        // We're at the right edge of the timeline, even if the text can't be that wide.
+        let right_edge = cx.turtle().inner_origin().x + cx.turtle().inner_width();
+        if right_edge - free_space.pos.x < receipts_size.x + MIN_GAP_AFTER_TEXT {
             return None;
         }
         let receipts_top = free_space.pos.y + (free_space.size.y - receipts_size.y) / 2.0;

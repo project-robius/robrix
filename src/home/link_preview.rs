@@ -15,7 +15,7 @@ use url::Url;
 use crate::{
     home::room_screen::TimelineUpdate,
     media_cache::{MediaCache, MediaCacheEntry},
-    settings::app_preferences::{AppPreferencesGlobal, LinkPreviewStyle},
+    settings::app_preferences::{AppPreferencesGlobal, LinkPreviewStyle, MaxTextLineWidth},
     shared::{hover_highlight::can_highlight, lazy_view::{LazyViewWidgetExt, LazyViewWidgetRefExt}, styles::set_view_bg_color, text_or_image::{TextOrImageAction, TextOrImageRef, TextOrImageWidgetRefExt}},
     sliding_sync::{submit_async_request, MatrixRequest, UrlPreviewError},
 };
@@ -533,7 +533,7 @@ impl Widget for LinkPreview {
         self.view.handle_event(cx, event, scope);
     }
 
-    fn draw_walk(&mut self, cx: &mut Cx2d, scope: &mut Scope, walk: Walk) -> DrawStep {
+    fn draw_walk(&mut self, cx: &mut Cx2d, scope: &mut Scope, mut walk: Walk) -> DrawStep {
         let card_color = self.box_color.unwrap_or(self.card_bg_color);
         if self.card_color != Some(card_color) {
             self.card_color = Some(card_color);
@@ -541,13 +541,18 @@ impl Widget for LinkPreview {
                 set_view_bg_color(cx, &card.view, card_color);
             }
         }
+        // The cards size themselves by the width of this container (`cqw`).
+        walk.max_width = MaxTextLineWidth::current_bound(cx);
+        let align = cx.turtle().align();
+        cx.begin_turtle(walk, Layout { flow: Flow::Down, align, container_id: id!(link_previews), ..Layout::default() });
         // First, draw as many cards as should be visible.
         let num_visible = if self.is_expanded { self.cards.len() } else { MAX_DEFAULT_VISIBLE_PREVIEWS };
         for card in self.cards.iter_mut().take(num_visible) {
             let _ = card.view.draw(cx, scope);
         }
         // Then, draw the rest of the main view, e.g., the collapsible button.
-        let _ = self.view.draw_walk(cx, scope, walk);
+        let _ = self.view.draw_walk(cx, scope, Walk::fill_fit());
+        cx.end_turtle();
         DrawStep::done()
     }
 }
@@ -591,14 +596,14 @@ impl LinkPreviewRef {
 
     /// Draws these link previews with the given background color instead of their usual one,
     /// e.g., on a background with a color of its own.
-    pub fn draw_with_box_color(&self, cx: &mut Cx2d, scope: &mut Scope, color: Vec4f) {
+    pub fn draw_with_box_color(&self, cx: &mut Cx2d, scope: &mut Scope, walk: Walk, color: Vec4f) {
         let set_box_color = |color| {
             if let Some(mut inner) = self.borrow_mut() {
                 inner.box_color = color;
             }
         };
         set_box_color(Some(color));
-        self.draw_all(cx, scope);
+        self.draw_walk_all(cx, scope, walk);
         set_box_color(None);
     }
 

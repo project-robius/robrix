@@ -8,7 +8,7 @@ use std::borrow::Cow;
 
 use makepad_widgets::*;
 
-use crate::{deep_links::open_in_app, shared::html_or_plaintext::RobrixHtmlLinkAction, utils};
+use crate::{deep_links::open_in_app, settings::app_preferences::MaxTextLineWidth, shared::html_or_plaintext::RobrixHtmlLinkAction, utils};
 
 script_mod! {
     use mod.prelude.widgets.*
@@ -82,6 +82,8 @@ pub struct CollapsibleHtml {
     #[redraw] #[area] #[rust] area: Area,
     /// How many lines of text to show while collapsed.
     #[live] collapsed_lines: usize,
+    /// Whether we're in the timeline, where the user can choose how wide the lines of text get.
+    #[live] limits_line_width: bool,
     #[rust] text: String,
     #[rust] is_expanded: bool,
 }
@@ -102,7 +104,10 @@ impl Widget for CollapsibleHtml {
         }
     }
 
-    fn draw_walk(&mut self, cx: &mut Cx2d, scope: &mut Scope, walk: Walk) -> DrawStep {
+    fn draw_walk(&mut self, cx: &mut Cx2d, scope: &mut Scope, mut walk: Walk) -> DrawStep {
+        if self.limits_line_width {
+            walk.max_width = MaxTextLineWidth::current_bound(cx);
+        }
         let html = self.view.html(cx, ids!(html));
         if let Some(mut html) = html.borrow_mut() {
             html.max_lines = if self.is_expanded { 0 } else { self.collapsed_lines };

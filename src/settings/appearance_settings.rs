@@ -8,7 +8,7 @@ use robius_system_tray::TrayEvent;
 use crate::{
     app::AppState,
     persistence,
-    settings::{is_settings_screen_shown, update_toggle_description, app_preferences::{AppPreferences, AppPreferencesAction, AppPreferencesGlobal, Appearance, AppearanceGlobal, UiZoom, ViewModeOverride, set_appearance}, text_rendering::{is_simpler_text_rendering_enabled, set_simpler_text_rendering}, timeline_layout_picker::TimelineLayoutPickerWidgetExt},
+    settings::{is_settings_screen_shown, update_toggle_description, app_preferences::{AppPreferences, AppPreferencesAction, AppPreferencesGlobal, Appearance, AppearanceGlobal, MaxTextLineWidth, UiZoom, ViewModeOverride, set_appearance}, settings_slider::SettingsSliderWidgetExt, text_rendering::{is_simpler_text_rendering_enabled, set_simpler_text_rendering}, timeline_layout_picker::TimelineLayoutPickerWidgetExt},
     shared::popup_list::{enqueue_popup_notification, PopupKind},
     system_tray::{self, SystemTrayAction},
 };
@@ -172,6 +172,16 @@ script_mod! {
                 }
                 timeline_layout_picker := mod.widgets.TimelineLayoutPicker {
                     margin: Inset{bottom: 6}
+                }
+            }
+            max_text_line_width_setting := mod.widgets.SettingsItem {
+                mod.widgets.SettingsRow {
+                    mod.widgets.SettingsRowLabel { text: "Maximum width of text lines:" }
+                    max_text_line_width_slider := mod.widgets.RobrixSettingsSlider {
+                        last_step: #(MaxTextLineWidth::LAST_STEP)
+                        // Just wider than "1500 pixels".
+                        value_width: 78
+                    }
                 }
             }
             show_read_receipts_setting := mod.widgets.SettingsItem {
@@ -424,6 +434,14 @@ impl AppearanceSettings {
             );
         }
 
+        // The slider shows each change right beside it, so there's no popup for those.
+        if is_shown && let Some(step) = self.view.settings_slider(cx, ids!(max_text_line_width_slider)).changed(actions) {
+            let max_width = MaxTextLineWidth::from_step(step);
+            app_state.app_prefs.max_text_line_width = max_width;
+            Self::update_max_text_line_width_slider(cx, &self.view, max_width);
+            app_state.app_prefs.on_max_text_line_width_changed(cx);
+        }
+
         if is_shown
             && let Some(show) = self.view.check_box(cx, ids!(show_read_receipts_toggle)).changed(actions)
             && show != app_state.app_prefs.show_read_receipts
@@ -564,6 +582,7 @@ impl AppearanceSettings {
 
         update_toggle_description(cx, view, ids!(highlight_on_hover_description), prefs.highlight_on_hover, HIGHLIGHT_ON_HOVER_DESC);
         view.timeline_layout_picker(cx, ids!(timeline_layout_picker)).set_selected(cx, prefs.timeline_layout);
+        Self::update_max_text_line_width_slider(cx, view, prefs.max_text_line_width);
         update_toggle_description(cx, view, ids!(show_read_receipts_description), prefs.show_read_receipts, SHOW_READ_RECEIPTS_DESC);
         update_toggle_description(cx, view, ids!(show_typing_notices_description), prefs.show_typing_notices, SHOW_TYPING_NOTICES_DESC);
         update_toggle_description(cx, view, ids!(mouse_drag_scrolling_description), prefs.mouse_drag_scrolling, MOUSE_DRAG_SCROLLING_DESC);
@@ -610,6 +629,14 @@ impl AppearanceSettings {
             ViewModeOverride::ForceNarrow => VIEW_MODE_DESC_FORCE_NARROW,
         };
         view.html(cx, ids!(view_mode_description)).set_text(cx, text);
+    }
+
+    fn update_max_text_line_width_slider(cx: &mut Cx, view: &View, max_width: MaxTextLineWidth) {
+        let value = match max_width {
+            MaxTextLineWidth::Unlimited => "Unlimited".to_string(),
+            MaxTextLineWidth::Pixels(pixels) => format!("{pixels} pixels"),
+        };
+        view.settings_slider(cx, ids!(max_text_line_width_slider)).set_step(cx, max_width.to_step(), value);
     }
 }
 

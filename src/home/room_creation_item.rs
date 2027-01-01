@@ -122,6 +122,7 @@ script_mod! {
         room_topic := CollapsibleHtml {
             visible: false
             collapsed_lines: 3
+            limits_line_width: true
             align: Align{x: 0.5, y: 0}
             html +: {
                 align: Align{x: 0.5, y: 0.5}
