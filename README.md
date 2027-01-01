@@ -80,6 +80,7 @@ Robrix will discover and use any push notification service that's available on y
   ```
   * Without it, you'll still receive notifications after you close Robrix's window, as long as your desktop has a system tray. On GNOME, that needs the [AppIndicator extension](https://extensions.gnome.org/extension/615/appindicator-support/).
 * Windows: push notifications aren't yet supported, we're waiting on a Microsoft cert. But you can just close Robrix's window and you'll still receive notifications, since it keeps running in the system tray, just like most desktop apps.
+* On Windows, and on Linux without a push service, also turn on "Open Robrix when your computer starts" in Robrix's settings, so that you receive notifications right after you log in to your computer.
 
 
 ## Building & Running Robrix on Desktop

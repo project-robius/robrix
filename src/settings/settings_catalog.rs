@@ -3,7 +3,7 @@
 
 use makepad_widgets::*;
 
-use crate::{system_tray::TRAY_NAME, utils::MatchQuality};
+use crate::utils::MatchQuality;
 
 /// The scheme and path that start every link to the settings screen, like `robrix://settings/appearance/theme`.
 const SETTINGS_LINK_PREFIX: &str = "robrix://settings";
@@ -159,7 +159,7 @@ pub struct SettingInfo {
 /// Defines [`SettingId`], with one variant for each setting in the given table.
 macro_rules! define_settings {
     ($(
-        $variant:ident => $category:ident, $item_id:ident, $path:literal, $title:literal, $group:expr, $keywords:literal;
+        $variant:ident => $category:ident, $item_id:ident, $path:literal, $title:literal, $group:literal, $keywords:literal;
     )*) => {
         /// The settings that can be searched for and linked to, one for each row in a settings category.
         #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -211,8 +211,10 @@ define_settings! {
     HideTopBar => Appearance, hide_header_on_scroll_setting, "hide-top-bar", "Hide top bar while scrolling", "Scrolling", "header auto hide autohide";
     HideBottomBar => Appearance, hide_bottom_bars_on_scroll_setting, "hide-bottom-bar", "Fully hide bottom bar while scrolling", "Scrolling", "tab bar navigation bar auto hide autohide";
     MouseDragScrolling => Appearance, mouse_drag_scrolling_setting, "drag-to-scroll", "Click and drag to scroll", "Scrolling", "mouse drag scrolling trackpad";
-    KeepRunning => Appearance, keep_running_setting, "keep-running", "Keep running when closed", TRAY_NAME, "system tray menu bar dock icon close window quit exit background minimize";
-    SingleColorIcon => Appearance, single_color_icon_setting, "single-color-icon", "Use a single-color icon", TRAY_NAME, "system tray menu bar icon logo color colour colored monochrome one black white template";
+    OpenAtStartup => Appearance, autostart_setting, "open-at-startup", "Open Robrix when your computer starts", "Automatic Startup", "autostart auto start automatically launch run at startup boot login log in";
+    HideWindowOnLogin => Appearance, hide_window_on_login_setting, "hide-window-on-login", "Hide (minimize) app window on login", "Automatic Startup", "autostart start launch startup boot log in computer hidden minimized background system tray menu bar";
+    KeepRunning => Appearance, keep_running_setting, "keep-running", "Keep running when closed", "Menu Bar / System Tray", "system tray menu bar dock icon close window quit exit background minimize";
+    SingleColorIcon => Appearance, single_color_icon_setting, "single-color-icon", "Use a single-color icon", "Menu Bar / System Tray", "system tray menu bar icon logo color colour colored monochrome one black white template";
 
     SendShortcut => Messaging, send_shortcut_setting, "send-shortcut", "Keyboard shortcut to send", "Sending", "enter ctrl cmd command control shift new line newline keyboard send";
     DoubleTap => Messaging, double_tap_setting, "double-tap", "Double-tap a message", "Gestures", "double click react reaction quick reaction reply edit gesture thumbs up";

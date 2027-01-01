@@ -5193,6 +5193,7 @@ async fn start_matrix_client_login_and_sync(rt: Handle, requests: UnboundedRecei
                 // and finds out how the default homeserver logs in.
                 let login_failure = login_failure.take();
                 let prepare_login_screen = || {
+                    Cx::post_action(LoginAction::LoginRequired);
                     if let Some(failure) = &login_failure {
                         Cx::post_action(LoginAction::LoginFailure(failure.clone()));
                     }

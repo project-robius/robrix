@@ -25,10 +25,11 @@ name = "robrix_nse"
 path = "src/bin/robrix_nse.rs"
 
 [dependencies]
-makepad-widgets = { git = "https://github.com/kevinaboos/makepad", branch = "linux_32bit_robrix", features = ["serde"] }
-makepad-code-editor = { git = "https://github.com/kevinaboos/makepad", branch = "linux_32bit_robrix" }
+makepad-widgets = { git = "https://github.com/kevinaboos/makepad", branch = "hidden_start_robrix", features = ["serde"] }
+makepad-code-editor = { git = "https://github.com/kevinaboos/makepad", branch = "hidden_start_robrix" }
 
 
+robius-autostart   = { git = "https://github.com/project-robius/robius", features = ["log"] }
 robius-device-info = { git = "https://github.com/project-robius/robius" }
 robius-directories = { git = "https://github.com/project-robius/robius" }
 robius-file-picker = { git = "https://github.com/project-robius/robius" }
@@ -194,7 +195,7 @@ askar-storage = { git = "https://github.com/openwallet-foundation/askar.git" }
 
 ## makepad-android-state 0.1.1 and robius-android-env 0.2.1 aren't on crates.io yet.
 ## Patching both here gives makepad and every robius crate the same single copy of each.
-makepad-android-state = { git = "https://github.com/kevinaboos/makepad", branch = "linux_32bit_robrix" }
+makepad-android-state = { git = "https://github.com/kevinaboos/makepad", branch = "hidden_start_robrix" }
 robius-android-env = { git = "https://github.com/project-robius/robius-android-env" }
 
 
@@ -482,6 +483,19 @@ Section "un.UnregisterUrlSchemes"
   ReadRegStr $R1 SHCTX "Software\Classes\rs.robius.robrix\shell\open\command" ""
   ${If} $R1 == '"$INSTDIR\${MAINBINARYNAME}.exe" "%1"'
     DeleteRegKey SHCTX "Software\Classes\rs.robius.robrix"
+  ${EndIf}
+SectionEnd
+
+; An update keeps the user's choice to start Robrix automatically, and so does uninstalling a copy that isn't the one that starts.
+Section "un.TurnOffAutomaticStart"
+  ClearErrors
+  ${GetOptions} $CMDLINE "/P" $R0
+  ${If} ${Errors}
+    ReadRegStr $R1 HKCU "Software\Microsoft\Windows\CurrentVersion\Run" "rs.robius.robrix"
+    ${If} $R1 == '"$INSTDIR\${MAINBINARYNAME}.exe" --autostart'
+      DeleteRegValue HKCU "Software\Microsoft\Windows\CurrentVersion\Run" "rs.robius.robrix"
+      DeleteRegValue HKCU "Software\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\Run" "rs.robius.robrix"
+    ${EndIf}
   ${EndIf}
 SectionEnd
 

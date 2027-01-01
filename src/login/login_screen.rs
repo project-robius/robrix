@@ -819,6 +819,8 @@ pub enum LoginAction {
     LoginSuccess,
     /// A negative response from the backend Matrix task to the login screen.
     LoginFailure(String),
+    /// Nobody is logged in, so the backend Matrix task is waiting for the user to log in.
+    LoginRequired,
     /// A login-related status message to display to the user.
     Status {
         title: String,

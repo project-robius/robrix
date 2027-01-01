@@ -14,12 +14,15 @@ use super::{
 /// so they never take over a packaged Robrix's notifications or pushes.
 pub(crate) const APP_ID: &str = if cfg!(packaging_build) { "rs.robius.robrix" } else { "rs.robius.robrix.dev" };
 
+/// What the system calls Robrix.
+pub(crate) const APP_NAME: &str = if cfg!(packaging_build) { "Robrix" } else { "Robrix (dev)" };
+
 /// Registers Robrix with the OS's notifications; runs once per process, before any UI.
 pub fn init_process() {
-    let name = if cfg!(packaging_build) { "Robrix" } else { "Robrix (dev)" };
-    let identity = AppIdentity::new(APP_ID, name)
+    let identity = AppIdentity::new(APP_ID, APP_NAME)
         .set_status_icon(include_bytes!("../../resources/icons/notification_small_icon.png"))
-        .set_single_instance(true);
+        .set_single_instance(true)
+        .set_background_launch(crate::autostart::was_started_at_login());
     match robius_notifications::register_app(identity) {
         Ok(Launch::Exit) => std::process::exit(0),
         Ok(_) => {}
