@@ -98,7 +98,7 @@ pub struct AppPreferences {
     pub timeline_layout: TimelineLayout,
     /// How wide the lines of text in the timeline can get.
     #[serde(default, deserialize_with = "crate::utils::deserialize_or_default")]
-    pub max_text_line_width: MaxTextLineWidth,
+    pub max_text_width: MaxTextWidth,
     /// Whether to show other users' read receipts beneath timeline events.
     #[serde(default = "default_true", deserialize_with = "deserialize_or_true")]
     pub show_read_receipts: bool,
@@ -162,7 +162,7 @@ impl Default for AppPreferences {
             read_receipts_privacy: ReadReceiptsPrivacy::default(),
             mark_as_read_behavior: MarkAsReadBehavior::default(),
             timeline_layout: TimelineLayout::default(),
-            max_text_line_width: MaxTextLineWidth::default(),
+            max_text_width: MaxTextWidth::default(),
             show_read_receipts: true,
             show_typing_notices: true,
             send_typing_notices: true,
@@ -373,9 +373,9 @@ impl AppPreferences {
         cx.redraw_all();
     }
 
-    /// Applies the current `max_text_line_width` value.
-    pub fn on_max_text_line_width_changed(&self, cx: &mut Cx) {
-        cx.global::<AppPreferencesGlobal>().0.max_text_line_width = self.max_text_line_width;
+    /// Applies the current `max_text_width` value.
+    pub fn on_max_text_width_changed(&self, cx: &mut Cx) {
+        cx.global::<AppPreferencesGlobal>().0.max_text_width = self.max_text_width;
         // Everything with text in a timeline checks this pref at draw time, so redraw everything.
         cx.redraw_all();
     }
@@ -472,7 +472,7 @@ impl AppPreferences {
         self.on_read_receipts_privacy_changed(cx);
         self.on_mark_as_read_behavior_changed(cx);
         self.on_timeline_layout_changed(cx);
-        self.on_max_text_line_width_changed(cx);
+        self.on_max_text_width_changed(cx);
         self.on_show_read_receipts_changed(cx);
         self.on_show_typing_notices_changed(cx);
         self.on_send_typing_notices_changed(cx);
@@ -551,20 +551,20 @@ pub enum TimelineLayout {
 
 /// How wide the lines of text in the timeline can get.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-pub enum MaxTextLineWidth {
+pub enum MaxTextWidth {
     /// As wide as there's room for.
     #[default]
     Unlimited,
     /// At most this many pixels wide.
     Pixels(u32),
 }
-impl MaxTextLineWidth {
-    /// The narrowest one to choose from, which is about as wide as text gets on a phone.
-    const MIN_PIXELS: u32 = 300;
+impl MaxTextWidth {
+    /// The narrowest one to choose from, which fits about 30 letters.
+    const MIN_PIXELS: u32 = 200;
     /// The widest one to choose from, which is about as wide as text gets in a maximized window on a Full HD screen.
     const MAX_PIXELS: u32 = 1500;
-    /// The difference between two choices, which is about one word.
-    const PIXELS_PER_STEP: u32 = 50;
+    /// The difference between two choices.
+    const PIXELS_PER_STEP: u32 = 5;
     /// The choices are the steps of a slider from 0 to this one, which stands for `Unlimited`.
     pub const LAST_STEP: usize = ((Self::MAX_PIXELS - Self::MIN_PIXELS) / Self::PIXELS_PER_STEP) as usize + 1;
 
@@ -587,7 +587,7 @@ impl MaxTextLineWidth {
 
     /// Returns the user's current choice in pixels, which is infinite if there's no limit.
     pub fn current(cx: &mut Cx) -> f64 {
-        match cx.global::<AppPreferencesGlobal>().0.max_text_line_width {
+        match cx.global::<AppPreferencesGlobal>().0.max_text_width {
             Self::Unlimited => f64::INFINITY,
             Self::Pixels(pixels) => pixels as f64,
         }

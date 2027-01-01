@@ -23,7 +23,7 @@ use crate::{
         poll::{PollView, PollViewRef, PollViewWidgetRefExt},
     },
     room::reply_preview::CollapsiblePreviewWidgetRefExt,
-    settings::app_preferences::MaxTextLineWidth,
+    settings::app_preferences::MaxTextWidth,
     shared::{
         html_or_plaintext::{HtmlOrPlaintextRef, HtmlOrPlaintextWidgetExt, HtmlOrPlaintextWidgetRefExt, draw_html_fitted},
         lazy_view::{LazyViewRef, LazyViewWidgetExt},
@@ -721,7 +721,7 @@ impl SpeechBubble {
 
 /// Returns how wide a bubble with nothing but text in it can be, which can be less than the `max_width` of any bubble.
 fn get_max_width_for_text(cx: &mut Cx, max_width: f64) -> f64 {
-    max_width.min(MaxTextLineWidth::current(cx) + 2.0 * TEXT_INSET.x)
+    max_width.min(MaxTextWidth::current(cx) + 2.0 * TEXT_INSET.x)
 }
 
 impl SpeechBubbleRef {

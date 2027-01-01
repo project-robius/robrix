@@ -10,7 +10,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     LivePtr, widget_ref_from_live_ptr,
-    settings::app_preferences::MaxTextLineWidth,
+    settings::app_preferences::MaxTextWidth,
     shared::popup_list::{PopupKind, enqueue_popup_notification},
     sliding_sync::is_offline,
 };
@@ -818,7 +818,7 @@ impl Widget for PollView {
             self.bar_animation = None;
             self.show_poll(cx, None);
         }
-        let max_width = MaxTextLineWidth::current_bound(cx);
+        let max_width = MaxTextWidth::current_bound(cx);
         self.view.draw_walk(cx, scope, Walk { max_width, ..walk })
     }
 }

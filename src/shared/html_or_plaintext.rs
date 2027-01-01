@@ -5,7 +5,7 @@ use std::rc::Rc;
 use makepad_widgets::{makepad_draw::text::layouter::LaidoutText, *};
 use matrix_sdk::{ruma::{matrix_uri::MatrixId, RoomOrAliasId}, OwnedServerName};
 
-use crate::{profile::user_profile_cache, room_preview_cache::{self, CachedRoomPreview}, settings::app_preferences::MaxTextLineWidth, sliding_sync::current_user_id, utils};
+use crate::{profile::user_profile_cache, room_preview_cache::{self, CachedRoomPreview}, settings::app_preferences::MaxTextWidth, sliding_sync::current_user_id, utils};
 
 use super::{avatar::{AvatarState, AvatarWidgetExt}, inline_image::hide_inline_images, styles::set_view_bg_color};
 
@@ -896,7 +896,7 @@ impl Widget for HtmlOrPlaintext {
     fn draw_walk(&mut self, cx: &mut Cx2d, scope: &mut Scope, mut walk: Walk) -> DrawStep {
         if self.limits_line_width {
             let width = cx.turtle().next_walk_width(walk.width, walk.margin);
-            let max_width = MaxTextLineWidth::current(cx);
+            let max_width = MaxTextWidth::current(cx);
             if width > max_width {
                 // We still take up the rest of our width, which keeps the text on its side.
                 walk.width = Size::Fixed(max_width);

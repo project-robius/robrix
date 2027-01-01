@@ -20,7 +20,7 @@ use crate::{
         new_message_context_menu::{ContextMenuTrigger, MessageAbilities, MessageDetails},
         room_read_receipt::{AvatarRowRef, AvatarRowWidgetExt, AvatarRowWidgetRefExt},
     },
-    settings::app_preferences::MaxTextLineWidth,
+    settings::app_preferences::MaxTextWidth,
     shared::{avatar::{AvatarRef, AvatarWidgetRefExt, draw_stacked_avatars}, expand_arrow::ExpandArrow, hover_highlight::handle_hover_hit},
     sliding_sync::TimelineKind,
 };
@@ -1341,7 +1341,7 @@ impl GroupToggleLineRef {
 /// Makes the lines of the given label at most as wide as the user wants, the next time it's drawn.
 fn limit_line_width(cx: &mut Cx, label: &LabelRef) {
     if let Some(mut label) = label.borrow_mut() {
-        label.walk.max_width = MaxTextLineWidth::current_bound(cx);
+        label.walk.max_width = MaxTextWidth::current_bound(cx);
     }
 }
 

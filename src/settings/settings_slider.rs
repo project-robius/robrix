@@ -8,6 +8,10 @@ const HANDLE_RADIUS: f64 = 8.0;
 const HANDLE_TOUCH_RADIUS: f64 = 20.0;
 /// The space between the track and the value.
 const VALUE_GAP: f64 = 12.0;
+/// How much larger we draw a value that's only a symbol, like "∞", which would otherwise be half as tall as a number.
+const SYMBOL_SCALE: f32 = 1.5;
+/// How many steps the Page Up and Page Down keys move the handle.
+const STEPS_PER_PAGE: usize = 10;
 
 script_mod! {
     use mod.prelude.widgets.*
@@ -16,9 +20,6 @@ script_mod! {
     mod.widgets.RobrixSettingsSlider = #(SettingsSlider::register_widget(vm)) {
         height: 28
         margin: Inset{top: 6, bottom: 6}
-        // Leaves at least 5 between 25 steps, even on a narrow phone.
-        min_track_width: 150
-        track_width: 270
 
         draw_value +: {
             color: (MESSAGE_TEXT_COLOR)
@@ -92,7 +93,7 @@ enum Press {
 }
 
 /// A track with a handle, which the user can move from step 0 at its left end to the last step at its right end.
-/// The value that a step stands for is shown after the track.
+/// The value that a step stands for is shown after the track, and both together fill the rest of their row.
 #[derive(Script, ScriptHook, Widget)]
 pub struct SettingsSlider {
     #[uid] uid: WidgetUid,
@@ -101,9 +102,6 @@ pub struct SettingsSlider {
     #[redraw] #[live] draw_bg: DrawQuad,
     #[live] draw_value: DrawText,
     #[live] last_step: usize,
-    #[live] track_width: f64,
-    /// How narrow the track can get before the whole control moves to the next row instead.
-    #[live] min_track_width: f64,
     /// The room for the value, which should fit any of them, so that the track is always the same size.
     #[live] value_width: f64,
 
@@ -159,6 +157,8 @@ impl Widget for SettingsSlider {
             Hit::KeyDown(ke) => match ke.key_code {
                 KeyCode::ArrowLeft => self.pick(cx, self.step.saturating_sub(1)),
                 KeyCode::ArrowRight => self.pick(cx, (self.step + 1).min(self.last_step)),
+                KeyCode::PageDown => self.pick(cx, self.step.saturating_sub(STEPS_PER_PAGE)),
+                KeyCode::PageUp => self.pick(cx, (self.step + STEPS_PER_PAGE).min(self.last_step)),
                 KeyCode::Home => self.pick(cx, 0),
                 KeyCode::End => self.pick(cx, self.last_step),
                 _ => {}
@@ -178,16 +178,20 @@ impl Widget for SettingsSlider {
         self.draw_bg.set_dyn_instance(cx, id!(hover), &[as_f32(self.is_hovered || is_dragged)]);
         self.draw_bg.set_dyn_instance(cx, id!(focus), &[as_f32(is_focus_shown)]);
 
-        // The track gets narrower if there's less room in this row, or in the next one if that's where we end up.
+        // The track should have a pixel for each step. If this row has less room than that, we end up in the next one.
         let width_beside_track = walk.margin.width() + VALUE_GAP + self.value_width;
         let room_in_row = cx.turtle().unused_inner_width_for_current_row() - cx.turtle_next_walk_offset().x - width_beside_track;
-        let room = if room_in_row >= self.min_track_width { room_in_row } else { cx.turtle().inner_width() - width_beside_track };
-        let track_width = self.track_width.min(room).max(self.min_track_width);
+        let is_room_enough = room_in_row - 2.0 * HANDLE_RADIUS >= self.last_step as f64;
+        let room = if is_room_enough { room_in_row } else { cx.turtle().inner_width() - width_beside_track };
+        // It's a whole number, since any rounding error would be enough to move us to the next row.
+        let track_width = room.max(2.0 * HANDLE_RADIUS).floor();
         cx.begin_turtle(
             Walk { width: Size::fit(), ..walk },
             Layout { flow: Flow::right(), spacing: VALUE_GAP, align: Align { x: 0.0, y: 0.5 }, ..Layout::default() },
         );
         self.draw_bg.draw_walk(cx, Walk::new(Size::Fixed(track_width), Size::fill()));
+        let is_symbol = !self.value.contains(char::is_alphanumeric);
+        self.draw_value.font_scale = if is_symbol { SYMBOL_SCALE } else { 1.0 };
         self.draw_value.draw_walk(cx, Walk::new(Size::Fixed(self.value_width), Size::fit()), Align::default(), &self.value);
         cx.end_turtle();
         cx.add_nav_stop(self.draw_bg.area(), NavRole::TextInput, Inset::default());

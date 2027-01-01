@@ -205,7 +205,7 @@ define_settings! {
     HighlightOnHover => Appearance, highlight_on_hover_setting, "highlight-on-hover", "Highlight items on hover", "Display", "mouse hovering hovers over highlighted highlighting background messages rooms list side panes";
     SimplerTextRendering => Appearance, text_rendering_setting, "text-rendering", "Simpler text rendering", "Display", "font text blurry sharp faster performance older devices";
     TimelineLayout => Appearance, timeline_layout_setting, "timeline-layout", "Layout of messages", "Timeline", "timeline speech bubbles bubble chat own my messages right left side align alignment view mode style";
-    MaxTextLineWidth => Appearance, max_text_line_width_setting, "max-text-line-width", "Maximum width of text lines", "Timeline", "max line length limit unlimited wide narrow wrap column characters messages readability reading slider";
+    MaxTextWidth => Appearance, max_text_width_setting, "max-text-width", "Max width of text", "Timeline", "maximum line length limit unlimited wide narrow wrap column characters messages readability reading slider";
     ShowReadReceipts => Appearance, show_read_receipts_setting, "show-read-receipts", "Show who has read a message", "Timeline", "read receipts seen avatars";
     ShowTyping => Appearance, show_typing_notices_setting, "show-typing", "Show when others are typing", "Timeline", "typing indicator notices notifications";
     HideTopBar => Appearance, hide_header_on_scroll_setting, "hide-top-bar", "Hide top bar while scrolling", "Scrolling", "header auto hide autohide";

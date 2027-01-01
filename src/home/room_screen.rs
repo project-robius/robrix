@@ -70,7 +70,7 @@ use crate::home::speech_bubble::{BubbleStyle, SpeechBubbleRef, SpeechBubbleWidge
 use crate::home::message_footer::{MessageFooterRef, link_footer_to_message};
 use crate::home::send_status_indicator::{SendStatusIndicatorAction, SendStatusIndicatorRef, SendStatusIndicatorWidgetExt, unsent_deletion_state, unsent_edit_state};
 use crate::room::room_input_bar::RoomInputBarWidgetExt;
-use crate::settings::app_preferences::{AppPreferencesAction, AppPreferencesGlobal, MarkAsReadBehavior, MaxTextLineWidth, TimelineLayout, preferred_receipt_type};
+use crate::settings::app_preferences::{AppPreferencesAction, AppPreferencesGlobal, MarkAsReadBehavior, MaxTextWidth, TimelineLayout, preferred_receipt_type};
 use crate::settings::media_preview_config::RoomMediaRules;
 use crate::unreads_sync::{UnreadMention, Unreads};
 use crate::verification::VerificationStateAction;
@@ -8592,7 +8592,7 @@ impl Widget for Message {
             Some(style) => self.draw_in_bubble(cx, scope, walk, style),
             None => {
                 if let Some(mut thread_summary) = self.thread_root_summary_view(cx).borrow_mut() {
-                    thread_summary.walk.max_width = MaxTextLineWidth::current_bound(cx);
+                    thread_summary.walk.max_width = MaxTextWidth::current_bound(cx);
                 }
                 self.view.draw_walk(cx, scope, walk)
             }

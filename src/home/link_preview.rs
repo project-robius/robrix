@@ -15,7 +15,7 @@ use url::Url;
 use crate::{
     home::room_screen::TimelineUpdate,
     media_cache::{MediaCache, MediaCacheEntry},
-    settings::app_preferences::{AppPreferencesGlobal, LinkPreviewStyle, MaxTextLineWidth},
+    settings::app_preferences::{AppPreferencesGlobal, LinkPreviewStyle, MaxTextWidth},
     shared::{hover_highlight::can_highlight, lazy_view::{LazyViewWidgetExt, LazyViewWidgetRefExt}, styles::set_view_bg_color, text_or_image::{TextOrImageAction, TextOrImageRef, TextOrImageWidgetRefExt}},
     sliding_sync::{submit_async_request, MatrixRequest, UrlPreviewError},
 };
@@ -542,7 +542,7 @@ impl Widget for LinkPreview {
             }
         }
         // The cards size themselves by the width of this container (`cqw`).
-        walk.max_width = MaxTextLineWidth::current_bound(cx);
+        walk.max_width = MaxTextWidth::current_bound(cx);
         let align = cx.turtle().align();
         cx.begin_turtle(walk, Layout { flow: Flow::Down, align, container_id: id!(link_previews), ..Layout::default() });
         // First, draw as many cards as should be visible.

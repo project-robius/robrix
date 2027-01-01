@@ -8,7 +8,7 @@ use std::borrow::Cow;
 
 use makepad_widgets::*;
 
-use crate::{deep_links::open_in_app, settings::app_preferences::MaxTextLineWidth, shared::html_or_plaintext::RobrixHtmlLinkAction, utils};
+use crate::{deep_links::open_in_app, settings::app_preferences::MaxTextWidth, shared::html_or_plaintext::RobrixHtmlLinkAction, utils};
 
 script_mod! {
     use mod.prelude.widgets.*
@@ -106,7 +106,7 @@ impl Widget for CollapsibleHtml {
 
     fn draw_walk(&mut self, cx: &mut Cx2d, scope: &mut Scope, mut walk: Walk) -> DrawStep {
         if self.limits_line_width {
-            walk.max_width = MaxTextLineWidth::current_bound(cx);
+            walk.max_width = MaxTextWidth::current_bound(cx);
         }
         let html = self.view.html(cx, ids!(html));
         if let Some(mut html) = html.borrow_mut() {

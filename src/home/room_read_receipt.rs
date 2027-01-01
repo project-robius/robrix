@@ -1,6 +1,6 @@
 use crate::home::room_screen::RoomScreenTooltipActions;
 use crate::profile::user_profile_cache::get_user_display_name_for_room;
-use crate::settings::app_preferences::{AppPreferencesGlobal, MaxTextLineWidth};
+use crate::settings::app_preferences::{AppPreferencesGlobal, MaxTextWidth};
 use crate::shared::avatar::{AvatarRef, AvatarWidgetRefExt, draw_stacked_avatars, get_stacked_avatars_size};
 use crate::sliding_sync::TimelineKind;
 use crate::utils::{self, distinct_user_labels, human_readable_list};
@@ -236,7 +236,7 @@ impl Widget for AvatarRow {
             // If the text beside us would wrap anyway, the "+N" wraps under our avatars to give it more room.
             let avatars_width = cx.turtle().used_width();
             let width_for_text = width_left - avatars_width - self.plus_walk.margin.width() - self.plus_width;
-            let max_text_width = MaxTextLineWidth::current(cx);
+            let max_text_width = MaxTextWidth::current(cx);
             if self.text_beside_width.is_some_and(|width| width.min(max_text_width) > width_for_text) {
                 cx.turtle_new_line();
                 // Centered under our avatars.
