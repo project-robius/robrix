@@ -1,16 +1,16 @@
 //! The Appearance category of the settings screen: the theme, layout and zoom, highlighting items on hover,
 //! how the timeline shows messages, whether it shows read receipts and typing notices, scrolling behavior,
-//! and whether Robrix keeps running in the system tray.
+//! and whether Robrix keeps running in the system tray (and with which icon).
 
 use makepad_widgets::*;
-use robius_system_tray::TrayEvent;
+use robius_system_tray::{Icon, TrayEvent};
 
 use crate::{
     app::AppState,
     persistence,
-    settings::{is_settings_screen_shown, update_toggle_description, app_preferences::{AppPreferences, AppPreferencesAction, AppPreferencesGlobal, Appearance, AppearanceGlobal, UiZoom, ViewModeOverride, set_appearance}, text_rendering::{is_simpler_text_rendering_enabled, set_simpler_text_rendering}, timeline_layout_picker::TimelineLayoutPickerWidgetExt},
+    settings::{is_settings_screen_shown, set_toggle_enabled, update_toggle_description, app_preferences::{AppPreferences, AppPreferencesAction, AppPreferencesGlobal, Appearance, AppearanceGlobal, UiZoom, ViewModeOverride, set_appearance}, text_rendering::{is_simpler_text_rendering_enabled, set_simpler_text_rendering}, timeline_layout_picker::TimelineLayoutPickerWidgetExt},
     shared::popup_list::{enqueue_popup_notification, PopupKind},
-    system_tray::{self, SystemTrayAction},
+    system_tray::{self, SystemTrayAction, TRAY_NAME},
 };
 
 #[cfg(target_vendor = "apple")]
@@ -49,10 +49,12 @@ const MOUSE_DRAG_SCROLLING_DESC: (&str, &str) = (
     "Currently: scroll via mouse wheel, trackpad, or clicking and dragging.",
     "Currently: scroll via mouse wheel or trackpad swipes.",
 );
-const KEEP_RUNNING_DESC: (&str, &str) = (
-    "Currently: closing the window leaves Robrix running in the system tray.",
-    "Currently: closing the window quits Robrix.",
+const SINGLE_COLOR_ICON_DESC: (&str, &str) = (
+    "Currently: the icon is in one color, like the others in the menu bar.",
+    "Currently: the icon is in color.",
 );
+const SINGLE_COLOR_ICON_DESC_DISABLED: &str =
+    "Currently: there's no icon, since closing the window quits Robrix.";
 
 /// How long the tray icon has to show up after the user turned on `keep_running_toggle`.
 const TRAY_CHECK_DELAY_SECS: f64 = 3.0;
@@ -220,13 +222,13 @@ script_mod! {
             }
         }
 
-        // Only shown where the desktop has a system tray.
+        // Only shown where Robrix can keep running without its window.
         system_tray_group := View {
             visible: false
             width: Fill, height: Fit
             flow: Down,
 
-            mod.widgets.SettingsGroupTitle { text: "System tray" }
+            mod.widgets.SettingsGroupTitle { text: #(TRAY_NAME) }
             mod.widgets.SettingsCard {
                 keep_running_setting := mod.widgets.SettingsItem {
                     keep_running_toggle := mod.widgets.RobrixSettingsToggle {
@@ -234,7 +236,17 @@ script_mod! {
                         text: "Keep running when closed"
                     }
                     keep_running_description := mod.widgets.SettingsSectionDescription {
-                        body: "" // set dynamically, see `KEEP_RUNNING_DESC`
+                        body: "" // set dynamically
+                    }
+                }
+                // Hidden where every icon is in color.
+                single_color_icon_setting := mod.widgets.SettingsItem {
+                    single_color_icon_toggle := mod.widgets.RobrixSettingsToggle {
+                        active: false,
+                        text: "Use a single-color icon"
+                    }
+                    single_color_icon_description := mod.widgets.SettingsSectionDescription {
+                        body: "" // set dynamically, see `SINGLE_COLOR_ICON_DESC`
                     }
                 }
             }
@@ -495,7 +507,8 @@ impl AppearanceSettings {
         if is_shown && let Some(keep_running) = self.view.check_box(cx, ids!(keep_running_toggle)).changed(actions) {
             match system_tray::set_keep_running_when_closed(cx, keep_running) {
                 Ok(()) => {
-                    update_toggle_description(cx, &self.view, ids!(keep_running_description), keep_running, KEEP_RUNNING_DESC);
+                    Self::update_keep_running_description(cx, &self.view, keep_running);
+                    Self::update_single_color_icon_setting(cx, &self.view, keep_running, Animate::Yes);
                     // The icon isn't there right away, so we only check later whether there's still a tray.
                     self.tray_check_timer = cx.start_timeout(TRAY_CHECK_DELAY_SECS);
                     enqueue_popup_notification(
@@ -509,6 +522,28 @@ impl AppearanceSettings {
                     self.view.check_box(cx, ids!(keep_running_toggle)).set_active(cx, !keep_running, Animate::Yes);
                     enqueue_popup_notification(
                         "Failed to save what closing the window does.",
+                        PopupKind::Error,
+                        Some(4.0),
+                    );
+                }
+            }
+        }
+
+        if is_shown && let Some(is_single_color) = self.view.check_box(cx, ids!(single_color_icon_toggle)).changed(actions) {
+            match system_tray::set_single_color_icon(cx, is_single_color) {
+                Ok(()) => {
+                    update_toggle_description(cx, &self.view, ids!(single_color_icon_description), is_single_color, SINGLE_COLOR_ICON_DESC);
+                    enqueue_popup_notification(
+                        "Updated Robrix's icon.",
+                        PopupKind::Success,
+                        Some(3.0),
+                    );
+                }
+                Err(e) => {
+                    error!("Failed to save whether the tray icon has a single color. Error: {e}");
+                    self.view.check_box(cx, ids!(single_color_icon_toggle)).set_active(cx, !is_single_color, Animate::Yes);
+                    enqueue_popup_notification(
+                        "Failed to save which icon Robrix has.",
                         PopupKind::Error,
                         Some(4.0),
                     );
@@ -546,6 +581,8 @@ impl AppearanceSettings {
             .set_active(cx, is_simpler_text_rendering, Animate::No);
         self.view.check_box(cx, ids!(keep_running_toggle))
             .set_active(cx, persistence::load_keep_running_when_closed(), Animate::No);
+        self.view.check_box(cx, ids!(single_color_icon_toggle))
+            .set_active(cx, persistence::load_single_color_tray_icon(), Animate::No);
     }
 
     /// Re-populated fields set by code, for use after an apply action reset things to DSL defaults.
@@ -583,15 +620,35 @@ impl AppearanceSettings {
         Self::update_keep_running_setting(cx, view);
     }
 
-    /// Shows whether Robrix keeps running when its window closes, if the desktop has a system tray.
+    /// Shows whether Robrix keeps running when its window closes, and with which icon, if it can do that.
     fn update_keep_running_setting(cx: &mut Cx, view: &View) {
         let keep_running = persistence::load_keep_running_when_closed();
         // The icon isn't there while this is off, but the user could only turn it off where there's a tray.
-        let has_tray = !keep_running || system_tray::is_icon_visible(cx);
-        view.view(cx, ids!(system_tray_group)).set_visible(cx, has_tray);
+        let can_keep_running = !keep_running || system_tray::can_run_without_window(cx);
+        view.view(cx, ids!(system_tray_group)).set_visible(cx, can_keep_running);
         // Searches and links go by the setting itself.
-        view.widget(cx, ids!(keep_running_setting)).set_visible(cx, has_tray);
-        update_toggle_description(cx, view, ids!(keep_running_description), keep_running, KEEP_RUNNING_DESC);
+        view.widget(cx, ids!(keep_running_setting)).set_visible(cx, can_keep_running);
+        view.widget(cx, ids!(single_color_icon_setting)).set_visible(cx, can_keep_running && Icon::is_template_supported());
+        Self::update_keep_running_description(cx, view, keep_running);
+        Self::update_single_color_icon_setting(cx, view, keep_running, Animate::No);
+    }
+
+    fn update_keep_running_description(cx: &mut Cx, view: &View, keep_running: bool) {
+        let running_text = format!("Currently: closing the window leaves Robrix running in the {}.", TRAY_NAME.to_lowercase());
+        let desc = (running_text.as_str(), "Currently: closing the window quits Robrix.");
+        update_toggle_description(cx, view, ids!(keep_running_description), keep_running, desc);
+    }
+
+    /// Grays out the choice of the icon while there is none.
+    fn update_single_color_icon_setting(cx: &mut Cx, view: &View, has_icon: bool, animate: Animate) {
+        set_toggle_enabled(cx, view, ids!(single_color_icon_setting), ids!(single_color_icon_toggle), has_icon, animate);
+        let (on_text, off_text) = SINGLE_COLOR_ICON_DESC;
+        let text = match persistence::load_single_color_tray_icon() {
+            _ if !has_icon => SINGLE_COLOR_ICON_DESC_DISABLED,
+            true => on_text,
+            false => off_text,
+        };
+        view.html(cx, ids!(single_color_icon_description)).set_text(cx, text);
     }
 
     fn update_appearance_description(cx: &mut Cx, view: &View, appearance: Appearance) {
