@@ -100,7 +100,7 @@ pub struct AvatarRow {
     #[rust]
     plus_line_height: f64,
     /// The one-line width of the text beside this row, which is infinite if it has line breaks.
-    /// It's `None` in rows that never wrap their "+N", like a message's.
+    /// It's `None` in rows without such text, like a message's, which thus don't wrap their "+N" by themselves.
     #[rust]
     text_beside_width: Option<f64>,
     /// The distance between the baselines of the lines of text beside this row.
@@ -305,6 +305,28 @@ impl AvatarRow {
         Some(size)
     }
 
+    /// Draws this row with its "+N" centered beneath its avatars instead of beside them,
+    /// at the walk that `get_walk` returns for the size of both.
+    fn draw_with_plus_beneath(&mut self, cx: &mut Cx2d, scope: &mut Scope, get_walk: impl FnOnce(DVec2) -> Walk) {
+        // Keep retrying the avatars whose users' profiles are still being fetched.
+        self.update_undrawn_avatars(cx);
+        let mut size = get_stacked_avatars_size(cx, self.buttons.iter().map(|(avatar_ref, _)| avatar_ref));
+        if !self.plus_text.is_empty() {
+            size = dvec2(size.x.max(self.plus_width), size.y + self.plus_line_height);
+        }
+        cx.begin_turtle(
+            Walk { width: Size::Fixed(size.x), height: Size::Fixed(size.y), ..get_walk(size) },
+            Layout { flow: Flow::Down, align: Align { x: 0.5, y: 0.0 }, ..Layout::default() },
+        );
+        cx.begin_turtle(Walk::fit(), Layout::default());
+        draw_stacked_avatars(cx, scope, self.buttons.iter().map(|(avatar_ref, _)| avatar_ref));
+        cx.end_turtle();
+        if !self.plus_text.is_empty() {
+            self.draw_text.draw_walk(cx, Walk::fit(), Align::default(), &self.plus_text);
+        }
+        cx.end_turtle_with_area(&mut self.area);
+    }
+
     /// Populates avatars that haven't been drawn.
     ///
     /// An avatar stays marked un-drawn while its user's profile is being fetched
@@ -368,6 +390,13 @@ impl AvatarRowRef {
     /// See [`AvatarRow::get_one_line_size()`].
     pub fn get_one_line_size(&self, cx: &mut Cx) -> Option<DVec2> {
         self.borrow()?.get_one_line_size(cx)
+    }
+
+    /// See [`AvatarRow::draw_with_plus_beneath()`].
+    pub fn draw_with_plus_beneath(&self, cx: &mut Cx2d, scope: &mut Scope, get_walk: impl FnOnce(DVec2) -> Walk) {
+        if let Some(mut inner) = self.borrow_mut() {
+            inner.draw_with_plus_beneath(cx, scope, get_walk);
+        }
     }
 
     /// Tells this row about the text the given label shows beside it.

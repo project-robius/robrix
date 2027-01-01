@@ -1,8 +1,9 @@
 //! Speech bubbles: a layout of the timeline that puts each message in a bubble, like many other messenger apps do.
 //!
-//! The user's own messages are on the right side, and everyone else's on the left side, next to their avatar.
-//! Several messages in a row from the same sender are close together, and only the first one shows who sent them
-//! and has a tail that points to its sender.
+//! The user's own messages are on the right side, and everyone else's on the left side.
+//! Several messages in a row from the same sender are close together, and only the first one shows who sent them:
+//! the user's own bubble has a tail at its top right corner, and anyone else's has their avatar on its top left corner.
+//! The avatar thus takes no room away from the bubbles, which can be almost as wide as the timeline.
 //!
 //! A message's timestamp is at the bottom right of its bubble, along with anything else to know about the message,
 //! e.g., that it was edited. Its reactions and the summary of its thread are right beneath the bubble.
@@ -31,22 +32,24 @@ use crate::{
     },
 };
 
-/// How far a bubble's tail sticks out toward its sender.
+/// The space between a bubble and the edge of the timeline on its sender's side.
+pub const BUBBLE_MARGIN: f64 = 15.0;
+/// How far the tail of the user's own bubble sticks out into that space.
 pub const TAIL_WIDTH: f64 = 7.0;
-/// How far the tip of the tail (or where it would be) is from the left edge of the timeline.
-/// This puts the text of a message exactly where it is in the usual layout.
-pub const LEFT_BUBBLE_MARGIN: f64 = 47.0;
-/// How far the tip of the tail of the user's own message is from the right edge of the timeline.
-pub const RIGHT_BUBBLE_MARGIN: f64 = 8.0;
-/// The sender's avatar is about as tall as a bubble with one line of text, and close to the tip of the tail.
-pub const AVATAR_SIZE: f64 = 36.0;
-pub const AVATAR_MARGIN_LEFT: f64 = 7.0;
+/// The avatar of anyone else fits beside their name, without reaching down to the text beneath it.
+pub const AVATAR_SIZE: f64 = 32.0;
+/// How far the avatar sticks out past the left and top edges of the bubble whose corner it's on.
+pub const AVATAR_OVERHANG: f64 = 10.0;
+/// The space around the avatar, which separates it from the bubble.
+const AVATAR_GAP: f64 = 2.5;
+/// How far the sender's name is from the left edge of the bubble, which leaves room for the avatar.
+pub const NAME_INSET: f64 = AVATAR_SIZE - AVATAR_OVERHANG + 6.0;
 /// How much room a bubble always gets, however narrow the timeline is.
 const MIN_ROOM_FOR_BUBBLE: f64 = 120.0;
-/// The room on the other side of a bubble, which fits three read receipts and a two-digit count of how many more there are.
-const MIN_FAR_GUTTER: f64 = 74.0;
+/// The room on the other side of a bubble, which fits a row of three read receipts with the same space on both of its sides.
+const MIN_FAR_GUTTER: f64 = 51.0;
 /// That room also shows which side a long message belongs to, so it grows along with the timeline.
-const FAR_GUTTER_FRACTION: f64 = 0.1;
+const FAR_GUTTER_FRACTION: f64 = 0.08;
 /// How far the read receipts are from the edge of the timeline.
 const RECEIPTS_MARGIN: f64 = 8.0;
 /// The least space between the read receipts and a bubble.
@@ -57,6 +60,8 @@ const RECEIPTS_GAP: f64 = 4.0;
 pub const JOINED_SPACING: f64 = 4.0;
 /// The space between messages from two different senders.
 pub const GROUP_SPACING: f64 = 10.0;
+/// The space above an avatar, which is less than that, since only a small part of the avatar is close to the message above it.
+pub const AVATAR_SPACING: f64 = 5.0;
 
 /// The space between the edges of a bubble and the text in it.
 pub const TEXT_INSET: DVec2 = DVec2 { x: 12.0, y: 7.0 };
@@ -66,8 +71,8 @@ const BOX_INSET: DVec2 = DVec2 { x: 6.0, y: 6.0 };
 const PICTURE_INSET: DVec2 = DVec2 { x: TEXT_INSET.x, y: 12.0 };
 /// The space between two different things in a bubble.
 const GAP: f64 = 5.0;
-/// The space between the sender's name and the text beneath it.
-pub const GAP_AFTER_NAME: f64 = 1.0;
+/// The space between the sender's name and the text beneath it, which also keeps that text away from the avatar.
+pub const GAP_AFTER_NAME: f64 = 3.0;
 /// The space around the message that this one replied to, within its box. The box has a bar on its left.
 const QUOTE_PADDING: Inset = Inset { left: 11.0, top: 5.0, right: 11.0, bottom: 6.0 };
 
@@ -97,7 +102,7 @@ script_mod! {
     use mod.prelude.widgets.*
     use mod.widgets.*
 
-    // The background of a speech bubble, with a tail at the top that points to its sender.
+    // The background of a speech bubble, whose top corner on its sender's side can have a tail or an avatar.
     mod.widgets.DrawSpeechBubble = set_type_default() do #(DrawSpeechBubble::script_shader(vm)){
         ..mod.draw.DrawQuad
 
@@ -134,6 +139,11 @@ script_mod! {
                 // The tail has nothing to do with the other corners.
                 let away_from_tail = max(x - self.tail_width, y - tail_height) - 8.0
                 outside = min(outside, max(outside_of_tail, away_from_tail))
+            }
+            if self.avatar_radius > 0.0 {
+                // The avatar cuts a circle out of the corner. The two ends of that cut are slightly rounded.
+                let outside_of_avatar = length(vec2(x - self.avatar_center, y - self.avatar_center)) - self.avatar_radius
+                outside = 0.0 - self.smooth_min(0.0 - outside, outside_of_avatar, 3.0)
             }
             return outside
         }
@@ -181,7 +191,7 @@ script_mod! {
     }
 }
 
-/// The background of a speech bubble, which includes the room for its tail even if it doesn't have one.
+/// The background of a speech bubble, which includes the room for a tail if it's the user's own, even without one.
 #[derive(Script, ScriptHook)]
 #[repr(C)]
 pub struct DrawSpeechBubble {
@@ -194,13 +204,17 @@ pub struct DrawSpeechBubble {
     #[live] pub border_size: f32,
     /// The radius of the two corners away from the sender.
     #[live] pub radius: f32,
-    /// The radius of the two corners on the sender's side. The top one has to be zero if there's a tail.
+    /// The radius of the two corners on the sender's side. The top one has to be zero if there's a tail or an avatar.
     #[live] pub sender_top_radius: f32,
     #[live] pub sender_bottom_radius: f32,
     #[live] pub tail_width: f32,
     /// How far down the bubble's side the tail goes, or zero if there's no tail.
     #[live] pub tail_height: f32,
-    /// This is 1 if the tail is on the right side, or else 0.
+    /// How far the middle of the sender's avatar is from the bubble's top edge, and from its side.
+    #[live] pub avatar_center: f32,
+    /// The radius of the avatar along with the space around it, or zero if there's no avatar.
+    #[live] pub avatar_radius: f32,
+    /// This is 1 if the sender's side is the right one, or else 0.
     #[live] pub is_own: f32,
 }
 
@@ -214,15 +228,18 @@ impl DrawSpeechBubble {
         self.radius = corner_radius(false);
         self.sender_top_radius = if is_continuation { corner_radius(true) } else { 0.0 };
         self.sender_bottom_radius = corner_radius(is_continued);
-        self.tail_width = (scale * TAIL_WIDTH) as f32;
-        self.tail_height = if is_continuation { 0.0 } else { (scale * TAIL_HEIGHT) as f32 };
+        let scaled_if = |is_shown, size| if is_shown { (scale * size) as f32 } else { 0.0 };
+        self.tail_width = scaled_if(is_own, TAIL_WIDTH);
+        self.tail_height = scaled_if(is_own && !is_continuation, TAIL_HEIGHT);
+        self.avatar_center = scaled_if(!is_own, AVATAR_SIZE / 2.0 - AVATAR_OVERHANG);
+        self.avatar_radius = scaled_if(!is_own && !is_continuation, AVATAR_SIZE / 2.0 + AVATAR_GAP);
         self.is_own = if is_own { 1.0 } else { 0.0 };
     }
 
-    /// Sets the shape of a box whose corners have the given radius, without a tail.
+    /// Sets the shape of a box whose corners have the given radius, without a tail or an avatar.
     pub fn set_box_shape(&mut self, radius: f32) {
         (self.radius, self.sender_top_radius, self.sender_bottom_radius) = (radius, radius, radius);
-        (self.tail_width, self.tail_height, self.is_own) = (0.0, 0.0, 0.0);
+        (self.tail_width, self.tail_height, self.avatar_radius, self.is_own) = (0.0, 0.0, 0.0, 0.0);
     }
 }
 
@@ -245,6 +262,8 @@ pub struct BubbleStyle {
 #[derive(Clone)]
 struct MessageParts {
     avatar: WidgetRef,
+    /// The first letter of the sender's name, which the avatar shows instead of a picture.
+    avatar_letter: LabelRef,
     verification_badge: WidgetRef,
     sender_name: UsernameLabelRef,
     replied_to_message: LazyViewRef,
@@ -289,6 +308,7 @@ impl MessageParts {
         };
         Self {
             avatar: message_view.widget(cx, ids!(header.avatar_box.avatar)),
+            avatar_letter: message_view.label(cx, ids!(header.avatar_box.avatar.text_view.text)),
             verification_badge: message_view.widget(cx, ids!(header.avatar_box.verification_badge)),
             sender_name: message_view.username_label(cx, ids!(header.username)),
             replied_to_message: message_view.lazy_view(cx, ids!(replied_to_message)),
@@ -306,12 +326,18 @@ impl MessageParts {
             timestamp: message_view.timestamp(cx, ids!(profile.timestamp)),
         }
     }
+
+    fn set_avatar_letter_scale(&self, scale: f64) {
+        if let Some(mut letter) = self.avatar_letter.borrow_mut() {
+            letter.draw_text.font_scale = scale as f32;
+        }
+    }
 }
 
 /// Keeps track of what's in a bubble, which only gets its final width once everything in it has been drawn.
 struct BubbleContents {
-    /// The space that the tail takes up on the left or right side of the bubble.
-    tail: Inset,
+    /// The space that the tail takes up on the right side of the bubble.
+    tail_width: f64,
     /// The widest that the bubble can be, without its tail.
     max_width: f64,
     /// How wide the bubble has to be for what's in it so far, without its tail.
@@ -326,8 +352,8 @@ impl BubbleContents {
         let top = if std::mem::replace(&mut self.is_empty, false) { inset.y } else { gap };
         Walk {
             margin: Inset {
-                left: self.tail.left + inset.x,
-                right: self.tail.right + inset.x,
+                left: inset.x,
+                right: self.tail_width + inset.x,
                 top,
                 bottom: 0.0,
             },
@@ -393,24 +419,23 @@ impl Widget for SpeechBubble {
     fn draw_walk(&mut self, cx: &mut Cx2d, scope: &mut Scope, walk: Walk) -> DrawStep {
         let Some(parts) = self.parts.clone() else { return DrawStep::done() };
         let BubbleStyle { is_own, is_continuation, .. } = self.style;
-        let shows_sender = !is_own && !is_continuation;
+        let shows_avatar = !is_own && !is_continuation;
         let (margin_top, margin_bottom) = if is_continuation {
             (0.0, 0.0)
         } else {
-            (GROUP_SPACING - JOINED_SPACING / 2.0, JOINED_SPACING / 2.0)
+            let spacing = if shows_avatar { AVATAR_SPACING + AVATAR_OVERHANG } else { GROUP_SPACING };
+            (spacing - JOINED_SPACING / 2.0, JOINED_SPACING / 2.0)
         };
 
-        // The avatar and the read receipts are beside the bubble, so each of these three can be the tallest one.
+        // The read receipts are beside the bubble, and the avatar is on top of it.
         cx.begin_turtle(walk, Layout { flow: Flow::Overlay, ..Layout::default() });
         let row_origin = cx.turtle().origin();
         let row_width = cx.turtle().inner_width();
         let read_receipts = parts.footer.read_receipts(cx);
         let receipts_size = read_receipts.get_one_line_size(cx);
-        let far_gutter = MIN_FAR_GUTTER.max(row_width * FAR_GUTTER_FRACTION)
-            // Only a longer count needs more room than that.
-            .max(receipts_size.map_or(0.0, |size| RECEIPTS_MARGIN + size.x + RECEIPTS_GAP));
-        let (margin_left, margin_right) = if is_own { (0.0, RIGHT_BUBBLE_MARGIN) } else { (LEFT_BUBBLE_MARGIN, 0.0) };
-        let max_bubble_width = (row_width - margin_left - margin_right - TAIL_WIDTH - far_gutter).max(MIN_ROOM_FOR_BUBBLE);
+        let far_gutter = MIN_FAR_GUTTER.max(row_width * FAR_GUTTER_FRACTION);
+        let (margin_left, margin_right) = if is_own { (0.0, BUBBLE_MARGIN - TAIL_WIDTH) } else { (BUBBLE_MARGIN, 0.0) };
+        let max_bubble_width = (row_width - BUBBLE_MARGIN - far_gutter).max(MIN_ROOM_FOR_BUBBLE);
 
         cx.begin_turtle(
             Walk::fill_fit(),
@@ -425,39 +450,49 @@ impl Widget for SpeechBubble {
         self.draw_beneath_bubble(cx, scope, &parts, max_bubble_width);
         cx.end_turtle();
 
-        if shows_sender {
+        if shows_avatar {
             cx.begin_turtle(
                 Walk {
-                    margin: Inset { left: AVATAR_MARGIN_LEFT, top: margin_top, ..Inset::default() },
+                    margin: Inset { left: BUBBLE_MARGIN - AVATAR_OVERHANG, top: margin_top - AVATAR_OVERHANG, ..Inset::default() },
                     ..Walk::fixed(AVATAR_SIZE, AVATAR_SIZE)
                 },
                 Layout { flow: Flow::Overlay, align: Align { x: 1.0, y: 0.0 }, ..Layout::default() },
             );
+            // Its letter gets smaller along with the avatar, which is larger in the other layouts.
+            if let Size::Fixed(usual_size) = parts.avatar.walk(cx).width {
+                parts.set_avatar_letter_scale(AVATAR_SIZE / usual_size);
+            }
             parts.avatar.draw_walk_all(cx, scope, Walk::fixed(AVATAR_SIZE, AVATAR_SIZE));
+            parts.set_avatar_letter_scale(1.0);
             if parts.verification_badge.visible() {
                 parts.verification_badge.draw_all(cx, scope);
             }
             cx.end_turtle();
         }
 
-        // The read receipts are on the same line as the timestamp.
         if let Some(receipts_size) = receipts_size {
-            let timestamp_rect = parts.timestamp.area().rect(cx);
-            let room = far_gutter - RECEIPTS_MARGIN;
-            cx.begin_turtle(
-                Walk {
-                    width: Size::Fixed(room),
-                    margin: Inset {
-                        left: if is_own { RECEIPTS_MARGIN } else { row_width - RECEIPTS_MARGIN - room },
-                        top: (timestamp_rect.center().y - receipts_size.y / 2.0 - row_origin.y).max(0.0),
-                        ..Inset::default()
-                    },
-                    ..Walk::fit()
+            let bubble_rect = self.draw_bubble.area().rect(cx);
+            let room = if is_own {
+                bubble_rect.pos.x - row_origin.x
+            } else {
+                row_origin.x + row_width - bubble_rect.pos.x - bubble_rect.size.x
+            };
+            // They're on the same line as the timestamp, or only their "+N" is, if it's beneath their avatars.
+            let timestamp_center = parts.timestamp.area().rect(cx).center().y - row_origin.y;
+            let bottom = timestamp_center + receipts_size.y / 2.0;
+            let walk_at_edge = |size: DVec2| Walk {
+                margin: Inset {
+                    left: if is_own { RECEIPTS_MARGIN } else { row_width - RECEIPTS_MARGIN - size.x },
+                    top: (bottom - size.y).max(0.0),
+                    ..Inset::default()
                 },
-                Layout { align: Align { x: if is_own { 0.0 } else { 1.0 }, y: 0.0 }, ..Layout::default() },
-            );
-            read_receipts.draw_walk_all(cx, scope, Walk::fit());
-            cx.end_turtle();
+                ..Walk::fit()
+            };
+            if RECEIPTS_MARGIN + receipts_size.x + RECEIPTS_GAP <= room {
+                read_receipts.draw_walk_all(cx, scope, walk_at_edge(receipts_size));
+            } else {
+                read_receipts.draw_with_plus_beneath(cx, scope, walk_at_edge);
+            }
         } else {
             // This also makes it forget where it was.
             read_receipts.draw_walk_all(cx, scope, Walk::fit());
@@ -491,11 +526,7 @@ impl SpeechBubble {
         self.draw_bubble.set_shape(is_own, is_continuation, is_continued, 1.0);
 
         let mut contents = BubbleContents {
-            tail: if is_own {
-                Inset { right: TAIL_WIDTH, ..Inset::default() }
-            } else {
-                Inset { left: TAIL_WIDTH, ..Inset::default() }
-            },
+            tail_width: if is_own { TAIL_WIDTH } else { 0.0 },
             max_width,
             width: 0.0,
             is_empty: true,
@@ -510,13 +541,16 @@ impl SpeechBubble {
 
         // We lay out everything with as much room as there is, and then make the bubble only as wide as it needs to be.
         self.draw_bubble.begin(cx, Walk::fit(), Layout { flow: Flow::Down, ..Layout::default() });
-        cx.turtle_mut().set_width(contents.max_width + TAIL_WIDTH);
+        cx.turtle_mut().set_width(contents.max_width + contents.tail_width);
 
         let mut gap = GAP;
         if !is_own && !is_continuation {
-            let walk = contents.next_walk(TEXT_INSET, gap);
+            // The name is beside the avatar, so that everything else can go beneath both of them.
+            const INDENT: f64 = NAME_INSET - TEXT_INSET.x;
+            let mut walk = contents.next_walk(TEXT_INSET, gap);
+            walk.margin.left += INDENT;
             parts.sender_name.draw_walk_all(cx, scope, walk);
-            contents.make_room(TEXT_INSET, parts.sender_name.area().rect(cx).size.x);
+            contents.make_room(TEXT_INSET, INDENT + parts.sender_name.area().rect(cx).size.x);
             gap = GAP_AFTER_NAME;
         }
 
@@ -589,7 +623,7 @@ impl SpeechBubble {
         let height = self.draw_timestamp(cx, scope, parts, &mut contents, last_line);
 
         cx.turtle_mut().set_width(f64::NAN);
-        cx.turtle_mut().set_used(contents.width + TAIL_WIDTH, height);
+        cx.turtle_mut().set_used(contents.width + contents.tail_width, height);
         if has_quote {
             let quote_area = self.draw_quote.area();
             let mut quote_rect = quote_area.rect(cx);
@@ -611,7 +645,7 @@ impl SpeechBubble {
         last_line: Option<Rect>,
     ) -> f64 {
         let content_height = cx.turtle().used_height();
-        let bubble_left = cx.turtle().origin().x + contents.tail.left;
+        let bubble_left = cx.turtle().origin().x;
 
         // We only know where these go once we know how wide they are, so we draw them on their own line first.
         let range_start = cx.align_list_len();
@@ -654,17 +688,21 @@ impl SpeechBubble {
         height
     }
 
-    /// Draws the reactions, the send status, and the summary of the message's thread, which are lined up with the bubble,
-    /// and aren't wider than a bubble can be.
+    /// Draws the reactions, the send status, and the summary of the message's thread, which aren't wider than a bubble can be.
+    ///
+    /// The summary is lined up with the bubble, and everything else with the text in it. That puts the first reaction
+    /// next to the flat part of the bubble's bottom edge, and not its rounded corner.
     fn draw_beneath_bubble(&mut self, cx: &mut Cx2d, scope: &mut Scope, parts: &MessageParts, max_width: f64) {
         let is_own = self.style.is_own;
-        let margin = if is_own {
-            Inset { right: TAIL_WIDTH, ..Inset::default() }
-        } else {
-            Inset { left: TAIL_WIDTH, ..Inset::default() }
-        };
+        let margin = Inset { right: if is_own { TAIL_WIDTH } else { 0.0 }, ..Inset::default() };
         let walk = Walk { width: Size::Fixed(max_width), margin, ..Walk::fit() };
-        parts.footer.draw_under_bubble(cx, scope, walk, is_own);
+        let mut footer_walk = Walk { width: Size::Fixed(max_width - TEXT_INSET.x), ..walk };
+        if is_own {
+            footer_walk.margin.right += TEXT_INSET.x;
+        } else {
+            footer_walk.margin.left += TEXT_INSET.x;
+        }
+        parts.footer.draw_under_bubble(cx, scope, footer_walk, is_own);
         if parts.thread_root_summary.visible() {
             // Like the bubble, it's only as wide as it needs to be, which we don't know until its text has been drawn.
             let summary = parts.thread_root_summary.content();
@@ -740,9 +778,8 @@ impl SpeechBubbleRef {
     pub fn get_rect(&self, cx: &Cx) -> Rect {
         let Some(inner) = self.borrow() else { return Rect::default() };
         let mut rect = inner.draw_bubble.area().rect(cx);
-        rect.size.x -= TAIL_WIDTH;
-        if !inner.style.is_own {
-            rect.pos.x += TAIL_WIDTH;
+        if inner.style.is_own {
+            rect.size.x -= TAIL_WIDTH;
         }
         rect
     }
