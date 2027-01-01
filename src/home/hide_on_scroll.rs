@@ -743,7 +743,7 @@ impl HideOnScrollView {
 
 /// Returns whether the given action takes the user somewhere, even if they're already there,
 /// e.g., to another tab or space, or to a room that opens atop the root view.
-pub fn is_navigation(action: &Action) -> bool {
+fn is_navigation(action: &Action) -> bool {
     match action.downcast_ref() {
         Some(NavigationBarAction::ToggleSpacesBar | NavigationBarAction::PrepareSettings) => false,
         Some(_) => true,
