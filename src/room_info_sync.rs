@@ -10,7 +10,7 @@ use matrix_sdk::{
 use tokio::{runtime::Handle, sync::{broadcast::error::RecvError, mpsc::UnboundedReceiver, Notify}, task::JoinHandle};
 
 use crate::{
-    room::{PredecessorRoomDetails, room_info::{NOTIFICATION_MODES, RoomInfoAction, RoomInfoDetails, RoomNotificationModes}},
+    room::{PredecessorRoomDetails, room_info::{NOTIFICATION_MODES, RoomInfoAction, RoomInfoDetails, RoomNotificationModes}, room_topic::RoomTopic},
     settings::notification_settings::stringify_notification_rules_error,
     shared::popup_list::{enqueue_popup_notification, PopupKind},
     utils::{RoomNameId, get_name_or_alias},
@@ -141,7 +141,7 @@ pub fn num_joined_members(room: &Room) -> u64 {
 fn get_room_info_details(room: &Room) -> RoomInfoDetails {
     let encryption_state = room.encryption_state();
     RoomInfoDetails {
-        topic: room.topic(),
+        topic: RoomTopic::of_room(room),
         alias: room.canonical_alias().or_else(|| room.alt_aliases().into_iter().next()),
         is_encrypted: (!encryption_state.is_unknown()).then(|| encryption_state.is_encrypted()),
         num_joined_members: num_joined_members(room),

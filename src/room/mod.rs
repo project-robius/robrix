@@ -8,6 +8,7 @@ use crate::shared::avatar::{AvatarImage, AvatarKind};
 use crate::sliding_sync::is_in_allowed_room;
 use crate::utils::{RoomNameId, get_name_or_alias};
 use membership::JoinMethod;
+use room_topic::RoomTopic;
 
 pub mod attachment_buttons;
 pub mod input_bar_glow;
@@ -25,6 +26,7 @@ pub mod room_membership_footer;
 pub mod room_pane;
 pub mod room_tab_hover_card;
 pub mod room_tabs;
+pub mod room_topic;
 pub mod room_input_bar;
 pub mod room_display_filter;
 pub mod threads_list;
@@ -208,7 +210,7 @@ pub struct FetchedRoomPreview {
     /// The canonical alias for the room.
     pub canonical_alias: Option<OwnedRoomAliasId>,
     /// The room's topic, if set.
-    pub topic: Option<String>,
+    pub topic: Option<RoomTopic>,
     /// The number of joined members.
     pub num_joined_members: u64,
     /// The number of active members, if known (joined + invited).
@@ -264,7 +266,7 @@ impl FetchedRoomPreview {
             alias,
             join_method,
             canonical_alias: room_preview.canonical_alias,
-            topic: room_preview.topic,
+            topic: RoomTopic::new(room_preview.topic.as_deref(), room_preview.topic_html.as_deref()),
             num_joined_members: room_preview.num_joined_members,
             num_active_members: room_preview.num_active_members,
             room_type: room_preview.room_type,

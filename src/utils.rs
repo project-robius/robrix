@@ -306,15 +306,23 @@ fn collect_text(node: &NodeRef, text: &mut String) {
 /// or else the HTML itself if it shows no text, like a lone image, so that the body isn't empty.
 pub fn plain_body_from_html(html: &str) -> String {
     let html = parse_html_body(html);
-    let text = get_text(&html, false);
+    let text = HtmlTextBuilder::default().build(&html);
     if text.trim().is_empty() { html.to_string() } else { text }
 }
 
-/// Returns the text that the given HTML body of a message shows, without its formatting.
+/// Returns the text that the given HTML body of a message shows, without its formatting or what its spoilers hide.
 ///
 /// A link shows only its text, and with `marks_mentions`, a user mention shows `@` and a name.
 pub fn get_html_text(html: &str, marks_mentions: bool) -> String {
-    get_text(&parse_html_body(html), marks_mentions)
+    HtmlTextBuilder { hides_spoilers: true, marks_mentions, ..Default::default() }.build(&parse_html_body(html))
+}
+
+/// Returns the given HTML with only the text, links, and inline formatting in it, or an empty string if it shows no text.
+///
+/// Anything bigger becomes normal lines of text: a heading is just bold, each item of a list is on a line
+/// that starts with its number or a bullet, and an image is only its alt text.
+pub fn get_inline_html(html: &str) -> String {
+    HtmlTextBuilder { keeps_formatting: true, ..Default::default() }.build(&parse_html_body(html))
 }
 
 /// Parses the given HTML body of a message without what isn't shown as text.
@@ -327,24 +335,22 @@ fn parse_html_body(html: &str) -> Html {
     html
 }
 
-fn get_text(html: &Html, marks_mentions: bool) -> String {
-    let mut text = HtmlTextBuilder { marks_mentions, ..Default::default() };
-    for node in html.children() {
-        text.push_node(&node, false);
-    }
-    text.text
-}
-
-/// Builds the plain text of some HTML, on the lines that the HTML shows it on.
+/// Builds the text of some HTML, on the lines that the HTML shows it on.
 #[derive(Default)]
 struct HtmlTextBuilder {
     text: String,
+    /// Whether to build HTML instead of plain text, which keeps links, inline formatting, and blank lines.
+    keeps_formatting: bool,
+    /// Whether a spoiler only shows that it is one, not what it hides.
+    hides_spoilers: bool,
     /// Whether a user mention gets an `@` before its name.
     marks_mentions: bool,
     /// What goes between the text so far and the next text.
     separator: Separator,
     /// The marker of the list item whose text comes next.
     list_marker: Option<String>,
+    /// The start tags of the formatting that we're in and that has no text yet.
+    start_tags: Vec<String>,
     /// Whether the next text is a user mention's, which gets an `@` before it unless it has one.
     is_mention_next: bool,
 }
@@ -355,16 +361,25 @@ enum Separator {
     None,
     Space,
     LineBreak,
+    /// A blank line between two lines of text, which plain text leaves out.
+    BlankLine,
 }
 
 impl HtmlTextBuilder {
+    fn build(mut self, html: &Html) -> String {
+        for node in html.children() {
+            self.push_node(&node, false);
+        }
+        self.text
+    }
+
     /// Adds the text that the given node shows, keeping its whitespace if it's `preformatted`.
     fn push_node(&mut self, node: &NodeRef, is_preformatted: bool) {
         if let Some(text) = node.as_text() {
             let text = text.borrow();
             if is_preformatted {
                 for (i, line) in text.split('\n').enumerate() {
-                    if i > 0 { self.separate(Separator::LineBreak) }
+                    if i > 0 { self.break_line() }
                     self.push_str(line);
                 }
             } else {
@@ -379,28 +394,42 @@ impl HtmlTextBuilder {
         let Some(element) = node.as_element() else { return };
         let name = &*element.name.local;
         match name {
-            "br" => return self.separate(Separator::LineBreak),
+            "br" => return self.break_line(),
             // A custom emoji is an image whose alt text is its shortcode.
             "img" => return self.push_str(&get_attribute(element, "alt").unwrap_or_default()),
+            "span" if self.hides_spoilers && get_attribute(element, "data-mx-spoiler").is_some() => return self.push_str("[Spoiler]"),
             _ => {}
         }
-        let is_block = matches!(name,
-            "p" | "div" | "pre" | "blockquote" | "h1" | "h2" | "h3" | "h4" | "h5" | "h6" | "ul" | "ol" | "li"
+        let is_block = is_heading(name) || matches!(name,
+            "p" | "div" | "pre" | "blockquote" | "ul" | "ol" | "li"
             | "hr" | "table" | "caption" | "tr" | "details" | "summary"
         );
+        let is_list = matches!(name, "ul" | "ol");
+        let inline_tags = if self.keeps_formatting { get_inline_tags(element) } else { None };
         let is_mention = self.marks_mentions && name == "a" && get_attribute(element, "href")
             .and_then(|href| parse_matrix_link(&href))
             .is_some_and(|(id, _)| matches!(id, MatrixId::User(_)));
-        if is_block { self.separate(Separator::LineBreak) }
+        if is_block { self.separate(if is_heading(name) { Separator::BlankLine } else { Separator::LineBreak }) }
+        // A list goes right below the line before it, which usually says what it lists.
+        if is_list { self.separator = self.separator.min(Separator::LineBreak) }
         if name == "li" { self.list_marker = Some(get_list_marker(node)) }
         if is_mention { self.is_mention_next = true }
+        let end_tag = inline_tags.map(|(start_tag, end_tag)| {
+            self.start_tags.push(start_tag);
+            end_tag
+        });
         for child in node.children() {
             self.push_node(&child, is_preformatted || name == "pre");
+        }
+        // If the start tag is still waiting for some text, there's nothing to format.
+        if let Some(end_tag) = end_tag && self.start_tags.pop().is_none() {
+            self.text.push_str(&end_tag);
         }
         if name == "li" { self.list_marker = None }
         if is_mention { self.is_mention_next = false }
         if is_block {
-            self.separate(Separator::LineBreak);
+            let has_blank_line_after = matches!(name, "p" | "pre" | "blockquote" | "table") || is_list && !is_in_list_item(node);
+            self.separate(if has_blank_line_after { Separator::BlankLine } else { Separator::LineBreak });
         } else if matches!(name, "td" | "th") {
             self.separate(Separator::Space);
         }
@@ -411,22 +440,58 @@ impl HtmlTextBuilder {
         self.separator = self.separator.max(separator);
     }
 
+    /// Ends the current line, or leaves a blank line if nothing is on it.
+    fn break_line(&mut self) {
+        let is_line_empty = self.separator >= Separator::LineBreak;
+        self.separate(if is_line_empty { Separator::BlankLine } else { Separator::LineBreak });
+    }
+
     fn push_str(&mut self, s: &str) {
         if s.is_empty() { return }
-        match mem::take(&mut self.separator) {
-            _ if self.text.is_empty() => {}
-            Separator::None => {}
-            Separator::Space => self.text.push(' '),
-            Separator::LineBreak => self.text.push('\n'),
-        }
+        self.text.push_str(match mem::take(&mut self.separator) {
+            _ if self.text.is_empty() => "",
+            Separator::None => "",
+            Separator::Space => " ",
+            Separator::LineBreak if self.keeps_formatting => "<br>",
+            Separator::BlankLine if self.keeps_formatting => "<br><br>",
+            Separator::LineBreak | Separator::BlankLine => "\n",
+        });
         if let Some(marker) = self.list_marker.take() {
             self.text.push_str(&marker);
         }
+        self.text.extend(self.start_tags.drain(..));
         if mem::take(&mut self.is_mention_next) && !s.starts_with('@') {
             self.text.push('@');
         }
-        self.text.push_str(s);
+        if self.keeps_formatting {
+            self.text.push_str(&htmlize::escape_text(s));
+        } else {
+            self.text.push_str(s);
+        }
     }
+}
+
+fn is_heading(element_name: &str) -> bool {
+    matches!(element_name, "h1" | "h2" | "h3" | "h4" | "h5" | "h6")
+}
+
+fn is_in_list_item(node: &NodeRef) -> bool {
+    node.parent().as_ref().and_then(NodeRef::as_element).is_some_and(|parent| &*parent.name.local == "li")
+}
+
+/// Returns the start and end tag that format the text in the given element, if it's a link, inline formatting, or a heading.
+fn get_inline_tags(element: &ElementData) -> Option<(String, String)> {
+    let name = &*element.name.local;
+    if is_heading(name) {
+        return Some(("<b>".to_owned(), "</b>".to_owned()));
+    }
+    if !INLINE_ELEMENTS.contains(&name) || name == "a" && get_attribute(element, "href").is_none() {
+        return None;
+    }
+    let attributes: String = element.attrs.borrow().iter()
+        .map(|attribute| format!(" {}=\"{}\"", attribute.name.local, htmlize::escape_attribute(&*attribute.value)))
+        .collect();
+    Some((format!("<{name}{attributes}>"), format!("</{name}>")))
 }
 
 /// Returns what goes before a list item's text: its number in an ordered list, or else a bullet.

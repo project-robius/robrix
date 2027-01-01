@@ -21,6 +21,7 @@ use matrix_sdk::{Client, ruma::{
         guest_access::{GuestAccess, RoomGuestAccessEventContent},
         history_visibility::{HistoryVisibility, RoomHistoryVisibilityEventContent},
         join_rules::{JoinRule, RoomJoinRulesEventContent},
+        topic::RoomTopicEventContent,
     }},
     serde::Raw,
 }};
@@ -31,7 +32,7 @@ use crate::{
     directory_search::{DirectorySearchAction, SEARCH_PAGE_SIZE, Search, SearchQuery, UserSearchResult},
     home::room_creation_item::{RoomIntroCardWidgetExt, RoomSettings, format_room_version},
     profile::user_profile::UserProfile,
-    room::BasicRoomDetails,
+    room::{BasicRoomDetails, room_topic::{RoomTopic, topic_content_from_markdown}},
     shared::{
         avatar::{AvatarRef, AvatarState, AvatarWidgetExt, AvatarWidgetRefExt},
         collapsible_header::{CollapsibleHeaderAction, CollapsibleHeaderWidgetExt},
@@ -404,7 +405,7 @@ enum CreateRoomModalState {
 #[derive(Clone)]
 pub struct NewRoomDetails {
     name: String,
-    topic: Option<String>,
+    topic: Option<RoomTopicEventContent>,
     /// The part of the room's address (alias) between its `#` and `:`.
     alias_localpart: Option<String>,
     avatar: Option<FileUploadMetadata>,
@@ -891,7 +892,7 @@ impl CreateRoomModal {
 
         let details = NewRoomDetails {
             name,
-            topic: (!topic.is_empty()).then_some(topic),
+            topic: (!topic.is_empty()).then(|| topic_content_from_markdown(&topic)),
             alias_localpart: (!alias_localpart.is_empty()).then(|| alias_localpart.to_owned()),
             avatar: self.avatar_file.clone(),
             join_rule,
@@ -912,7 +913,8 @@ impl CreateRoomModal {
         let summary_avatar = summary_card.avatar(cx, ids!(room_avatar));
         self.show_avatar(cx, &summary_avatar, &details.name);
         summary_card.label(cx, ids!(room_name)).set_text(cx, &details.name);
-        summary_card.show_details(cx, alias.as_deref(), details.topic.as_deref(), &RoomSettings {
+        let topic = details.topic.as_ref().and_then(RoomTopic::from_content);
+        summary_card.show_details(cx, alias.as_deref(), topic.as_ref(), &RoomSettings {
             is_encrypted: details.is_encrypted,
             join_rule: Some(details.join_rule.clone()),
             history_visibility: Some(details.history_visibility.clone()),
@@ -1001,6 +1003,10 @@ pub async fn create_room(client: Client, details: NewRoomDetails) {
     if is_encrypted {
         initial_state.push(InitialStateEvent::with_empty_state_key(RoomEncryptionEventContent::with_recommended_defaults()).to_raw_any());
     }
+    if let Some(topic) = topic {
+        // The request's own topic can't have any formatting.
+        initial_state.push(InitialStateEvent::with_empty_state_key(topic).to_raw_any());
+    }
     if let Some(file_data) = avatar {
         match upload_avatar_image(&client, &file_data).await {
             Ok(avatar_url) => {
@@ -1022,7 +1028,6 @@ pub async fn create_room(client: Client, details: NewRoomDetails) {
 
     let mut request = create_room::v3::Request::new();
     request.name = Some(name.clone());
-    request.topic = topic;
     request.room_alias_name = alias_localpart.clone();
     request.room_version = room_version;
     request.initial_state = initial_state;

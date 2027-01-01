@@ -40,10 +40,11 @@ use crate::{
         pane_dock::{RoomPaneDockAction, RoomPaneDockWidgetExt, RoomPaneDockWidgetRefExt, SavedRoomPane},
         room_members_list::{RoomMembersChanged, RoomMembersListAction, show_member_profile},
         room_pane::RoomPaneKind,
+        room_topic::RoomTopic,
     },
     shared::{
         avatar::{AvatarWidgetExt, AvatarWidgetRefExt},
-        collapsible_html::handle_link_clicked,
+        collapsible_html::{CollapsibleHtmlWidgetExt, handle_link_clicked},
         room_filter_input_bar::{RoomFilterInputBarWidgetExt, contains_keywords},
         styles::{apply_lavender_button_style, set_view_bg_color},
     },
@@ -1671,21 +1672,15 @@ impl SpaceLobbyScreen {
                 n => format!("  ·  {n} members"),
             },
         ));
-        self.set_space_topic(cx, sr.topic.as_deref());
+        self.set_space_topic(cx, RoomTopic::of_space_room(sr).as_ref());
         self.space_details = Some(sr.clone());
         self.redraw(cx);
     }
 
-    /// Shows the given topic in the header as linkified HTML, or hides it if there is none.
-    fn set_space_topic(&mut self, cx: &mut Cx, topic: Option<&str>) {
-        let space_topic_view = self.view.view(cx, ids!(header.space_topic_view));
-        match topic.map(str::trim).filter(|t| !t.is_empty()) {
-            Some(topic) => {
-                self.view.widget(cx, ids!(header.space_topic_view.space_topic)).set_text(cx, topic);
-                space_topic_view.set_visible(cx, true);
-            }
-            None => space_topic_view.set_visible(cx, false),
-        }
+    /// Shows the given topic in the header, or hides it if there is none.
+    fn set_space_topic(&mut self, cx: &mut Cx, topic: Option<&RoomTopic>) {
+        self.view.view(cx, ids!(header.space_topic_view)).set_visible(cx, topic.is_some());
+        self.view.collapsible_html(cx, ids!(header.space_topic_view.space_topic)).show_topic(cx, topic);
     }
 
     /// Returns the name of the given space, using the parent's name for this space as a fallback

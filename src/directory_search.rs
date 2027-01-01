@@ -16,7 +16,7 @@ use ruma::{
 };
 use serde::{Deserialize, Serialize};
 
-use crate::{profile::user_profile::UserProfile, room::{FetchedRoomPreview, RoomAvatar, membership::JoinMethod}, settings::app_preferences::AppPreferencesGlobal, shared::avatar::AvatarState, sliding_sync::current_user_id, utils::{self, MatchQuality, RoomNameId}};
+use crate::{profile::user_profile::UserProfile, room::{FetchedRoomPreview, RoomAvatar, membership::JoinMethod, room_topic::RoomTopic}, settings::app_preferences::AppPreferencesGlobal, shared::avatar::AvatarState, sliding_sync::current_user_id, utils::{self, MatchQuality, RoomNameId}};
 
 /// How many results we ask for at a time.
 pub const SEARCH_PAGE_SIZE: u32 = 20;
@@ -335,6 +335,10 @@ impl RoomSearchResult {
             .and_then(|room| room.create_content())
             .map_or(public_room.room_type, |create| create.room_type);
         let room_name_id = RoomNameId::new(display_name, public_room.room_id, room_type == Some(RoomType::Space));
+        // A room directory only has the plaintext of a topic, but our own copy of a room may have its formatting.
+        let topic_html = known_room.as_ref()
+            .filter(|room| room.topic() == public_room.topic)
+            .and_then(|room| room.topic_html());
         let join_rule = public_room.join_rule.into();
         let preview = FetchedRoomPreview {
             room_avatar: RoomAvatar::new(
@@ -348,7 +352,7 @@ impl RoomSearchResult {
             // The room directory doesn't say which rooms a restricted join rule allows.
             join_method: JoinMethod::new(Some(&join_rule), None),
             canonical_alias: public_room.canonical_alias,
-            topic: public_room.topic,
+            topic: RoomTopic::new(public_room.topic.as_deref(), topic_html.as_deref()),
             num_joined_members: public_room.num_joined_members.into(),
             num_active_members: None,
             room_type,

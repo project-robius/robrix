@@ -11,7 +11,7 @@ use matrix_sdk::{ruma::{Int, OwnedRoomAliasId, OwnedUserId, RoomAliasId, events:
 use matrix_sdk_base::crypto::types::events::UtdCause;
 use matrix_sdk_ui::timeline::{self, AnyOtherStateEventContentChange, EncryptedMessage, EventTimelineItem, MemberProfileChange, MembershipChange, MsgLikeKind, OtherMessageLike, RoomMembershipChange, TimelineItemContent};
 
-use crate::{home::{poll::PollData, state_event_summary::{Membership, MembershipTransition, membership_transition}}, utils, verification::is_this_device_unverified};
+use crate::{home::{poll::PollData, state_event_summary::{Membership, MembershipTransition, membership_transition}}, room::room_topic::RoomTopic, utils, verification::is_this_device_unverified};
 use matrix_sdk::ruma::events::room::third_party_invite::RoomThirdPartyInviteEventContent;
 
 /// What should be displayed before the text preview of an event.
@@ -626,15 +626,16 @@ pub fn text_preview_of_other_state(
         AnyOtherStateEventContentChange::RoomTombstone(StateEventContentChange::Redacted(_)) => {
             String::from("closed this room.")
         }
-        // An empty topic removes it.
-        AnyOtherStateEventContentChange::RoomTopic(StateEventContentChange::Original { content, .. })
-            if content.topic.trim().is_empty() => String::from("removed this room's topic."),
         AnyOtherStateEventContentChange::RoomTopic(StateEventContentChange::Original { content, prev_content }) => {
             let had_topic = prev_content.as_ref().and_then(|prev| prev.topic.as_deref()).is_some_and(|topic| !topic.trim().is_empty());
-            format!("{} this room's topic to \"{}\".",
-                if had_topic { "changed" } else { "set" },
-                escaped(&content.topic, format_as_html),
-            )
+            match RoomTopic::from_content(content) {
+                Some(topic) => format!("{} this room's topic to \"{}\".",
+                    if had_topic { "changed" } else { "set" },
+                    if format_as_html { topic.html_without_line_breaks() } else { topic.text().into() },
+                ),
+                // An empty topic removes it.
+                None => String::from("removed this room's topic."),
+            }
         }
         AnyOtherStateEventContentChange::RoomTopic(StateEventContentChange::Redacted(_)) => {
             String::from("changed this room's topic.")

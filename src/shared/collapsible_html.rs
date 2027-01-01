@@ -1,14 +1,14 @@
-//! A `CollapsibleHtml` shows only the first few lines of a long text (e.g., a room's topic),
+//! A `CollapsibleHtml` shows only the first few lines of the topic of a room or space,
 //! with its URLs, rooms, and users shown as links, and "Show more" and "Show less" buttons to expand and collapse it.
 //!
 //! While collapsed, line breaks become spaces, so those few lines hold as much text as they can.
-//! Once expanded, it shows the full text as written.
+//! Once expanded, it shows the full topic as written.
 
 use std::borrow::Cow;
 
 use makepad_widgets::*;
 
-use crate::{deep_links::open_in_app, settings::app_preferences::MaxTextWidth, shared::html_or_plaintext::RobrixHtmlLinkAction, utils};
+use crate::{deep_links::open_in_app, room::room_topic::RoomTopic, settings::app_preferences::MaxTextWidth, shared::html_or_plaintext::RobrixHtmlLinkAction, utils};
 
 script_mod! {
     use mod.prelude.widgets.*
@@ -84,7 +84,7 @@ pub struct CollapsibleHtml {
     #[live] collapsed_lines: usize,
     /// Whether we're in the timeline, where the user can choose how wide the lines of text get.
     #[live] limits_line_width: bool,
-    #[rust] text: String,
+    #[rust] topic: Option<RoomTopic>,
     #[rust] is_expanded: bool,
 }
 
@@ -98,7 +98,7 @@ impl Widget for CollapsibleHtml {
                 self.is_expanded = !self.is_expanded;
                 expand_button.reset_hover(cx);
                 collapse_button.reset_hover(cx);
-                self.show_text_as_html(cx);
+                self.update_html(cx);
                 self.redraw(cx);
             }
         }
@@ -135,31 +135,39 @@ impl Widget for CollapsibleHtml {
     }
 
     fn text(&self) -> String {
-        self.text.clone()
-    }
-
-    /// Sets the plaintext to show, collapsing it again if it changed.
-    fn set_text(&mut self, cx: &mut Cx, text: &str) {
-        if self.text == text {
-            return;
-        }
-        self.text.clear();
-        self.text.push_str(text);
-        self.is_expanded = false;
-        self.show_text_as_html(cx);
-        self.redraw(cx);
+        self.topic.as_ref().map_or_else(String::new, |topic| topic.text().to_owned())
     }
 }
 
 impl CollapsibleHtml {
-    /// Shows our text as HTML with links for its URLs, rooms, and users, which keeps its line breaks only while expanded.
-    fn show_text_as_html(&mut self, cx: &mut Cx) {
-        let text = if self.is_expanded {
-            Cow::Borrowed(self.text.as_str())
-        } else {
-            utils::replace_linebreaks_separators(&self.text, false)
+    fn show_topic(&mut self, cx: &mut Cx, topic: Option<&RoomTopic>) {
+        self.set_visible(cx, topic.is_some());
+        if self.topic.as_ref() == topic {
+            return;
+        }
+        self.topic = topic.cloned();
+        self.is_expanded = false;
+        self.update_html(cx);
+        self.redraw(cx);
+    }
+
+    /// Shows our topic with links for its URLs, rooms, and users, which keeps its line breaks only while expanded.
+    fn update_html(&mut self, cx: &mut Cx) {
+        let html = match &self.topic {
+            Some(topic) if self.is_expanded => Cow::Borrowed(topic.html()),
+            Some(topic) => topic.html_without_line_breaks(),
+            None => Cow::Borrowed(""),
         };
-        self.view.html(cx, ids!(html)).set_text(cx, &utils::linkify_plaintext(&text));
+        self.view.html(cx, ids!(html)).set_text(cx, &utils::linkify(&html, true));
+    }
+}
+
+impl CollapsibleHtmlRef {
+    /// Shows the given topic, collapsing it again if it changed, or hides this widget if there is none.
+    pub fn show_topic(&self, cx: &mut Cx, topic: Option<&RoomTopic>) {
+        if let Some(mut inner) = self.borrow_mut() {
+            inner.show_topic(cx, topic);
+        }
     }
 }
 

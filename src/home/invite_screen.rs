@@ -8,7 +8,7 @@ use std::{ops::Deref, rc::Rc};
 use makepad_widgets::*;
 use matrix_sdk::{RoomState, ruma::{OwnedRoomAliasId, OwnedRoomId, room::JoinRuleSummary}};
 
-use crate::{app::AppStateAction, block_user_modal::{BlockUserModalAction, BlockUserRequest}, home::rooms_list::RoomsListRef, join_leave_room_modal::{JoinLeaveModalKind, JoinLeaveRoomModalAction}, room::{BasicRoomDetails, FetchedRoomPreview, RoomAvatar, membership::{RoomMembership, RoomMembershipChanged, get_or_fetch_room_membership, get_room_membership}}, room_preview_cache::{self, CachedRoomPreview}, shared::{avatar::AvatarWidgetRefExt, collapsible_html::handle_link_clicked, restore_status_view::RestoreStatusViewWidgetExt}, sliding_sync::{is_user_blocked, submit_async_request, MatrixRequest}, utils::RoomNameId};
+use crate::{app::AppStateAction, block_user_modal::{BlockUserModalAction, BlockUserRequest}, home::rooms_list::RoomsListRef, join_leave_room_modal::{JoinLeaveModalKind, JoinLeaveRoomModalAction}, room::{BasicRoomDetails, FetchedRoomPreview, RoomAvatar, membership::{RoomMembership, RoomMembershipChanged, get_or_fetch_room_membership, get_room_membership}, room_topic::RoomTopic}, room_preview_cache::{self, CachedRoomPreview}, shared::{avatar::AvatarWidgetRefExt, collapsible_html::{CollapsibleHtmlWidgetRefExt, handle_link_clicked}, restore_status_view::RestoreStatusViewWidgetExt}, sliding_sync::{is_user_blocked, submit_async_request, MatrixRequest}, utils::RoomNameId};
 
 use super::rooms_list::{AcceptedInviteKind, InviteState, InviterInfo, RoomsListAction, get_invited_rooms, set_invite_state};
 
@@ -260,7 +260,7 @@ pub struct InviteDetails {
     pub room_info: BasicRoomDetails,
     pub inviter: Option<InviterInfo>,
     pub canonical_alias: Option<OwnedRoomAliasId>,
-    pub topic: Option<String>,
+    pub topic: Option<RoomTopic>,
     pub join_rule: Option<JoinRuleSummary>,
 }
 impl Deref for InviteDetails {
@@ -603,9 +603,7 @@ impl Widget for InviteScreen {
         );
         room_view.label(cx, ids!(room_member_count)).set_text(cx, &member_count);
 
-        let room_topic = room_view.widget(cx, ids!(room_topic));
-        room_topic.set_visible(cx, info.topic.is_some());
-        room_topic.set_text(cx, info.topic.as_deref().unwrap_or_default());
+        room_view.collapsible_html(cx, ids!(room_topic)).show_topic(cx, info.topic.as_ref());
 
         // Fourth, set the buttons' text based on the invite state.
         let cancel_button = self.view.button(cx, ids!(cancel_button));
@@ -683,10 +681,7 @@ impl InviteScreen {
                 },
                 inviter: invite.inviter_info.clone(),
                 canonical_alias: invite.canonical_alias.clone(),
-                topic: invite.topic.as_deref()
-                    .map(str::trim)
-                    .filter(|t| !t.is_empty())
-                    .map(str::to_owned),
+                topic: invite.topic.clone(),
                 join_rule: invite.join_rule.clone(),
             });
             self.invite_state = invite.invite_state;

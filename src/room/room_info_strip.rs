@@ -17,7 +17,7 @@ use serde::{Deserialize, Serialize};
 use crate::{
     app::AppState,
     notifications::get_message_type_text,
-    room::{input_bar_glow::INPUT_BAR_GLOW_HEIGHT, message_list::RoomDataSubscription, room_pane::RoomPaneKind, threads_list::ThreadsListAction},
+    room::{input_bar_glow::INPUT_BAR_GLOW_HEIGHT, message_list::RoomDataSubscription, room_pane::RoomPaneKind, room_topic::RoomTopic, threads_list::ThreadsListAction},
     room_info_sync::num_joined_members,
     settings::app_preferences::AppPreferencesGlobal,
     shared::text_with_names::TextWithNames,
@@ -425,8 +425,8 @@ impl RoomInfoSource<'_> {
     }
 
     fn topic(&self) -> Option<TextWithNames> {
-        let topic = get_client()?.get_room(self.room_id)?.topic()?;
-        Some(format!("Topic: {}", first_line(&topic)?).into())
+        let topic = RoomTopic::of_room(&get_client()?.get_room(self.room_id)?)?;
+        Some(format!("Topic: {}", first_line(topic.text())?).into())
     }
 
     fn pinned_messages(&self) -> Option<TextWithNames> {
