@@ -546,14 +546,6 @@ impl Widget for ToggleSpacesBarButton {
             self.inner.set_tooltip_text("Toggle Spaces");
         }
 
-        // On a very narrow screen, there's only room for the icon.
-        let icon = self.inner.view.view(cx, ids!(icon_with_badge));
-        let caret = self.inner.view.view(cx, ids!(caret));
-        let width_of = |walk: Walk| walk.margin.left + walk.width.to_fixed().unwrap_or_default();
-        let content_width = width_of(icon.walk(cx)) + width_of(caret.walk(cx));
-        let is_caret_visible = content_width <= cx.peek_walk_turtle(walk).size.x;
-        caret.set_visible(cx, is_caret_visible);
-
         self.inner.draw_walk(cx, scope, walk)
     }
 }

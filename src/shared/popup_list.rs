@@ -223,7 +223,7 @@ script_mod! {
     // COLOR_POPUP_GREEN = #43bb9e;
     // COLOR_POPUP_RED = #e74c3c;
     mod.widgets.PopupDialogRightToLeftProgress = RoundedView {
-        width: 275
+        width: Fill
         height: Fit
         padding: 0,
         flow: Overlay
@@ -323,7 +323,7 @@ script_mod! {
     mod.widgets.RobrixPopupNotificationRightToLeftProgress = set_type_default() do #(RobrixPopupNotification::register_widget(vm)) {
         ..mod.widgets.SolidView
 
-        width: 275
+        width: Fill{max: 275}
         height: Fit
         flow: Down
         draw_bg +: {
@@ -349,6 +349,8 @@ script_mod! {
     mod.widgets.PopupList = View {
         width: Fill,
         height: Fill,
+        // With the default `flow: Right`, popups that fill the width would end up with no height.
+        flow: Down,
         margin: Inset{
             top: (10.0 + mod.widgets.SAFE_INSET_PAD_TOP),
             left: (mod.widgets.SAFE_INSET_PAD_LEFT),
