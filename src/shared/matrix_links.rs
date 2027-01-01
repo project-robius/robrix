@@ -8,7 +8,7 @@ use matrix_sdk::ruma::{MatrixToUri, RoomAliasId, RoomId, UserId};
 use crate::utils::{parse_matrix_link, wrap_html_text};
 
 /// The elements that we don't add links in: other links, and code, which has to stay as it was written.
-const ELEMENTS_WITHOUT_LINKS: [&str; 3] = ["a", "code", "pre"];
+pub const ELEMENTS_WITHOUT_LINKS: [&str; 3] = ["a", "code", "pre"];
 
 /// The characters that we don't take as part of an address's name. Almost any character can be in one,
 /// but these are much more likely to be from the text around it. ruma also doesn't escape a `%` in links.

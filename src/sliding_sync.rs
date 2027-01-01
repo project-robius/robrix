@@ -4589,6 +4589,8 @@ static NUM_BACKGROUND_SYNC_HOLDS: AtomicUsize = AtomicUsize::new(0);
 static SYNC_SERVICE_ASSUMED_RUNNING: AtomicBool = AtomicBool::new(false);
 static SYNC_SERVICE_LIFECYCLE_LOCK: LazyLock<tokio::sync::Mutex<()>> =
     LazyLock::new(|| tokio::sync::Mutex::new(()));
+/// When sync last started or got a response. The `Instant` stands still while the device sleeps, except on Windows.
+static LAST_SYNC_TIME: Mutex<Option<(SystemTime, Instant)>> = Mutex::new(None);
 
 /// Set to `true` when the access token has been rejected by the homeserver,
 /// signaling the main task to tear down the current session and wait for re-login.
@@ -4720,12 +4722,58 @@ pub(crate) async fn apply_sync_service_desired_state(reason: &'static str) {
         if desired {
             log!("Starting Matrix sync service after lifecycle request ({reason}).");
             sync_service.start().await;
+            record_sync_time();
         } else {
             log!("Stopping Matrix sync service after lifecycle request ({reason}).");
             sync_service.stop().await;
         }
         SYNC_SERVICE_ASSUMED_RUNNING.store(desired, Ordering::Release);
     }
+}
+
+fn record_sync_time() {
+    *LAST_SYNC_TIME.lock().unwrap() = Some((SystemTime::now(), Instant::now()));
+}
+
+/// Returns whether sync should be running, but the device slept since its last response, or the next one is long overdue.
+fn is_sync_stuck() -> bool {
+    /// Each request waits up to 30 seconds for something new, and has another 30 for the network.
+    const MAX_REQUEST_DURATION: Duration = Duration::from_secs(60);
+    /// Without any sleep, the two clocks only differ a little, e.g., after the OS corrected the time.
+    const MIN_SLEEP_DURATION: Duration = Duration::from_secs(5);
+
+    let Some((system_time, instant)) = *LAST_SYNC_TIME.lock().unwrap() else { return false };
+    let elapsed = system_time.elapsed().unwrap_or_default();
+    SYNC_SERVICE_ASSUMED_RUNNING.load(Ordering::Acquire)
+        && (elapsed > MAX_REQUEST_DURATION || elapsed.saturating_sub(instant.elapsed()) > MIN_SLEEP_DURATION)
+}
+
+/// Restarts sync over new connections if it's stuck. Call this when a push comes in or the user comes back to Robrix.
+///
+/// After the device slept, its connections are likely dead. The HTTP client only notices that after up to 15 seconds,
+/// or after a minute or two if the homeserver doesn't support HTTP/2.
+pub fn restart_stuck_sync() {
+    get_or_create_tokio_runtime().spawn(async {
+        if !is_sync_stuck() { return }
+        let Some(client) = get_client() else { return };
+        if let Err(e) = client.http_client().renew_connections() {
+            error!("Failed to renew the connections to the homeserver: {e}");
+            return;
+        }
+        // Without a network yet, a restart would only tell the user that we're offline.
+        // So this tries for about a minute, after which the old requests have timed out anyway.
+        let request_config = RequestConfig::new().retry_limit(8).skip_auth();
+        if client.fetch_server_versions(Some(request_config)).await.is_err() { return }
+
+        let _guard = SYNC_SERVICE_LIFECYCLE_LOCK.lock().await;
+        // It may have gotten a response in the meantime, so that its connection is fine after all.
+        if !is_sync_stuck() || is_logout_in_progress() { return }
+        let Some(sync_service) = get_sync_service() else { return };
+        log!("Restarting Matrix sync service over new connections, since it was stuck.");
+        sync_service.stop().await;
+        sync_service.start().await;
+        record_sync_time();
+    });
 }
 
 pub fn stop_sync_service_for_shutdown(timeout: Duration) -> Result<(), Elapsed> {
@@ -7194,6 +7242,7 @@ fn handle_room_list_service_state_subscriber(mut subscriber: Subscriber<room_lis
             // Every state update besides these comes right after a sync response.
             if !matches!(state, room_list_service::State::Error { .. } | room_list_service::State::Terminated { .. }) {
                 last_synced_at_sender.send_replace(Some(MilliSecondsSinceUnixEpoch::now()));
+                record_sync_time();
             }
             let is_now_fully_synced = matches!(state, room_list_service::State::Running);
             if is_now_fully_synced != is_fully_synced {

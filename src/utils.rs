@@ -10,7 +10,7 @@ use matrix_sdk_ui::{spaces::SpaceRoom, timeline::{EventTimelineItem, PaginationE
 
 use crate::{
     settings::{settings_catalog::parse_settings_link, settings_screen::open_settings},
-    shared::{matrix_links::{add_matrix_links, find_ids, get_server_name_len, starts_user_id, starts_with_matrix_link}, popup_list::{enqueue_popup_notification, PopupKind}},
+    shared::{matrix_links::{ELEMENTS_WITHOUT_LINKS, add_matrix_links, find_ids, get_server_name_len, starts_user_id, starts_with_matrix_link}, popup_list::{enqueue_popup_notification, PopupKind}},
     sliding_sync::{submit_async_request, MatrixRequest, TimelineKind},
     space_service_sync::SpaceRoomExt,
 };
@@ -1406,7 +1406,8 @@ pub fn has_link(text: &str) -> bool {
     !find_urls(&text.chars().collect::<Vec<_>>()).is_empty()
 }
 
-/// Looks for bare links, room addresses, room IDs, and user IDs in the given `text` and converts them into proper HTML links.
+/// Looks for bare links, room addresses, room IDs, and user IDs in the given `text` and converts them into proper HTML links,
+/// except in code.
 ///
 /// If `links_found` is provided, it will be populated with the list of URLs that the text has links to.
 pub fn linkify_get_urls<'t>(
@@ -1415,7 +1416,7 @@ pub fn linkify_get_urls<'t>(
     links_found: Option<&mut Vec<Url>>,
 ) -> Cow<'t, str> {
     let html = if is_html { Cow::Borrowed(text) } else { htmlize::escape_text(text) };
-    let html_with_urls = wrap_html_text(&html, &["a"], "</a>", |_, text| {
+    let html_with_urls = wrap_html_text(&html, &ELEMENTS_WITHOUT_LINKS, "</a>", |_, text| {
         find_urls(text).into_iter()
             // `add_matrix_links()` finds these, and knows better where they end, e.g., in `https://matrix.to/#/#robrix:matrix.org's topic`.
             .filter(|(_, url)| !starts_with_matrix_link(url))
@@ -1574,8 +1575,8 @@ pub fn wrap_html_text(
 ) -> Option<String> {
     let mut wrapped_html = String::new();
     let mut copied_until = 0;
-    // How many of the skipped elements we're in.
-    let mut skipped_depth = 0usize;
+    // How many of each skipped element we're in. They're separate because a stray `</code>` in a link doesn't end the link.
+    let mut skipped_depths = vec![0usize; skipped_elements.len()];
     let mut prev_char = None;
     let mut i = 0;
     while i < html.len() {
@@ -1590,15 +1591,16 @@ pub fn wrap_html_text(
             let tag = rest[1..tag_len].trim_end_matches('>');
             let (is_end_tag, tag) = tag.strip_prefix('/').map_or((false, tag), |tag| (true, tag));
             let name = tag.split(|c: char| c.is_ascii_whitespace() || c == '/').next().unwrap_or_default();
-            let is_in = |elements: &[&str]| elements.iter().any(|element| element.eq_ignore_ascii_case(name));
-            if is_in(skipped_elements) {
+            let find_in = |elements: &[&str]| elements.iter().position(|element| element.eq_ignore_ascii_case(name));
+            if let Some(element) = find_in(skipped_elements) {
+                let depth = &mut skipped_depths[element];
                 if is_end_tag {
-                    skipped_depth = skipped_depth.saturating_sub(1);
+                    *depth = depth.saturating_sub(1);
                 } else if !tag.trim_end().ends_with('/') {
-                    skipped_depth += 1;
+                    *depth += 1;
                 }
             }
-            if !is_in(&INLINE_ELEMENTS) {
+            if find_in(&INLINE_ELEMENTS).is_none() {
                 prev_char = None;
             }
             i += tag_len;
@@ -1606,7 +1608,7 @@ pub fn wrap_html_text(
         }
         // A run of text, up to the next `<` after its first character (which may be a `<` that isn't a tag).
         let text_len = rest.char_indices().skip(1).find(|&(_, c)| c == '<').map_or(rest.len(), |(len, _)| len);
-        if skipped_depth == 0 {
+        if skipped_depths.iter().all(|&depth| depth == 0) {
             let text_chars = decode_html_text(&rest[..text_len]);
             let chars: Vec<char> = text_chars.iter().map(|(c, _)| *c).collect();
             for (part, start_tag) in find_parts(prev_char, &chars) {
