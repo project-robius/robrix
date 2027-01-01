@@ -16,7 +16,7 @@ use matrix_sdk::{
     room::RoomMember,
     ruma::{
         events::{Mentions, room::member::MembershipState},
-        OwnedRoomId, OwnedUserId, UserId,
+        matrix_uri::MatrixId, OwnedRoomId, OwnedUserId, UserId,
     },
 };
 use crate::{
@@ -737,10 +737,7 @@ impl MentionableTextInput {
     fn real_mentions_in_markdown(&self, text: &str) -> Mentions {
         let mut user_ids = BTreeSet::new();
         for user_id in &self.possible_mentions.user_ids {
-            // Match on the link's URI, not its label, so editing the displayed name
-            // (while keeping the link) still counts as a mention.
-            let by_uri = format!("]({})", user_id.matrix_to_uri());
-            if text.contains(&by_uri) {
+            if contains_user_mention(text, user_id) {
                 user_ids.insert(user_id.clone());
             }
         }
@@ -831,6 +828,33 @@ struct ActiveTrigger {
 /// Returns the Markdown link that mentions the given user, with `name` as its text.
 fn user_mention_link(user_id: &UserId, name: &str) -> String {
     format!("[{name}]({})", user_id.matrix_to_uri())
+}
+
+/// Returns true if the given Markdown `text` contains a link to the given user.
+pub(crate) fn contains_user_mention(text: &str, user_id: &UserId) -> bool {
+    // Match on the link's URI, not its label, so editing the displayed name
+    // (while keeping the link) still counts as a mention.
+    text.contains(&format!("]({})", user_id.matrix_to_uri()))
+        // Other apps can write that URI differently than we do, e.g., `matrix:u/alice:matrix.org`.
+        || text.split("](").skip(1)
+            .filter_map(|link| utils::parse_matrix_link(get_link_target(link)?))
+            .any(|(id, _)| matches!(id, MatrixId::User(id) if id == user_id))
+}
+
+/// Returns the target of a Markdown link, given the text after its opening parenthesis.
+///
+/// The target can have pairs of parentheses in it, since some user IDs do.
+fn get_link_target(text: &str) -> Option<&str> {
+    let mut depth = 0;
+    let end = text.find(|c| {
+        match c {
+            '(' => depth += 1,
+            ')' => depth -= 1,
+            _ => {}
+        }
+        depth < 0
+    })?;
+    Some(&text[..end])
 }
 
 /// Returns true if `text` contains a standalone `@room` word.
