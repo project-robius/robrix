@@ -95,9 +95,9 @@ const MIN_WIDTH_WITH_PICTURE: f64 = 220.0;
 /// The widest that these get on their own, since more room doesn't make them any better.
 const MAX_POLL_WIDTH: f64 = 420.0;
 const MAX_LINK_PREVIEW_WIDTH: f64 = 460.0;
-/// Fits the buttons to download and share a file, and the longest status beside them.
+/// Fits the buttons to download and share a file, and the longest status beside them ("Download failed").
 /// It's always this wide, so that the bubble doesn't change when the status does.
-const DOWNLOAD_SECTION_WIDTH: f64 = 345.0;
+const DOWNLOAD_SECTION_WIDTH: f64 = 350.0;
 
 script_mod! {
     use mod.prelude.widgets.*
