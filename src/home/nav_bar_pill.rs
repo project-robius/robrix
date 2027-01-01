@@ -27,6 +27,8 @@ const PILL_BUTTON_MARGIN: Inset = Inset { left: 1.0, top: 3.0, right: 1.0, botto
 const PILL_BUTTON_RADIUS: f64 = (PILL_HEIGHT - PILL_BUTTON_MARGIN.top - PILL_BUTTON_MARGIN.bottom) / 4.0;
 /// How large the pill's icons and avatar are, compared to the docked bar's.
 const PILL_ICON_SCALE: f64 = 0.74;
+/// The width of the docked bar's widest icon, i.e., the user's avatar with its badge.
+const WIDEST_ICON_WIDTH: f64 = 50.0;
 
 /// How far the page has to scroll in one direction before the bar shrinks or expands.
 const SCROLL_THRESHOLD: f64 = 12.0;
@@ -104,7 +106,8 @@ pub struct PillState {
 #[derive(Debug)]
 pub struct ShowSpacesBarFromPillAction;
 
-/// Draws the mobile nav bar shrunk into its floating pill, as far as its `state` says.
+/// Draws the mobile nav bar shrunk into its floating pill, as far as its `state` says,
+/// and with smaller icons if the bar is too narrow for them.
 #[derive(Default)]
 pub struct NavBarPill {
     pub state: PillState,
@@ -133,12 +136,13 @@ impl NavBarPill {
             *self = Self::default();
             return nav_bar.draw_walk(cx, scope, walk);
         }
-        // A docked bar draws just like its DSL says, once its pill has been put away.
-        if self.state.shrunk_fraction == 0.0 && self.drawn_fraction == 0.0 {
+        let docked_size = cx.peek_walk_turtle(walk).size;
+        // A docked bar draws just like its DSL says, once its pill has been put away,
+        // unless it's so narrow that its icons might not fit.
+        if self.state.shrunk_fraction == 0.0 && self.drawn_fraction == 0.0 && docked_size.x >= PILL_WIDTH {
             return nav_bar.draw_walk(cx, scope, walk);
         }
         self.drawn_fraction = self.state.shrunk_fraction;
-        let docked_size = cx.peek_walk_turtle(walk).size;
         let widgets = self.widgets.get_or_insert_with(|| PillWidgets::new(cx, nav_bar));
         let docked = widgets.shrink(cx, docked_size, self.drawn_fraction);
         let step = nav_bar.draw_walk(cx, scope, walk);
@@ -223,7 +227,7 @@ impl PillWidgets {
         };
         let mut docked = DockedSizes::default();
 
-        let mut inner_height = docked_size.y;
+        let mut inner_size = docked_size;
         if let Some(mut pill) = self.pill.borrow_mut() {
             docked.pill = (pill.walk, pill.layout.padding);
             let pill_width = PILL_WIDTH.min(docked_size.x * MAX_PILL_WIDTH_FRACTION);
@@ -234,21 +238,25 @@ impl PillWidgets {
             pill.walk.margin = Inset { left: side_margin, top: docked_size.y - height - lift, right: side_margin, bottom: lift };
             pill.walk.height = Size::Fixed(height);
             pill.layout.padding = lerp_inset(docked.pill.1, PILL_PADDING);
-            inner_height = height - pill.layout.padding.top - pill.layout.padding.bottom;
+            inner_size.x -= 2.0 * side_margin + pill.layout.padding.left + pill.layout.padding.right;
+            inner_size.y = height - pill.layout.padding.top - pill.layout.padding.bottom;
             pill.draw_bg.draw_vars.set_uniform(cx, id!(shrunk_fraction), &[shrunk_fraction.clamp(0.0, 1.0) as f32]);
         }
 
-        // Each button keeps filling the bar's height, minus its margins.
+        // The buttons keep sharing the bar's width equally and filling its height, minus their margins.
+        let mut button_size = inner_size;
         self.for_each_button(|i, button| {
             let mut radius = [0.0];
             button.draw_bg.draw_vars.get_uniform(cx, id!(border_radius), &mut radius);
             docked.buttons[i] = (button.walk, radius[0]);
             button.walk.margin = lerp_inset(button.walk.margin, PILL_BUTTON_MARGIN);
-            button.walk.height = Size::Fixed(inner_height - button.walk.margin.top - button.walk.margin.bottom);
+            button_size.x = inner_size.x / docked.buttons.len() as f64 - button.walk.margin.left - button.walk.margin.right;
+            button_size.y = inner_size.y - button.walk.margin.top - button.walk.margin.bottom;
+            button.walk.height = Size::Fixed(button_size.y);
             button.draw_bg.draw_vars.set_uniform(cx, id!(border_radius), &[lerp(radius[0] as f64, PILL_BUTTON_RADIUS) as f32]);
         });
 
-        let scale = lerp(1.0, PILL_ICON_SCALE);
+        let scale = lerp(1.0, PILL_ICON_SCALE).min(button_size.x.max(0.0) / WIDEST_ICON_WIDTH);
         let scale_size = |size: Size| if let Size::Fixed(size) = size { Size::Fixed(size * scale) } else { size };
         let scale_inset = |inset: Inset| Inset {
             left: inset.left * scale,
