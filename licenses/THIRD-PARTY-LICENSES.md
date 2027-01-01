@@ -12,7 +12,7 @@ crate are in [THIRD-PARTY-NOTICES.html](THIRD-PARTY-NOTICES.html).
 
 | Crates | License | SPDX |
 |-------:|---------|------|
-| 601 | MIT License | `MIT` |
+| 602 | MIT License | `MIT` |
 | 23 | Apache License 2.0 | `Apache-2.0` |
 | 22 | Unicode License v3 | `Unicode-3.0` |
 | 11 | Mozilla Public License 2.0 | `MPL-2.0` |
@@ -450,6 +450,7 @@ crate are in [THIRD-PARTY-NOTICES.html](THIRD-PARTY-NOTICES.html).
 | `rmp` | 0.8.14 | MIT |
 | `rmp-serde` | 1.3.1 | MIT |
 | `robius-android-env` | 0.2.1 | MIT |
+| `robius-autostart` | 0.3.1 | MIT |
 | `robius-common` | 0.3.1 | MIT |
 | `robius-device-info` | 0.3.1 | MIT |
 | `robius-directories` | 6.0.2 | MIT OR Apache-2.0 |
