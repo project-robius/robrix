@@ -70,7 +70,7 @@ use crate::home::speech_bubble::{BubbleStyle, SpeechBubbleRef, SpeechBubbleWidge
 use crate::home::message_footer::{MessageFooterRef, link_footer_to_message};
 use crate::home::send_status_indicator::{SendStatusIndicatorAction, SendStatusIndicatorRef, SendStatusIndicatorWidgetExt, unsent_deletion_state, unsent_edit_state};
 use crate::room::room_input_bar::RoomInputBarWidgetExt;
-use crate::settings::app_preferences::{AppPreferencesAction, AppPreferencesGlobal, MarkAsReadBehavior, TimelineLayout, preferred_receipt_type};
+use crate::settings::app_preferences::{AppPreferencesAction, AppPreferencesGlobal, MarkAsReadBehavior, MaxTextWidth, TimelineLayout, preferred_receipt_type};
 use crate::settings::media_preview_config::RoomMediaRules;
 use crate::unreads_sync::{UnreadMention, Unreads};
 use crate::verification::VerificationStateAction;
@@ -521,10 +521,8 @@ script_mod! {
                 flow: Down,
                 padding: 0.0
                 clip_y: false
-                // Link preview cards size themselves by this view's width (`cqw`).
-                container_id: @message_content
 
-                message := HtmlOrPlaintext { }
+                message := HtmlOrPlaintext { limits_line_width: true }
                 link_preview_view := mod.widgets.LinkPreview {}
                 download_section := LazyView { template: mod.widgets.MessageDownloadSection { visible: true } }
                 message_footer := mod.widgets.MessageFooter {}
@@ -574,7 +572,7 @@ script_mod! {
                         width: Fill, height: Fit,
                         margin: Inset{ bottom: 5.0 }
                         clip_y: false
-                        caption := HtmlOrPlaintext {}
+                        caption := HtmlOrPlaintext { limits_line_width: true }
                     }
                     image := MessageImage {}
                 }
@@ -600,7 +598,7 @@ script_mod! {
                         width: Fill, height: Fit,
                         margin: Inset{ bottom: 5.0 }
                         clip_y: false
-                        caption := HtmlOrPlaintext {}
+                        caption := HtmlOrPlaintext { limits_line_width: true }
                     }
                     image := MessageImage {}
                 }
@@ -724,6 +722,7 @@ script_mod! {
     // The text of a message that only contains a few emoji, in a larger font.
     // `EMOJI_TEXT` draws every emoji in color, even the few that the regular font has in black.
     mod.widgets.LargeEmojiText = HtmlOrPlaintext {
+        limits_line_width: true
         html_view +: { html +: {
             font_size: (LARGE_EMOJI_FONT_SIZE)
             text_style_normal: EMOJI_TEXT { font_size: (LARGE_EMOJI_FONT_SIZE) }
@@ -8600,7 +8599,12 @@ impl Widget for Message {
         walk.margin.right += offset;
         let step = match self.bubble_style {
             Some(style) => self.draw_in_bubble(cx, scope, walk, style),
-            None => self.view.draw_walk(cx, scope, walk),
+            None => {
+                if let Some(mut thread_summary) = self.thread_root_summary_view(cx).borrow_mut() {
+                    thread_summary.walk.max_width = MaxTextWidth::current_bound(cx);
+                }
+                self.view.draw_walk(cx, scope, walk)
+            }
         };
         if step.is_done() {
             let rect = self.view.area().rect(cx);

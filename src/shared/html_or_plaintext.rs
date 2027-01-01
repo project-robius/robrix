@@ -5,7 +5,7 @@ use std::rc::Rc;
 use makepad_widgets::{makepad_draw::text::layouter::LaidoutText, *};
 use matrix_sdk::{ruma::{matrix_uri::MatrixId, RoomOrAliasId}, OwnedServerName};
 
-use crate::{profile::user_profile_cache, room_preview_cache::{self, CachedRoomPreview}, sliding_sync::current_user_id, utils};
+use crate::{profile::user_profile_cache, room_preview_cache::{self, CachedRoomPreview}, settings::app_preferences::MaxTextWidth, sliding_sync::current_user_id, utils};
 
 use super::{avatar::{AvatarState, AvatarWidgetExt}, inline_image::hide_inline_images, styles::set_view_bg_color};
 
@@ -863,6 +863,8 @@ impl Widget for MatrixHtmlSpan {
 pub struct HtmlOrPlaintext {
     #[source] source: ScriptObjectRef,
     #[deref] view: View,
+    /// Whether we're in the timeline, where the user can choose how wide the lines of text get.
+    #[live] limits_line_width: bool,
     /// Whether the text is on the right side, see [`Self::set_on_right()`].
     #[rust] is_on_right: bool,
     /// How much room a code block has after its code on the left side.
@@ -891,7 +893,17 @@ impl Widget for HtmlOrPlaintext {
         self.view.handle_event(cx, event, scope)
     }
 
-    fn draw_walk(&mut self, cx: &mut Cx2d, scope: &mut Scope, walk: Walk) -> DrawStep {
+    fn draw_walk(&mut self, cx: &mut Cx2d, scope: &mut Scope, mut walk: Walk) -> DrawStep {
+        if self.limits_line_width {
+            let width = cx.turtle().next_walk_width(walk.width, walk.margin);
+            let max_width = MaxTextWidth::current(cx);
+            if width > max_width {
+                // We still take up the rest of our width, which keeps the text on its side.
+                walk.width = Size::Fixed(max_width);
+                let unused_side = if self.is_on_right { &mut walk.margin.left } else { &mut walk.margin.right };
+                *unused_side += width - max_width;
+            }
+        }
         self.view.draw_walk(cx, scope, walk)
     }
 }

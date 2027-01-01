@@ -20,6 +20,7 @@ use crate::{
         new_message_context_menu::{ContextMenuTrigger, MessageAbilities, MessageDetails},
         room_read_receipt::{AvatarRowRef, AvatarRowWidgetExt, AvatarRowWidgetRefExt},
     },
+    settings::app_preferences::MaxTextWidth,
     shared::{avatar::{AvatarRef, AvatarWidgetRefExt, draw_stacked_avatars}, expand_arrow::ExpandArrow, hover_highlight::handle_hover_hit},
     sliding_sync::TimelineKind,
 };
@@ -212,17 +213,21 @@ script_mod! {
                 text: "Invite to Room"
             }
 
-            content := Label {
-                width: Fill,
-                height: Fit
-                flow: Flow.Right{wrap: true},
-                margin: Inset{top: 2.5}
-                padding: Inset{ top: 0.0, bottom: 0.0, left: 0.0, right: 0.0 }
-                draw_text +: {
-                    text_style: SMALL_STATE_TEXT_STYLE {},
-                    color: (SMALL_STATE_TEXT_COLOR)
+            // Keeps the read receipts at the right edge even if the text can't be that wide.
+            View {
+                width: Fill, height: Fit
+                content := Label {
+                    width: Fill,
+                    height: Fit
+                    flow: Flow.Right{wrap: true},
+                    margin: Inset{top: 2.5}
+                    padding: Inset{ top: 0.0, bottom: 0.0, left: 0.0, right: 0.0 }
+                    draw_text +: {
+                        text_style: SMALL_STATE_TEXT_STYLE {},
+                        color: (SMALL_STATE_TEXT_COLOR)
+                    }
+                    text: ""
                 }
-                text: ""
             }
 
             avatar_row := StateEventAvatarRow {}
@@ -342,19 +347,22 @@ script_mod! {
                 margin +: { left: 1.5 }
             }
 
-            summary := Label {
-                width: Fill,
-                height: Fit
-                flow: Flow.Right{wrap: true},
-                margin: Inset{top: 2.5}
-                padding: 0
-                max_lines: 3
-                text_overflow: TextOverflow.Ellipsis
-                draw_text +: {
-                    text_style: SMALL_STATE_TEXT_STYLE {},
-                    color: (SMALL_STATE_TEXT_COLOR)
+            View {
+                width: Fill, height: Fit
+                summary := Label {
+                    width: Fill,
+                    height: Fit
+                    flow: Flow.Right{wrap: true},
+                    margin: Inset{top: 2.5}
+                    padding: 0
+                    max_lines: 3
+                    text_overflow: TextOverflow.Ellipsis
+                    draw_text +: {
+                        text_style: SMALL_STATE_TEXT_STYLE {},
+                        color: (SMALL_STATE_TEXT_COLOR)
+                    }
+                    text: ""
                 }
-                text: ""
             }
 
             avatar_row := StateEventAvatarRow {}
@@ -1208,6 +1216,8 @@ impl Widget for StateEventGroupHeader {
     }
 
     fn draw_walk(&mut self, cx: &mut Cx2d, scope: &mut Scope, walk: Walk) -> DrawStep {
+        let summary = self.view.label(cx, ids!(summary));
+        limit_line_width(cx, &summary);
         self.view.draw_walk(cx, scope, walk)
     }
 }
@@ -1328,6 +1338,13 @@ impl GroupToggleLineRef {
     }
 }
 
+/// Makes the lines of the given label at most as wide as the user wants, the next time it's drawn.
+fn limit_line_width(cx: &mut Cx, label: &LabelRef) {
+    if let Some(mut label) = label.borrow_mut() {
+        label.walk.max_width = MaxTextWidth::current_bound(cx);
+    }
+}
+
 /// A small state event in the timeline, e.g., a membership, profile, or room setting change.
 ///
 /// Like a message, it opens a context menu when right-clicked or long-pressed.
@@ -1381,6 +1398,8 @@ impl Widget for SmallStateEvent {
         if self.animator.is_animating() {
             self.animator.next_frame = cx.new_next_frame();
         }
+        let content = self.view.label(cx, ids!(content));
+        limit_line_width(cx, &content);
         self.view.draw_walk(cx, scope, walk)
     }
 
