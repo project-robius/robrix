@@ -1330,6 +1330,9 @@ impl App {
             Event::AppActiveChanged(is_active) => {
                 crate::notifications::on_app_active_changed(cx, *is_active);
                 crate::push::on_app_active_changed(*is_active);
+                if *is_active {
+                    crate::sliding_sync::restart_stuck_sync();
+                }
             }
             Event::Shutdown => {
                 cancel_all_dictation();

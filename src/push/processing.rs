@@ -13,7 +13,7 @@ use tokio::{
 use crate::{
     background_time::BackgroundTime,
     notifications::{NotificationsRequestSender, SessionState},
-    sliding_sync::{BackgroundSyncHold, BackgroundSyncRequest},
+    sliding_sync::{BackgroundSyncHold, BackgroundSyncRequest, restart_stuck_sync},
 };
 
 /// How long a push keeps sync going, which stays within the time every OS gives the app for one.
@@ -123,6 +123,7 @@ async fn handle_push(
         return;
     }
     *sync_hold = Some(BackgroundSyncHold::new("push received"));
+    restart_stuck_sync();
     let (reply, replied) = oneshot::channel();
     let room_id = match &subject {
         PushSubject::Event { room_id, .. } => Some(room_id.clone()),
