@@ -13,12 +13,18 @@ use tokio::sync::watch;
 use crate::{
     app::{AppState, AppStateAction},
     avatar_cache,
-    home::navigation_tab_bar::{NavigationBarAction, SelectedTab},
+    home::{
+        home_screen::effective_is_desktop,
+        navigation_tab_bar::{NavigationBarAction, SelectedTab},
+        space_switcher::{ALL_ROOMS, ShowSpaceSwitcherAction},
+        spaces_bar::SpacesBarRef,
+    },
     profile::user_profile_cache,
     room_preview_cache,
     shared::{
         image_viewer::{ImageViewerAction, ImageViewerError, LoadState},
         inline_image,
+        navigation_bar_button::NavigationBarButtonWidgetExt,
         popup_list::{PopupKind, enqueue_popup_notification},
     },
     utils::{self, time_ago},
@@ -26,17 +32,45 @@ use crate::{
 
 /// We stack the title above the sync status at or below this width, where "Rooms" wouldn't fit beside it.
 const STACKED_TITLE_MAX_WIDTH: f64 = 93.0;
+/// How much more room the title's button needs than just the title, for its arrow and right padding.
+const TITLE_BUTTON_EXTRA_WIDTH: f64 = 27.0;
 
 script_mod! {
     use mod.prelude.widgets.*
     use mod.widgets.*
 
 
+    let RoomsListTitle = Label {
+        width: Fill,
+        height: Fit,
+        padding: 0
+        flow: Flow.Right { wrap: true },
+        max_lines: 3,
+        text_overflow: Ellipsis,
+        text: #(ALL_ROOMS)
+        draw_text +: {
+            color: (COLOR_TEXT_TITLE)
+            text_style: TITLE_TEXT {}
+        }
+    }
+
+    let TitleButton = mod.widgets.NavigationBarButton {
+        long_press_needs_tooltip: true
+        draw_bg +: { color_hover: (COLOR_ROOM_ACTION_BUTTON_BG_HOVER) }
+    }
+
+    let TitleArrow = Icon {
+        draw_icon +: { svg: (ICON_CHEVRON_DOWN), color: (COLOR_NAVIGATION_TAB_FG) }
+        icon_walk: Walk{width: 13, height: Fit}
+    }
+
     mod.widgets.RoomsListHeader = #(RoomsListHeader::register_widget(vm)) {
         width: Fill,
         height: Fit,
         padding: Inset{bottom: 4}
         flow: Right,
+        // The title's button reaches past this header's top and bottom edges.
+        clip_y: false
         // This only kicks in once the title is stacked, which centers the sync status below it.
         align: Align{x: 0.5}
 
@@ -44,19 +78,38 @@ script_mod! {
         tooltip_bg_color_offline: (COLOR_BG_DANGER_RED_SOLID)
         tooltip_bg_color_synced: (COLOR_BG_ACCEPT_GREEN_SOLID)
 
-        header_title := Label {
-            width: Fill,
-            height: Fit,
-            padding: 0
-            flow: Flow.Right { wrap: true },
-            max_lines: 3,
-            text_overflow: Ellipsis,
-            text: "All Rooms"
-            draw_text +: {
-                color: (COLOR_TEXT_TITLE)
-                text_style: TITLE_TEXT {}
+        header_title := RoomsListTitle {}
+
+        // If there are any spaces, we show this instead of the title above, in the same place.
+        // Tapping it opens the `SpaceSwitcher` right below this view.
+        title_button_view := View {
+            visible: false
+            width: Fill, height: Fit
+            container_id: @title_button_view
+
+            title_button := TitleButton {
+                flow: Right
+                align: Align{x: 0.0, y: 0.5}
+                // This is taller than its background, so it's easier to tap.
+                padding: Inset{left: 5, top: 11, right: 6, bottom: 9}
+                draw_bg +: { border_inset: vec4(0.0, 7.0, 0.0, 5.0) }
+
+                // `cqw` is the width of this whole view, which the button's other parts take up 32 points of.
+                title := RoomsListTitle { width: Fit{max: "100cqw - 32px"} }
+                TitleArrow { margin: Inset{left: 8, top: 2} }
             }
-        },
+
+            // We show this one once the title is stacked above the sync status.
+            stacked_title_button := TitleButton {
+                width: Fill
+                flow: Down
+                padding: Inset{top: 11, bottom: 4}
+                draw_bg +: { border_inset: vec4(0.0, 7.0, 0.0, 0.0) }
+
+                title := RoomsListTitle { align: Align{x: 0.5} }
+                TitleArrow { margin: Inset{top: 2} }
+            }
+        }
 
         // As wide as the cloud icons, so the title doesn't move when the narrower spinner shows.
         sync_status := View {
@@ -169,14 +222,13 @@ impl Widget for RoomsListHeader {
                 }
 
                 if let Some(NavigationBarAction::TabSelected(tab)) = action.downcast_ref() {
-                    let header_title = self.view.label(cx, ids!(header_title));
                     match tab {
                         SelectedTab::Space { space_name_id } => {
-                            header_title.set_text(cx, &space_name_id.display());
+                            self.set_title(cx, &space_name_id.display());
                             self.displayed_space = Some(space_name_id.room_id().clone());
                         }
                         _ => {
-                            header_title.set_text(cx, "All Rooms");
+                            self.set_title(cx, ALL_ROOMS);
                             self.displayed_space = None;
                         }
                     }
@@ -187,9 +239,16 @@ impl Widget for RoomsListHeader {
                 if let Some(AppStateAction::RoomNameUpdated(new_room_name)) = action.downcast_ref()
                     && self.displayed_space.as_ref().is_some_and(|id| id == new_room_name.room_id())
                 {
-                    self.view.label(cx, ids!(header_title)).set_text(cx, &new_room_name.display());
+                    self.set_title(cx, &new_room_name.display());
                     continue;
                 }
+            }
+
+            if self.view.navigation_bar_button(cx, ids!(title_button)).clicked(actions)
+                || self.view.navigation_bar_button(cx, ids!(stacked_title_button)).clicked(actions)
+            {
+                let title_button_view = self.view.view(cx, ids!(title_button_view));
+                cx.action(ShowSpaceSwitcherAction { title_button_view });
             }
         }
 
@@ -212,14 +271,34 @@ impl Widget for RoomsListHeader {
     }
 
     fn draw_walk(&mut self, cx: &mut Cx2d, scope: &mut Scope, walk: Walk) -> DrawStep {
-        let is_stacked = cx.peek_walk_turtle(walk).size.x <= STACKED_TITLE_MAX_WIDTH;
+        let is_title_button = cx.get_global_ref::<SpacesBarRef>().is_some_and(|spaces_bar| spaces_bar.has_any_spaces());
+        let stacked_max_width = STACKED_TITLE_MAX_WIDTH + if is_title_button { TITLE_BUTTON_EXTRA_WIDTH } else { 0.0 };
+        let is_stacked = cx.peek_walk_turtle(walk).size.x <= stacked_max_width;
         self.view.layout.flow = if is_stacked { Flow::Down } else { Flow::right() };
-        if let Some(mut title) = self.view.label(cx, ids!(header_title)).borrow_mut() {
+        let title = self.view.label(cx, ids!(header_title));
+        title.set_visible(cx, !is_title_button);
+        if let Some(mut title) = title.borrow_mut() {
             title.align.x = if is_stacked { 0.5 } else { 0.0 };
             title.walk.margin = if is_stacked {
                 Inset { left: 0.0, top: -1.0, right: 0.0, bottom: 4.0 }
             } else {
                 Inset { left: 5.0, top: -1.0, right: 0.0, bottom: 0.0 }
+            };
+        }
+        let title_button_view = self.view.view(cx, ids!(title_button_view));
+        title_button_view.set_visible(cx, is_title_button);
+        self.view.navigation_bar_button(cx, ids!(title_button)).set_visible(cx, !is_stacked);
+        self.view.navigation_bar_button(cx, ids!(stacked_title_button)).set_visible(cx, is_stacked);
+        if let Some(mut view) = title_button_view.borrow_mut() {
+            // This reaches down to what the `SpaceSwitcher` opens over: the filter bubbles on desktop,
+            // the filter bar on mobile, which is 1.5 points further down, or once it's stacked, the sync status.
+            let bottom_padding = if is_stacked || effective_is_desktop(cx) { 0.0 } else { 1.5 };
+            view.layout.padding.bottom = bottom_padding;
+            view.walk.margin = Inset {
+                left: 0.0,
+                top: -12.0,
+                right: 0.0,
+                bottom: if is_stacked { 1.0 } else { -9.0 - bottom_padding },
             };
         }
         let step = self.view.draw_walk(cx, scope, walk);
@@ -229,6 +308,12 @@ impl Widget for RoomsListHeader {
 }
 
 impl RoomsListHeader {
+    fn set_title(&mut self, cx: &mut Cx, title: &str) {
+        self.view.label(cx, ids!(header_title)).set_text(cx, title);
+        self.view.label(cx, ids!(title_button.title)).set_text(cx, title);
+        self.view.label(cx, ids!(stacked_title_button.title)).set_text(cx, title);
+    }
+
     fn show_sync_status(&mut self, cx: &mut Cx, scope: &mut Scope) {
         let sync_status = get_sync_status(cx);
         self.view.view(cx, ids!(loading_spinner)).set_visible(cx, sync_status == SyncStatus::Syncing);

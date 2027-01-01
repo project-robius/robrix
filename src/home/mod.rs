@@ -40,6 +40,7 @@ pub mod rooms_sidebar;
 pub mod rooms_sidebar_toggle;
 pub mod search_messages;
 pub mod space_lobby;
+pub mod space_switcher;
 pub mod space_tree;
 pub mod spaces_bar;
 pub mod sync_indicator_bar;
@@ -101,6 +102,7 @@ pub fn script_mod(vm: &mut ScriptVm) {
     edit_history_modal::script_mod(vm);
     room_context_menu::script_mod(vm);
     nav_history_menu::script_mod(vm);
+    space_switcher::script_mod(vm);
     read_receipts_popup::script_mod(vm);
     invite_modal::script_mod(vm);
     leave_space_modal::script_mod(vm);

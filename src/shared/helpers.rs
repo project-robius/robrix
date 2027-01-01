@@ -1,5 +1,8 @@
 use makepad_widgets::*;
 
+/// The maximum width of a `SmallModal`.
+pub const SMALL_MODAL_MAX_WIDTH: f64 = 500.0;
+
 script_mod! {
     use mod.prelude.widgets.*
     use mod.widgets.*
@@ -287,7 +290,7 @@ script_mod! {
 
     // The base widget definition used for all "small" modals in Robrix.
     mod.widgets.SmallModal = RoundedView {
-        width: Fill { max: 500 }
+        width: Fill { max: #(SMALL_MODAL_MAX_WIDTH) }
         height: Fit { max: FitBound.Rel{base: Base.Full, factor: 1.0} }
         margin: (mod.widgets.MODAL_MARGIN)
         padding: Inset{top: 30, right: 25, bottom: 20, left: 25}
