@@ -688,13 +688,21 @@ impl SpeechBubble {
         height
     }
 
-    /// Draws the reactions, the send status, and the summary of the message's thread, which are lined up with the bubble,
-    /// and aren't wider than a bubble can be.
+    /// Draws the reactions, the send status, and the summary of the message's thread, which aren't wider than a bubble can be.
+    ///
+    /// The summary is lined up with the bubble, and everything else with the text in it. That puts the first reaction
+    /// next to the flat part of the bubble's bottom edge, and not its rounded corner.
     fn draw_beneath_bubble(&mut self, cx: &mut Cx2d, scope: &mut Scope, parts: &MessageParts, max_width: f64) {
         let is_own = self.style.is_own;
         let margin = Inset { right: if is_own { TAIL_WIDTH } else { 0.0 }, ..Inset::default() };
         let walk = Walk { width: Size::Fixed(max_width), margin, ..Walk::fit() };
-        parts.footer.draw_under_bubble(cx, scope, walk, is_own);
+        let mut footer_walk = Walk { width: Size::Fixed(max_width - TEXT_INSET.x), ..walk };
+        if is_own {
+            footer_walk.margin.right += TEXT_INSET.x;
+        } else {
+            footer_walk.margin.left += TEXT_INSET.x;
+        }
+        parts.footer.draw_under_bubble(cx, scope, footer_walk, is_own);
         if parts.thread_root_summary.visible() {
             // Like the bubble, it's only as wide as it needs to be, which we don't know until its text has been drawn.
             let summary = parts.thread_root_summary.content();
