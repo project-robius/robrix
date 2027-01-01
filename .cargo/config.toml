@@ -8,6 +8,12 @@ rustflags = ["--cfg", "ruma_identifiers_storage=\"Arc\""]
 [target.'cfg(all(windows, target_env = "msvc"))']
 rustflags = ["-C", "target-feature=+crt-static"]
 
+## On Linux distros that use musl (like Void's musl variant), link to shared libraries, as on any other distro.
+## By default, Rust links everything statically there, but some libraries have no static version,
+## and a static Robrix couldn't load the graphics driver.
+[target.'cfg(target_env = "musl")']
+rustflags = ["-C", "target-feature=-crt-static"]
+
 ## This is a little hack that lets `cargo run` on macOS behave like an app bundle,
 ## which allows things like speech-to-text and permissions prompts to work.
 ## The script uses ad-hoc development codesigning, so no apple developer account

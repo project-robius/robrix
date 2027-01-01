@@ -176,8 +176,7 @@ Robrix will discover and use any push notification service that's available on y
        pulseaudio-devel wayland-devel libxkbcommon-devel
      ```
 
-     If the first command updates XBPS itself, run it again before installing the dependencies.
-     On Void's musl variant, also follow the musl build note under Alpine below.
+     If the first command says that `xbps` must be updated, run `sudo xbps-install -u xbps`, and then run it again.
 
      </details>
 
