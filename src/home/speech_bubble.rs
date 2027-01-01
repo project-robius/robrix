@@ -25,7 +25,7 @@ use crate::{
     room::reply_preview::CollapsiblePreviewWidgetRefExt,
     settings::app_preferences::MaxTextWidth,
     shared::{
-        html_or_plaintext::{HtmlOrPlaintextRef, HtmlOrPlaintextWidgetExt, HtmlOrPlaintextWidgetRefExt, draw_html_fitted},
+        html_or_plaintext::{HtmlOrPlaintextRef, HtmlOrPlaintextWidgetExt, HtmlOrPlaintextWidgetRefExt, PillColors, draw_html_fitted, draw_with_pill_colors},
         lazy_view::{LazyViewRef, LazyViewWidgetExt},
         text_or_image::{TextOrImageRef, TextOrImageWidgetExt},
         timestamp::{TimestampRef, TimestampWidgetExt},
@@ -169,6 +169,8 @@ script_mod! {
         color_mention_hover: (COLOR_SPEECH_BUBBLE_BG_MENTION_HOVER)
         border_color_mention: (COLOR_MENTION_HIGHLIGHT_BAR)
         timestamp_color: (COLOR_SPEECH_BUBBLE_TIMESTAMP)
+        pill_color: (COLOR_SPEECH_BUBBLE_PILL_BG)
+        pill_text_color: (COLOR_SPEECH_BUBBLE_PILL_TEXT)
         box_color: (COLOR_SPEECH_BUBBLE_BOX_BG)
         box_color_own: (COLOR_SPEECH_BUBBLE_BOX_BG_OWN)
         box_color_mention: (COLOR_SPEECH_BUBBLE_BOX_BG_MENTION)
@@ -397,6 +399,8 @@ pub struct SpeechBubble {
     #[live] color_mention_hover: Vec4f,
     #[live] border_color_mention: Vec4f,
     #[live] timestamp_color: Vec4f,
+    #[live] pill_color: Vec4f,
+    #[live] pill_text_color: Vec4f,
     #[live] box_color: Vec4f,
     #[live] box_color_own: Vec4f,
     #[live] box_color_mention: Vec4f,
@@ -447,7 +451,8 @@ impl Widget for SpeechBubble {
                 ..Layout::default()
             },
         );
-        self.draw_bubble(cx, scope, &parts, max_bubble_width);
+        let pill_colors = PillColors { background: self.pill_color, text: self.pill_text_color };
+        draw_with_pill_colors(cx, pill_colors, |cx| self.draw_bubble(cx, scope, &parts, max_bubble_width));
         self.draw_beneath_bubble(cx, scope, &parts, max_bubble_width);
         cx.end_turtle();
 

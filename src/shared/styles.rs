@@ -427,6 +427,9 @@ script_mod! {
     mod.widgets.COLOR_SPEECH_BUBBLE_BG_MENTION = #xFFFFD1
     mod.widgets.COLOR_SPEECH_BUBBLE_BG_MENTION_HOVER = #xFFF9C2
     mod.widgets.COLOR_SPEECH_BUBBLE_TIMESTAMP = #x5C6571
+    // Pills in a speech bubble, which have to stand out from the colors of all bubbles. Ones that mention the user are always red.
+    mod.widgets.COLOR_SPEECH_BUBBLE_PILL_BG = #x000000
+    mod.widgets.COLOR_SPEECH_BUBBLE_PILL_TEXT = #xFFFFFF
     // A box in each kind of speech bubble: around a quote, code, or the message that was replied to, whose sender stands out in the accent color.
     mod.widgets.COLOR_SPEECH_BUBBLE_BOX_BG = #x3A557A28
     mod.widgets.COLOR_SPEECH_BUBBLE_BOX_BG_OWN = #x0A6CCB2E
