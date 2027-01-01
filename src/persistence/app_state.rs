@@ -24,6 +24,10 @@ const SINGLE_COLOR_TRAY_ICON_FILE_NAME: &str = "single_color_tray_icon.json";
 
 const FIRST_CLOSE_NOTICE_SHOWN_FILE_NAME: &str = "first_close_notice_shown.json";
 
+const CAN_RUN_WITHOUT_WINDOW_FILE_NAME: &str = "can_run_without_window.json";
+
+const HIDE_WINDOW_ON_LOGIN_FILE_NAME: &str = "hide_window_on_login.json";
+
 /// Persistable state of the window's size, position, and fullscreen status.
 #[derive(Default, Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct WindowGeomState {
@@ -97,6 +101,10 @@ impl WindowGeomTracker {
             .unwrap_or((1.0, 1.0));
         let is_fullscreen = window_ref.is_fullscreen(cx);
         let current_size = window_ref.get_inner_size(cx);
+        // If Robrix started without its window and nobody opened it, there's nothing new to save.
+        if current_size.x <= 0.0 || current_size.y <= 0.0 {
+            return Ok(());
+        }
         // While maximized/fullscreen, the current size IS the maximized size,
         // so we need to keep the previous floating (non-maximized) window size
         // so that we'll have something to go back to upon de-maximizing the window.
@@ -186,6 +194,27 @@ pub fn load_is_first_close_notice_shown() -> bool {
 /// Saves that we told the user on this device that Robrix keeps running after its window closes.
 pub fn save_is_first_close_notice_shown() -> anyhow::Result<()> {
     save_device_setting(FIRST_CLOSE_NOTICE_SHOWN_FILE_NAME, true)
+}
+
+/// Loads whether the user could get back to Robrix without its window when we last checked on this device.
+pub fn load_can_run_without_window() -> bool {
+    load_device_setting(CAN_RUN_WITHOUT_WINDOW_FILE_NAME)
+}
+
+/// Saves whether the user can get back to Robrix without its window on this device.
+pub fn save_can_run_without_window(can_run: bool) -> anyhow::Result<()> {
+    save_device_setting(CAN_RUN_WITHOUT_WINDOW_FILE_NAME, can_run)
+}
+
+/// Loads whether Robrix hides its window on this device if it starts as the user logs in to their computer,
+/// which is on by default.
+pub fn load_hide_window_on_login() -> bool {
+    load_device_setting::<Option<bool>>(HIDE_WINDOW_ON_LOGIN_FILE_NAME).unwrap_or(true)
+}
+
+/// Saves whether Robrix hides its window on this device if it starts as the user logs in to their computer.
+pub fn save_hide_window_on_login(enabled: bool) -> anyhow::Result<()> {
+    save_device_setting(HIDE_WINDOW_ON_LOGIN_FILE_NAME, enabled)
 }
 
 /// Save the current app state to persistent storage.

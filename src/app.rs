@@ -18,11 +18,11 @@ use crate::{
     block_user_modal::{BlockUserModalAction, BlockUserModalWidgetRefExt},
     moderation_modal::{ModerationModalAction, ModerationModalWidgetRefExt},
     remove_messages_modal::{RemoveMessagesModalAction, RemoveMessagesModalWidgetRefExt},
-    avatar_cache::{self, clear_avatar_cache, process_avatar_updates}, background_time::BackgroundTime, room_preview_cache::{clear_room_preview_cache, process_room_preview_updates}, home::{
+    avatar_cache::{self, clear_avatar_cache, process_avatar_updates}, background_time::BackgroundTime, room_preview_cache::{self, clear_room_preview_cache, process_room_preview_updates}, home::{
         create_room_modal::{CreateRoomModalAction, CreateRoomModalWidgetRefExt}, poll_editor_modal::{PollEditorModalAction, PollEditorModalWidgetRefExt}, event_source_modal::{EventSourceModalAction, EventSourceModalWidgetRefExt}, edit_history_modal::{EditHistoryModalAction, EditHistoryModalWidgetRefExt}, home_screen::{MainViewVariantChangedAction, ScreenRestoredAction, effective_is_desktop}, invite_modal::{InviteModalAction, InviteModalWidgetRefExt}, leave_space_modal::{LeaveSpaceModalAction, LeaveSpaceModalWidgetRefExt}, main_desktop_ui::MainDesktopUiAction, nav_history::{GoForwardAction, NavHistory, can_navigate_history}, nav_history_menu::{ShowNavHistoryMenuAction, show_nav_history_menu}, read_receipts_popup::{ShowReadReceiptsAction, show_read_receipts_popup}, navigation_tab_bar::{NavigationBarAction, SelectedTab}, new_message_context_menu::NewMessageContextMenuWidgetRefExt, room_context_menu::RoomContextMenuWidgetRefExt, room_screen::{DropDecodedImagesAction, InviteAction, MessageAction, clear_timeline_states, invalidate_single_timeline_state, drop_docked_pane_data}, rooms_list::{RoomsListAction, RoomsListRef, clear_all_invited_rooms}, rooms_list_header::{RoomsListHeaderAction, SyncStatusGlobal, get_last_synced_at}, space_lobby::clear_space_lobby_states, space_switcher::{ShowSpaceSwitcherAction, show_space_switcher}, title_bar_buttons::enable_title_bar_buttons
     }, join_leave_room_modal::{
         JoinLeaveRoomModalAction, JoinLeaveRoomModalWidgetRefExt
-    }, login::login_screen::LoginAction, logout::{delete_account_modal::{DeleteAccountModalAction, DeleteAccountModalWidgetRefExt}, logout_confirm_modal::{LogoutAction, LogoutConfirmModalAction, LogoutConfirmModalWidgetRefExt}}, persistence::{self, WindowGeomTracker}, profile::{user_devices::{UserDevicesAction, clear_user_devices_cache, handle_user_devices_action}, user_profile_cache::{clear_user_profile_cache, process_user_profile_updates}, user_verification_cache::{clear_user_verification_cache, process_user_verification_updates}}, room::{BasicRoomDetails, membership::{clear_room_membership_cache, process_room_membership_updates}, room_pane::{self, PaneLayout, RoomPaneKind}}, settings::{app_preferences::{AppPreferences, AppPreferencesAction, AppearanceGlobal, UiZoom}, encryption_settings::{EncryptionModalAction, EncryptionModalWidgetRefExt}, media_preview_config::{MediaPreviewConfigAction, handle_media_preview_config_action, save_unsaved_changes}, system_theme::{self, SystemThemeAction}, text_rendering::apply_simpler_text_rendering}, shared::{attachment_download::{DownloadsFolderAction, handle_downloads_folder_action}, confirmation_modal::{ConfirmationModalContent, ConfirmationModalWidgetRefExt}, context_menu::{ContextMenuClosed, close_context_menus, get_keyboard_height, is_context_menu_shown, menu_position_margin}, downloaded_files::{AttachmentSavedAction, DownloadedFiles, FileAccessRestoredAction}, image_viewer::{ImageViewerAction, LoadState}, inline_image::{self, clear_inline_image_cache}, popup_list::{PopupKind, enqueue_popup_notification}, recent_emojis::{RecentEmojis, RecentEmojisAction, clear_recent_emojis, handle_recent_emojis_action, restore_recent_emojis, save_recent_emojis}, speech_text_input::cancel_all_dictation}, sliding_sync::{DirectMessageRoomAction, MatrixRequest, RecoveryAction, TimelineKind, current_user_id, get_client, submit_async_request}, utils::{self, RoomNameId, explain_matrix_error}, verification::{UserVerificationRequestAction, VerificationAction}, verification_modal::{
+    }, login::login_screen::LoginAction, logout::{delete_account_modal::{DeleteAccountModalAction, DeleteAccountModalWidgetRefExt}, logout_confirm_modal::{LogoutAction, LogoutConfirmModalAction, LogoutConfirmModalWidgetRefExt}}, persistence::{self, WindowGeomTracker}, profile::{user_devices::{UserDevicesAction, clear_user_devices_cache, handle_user_devices_action}, user_profile_cache::{self, clear_user_profile_cache, process_user_profile_updates}, user_verification_cache::{clear_user_verification_cache, process_user_verification_updates}}, room::{BasicRoomDetails, membership::{clear_room_membership_cache, process_room_membership_updates}, room_pane::{self, PaneLayout, RoomPaneKind}}, settings::{app_preferences::{AppPreferences, AppPreferencesAction, AppearanceGlobal, UiZoom}, encryption_settings::{EncryptionModalAction, EncryptionModalWidgetRefExt}, media_preview_config::{MediaPreviewConfigAction, handle_media_preview_config_action, save_unsaved_changes}, system_theme::{self, SystemThemeAction}, text_rendering::apply_simpler_text_rendering}, shared::{attachment_download::{DownloadsFolderAction, handle_downloads_folder_action}, confirmation_modal::{ConfirmationModalContent, ConfirmationModalWidgetRefExt}, context_menu::{ContextMenuClosed, close_context_menus, get_keyboard_height, is_context_menu_shown, menu_position_margin}, downloaded_files::{AttachmentSavedAction, DownloadedFiles, FileAccessRestoredAction}, image_viewer::{ImageViewerAction, LoadState}, inline_image::{self, clear_inline_image_cache}, popup_list::{PopupKind, enqueue_popup_notification}, recent_emojis::{RecentEmojis, RecentEmojisAction, clear_recent_emojis, handle_recent_emojis_action, restore_recent_emojis, save_recent_emojis}, speech_text_input::cancel_all_dictation}, sliding_sync::{DirectMessageRoomAction, MatrixRequest, RecoveryAction, TimelineKind, current_user_id, get_client, submit_async_request}, utils::{self, RoomNameId, explain_matrix_error}, verification::{UserVerificationRequestAction, VerificationAction}, verification_modal::{
         VerificationModalAction,
         VerificationModalWidgetRefExt,
         show_dm_room_creation_confirmation,
@@ -285,6 +285,7 @@ impl MatchEvent for App {
 
         crate::notifications::init(cx);
         crate::system_tray::init(cx);
+        crate::system_tray::hide_window_on_login(cx, &self.ui);
         crate::deep_links::init();
         log!("App::Startup: starting matrix sdk loop");
         let _tokio_rt_handle = crate::sliding_sync::start_matrix_tokio().unwrap();
@@ -435,11 +436,15 @@ impl MatchEvent for App {
                     self.app_state.recovery_state = RecoveryState::Unknown;
                     self.update_login_visibility(cx);
                     self.ui.redraw(cx);
-                    // Robrix only keeps running without its window while the user is logged in.
-                    crate::system_tray::reopen_window(cx, &self.ui);
                 }
                 // Do NOT continue here — let the action propagate to the LoginScreen widget,
                 // which will open the login_status_modal to show the failure message.
+            }
+
+            // Robrix only runs without its window while the user is logged in.
+            if let Some(LoginAction::LoginRequired) = action.downcast_ref() {
+                crate::system_tray::reopen_window(cx, &self.ui);
+                continue;
             }
 
             // Sync indicators like the RoomsListHeader may not exist yet,
@@ -454,7 +459,24 @@ impl MatchEvent for App {
                 continue;
             }
             if let Some(RoomsListHeaderAction::StateUpdate(state)) = action.downcast_ref() {
-                cx.global::<SyncStatusGlobal>().is_offline = matches!(state, SyncServiceState::Offline);
+                let is_offline = matches!(state, SyncServiceState::Offline);
+                let was_offline = std::mem::replace(&mut cx.global::<SyncStatusGlobal>().is_offline, is_offline);
+                if was_offline && !is_offline {
+                    // Clear stale `Requested`/`Failed` entries from global caches,
+                    // as any requests submitted while offline have likely failed,
+                    // leaving entries that permanently block re-fetching.
+                    // Note: per-room caches (media, link preview) are cleared
+                    // by RoomScreen in response to the StateUpdate action.
+                    user_profile_cache::clear_all_pending_requests();
+                    avatar_cache::clear_all_pending_and_failed_requests();
+                    inline_image::clear_all_pending_and_failed_requests();
+                    room_preview_cache::clear_all_pending_requests();
+                    // Redraw everything so that widgets re-fetch any info they were still waiting on.
+                    cx.redraw_all();
+                    // Now that we're no longer offline, we also need to tell the
+                    // ProfileIcon to refresh itself and fetch our own user's profile again.
+                    SignalToUI::set_ui_signal();
+                }
                 continue;
             }
 
@@ -1059,6 +1081,7 @@ impl AppMain for App {
         // Before the notifications' single instance, which would take a later launch without the links it opens.
         crate::deep_links::init_process();
         crate::notifications::init_process();
+        crate::autostart::init_process();
 
         // Initialize the project directory here from the main UI thread
         // such that background threads/tasks will be able to can access it.

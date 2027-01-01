@@ -395,6 +395,8 @@ pub struct RobrixPopupNotification {
     #[walk] walk: Walk,
     // A list of tuples containing individual widgets, its content and the close timer in the order they were added.
     #[rust] popups: Vec<PopupEntry>,
+    /// Whether the window has ever been open. Until then, new popups wait, so they don't time out before anyone can see them.
+    #[rust] was_drawn: bool,
 }
 
 impl ScriptHook for RobrixPopupNotification {
@@ -431,7 +433,7 @@ impl ScriptHook for RobrixPopupNotification {
 
 impl Widget for RobrixPopupNotification {
     fn handle_event(&mut self, cx: &mut Cx, event: &Event, scope: &mut Scope) {
-        if matches!(event, Event::Signal) {
+        if matches!(event, Event::Signal) && self.was_drawn {
             while let Some(popup_item) = PENDING_POPUP_NOTIFICATIONS.pop() {
                 self.push(cx, popup_item);
             }
@@ -459,6 +461,9 @@ impl Widget for RobrixPopupNotification {
     }
 
     fn draw_walk(&mut self, cx: &mut Cx2d, scope: &mut Scope, walk: Walk) -> DrawStep {
+        if !std::mem::replace(&mut self.was_drawn, true) && !PENDING_POPUP_NOTIFICATIONS.is_empty() {
+            SignalToUI::set_ui_signal();
+        }
         let draw_list = self.draw_list.as_mut().unwrap();
         draw_list.begin_overlay_reuse(cx);
         self.draw_bg.begin(cx, walk, self.layout);

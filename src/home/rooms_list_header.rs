@@ -12,18 +12,14 @@ use tokio::sync::watch;
 
 use crate::{
     app::{AppState, AppStateAction},
-    avatar_cache,
     home::{
         home_screen::effective_is_desktop,
         navigation_tab_bar::{NavigationBarAction, SelectedTab},
         space_switcher::{ALL_ROOMS, ShowSpaceSwitcherAction},
         spaces_bar::SpacesBarRef,
     },
-    profile::user_profile_cache,
-    room_preview_cache,
     shared::{
         image_viewer::{ImageViewerAction, ImageViewerError, LoadState},
-        inline_image,
         navigation_bar_button::NavigationBarButtonWidgetExt,
         popup_list::{PopupKind, enqueue_popup_notification},
     },
@@ -198,21 +194,6 @@ impl Widget for RoomsListHeader {
                             );
                             // Since there is no timeout for fetching media, send an action to ImageViewer when syncing is offline.
                             cx.action(ImageViewerAction::Show(LoadState::Error(ImageViewerError::Offline)));
-                        } else if matches!(self.sync_state, State::Offline) {
-                            // Clear stale `Requested`/`Failed` entries from global caches,
-                            // as any requests submitted while offline have likely failed,
-                            // leaving entries that permanently block re-fetching.
-                            // Note: per-room caches (media, link preview) are cleared
-                            // by RoomScreen in response to the StateUpdate action.
-                            user_profile_cache::clear_all_pending_requests();
-                            avatar_cache::clear_all_pending_and_failed_requests();
-                            inline_image::clear_all_pending_and_failed_requests();
-                            room_preview_cache::clear_all_pending_requests();
-                            // Redraw everything so that widgets re-fetch any info they were still waiting on.
-                            cx.redraw_all();
-                            // Now that we're no longer offline, we also need to tell the
-                            // ProfileIcon to refresh itself and fetch our own user's profile again.
-                            SignalToUI::set_ui_signal();
                         }
                         self.sync_state = new_state.clone();
                         self.show_sync_status(cx, scope);
@@ -384,14 +365,18 @@ pub fn get_last_synced_at(cx: &mut Cx) -> Option<MilliSecondsSinceUnixEpoch> {
     cx.global::<SyncStatusGlobal>().room_list_sync_status.as_ref().and_then(|status| *status.last_sync_time.borrow())
 }
 
+/// Returns whether the room list is fully synced, also while we're offline.
+pub fn is_fully_synced(cx: &mut Cx) -> bool {
+    cx.global::<SyncStatusGlobal>().room_list_sync_status.as_ref().is_some_and(|status| status.is_fully_synced)
+}
+
 /// Returns the sync status that a sync indicator should show.
 pub fn get_sync_status(cx: &mut Cx) -> SyncStatus {
-    let global = cx.global::<SyncStatusGlobal>();
     // If we are offline, keep showing the offline_icon,
     // as showing the loading_spinner would be misleading if we're offline.
-    if global.is_offline {
+    if cx.global::<SyncStatusGlobal>().is_offline {
         SyncStatus::Offline
-    } else if global.room_list_sync_status.as_ref().is_some_and(|status| status.is_fully_synced) {
+    } else if is_fully_synced(cx) {
         SyncStatus::Synced
     } else {
         SyncStatus::Syncing

@@ -101,6 +101,7 @@ pub mod notifications;
 pub mod push;
 /// The icon in the system tray, which keeps Robrix running after its window closes.
 pub mod system_tray;
+pub mod autostart;
 /// Opening the links that the OS passes to Robrix, e.g., Matrix links and the browser login's redirect.
 pub mod deep_links;
 /// The notification service extension, a process of its own that shows pushed notifications.

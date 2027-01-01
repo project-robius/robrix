@@ -5,7 +5,7 @@ use std::{thread, time::Duration};
 use makepad_widgets::{image_cache::ImageBuffer, *};
 use robius_notifications::{Notification, Sound};
 use robius_system_tray::{Category, Icon, MenuItem, TrayEvent, TrayIcon};
-use crate::{app::AppState, notifications::APP_ID, persistence};
+use crate::{app::AppState, autostart, notifications::APP_ID, persistence};
 
 /// The IDs of the entries in the icon's menu.
 const OPEN_ID: &str = "open";
@@ -17,8 +17,8 @@ const DOT_GAP: f32 = 0.065;
 /// The same red as the badges of unread mentions.
 const DOT_COLOR: [u8; 4] = [0xE7, 0x13, 0x36, 0xFF];
 
-/// What the settings call the place where the icon is.
-pub const TRAY_NAME: &str = if cfg!(target_os = "macos") { "Menu bar" } else { "System tray" };
+/// What the settings' descriptions call the place where the icon is.
+pub const TRAY_NAME: &str = if cfg!(target_os = "macos") { "menu bar" } else { "system tray" };
 
 /// The ID of the notification that the first closed window shows, and what it says.
 const FIRST_CLOSE_NOTICE_ID: &str = "first close";
@@ -30,6 +30,9 @@ const FIRST_CLOSE_NOTICE: &str = if cfg!(target_os = "macos") {
 /// Some desktops close every window as the user logs out, which ends Robrix sooner than this,
 /// so the notice waits for a close where the user can read it.
 const FIRST_CLOSE_NOTICE_DELAY: Duration = Duration::from_secs(2);
+/// How long the icon has to show up when Robrix started without its window.
+/// The rest of the desktop is still starting then, which can take a while on a slow computer.
+const START_WITHOUT_WINDOW_TIMEOUT: Duration = Duration::from_secs(60);
 
 /// Posted to the UI thread. This is NOT a widget action.
 #[derive(Debug)]
@@ -37,6 +40,8 @@ pub(crate) enum SystemTrayAction {
     /// What the user did with the icon, or whether they can see it.
     Event(TrayEvent),
     HasUnreadChanged(bool),
+    /// By now, the icon is there if the desktop has a tray.
+    CheckIcon,
 }
 
 /// The tray icon of one UI, kept in a `cx.global`.
@@ -52,6 +57,33 @@ pub fn init(cx: &mut Cx) {
     if persistence::load_keep_running_when_closed() {
         show_icon(cx);
     }
+}
+
+/// Call from App's Startup after [`init()`]: if the user logging in to their computer started Robrix,
+/// this hides its window, unless they don't want that.
+pub fn hide_window_on_login(cx: &mut Cx, ui: &WidgetRef) {
+    if !autostart::was_started_at_login() || !persistence::load_hide_window_on_login() { return }
+    let mut main_window = ui.window(cx, ids!(main_window));
+    if !can_start_without_window(cx) {
+        log!("Started when the user logged in to their computer, so the main window starts minimized.");
+        main_window.minimize(cx);
+        return;
+    }
+    log!("Started when the user logged in to their computer, so the main window stays closed.");
+    script_apply_eval!(cx, main_window, { create_on_start: false });
+    // The icon says once it's there, but not that it never will be.
+    thread::spawn(|| {
+        thread::sleep(START_WITHOUT_WINDOW_TIMEOUT);
+        Cx::post_action(SystemTrayAction::CheckIcon);
+    });
+}
+
+/// Returns whether Robrix can leave its window closed when it starts hidden, rather than only minimize it.
+///
+/// The icon isn't there yet at that point, so this goes by whether it was there before.
+pub fn can_start_without_window(cx: &mut Cx) -> bool {
+    persistence::load_keep_running_when_closed()
+        && (can_run_without_window(cx) || persistence::load_can_run_without_window())
 }
 
 /// Call as Robrix shuts down, so the icon doesn't outlast it.
@@ -126,8 +158,18 @@ pub fn handle_action(cx: &mut Cx, action: &Action, ui: &WidgetRef) -> bool {
         SystemTrayAction::Event(TrayEvent::Click { activation_token } | TrayEvent::MenuItem { activation_token, .. }) => {
             ui.window(cx, ids!(main_window)).activate(cx, activation_token.clone());
         }
-        SystemTrayAction::Event(_) => if !can_run_without_window(cx) {
-            reopen_window(cx, ui);
+        SystemTrayAction::Event(_) | SystemTrayAction::CheckIcon => {
+            let can_run = can_run_without_window(cx);
+            if !can_run {
+                reopen_window(cx, ui);
+            }
+            // As the user logs out, the icon can go away before Robrix quits, but it'll be back at the next login.
+            let is_settled = can_run || matches!(tray_action, SystemTrayAction::CheckIcon);
+            if is_settled && can_run != persistence::load_can_run_without_window()
+                && let Err(e) = persistence::save_can_run_without_window(can_run)
+            {
+                error!("Failed to save whether Robrix can run without its window: {e}");
+            }
         }
         SystemTrayAction::HasUnreadChanged(has_unread) => {
             let state = cx.global::<SystemTrayState>();

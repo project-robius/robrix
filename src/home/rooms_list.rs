@@ -26,7 +26,7 @@ use matrix_sdk::{RoomState, ruma::{events::tag::Tags, room::JoinRuleSummary, Mil
 use crate::{
     app::{AppState, AppStateAction, SelectedRoom},
     home::{
-        home_screen::effective_is_desktop, invite_screen::{InviteScreenAction, JoinRoomResultAction, LeaveRoomResultAction}, navigation_tab_bar::{NavigationBarAction, SelectedTab}, room_context_menu::RoomContextMenuDetails, room_filter_bubbles::{BubbleFilters, BubbleSelection, RoomFilterBubblesAction}, room_screen::{invalidate_entire_room_timeline_states, input_bar_focus}, rooms_list_entry::{ICON_AND_NAME_MAX_WIDTH, ONLY_ICON_MAX_WIDTH, RoomsListEntryAction}, rooms_list_header::RoomsListHeaderAction, space_lobby::{SpaceLobbyAction, SpaceLobbyEntryWidgetExt, SpaceLobbyEntryWidgetRefExt}, spaces_bar::{SpacesBarRef, SpacesListUpdate, enqueue_spaces_list_update}
+        home_screen::effective_is_desktop, invite_screen::{InviteScreenAction, JoinRoomResultAction, LeaveRoomResultAction}, navigation_tab_bar::{NavigationBarAction, SelectedTab}, room_context_menu::RoomContextMenuDetails, room_filter_bubbles::{BubbleFilters, BubbleSelection, RoomFilterBubblesAction}, room_screen::{invalidate_entire_room_timeline_states, input_bar_focus}, rooms_list_entry::{ICON_AND_NAME_MAX_WIDTH, ONLY_ICON_MAX_WIDTH, RoomsListEntryAction}, rooms_list_header::{RoomsListHeaderAction, is_fully_synced}, space_lobby::{SpaceLobbyAction, SpaceLobbyEntryWidgetExt, SpaceLobbyEntryWidgetRefExt}, spaces_bar::{SpacesBarRef, SpacesListUpdate, enqueue_spaces_list_update}
     },
     login::login_screen::LoginAction,
     logout::logout_confirm_modal::LogoutAction,
@@ -689,8 +689,10 @@ pub struct RoomsList {
 }
 
 impl ScriptHook for RoomsList {
-    fn on_after_new(&mut self, _vm: &mut ScriptVm) {
+    fn on_after_new(&mut self, vm: &mut ScriptVm) {
         self.invited_rooms = ALL_INVITED_ROOMS.with(Rc::clone);
+        // This list only gets created once its window opens, which can be long after the initial sync.
+        self.is_initial_sync_done = vm.with_cx_mut(is_fully_synced);
         // Updates queued before this list existed missed their signal, so we raise another one.
         if !PENDING_ROOM_UPDATES.is_empty() {
             SignalToUI::set_ui_signal();

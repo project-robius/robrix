@@ -51,7 +51,7 @@ pub(crate) use self::{
     executor::spawn_executor,
     extension::handle_pushed_notification,
     images::MessageImage,
-    interaction::APP_ID,
+    interaction::{APP_ID, APP_NAME},
     levels::{are_bot_messages_on, needs_every_encrypted_message, set_bot_messages_on},
     missed::{fetch_invited_rooms, fetch_rooms},
     render::{MessageBody, TEST_NOTIFICATION_TITLE, get_message_type_text, get_test_notification_body},
