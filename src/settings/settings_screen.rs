@@ -23,6 +23,7 @@ use crate::{
     settings::{
         PopulateMode, is_settings_screen_shown,
         account_settings::AccountSettingsWidgetExt,
+        app_behavior_settings::AppBehaviorSettingsWidgetExt,
         appearance_settings::AppearanceSettingsWidgetExt,
         encryption_settings::EncryptionSettingsWidgetExt,
         media_settings::MediaSettingsWidgetExt,
@@ -130,6 +131,10 @@ script_mod! {
                                 category_title := mod.widgets.SettingsCategoryTitle { icon +: { draw_icon +: { svg: (ICON_SWITCH_APPEARANCE) } } title +: { text: "Appearance Settings" } }
                                 appearance_settings := AppearanceSettings {}
                             }
+                            app_behavior_category := SettingsCategoryView {
+                                category_title := mod.widgets.SettingsCategoryTitle { icon +: { draw_icon +: { svg: (ICON_SETTINGS) } } title +: { text: "App Behavior Settings" } }
+                                app_behavior_settings := AppBehaviorSettings {}
+                            }
                             messaging_category := SettingsCategoryView {
                                 category_title := mod.widgets.SettingsCategoryTitle { icon +: { draw_icon +: { svg: (ICON_CHAT) } } title +: { text: "Messaging Settings" } }
                                 message_settings := MessageSettings {}
@@ -234,6 +239,10 @@ script_mod! {
                                 appearance_button := mod.widgets.SettingsCategoryButton {
                                     icon +: { draw_icon +: { svg: (ICON_SWITCH_APPEARANCE) } }
                                     label +: { text: "Appearance" }
+                                }
+                                app_behavior_button := mod.widgets.SettingsCategoryButton {
+                                    icon +: { draw_icon +: { svg: (ICON_SETTINGS) } }
+                                    label +: { text: "App Behavior" }
                                 }
                                 messaging_button := mod.widgets.SettingsCategoryButton {
                                     icon +: { draw_icon +: { svg: (ICON_CHAT) } }
@@ -1041,6 +1050,7 @@ impl SettingsScreen {
                 let prefs = &app_state.app_prefs;
                 self.view.account_settings(cx, ids!(account_settings)).populate(cx, profile);
                 self.view.appearance_settings(cx, ids!(appearance_settings)).populate(cx, prefs);
+                self.view.app_behavior_settings(cx, ids!(app_behavior_settings)).populate(cx, prefs);
                 self.view.message_settings(cx, ids!(message_settings)).populate(cx, prefs);
                 self.view.media_settings(cx, ids!(media_settings)).populate(cx, prefs);
                 self.view.notification_settings(cx, ids!(notification_settings)).populate(cx, prefs);
