@@ -41,7 +41,7 @@ script_mod! {
         member_count_label := Label {
             width: Fill, height: Fit
             margin: Inset{right: #(FRAME_PADDING)}
-            padding: Inset{left: 4, right: 4}
+            padding: Inset{left: 3, right: 3}
             max_lines: 1, text_overflow: Ellipsis
             draw_text +: { color: (COLOR_TEXT_SUBTLE), text_style: REGULAR_TEXT {font_size: 8.5} }
             text: ""
