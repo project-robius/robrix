@@ -226,15 +226,16 @@ ruma = { git = "https://github.com/project-robius/ruma.git", branch = "tsp" }
 ## correct unread counts and room previews after ignoring a user, not losing messages when a timeline is cleared,
 ## saying which pinned messages aren't available, and not requesting them again for each new message,
 ## replying right away while users verify each other, and noticing when another device answers a verification request,
+## showing the right question and answers of ended polls, and only letting a poll's creator and moderators end it,
 ## and fixes for room names, the names of people who left, member counts, unread counts, read receipts, the read marker,
 ## date dividers on Android and Windows, rooms that the user left elsewhere, joining a space's rooms again,
 ## following the system's proxy settings, and formatted topics
 ## (including <https://github.com/matrix-org/matrix-rust-sdk/pull/7651>).
 ## Remove this once they're all merged upstream.
 [patch."https://github.com/matrix-org/matrix-rust-sdk"]
-matrix-sdk = { git = "https://github.com/project-robius/matrix-rust-sdk", branch = "robrix_verification_replies" }
-matrix-sdk-base = { git = "https://github.com/project-robius/matrix-rust-sdk", branch = "robrix_verification_replies" }
-matrix-sdk-ui = { git = "https://github.com/project-robius/matrix-rust-sdk", branch = "robrix_verification_replies" }
+matrix-sdk = { git = "https://github.com/project-robius/matrix-rust-sdk", branch = "robrix_ended_polls" }
+matrix-sdk-base = { git = "https://github.com/project-robius/matrix-rust-sdk", branch = "robrix_ended_polls" }
+matrix-sdk-ui = { git = "https://github.com/project-robius/matrix-rust-sdk", branch = "robrix_ended_polls" }
 
 [build-dependencies]
 toml = "1"

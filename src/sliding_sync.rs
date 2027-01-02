@@ -7856,6 +7856,7 @@ async fn get_latest_poll(room: &Room, latest_event: &LatestEventValue) -> Option
 /// Returns `None` if we don't have the poll, e.g., because it was deleted.
 async fn load_poll(room: &Room, poll_id: &EventId) -> Option<PollData> {
     let room_id = room.room_id();
+    let power_levels = room.power_levels_or_default().await;
     let result: Result<Option<PollData>> = async {
         let store = match room.client().event_cache_store().lock().await? {
             EventCacheStoreLockState::Clean(store) | EventCacheStoreLockState::Dirty(store) => store,
@@ -7866,7 +7867,7 @@ async fn load_poll(room: &Room, poll_id: &EventId) -> Option<PollData> {
         // Votes and ends refer to the poll, while edits replace it.
         let relation_types = [RelationType::Reference, RelationType::Replacement];
         let related_events = store.find_event_relations(room_id, poll_id, Some(&relation_types)).await?;
-        let poll = PollData::from_events(&poll, related_events.iter().map(|(event, _)| event));
+        let poll = PollData::from_events(&poll, related_events.iter().map(|(event, _)| event), &power_levels);
         Ok(poll.map(|poll| PollData { is_missing_votes, ..poll }))
     }.await;
     result.unwrap_or_else(|e| {

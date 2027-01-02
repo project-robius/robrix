@@ -34,7 +34,7 @@ use tokio::{
     time::{Instant, timeout},
 };
 use crate::{
-    home::{poll::{ChosenPollVote, PollVoteStatus}, send_status_indicator::stringify_send_error},
+    home::{poll::{ChosenPollVote, PollVoteStatus, can_user_end_poll}, send_status_indicator::stringify_send_error},
     shared::popup_list::{PopupItem, PopupKind, enqueue_popup_item, enqueue_popup_notification},
     sliding_sync::{SEND_QUEUE_RETRY_DELAY, get_room_event_cache, get_send_retry_delay, is_offline, update_poll_vote_in_room, vote_action_text},
     utils::{RoomNameId, stringify_matrix_error},
@@ -396,7 +396,7 @@ async fn send_vote(room: &Room, poll_start_event_id: &OwnedEventId, vote: &Chose
 /// Asks the homeserver what happened in a poll since the user voted in it.
 async fn check_late_vote(room: &Room, poll_start_event_id: &OwnedEventId, vote: &ChosenPollVote) -> matrix_sdk::Result<Option<LateVote>> {
     let mut newest_vote = None;
-    let mut has_ended = false;
+    let mut end_senders = Vec::new();
     let mut from = None;
     loop {
         // These come newest first.
@@ -421,13 +421,19 @@ async fn check_late_vote(room: &Room, poll_start_event_id: &OwnedEventId, vote: 
                 {
                     newest_vote.get_or_insert(response);
                 }
-                Ok(AnySyncTimelineEvent::MessageLike(AnySyncMessageLikeEvent::UnstablePollEnd(SyncMessageLikeEvent::Original(_)))) => has_ended = true,
+                Ok(AnySyncTimelineEvent::MessageLike(AnySyncMessageLikeEvent::UnstablePollEnd(SyncMessageLikeEvent::Original(end)))) => end_senders.push(end.sender),
                 _ => {}
             }
         }
         from = relations.next_batch_token;
         if from.is_none() { break }
     }
+    // An end doesn't count if it's from someone who can't end the poll.
+    let has_ended = !end_senders.is_empty() && {
+        let poll_creator = room.load_or_fetch_event(poll_start_event_id, None).await?.sender();
+        let power_levels = room.power_levels_or_default().await;
+        poll_creator.is_some_and(|creator| end_senders.iter().any(|sender| can_user_end_poll(sender, &creator, &power_levels)))
+    };
     // The votes from this device have a transaction ID, and we send those in order.
     let voted_elsewhere = newest_vote.as_ref()
         .is_some_and(|newest| newest.origin_server_ts > vote.chosen_at && newest.unsigned.transaction_id.is_none());

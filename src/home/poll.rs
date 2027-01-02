@@ -7,7 +7,8 @@ use makepad_widgets::{animator::Ease, *};
 use matrix_sdk::{
     check_validity_of_replacement_events, deserialized_responses::TimelineEvent, ruma::{
         MilliSecondsSinceUnixEpoch, OwnedUserId, UserId, events::{
-            AnySyncMessageLikeEvent, AnySyncTimelineEvent, SyncMessageLikeEvent, poll::{compile_unstable_poll_results, start::PollKind}
+            AnySyncMessageLikeEvent, AnySyncTimelineEvent, SyncMessageLikeEvent, poll::{compile_unstable_poll_results, start::PollKind},
+            room::power_levels::RoomPowerLevels,
         }
     }
 };
@@ -462,11 +463,13 @@ impl PollData {
     ///
     /// This is for a poll that isn't in a timeline. It follows the same rules as a timeline does,
     /// except that it treats all voters alike, as it doesn't know which one is the current user.
+    /// The `power_levels` are the current ones of the poll's room, which decide who can end the poll.
     ///
     /// Returns `None` if the given event isn't a poll, e.g., because it was deleted.
     pub fn from_events<'a>(
         poll: &TimelineEvent,
         related_events: impl IntoIterator<Item = &'a TimelineEvent>,
+        power_levels: &RoomPowerLevels,
     ) -> Option<Self> {
         let Ok(AnySyncTimelineEvent::MessageLike(
             AnySyncMessageLikeEvent::UnstablePollStart(SyncMessageLikeEvent::Original(original))
@@ -490,8 +493,12 @@ impl PollData {
                         edits.push(edit);
                     }
                 }
-                AnySyncMessageLikeEvent::UnstablePollEnd(SyncMessageLikeEvent::Original(end)) => end_times.push(end.origin_server_ts),
-                // Anything else isn't about the poll's state, or was deleted.
+                AnySyncMessageLikeEvent::UnstablePollEnd(SyncMessageLikeEvent::Original(end))
+                    if can_user_end_poll(&end.sender, &original.sender, power_levels) =>
+                {
+                    end_times.push(end.origin_server_ts);
+                }
+                // Anything else isn't about the poll's state, was deleted, or is from someone who can't end the poll.
                 _ => {}
             }
         }
@@ -703,6 +710,13 @@ pub fn is_editable(event_tl_item: &EventTimelineItem) -> bool {
         Some(poll) => event_tl_item.is_own() && poll.results().end_time.is_none(),
         None => event_tl_item.is_editable(),
     }
+}
+
+/// Returns whether the given user can end a poll, i.e., whether they started it or can delete others' messages.
+///
+/// If anyone else tries to end it, the poll just continues.
+pub fn can_user_end_poll(user_id: &UserId, poll_creator: &UserId, power_levels: &RoomPowerLevels) -> bool {
+    user_id == poll_creator || power_levels.user_can_redact_event_of_other(user_id)
 }
 
 /// Returns "1 vote" or "N votes".
@@ -1130,7 +1144,9 @@ impl PollViewRef {
 
 #[cfg(test)]
 mod tests {
-    use matrix_sdk::ruma::serde::Raw;
+    use matrix_sdk::ruma::{
+        events::room::power_levels::RoomPowerLevelsEventContent, int, owned_user_id, room_version_rules::AuthorizationRules, serde::Raw
+    };
     use serde_json::{Value, json};
     use crate::event_preview::text_preview_of_poll_with_votes;
     use super::*;
@@ -1182,7 +1198,11 @@ mod tests {
     }
 
     fn end(timestamp: u64) -> TimelineEvent {
-        event(&format!("$end{timestamp}"), "@bob:localhost", timestamp, "org.matrix.msc3381.poll.end", json!({
+        end_by("@bob:localhost", timestamp)
+    }
+
+    fn end_by(sender: &str, timestamp: u64) -> TimelineEvent {
+        event(&format!("$end{timestamp}"), sender, timestamp, "org.matrix.msc3381.poll.end", json!({
             "org.matrix.msc3381.poll.end": {},
             "org.matrix.msc1767.text": "The poll has closed.",
             "m.relates_to": { "rel_type": "m.reference", "event_id": "$poll" },
@@ -1204,11 +1224,18 @@ mod tests {
         TimelineEvent::from_plaintext(Raw::new(&event).unwrap().cast_unchecked())
     }
 
+    /// The power levels of the poll's room, in which only Carol can delete others' messages.
+    fn power_levels() -> RoomPowerLevels {
+        let mut content = RoomPowerLevelsEventContent::new(&AuthorizationRules::V11);
+        content.users.insert(owned_user_id!("@carol:localhost"), int!(50));
+        RoomPowerLevels::new(Some(content).into(), &AuthorizationRules::V11, [])
+    }
+
     /// Returns what the rooms list shows for Bob's poll, given the events that relate to it in either order.
     fn preview(mut related_events: Vec<TimelineEvent>) -> String {
         let mut get_text = || {
             related_events.reverse();
-            let poll = PollData::from_events(&bobs_poll(), &related_events).unwrap();
+            let poll = PollData::from_events(&bobs_poll(), &related_events, &power_levels()).unwrap();
             text_preview_of_poll_with_votes(&poll).format_under_username("Bob", false)
         };
         let text = get_text();
@@ -1222,7 +1249,7 @@ mod tests {
         assert_eq!(preview(vec![vote("@alice:localhost", 2, "cat")]), "[Poll]: Best pet? · 1 vote");
         let votes = vec![vote("@alice:localhost", 2, "cat"), vote("@carol:localhost", 3, "dog"), vote("@alice:localhost", 4, "dog")];
         assert_eq!(preview(votes.clone()), "[Poll]: Best pet? · 2 votes");
-        let poll = PollData::from_events(&bobs_poll(), &votes).unwrap();
+        let poll = PollData::from_events(&bobs_poll(), &votes, &power_levels()).unwrap();
         assert_eq!(poll.answers.iter().map(PollAnswer::votes).collect::<Vec<_>>(), [0, 2]);
         // The last vote takes back their earlier ones if it's for no (known) answer.
         assert_eq!(preview(vec![vote("@alice:localhost", 2, "cat"), vote("@alice:localhost", 3, "fish")]), "[Poll]: Best pet?");
@@ -1240,12 +1267,23 @@ mod tests {
     }
 
     #[test]
+    fn only_the_creator_and_moderators_can_end_a_poll() {
+        let votes = [vote("@alice:localhost", 2, "cat"), vote("@dan:localhost", 5, "dog"), vote("@erin:localhost", 7, "dog")];
+        let events = |ends: &[TimelineEvent]| [&votes, ends].concat();
+        // Alice can't end Bob's poll.
+        assert_eq!(preview(events(&[end_by("@alice:localhost", 3)])), "[Poll]: Best pet? · 3 votes");
+        // But Bob can, and so can Carol, who's a moderator.
+        assert_eq!(preview(events(&[end_by("@alice:localhost", 3), end(6)])), "[Poll ended]: Best pet? · 🏆 Cat, Dog");
+        assert_eq!(preview(events(&[end_by("@alice:localhost", 1), end_by("@carol:localhost", 3), end(6)])), "[Poll ended]: Best pet? · 🏆 Cat");
+    }
+
+    #[test]
     fn missing_votes_could_change_who_won() {
         for (related_events, expected) in [
             (vec![vote("@alice:localhost", 2, "cat"), end(3)], "[Poll ended]: Best pet?"),
             (vec![vote("@alice:localhost", 2, "cat")], "[Poll]: Best pet?"),
         ] {
-            let mut poll = PollData::from_events(&bobs_poll(), &related_events).unwrap();
+            let mut poll = PollData::from_events(&bobs_poll(), &related_events, &power_levels()).unwrap();
             poll.is_missing_votes = true;
             assert_eq!(text_preview_of_poll_with_votes(&poll).format_under_username("Bob", false), expected);
         }
@@ -1266,6 +1304,6 @@ mod tests {
         let events = [vote("@alice:localhost", 2, "cat"), edit("@bob:localhost", 3, "Cutest pet?"), end(4)];
         assert_eq!(preview(events.to_vec()), "[Poll ended]: Cutest pet? · 🏆 Cat");
         assert_eq!(preview(events.iter().map(deleted).collect()), "[Poll]: Best pet?");
-        assert_eq!(PollData::from_events(&deleted(&bobs_poll()), &events), None);
+        assert_eq!(PollData::from_events(&deleted(&bobs_poll()), &events, &power_levels()), None);
     }
 }
