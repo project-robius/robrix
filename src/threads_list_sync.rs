@@ -19,8 +19,6 @@ use crate::{room::threads_list::ThreadsListAction, utils::{explain_matrix_error,
 /// A page (chunk) of a room's threads, and the token to load the next page.
 struct ThreadsPage {
     threads_chunk: Vec<ThreadListItem>,
-    /// The token the page was loaded from, which is `None` for the first page.
-    from: Option<String>,
     /// The token to load the next page; `None` if this is the final page.
     token_next_page: Option<String>,
 }
@@ -58,8 +56,10 @@ pub async fn threads_list_subscriber_handler(
     let mut was_end_reached = false;
     let mut next_page_token = None;
     let mut next_page_future: Fuse<BoxFuture<'static, Result<ThreadsPage, Error>>> = Fuse::terminated();
-    // Whether to reload the list once the page that's loading now is done, since we missed events meanwhile.
+    // Whether to reload the list once no page is loading anymore, since we missed some events.
     let mut is_reload_pending = false;
+    // The threads we had loaded when we last missed some events, which are replaced by the pages that we load after that.
+    let mut outdated_threads: Arc<Vec<Arc<ThreadListItem>>> = Arc::default();
     // Whether the latest sync redacted an event we couldn't place in a thread, like an older reply.
     // If it was in a loaded thread, the SDK's next summary update for that thread tells us which one.
     let mut has_redaction_in_unknown_thread = false;
@@ -87,34 +87,43 @@ pub async fn threads_list_subscriber_handler(
                 end_reached: was_end_reached,
             });
         }
+        if is_reload_pending && next_page_future.is_terminated() {
+            is_reload_pending = false;
+            outdated_threads = threads.clone();
+            next_page_token = None;
+            // We reload as many threads as we had loaded. If those were all of them, we leave some room for new ones.
+            let limit = if was_end_reached { threads.len() + 100 } else { threads.len() };
+            next_page_future = load_threads_page(&room, None, Some(limit));
+        }
 
         should_post = tokio::select! {
             page = &mut next_page_future => {
-                let is_changed = match page {
-                    Ok(ThreadsPage { from, threads_chunk, token_next_page }) => {
+                match page {
+                    Ok(ThreadsPage { threads_chunk, token_next_page }) => {
                         let list = Arc::make_mut(&mut threads);
+                        // This page replaces the outdated threads that belong on it, unless they've changed again since.
+                        // Any that aren't on it anymore have lost all of their replies.
+                        let oldest_activity = threads_chunk.last().map(get_latest_activity);
+                        list.retain(|thread| {
+                            let belongs_on_page = token_next_page.is_none()
+                                || oldest_activity.is_some_and(|oldest| get_latest_activity(thread) >= oldest);
+                            !belongs_on_page || !outdated_threads.iter().any(|outdated| Arc::ptr_eq(outdated, thread))
+                        });
                         for thread in threads_chunk {
                             merge_thread(list, thread, false);
                         }
                         list.sort_by_key(|t| Reverse(get_latest_activity(t)));
-                        // A first page we reloaded after missing events doesn't move us on to the next page.
-                        if !was_end_reached && from == next_page_token {
-                            was_end_reached = token_next_page.is_none();
-                            next_page_token = token_next_page;
-                        }
+                        was_end_reached = token_next_page.is_none();
+                        next_page_token = token_next_page;
                         true
                     }
                     Err(error) => {
                         error!("Failed to load the threads of room {room_id}: {error:?}");
                         Cx::post_action(ThreadsListAction::Failed { room_id: room_id.clone(), error: explain_matrix_error(&error).into_owned() });
-                        false
+                        // If this was a reload, we might not have all of the room's threads anymore.
+                        std::mem::take(&mut was_end_reached)
                     }
-                };
-                if is_reload_pending {
-                    is_reload_pending = false;
-                    next_page_future = load_threads_page(&room, None, Some(threads.len()));
                 }
-                is_changed
             }
 
             Some(fetched) = root_fetches.next(), if !root_fetches.is_empty() => {
@@ -305,15 +314,7 @@ pub async fn threads_list_subscriber_handler(
                 for root_id in roots_to_fetch {
                     request_thread_fetch(&room, root_id, &mut fetch_states, &mut root_fetches);
                 }
-                // The threads that changed in the events we missed are back on the first page, with fresh summaries.
-                // We reload as many threads as we had loaded, once any page that's loading now is done.
-                if missed_events {
-                    if next_page_future.is_terminated() {
-                        next_page_future = load_threads_page(&room, None, Some(threads.len()));
-                    } else {
-                        is_reload_pending = true;
-                    }
-                }
+                is_reload_pending |= missed_events;
                 if is_changed {
                     Arc::make_mut(&mut threads).sort_by_key(|t| Reverse(get_latest_activity(t)));
                 }
@@ -498,7 +499,7 @@ fn load_threads_page(room: &Room, from: Option<String>, limit: Option<usize>) ->
     let room = room.clone();
     let limit = limit.filter(|limit| *limit > 0).map(|limit| UInt::try_from(limit).unwrap_or(UInt::MAX));
     async move {
-        let thread_roots = room.list_threads(ListThreadsOptions { from: from.clone(), limit, ..Default::default() }).await?;
+        let thread_roots = room.list_threads(ListThreadsOptions { from, limit, ..Default::default() }).await?;
         // The same few people start most threads, so we load each sender's profile once per page.
         let room = &room;
         let senders: HashSet<OwnedUserId> = thread_roots.chunk.iter()
@@ -511,7 +512,6 @@ fn load_threads_page(room: &Room, from: Option<String>, limit: Option<usize>) ->
         })).await.into_iter().collect();
         let threads = join_all(thread_roots.chunk.into_iter().map(|root| build_thread_list_item(room, root, &profiles))).await;
         Ok(ThreadsPage {
-            from,
             threads_chunk: threads.into_iter().flatten().collect(),
             token_next_page: thread_roots.prev_batch_token,
         })
