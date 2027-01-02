@@ -1,10 +1,16 @@
 //! Polls (MSC3381): the card that shows a poll in a room timeline,
 //! where the user can vote, see the results, and end the poll.
 
-use std::collections::HashSet;
+use std::collections::{BTreeSet, HashSet};
 
 use makepad_widgets::{animator::Ease, *};
-use matrix_sdk::ruma::{MilliSecondsSinceUnixEpoch, OwnedUserId, UserId, events::poll::start::PollKind};
+use matrix_sdk::{
+    check_validity_of_replacement_events, deserialized_responses::TimelineEvent, ruma::{
+        MilliSecondsSinceUnixEpoch, OwnedUserId, UserId, events::{
+            AnySyncMessageLikeEvent, AnySyncTimelineEvent, SyncMessageLikeEvent, poll::{compile_unstable_poll_results, start::PollKind}
+        }
+    }
+};
 use matrix_sdk_ui::timeline::{EventTimelineItem, PollState, TimelineEventItemId};
 use serde::{Deserialize, Serialize};
 
@@ -380,6 +386,10 @@ pub struct PollData {
     pub can_end: bool,
     /// How the user's latest vote is going, if the timeline doesn't show it yet.
     pub vote_status: Option<PollVoteStatus>,
+    /// Whether we might not have all of the poll's votes, in which case we can't tell how many there are or who won.
+    ///
+    /// This is never the case in a timeline, since that has all events after the poll.
+    pub is_missing_votes: bool,
 }
 
 /// One of the answers that a poll's voters can choose.
@@ -444,7 +454,74 @@ impl PollData {
             lacks_vote_permission: !can_vote_in_room,
             can_end: is_sent && !has_ended && can_end,
             vote_status: None,
+            is_missing_votes: false,
         }
+    }
+
+    /// Returns the data to show for the given poll, based on the events that relate to it: its votes, edits, and end.
+    ///
+    /// This is for a poll that isn't in a timeline. It follows the same rules as a timeline does,
+    /// except that it treats all voters alike, as it doesn't know which one is the current user.
+    ///
+    /// Returns `None` if the given event isn't a poll, e.g., because it was deleted.
+    pub fn from_events<'a>(
+        poll: &TimelineEvent,
+        related_events: impl IntoIterator<Item = &'a TimelineEvent>,
+    ) -> Option<Self> {
+        let Ok(AnySyncTimelineEvent::MessageLike(
+            AnySyncMessageLikeEvent::UnstablePollStart(SyncMessageLikeEvent::Original(original))
+        )) = poll.raw().deserialize() else { return None };
+
+        let mut votes = Vec::new();
+        let mut edits = Vec::new();
+        let mut end_times = Vec::new();
+        for event in related_events {
+            let Ok(AnySyncTimelineEvent::MessageLike(message)) = event.raw().deserialize() else { continue };
+            match message {
+                AnySyncMessageLikeEvent::UnstablePollResponse(SyncMessageLikeEvent::Original(vote)) => votes.push(vote),
+                AnySyncMessageLikeEvent::UnstablePollStart(SyncMessageLikeEvent::Original(edit)) => {
+                    let validity = check_validity_of_replacement_events(
+                        poll.raw(),
+                        poll.encryption_info().map(|info| &**info),
+                        event.raw(),
+                        event.encryption_info().map(|info| &**info),
+                    );
+                    if validity.is_ok() {
+                        edits.push(edit);
+                    }
+                }
+                AnySyncMessageLikeEvent::UnstablePollEnd(SyncMessageLikeEvent::Original(end)) => end_times.push(end.origin_server_ts),
+                // Anything else isn't about the poll's state, or was deleted.
+                _ => {}
+            }
+        }
+
+        // If the poll was ended more than once, only the first time counts.
+        let end_time = end_times.into_iter().min();
+        // The newest edit wins, but an ended poll can't be edited anymore.
+        let newest_edit = edits.iter()
+            .filter(|edit| end_time.is_none_or(|end_time| edit.origin_server_ts <= end_time))
+            .max_by_key(|edit| (edit.origin_server_ts, &edit.event_id));
+        let content = newest_edit.map_or(&original.content, |edit| &edit.content).poll_start();
+        // This only counts each user's last vote before the poll ended.
+        let voters = compile_unstable_poll_results(content, votes.iter().map(|vote| vote.data()), end_time);
+        let answers = content.answers.iter()
+            .map(|answer| PollAnswer {
+                id: answer.id.clone(),
+                text: answer.text.clone(),
+                other_votes: voters.get(answer.id.as_str()).map_or(0, BTreeSet::len),
+                is_own_vote: false,
+            })
+            .collect();
+        Some(Self {
+            question: content.question.text.clone(),
+            answers,
+            max_selections: usize::try_from(content.max_selections).unwrap_or(usize::MAX).max(1),
+            is_disclosed: matches!(content.kind, PollKind::Disclosed),
+            other_voters: voters.values().flatten().collect::<HashSet<_>>().len(),
+            has_ended: end_time.is_some(),
+            ..Default::default()
+        })
     }
 
     /// Shows the given vote as the user's vote, if it hasn't been sent and shown by the timeline yet.
@@ -500,8 +577,11 @@ impl PollData {
 
     /// Returns a few words about the poll's votes: how many people voted, or which answers won once the poll has ended.
     ///
-    /// Returns `None` if nobody has voted yet.
+    /// Returns `None` if nobody has voted yet, or if we might not have all votes.
     pub fn votes_summary(&self) -> Option<String> {
+        if self.is_missing_votes {
+            return None;
+        }
         if self.has_ended {
             // A tie has more than one winner.
             let winners: Vec<&str> = self.answers.iter()
@@ -1045,5 +1125,147 @@ impl PollViewRef {
     /// Returns the action that this poll emitted, if any.
     pub fn action(&self, actions: &Actions) -> PollViewAction {
         actions.find_widget_action(self.widget_uid()).cast()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use matrix_sdk::ruma::serde::Raw;
+    use serde_json::{Value, json};
+    use crate::event_preview::text_preview_of_poll_with_votes;
+    use super::*;
+
+    fn event(event_id: &str, sender: &str, timestamp: u64, event_type: &str, content: Value) -> TimelineEvent {
+        let event = json!({
+            "event_id": event_id,
+            "sender": sender,
+            "origin_server_ts": timestamp,
+            "type": event_type,
+            "content": content,
+        });
+        TimelineEvent::from_plaintext(Raw::new(&event).unwrap().cast_unchecked())
+    }
+
+    fn poll_start(question: &str) -> Value {
+        json!({
+            "question": { "org.matrix.msc1767.text": question },
+            "kind": "org.matrix.msc3381.poll.disclosed",
+            "max_selections": 1,
+            "answers": [
+                { "id": "cat", "org.matrix.msc1767.text": "Cat" },
+                { "id": "dog", "org.matrix.msc1767.text": "Dog" },
+            ],
+        })
+    }
+
+    /// The poll that all votes, edits, and ends in these tests are for.
+    fn bobs_poll() -> TimelineEvent {
+        event("$poll", "@bob:localhost", 1, "org.matrix.msc3381.poll.start", json!({
+            "org.matrix.msc3381.poll.start": poll_start("Best pet?"),
+        }))
+    }
+
+    fn vote(sender: &str, timestamp: u64, answer: &str) -> TimelineEvent {
+        event(&format!("$vote{timestamp}"), sender, timestamp, "org.matrix.msc3381.poll.response", json!({
+            "org.matrix.msc3381.poll.response": { "answers": [answer] },
+            "m.relates_to": { "rel_type": "m.reference", "event_id": "$poll" },
+        }))
+    }
+
+    fn edit(sender: &str, timestamp: u64, question: &str) -> TimelineEvent {
+        event(&format!("$edit{timestamp}"), sender, timestamp, "org.matrix.msc3381.poll.start", json!({
+            // This is only for apps that don't support edits.
+            "org.matrix.msc3381.poll.start": poll_start(&format!("* {question}")),
+            "m.new_content": { "org.matrix.msc3381.poll.start": poll_start(question) },
+            "m.relates_to": { "rel_type": "m.replace", "event_id": "$poll" },
+        }))
+    }
+
+    fn end(timestamp: u64) -> TimelineEvent {
+        event(&format!("$end{timestamp}"), "@bob:localhost", timestamp, "org.matrix.msc3381.poll.end", json!({
+            "org.matrix.msc3381.poll.end": {},
+            "org.matrix.msc1767.text": "The poll has closed.",
+            "m.relates_to": { "rel_type": "m.reference", "event_id": "$poll" },
+        }))
+    }
+
+    fn deleted(event: &TimelineEvent) -> TimelineEvent {
+        let mut event: Value = event.raw().deserialize_as_unchecked().unwrap();
+        event["content"] = json!({});
+        event["unsigned"] = json!({
+            "redacted_because": {
+                "event_id": "$redaction",
+                "sender": "@bob:localhost",
+                "origin_server_ts": 100,
+                "type": "m.room.redaction",
+                "content": {},
+            },
+        });
+        TimelineEvent::from_plaintext(Raw::new(&event).unwrap().cast_unchecked())
+    }
+
+    /// Returns what the rooms list shows for Bob's poll, given the events that relate to it in either order.
+    fn preview(mut related_events: Vec<TimelineEvent>) -> String {
+        let mut get_text = || {
+            related_events.reverse();
+            let poll = PollData::from_events(&bobs_poll(), &related_events).unwrap();
+            text_preview_of_poll_with_votes(&poll).format_under_username("Bob", false)
+        };
+        let text = get_text();
+        assert_eq!(text, get_text(), "the order of the events shouldn't matter");
+        text
+    }
+
+    #[test]
+    fn a_users_last_vote_counts() {
+        assert_eq!(preview(vec![]), "[Poll]: Best pet?");
+        assert_eq!(preview(vec![vote("@alice:localhost", 2, "cat")]), "[Poll]: Best pet? · 1 vote");
+        let votes = vec![vote("@alice:localhost", 2, "cat"), vote("@carol:localhost", 3, "dog"), vote("@alice:localhost", 4, "dog")];
+        assert_eq!(preview(votes.clone()), "[Poll]: Best pet? · 2 votes");
+        let poll = PollData::from_events(&bobs_poll(), &votes).unwrap();
+        assert_eq!(poll.answers.iter().map(PollAnswer::votes).collect::<Vec<_>>(), [0, 2]);
+        // The last vote takes back their earlier ones if it's for no (known) answer.
+        assert_eq!(preview(vec![vote("@alice:localhost", 2, "cat"), vote("@alice:localhost", 3, "fish")]), "[Poll]: Best pet?");
+    }
+
+    #[test]
+    fn an_ended_poll_shows_who_won_before_it_ended() {
+        assert_eq!(preview(vec![end(5)]), "[Poll ended]: Best pet? · No votes");
+        let in_time = [vote("@alice:localhost", 2, "dog"), vote("@carol:localhost", 3, "cat"), vote("@dan:localhost", 4, "dog")];
+        let too_late = [vote("@alice:localhost", 6, "cat"), vote("@erin:localhost", 7, "cat")];
+        let events = |ends: &[TimelineEvent]| [&in_time, &too_late[..], ends].concat();
+        assert_eq!(preview(events(&[end(5)])), "[Poll ended]: Best pet? · 🏆 Dog");
+        assert_eq!(preview(events(&[end(5), end(8)])), "[Poll ended]: Best pet? · 🏆 Dog");
+        assert_eq!(preview(events(&[end(8)])), "[Poll ended]: Best pet? · 🏆 Cat");
+    }
+
+    #[test]
+    fn missing_votes_could_change_who_won() {
+        for (related_events, expected) in [
+            (vec![vote("@alice:localhost", 2, "cat"), end(3)], "[Poll ended]: Best pet?"),
+            (vec![vote("@alice:localhost", 2, "cat")], "[Poll]: Best pet?"),
+        ] {
+            let mut poll = PollData::from_events(&bobs_poll(), &related_events).unwrap();
+            poll.is_missing_votes = true;
+            assert_eq!(text_preview_of_poll_with_votes(&poll).format_under_username("Bob", false), expected);
+        }
+    }
+
+    #[test]
+    fn the_newest_edit_before_the_end_wins() {
+        let edits = vec![edit("@bob:localhost", 3, "Best animal?"), edit("@bob:localhost", 5, "Cutest pet?")];
+        assert_eq!(preview(edits.clone()), "[Poll]: Cutest pet?");
+        assert_eq!(preview([&edits[..], &[vote("@alice:localhost", 2, "cat"), end(6)]].concat()), "[Poll ended]: Cutest pet? · 🏆 Cat");
+        assert_eq!(preview([&edits[..], &[end(4)]].concat()), "[Poll ended]: Best animal? · No votes");
+        // Nobody else can edit Bob's poll.
+        assert_eq!(preview(vec![edit("@alice:localhost", 3, "Worst pet?")]), "[Poll]: Best pet?");
+    }
+
+    #[test]
+    fn deleted_events_dont_count() {
+        let events = [vote("@alice:localhost", 2, "cat"), edit("@bob:localhost", 3, "Cutest pet?"), end(4)];
+        assert_eq!(preview(events.to_vec()), "[Poll ended]: Cutest pet? · 🏆 Cat");
+        assert_eq!(preview(events.iter().map(deleted).collect()), "[Poll]: Best pet?");
+        assert_eq!(PollData::from_events(&deleted(&bobs_poll()), &events), None);
     }
 }
