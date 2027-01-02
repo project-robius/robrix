@@ -4,6 +4,7 @@ use matrix_sdk::ruma::{OwnedRoomId, RoomId};
 
 use crate::{
     room::RoomAvatar,
+    settings::app_preferences::{AppPreferencesGlobal, ShowLatestMessagePreview},
     shared::{
     avatar::{AvatarRef, AvatarWidgetExt},
         context_menu::ContextMenuClosed,
@@ -17,7 +18,8 @@ use super::rooms_list::{InvitedRoomInfo, InviterInfo, JoinedRoomInfo};
 
 /// Rooms list rows at or below this width only show the room's avatar.
 pub(crate) const ONLY_ICON_MAX_WIDTH: f64 = 90.0;
-/// Rooms list rows at or below this width show the avatar and name, but no message preview.
+/// Rooms list rows at or below this width show the avatar and name, but no message preview,
+/// unless the user wants something else, see [`ShowLatestMessagePreview`].
 pub(crate) const ICON_AND_NAME_MAX_WIDTH: f64 = 200.0;
 
 script_mod! {
@@ -172,7 +174,8 @@ script_mod! {
         flow: Down, height: Fit
 
         // Wrap the RoomsListEntryContent in an AdaptiveView to change the displayed content
-        // (and its layout) based on the available space in the sidebar.
+        // (and its layout) based on the available space in the sidebar,
+        // and on when the user wants a preview of each room's latest message.
         adaptive_preview := AdaptiveView {
             height: Fit
 
@@ -188,6 +191,21 @@ script_mod! {
                 has_name_tooltip: true
                 mod.widgets.RoomsListEntryAvatar {}
                 room_name := mod.widgets.RoomName {}
+            }
+            // There's no timestamp here, since it would leave too little room for the name.
+            NarrowPreview := mod.widgets.RoomsListEntryContent {
+                padding: Inset{top: 10, bottom: 10, left: 5, right: 5}
+                has_name_tooltip: true
+                mod.widgets.RoomsListEntryAvatar {}
+                View {
+                    flow: Down
+                    width: Fill, height: 56
+                    spacing: 3
+                    room_name := mod.widgets.RoomName {}
+                    preview := mod.widgets.MessagePreview {
+                        margin: Inset{ top: 2.5 }
+                    }
+                }
             }
             FullPreview := mod.widgets.RoomsListEntryContent {
                 padding: 10
@@ -236,12 +254,16 @@ script_mod! {
 #[derive(Script, Widget)]
 pub struct RoomsListEntry {
     #[deref] view: View,
+
+    /// The most recently applied app preference for showing a preview of the latest message.
+    #[rust] applied_show_latest_message_preview: ShowLatestMessagePreview,
 }
 
 impl ScriptHook for RoomsListEntry {
     fn on_after_new(&mut self, vm: &mut ScriptVm) {
         vm.with_cx_mut(|cx| {
-            self.set_adaptive_variant_selector(cx);
+            let show_latest_message_preview = cx.global::<AppPreferencesGlobal>().0.show_latest_message_preview;
+            self.set_adaptive_variant_selector(cx, show_latest_message_preview);
         })
     }
 }
@@ -258,14 +280,17 @@ pub enum RoomsListEntryAction {
 }
 
 impl RoomsListEntry {
-    fn set_adaptive_variant_selector(&self, cx: &mut Cx) {
+    fn set_adaptive_variant_selector(&mut self, cx: &mut Cx, show_latest_message_preview: ShowLatestMessagePreview) {
         self.view
             .adaptive_view(cx, ids!(adaptive_preview))
-            .set_variant_selector(|_cx, parent_size| match parent_size.x {
-                width if width <= ONLY_ICON_MAX_WIDTH => id!(OnlyIcon),
-                width if width <= ICON_AND_NAME_MAX_WIDTH => id!(IconAndName),
-                _ => id!(FullPreview),
+            .set_variant_selector(move |_cx, parent_size| match (parent_size.x, show_latest_message_preview) {
+                (width, _) if width <= ONLY_ICON_MAX_WIDTH => id!(OnlyIcon),
+                (_, ShowLatestMessagePreview::Never) => id!(IconAndName),
+                (width, _) if width > ICON_AND_NAME_MAX_WIDTH => id!(FullPreview),
+                (_, ShowLatestMessagePreview::Always) => id!(NarrowPreview),
+                (_, ShowLatestMessagePreview::Automatic) => id!(IconAndName),
             });
+        self.applied_show_latest_message_preview = show_latest_message_preview;
     }
 }
 
@@ -275,6 +300,11 @@ impl Widget for RoomsListEntry {
     }
 
     fn draw_walk(&mut self, cx: &mut Cx2d, scope: &mut Scope, walk: Walk) -> DrawStep {
+        // The AdaptiveView only picks a layout again once its size changes or it gets a new selector.
+        let show_latest_message_preview = cx.global::<AppPreferencesGlobal>().0.show_latest_message_preview;
+        if show_latest_message_preview != self.applied_show_latest_message_preview {
+            self.set_adaptive_variant_selector(cx, show_latest_message_preview);
+        }
         self.view.draw_walk(cx, scope, walk)
     }
 }
