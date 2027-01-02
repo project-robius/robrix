@@ -153,6 +153,10 @@ robius-web-auth-session = { git = "https://github.com/project-robius/robius" }
 [target.'cfg(target_os = "android")'.dependencies]
 webpki-root-certs = "1"
 
+## To make glibc give freed memory back to the system (see `main.rs`).
+[target.'cfg(all(target_os = "linux", target_env = "gnu"))'.dependencies]
+libc = "0.2"
+
 
 [features]
 default = []
