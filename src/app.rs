@@ -666,6 +666,7 @@ impl MatchEvent for App {
                     self.app_state.selected_tab = old_app_state.selected_tab;
                     // Keep any attachments that the user downloaded before the app state was restored.
                     self.app_state.downloaded_files.append(old_app_state.downloaded_files);
+                    self.app_state.minimized_pinned_messages.extend(old_app_state.minimized_pinned_messages);
                     room_pane::restore_saved_layout(self.app_state.room_pane_layout);
                     if let Some(user_id) = current_user_id() {
                         restore_recent_emojis(cx, &user_id, self.app_state.recent_emojis.clone());
@@ -1553,6 +1554,11 @@ pub struct AppState {
     /// Where the user's downloaded attachments were saved.
     #[serde(default, deserialize_with = "crate::utils::deserialize_or_default")]
     pub downloaded_files: DownloadedFiles,
+    /// The rooms whose pinned messages the user minimized, each with what was pinned there at that time.
+    ///
+    /// Once that changes, the room's pinned messages are shown again.
+    #[serde(default, deserialize_with = "crate::utils::deserialize_or_default")]
+    pub minimized_pinned_messages: HashMap<OwnedRoomId, Vec<OwnedEventId>>,
 }
 
 impl AppState {

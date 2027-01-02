@@ -8068,13 +8068,19 @@ async fn pinned_messages_subscriber_handler(
     resend_notifier: Arc<Notify>,
 ) {
     let room_id = room.room_id().to_owned();
-    let timeline = match room.timeline_builder()
-        .with_focus(TimelineFocus::PinnedEvents)
-        .track_read_marker_and_receipts(TimelineReadReceiptTracking::Disabled)
-        .build()
-        .await
-    {
-        Ok(timeline) => timeline,
+    let load = async {
+        let timeline = room.timeline_builder()
+            .with_focus(TimelineFocus::PinnedEvents)
+            .track_read_marker_and_receipts(TimelineReadReceiptTracking::Disabled)
+            .build()
+            .await?;
+        let client = room.client();
+        let event_cache = client.event_cache().ok_or(matrix_sdk_ui::timeline::Error::EventCacheIsDisabled)?;
+        let (pinned_events_cache, _) = event_cache.pinned_events(&room_id).await?;
+        Ok((timeline, pinned_events_cache.unavailable_events()))
+    };
+    let (timeline, mut unavailable_events_stream) = match load.await {
+        Ok(loaded) => loaded,
         Err(error) => {
             error!("Failed to create the pinned events timeline for room {room_id}: {error}");
             Cx::post_action(PinnedMessagesAction::Failed { room_id, error: stringify_timeline_load_error(&error).to_owned() });
@@ -8100,6 +8106,7 @@ async fn pinned_messages_subscriber_handler(
     pin_mut!(timeline_stream, pinned_event_ids_stream);
     let mut pinned_event_ids = room.pinned_event_ids().unwrap_or_default();
     let mut messages = in_pin_order(&pinned_event_ids, &items);
+    let mut unavailable_events = unavailable_events_stream.get();
     let mut should_post = true; // always send an initial update
 
     loop {
@@ -8110,6 +8117,10 @@ async fn pinned_messages_subscriber_handler(
                 room_id: room_id.clone(),
                 messages: messages.clone(),
                 num_pinned: pinned_event_ids.len(),
+                unavailable: pinned_event_ids.iter()
+                    .filter(|event_id| unavailable_events.contains(event_id))
+                    .cloned()
+                    .collect(),
                 can_unpin,
             });
         }
@@ -8123,6 +8134,12 @@ async fn pinned_messages_subscriber_handler(
                     diff.apply(&mut items);
                 }
                 messages = in_pin_order(&pinned_event_ids, &items);
+                true
+            }
+
+            new_unavailable_events = unavailable_events_stream.next() => {
+                let Some(new_unavailable_events) = new_unavailable_events else { break };
+                unavailable_events = new_unavailable_events;
                 true
             }
 
