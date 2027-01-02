@@ -43,6 +43,7 @@ pub mod styles_dark;
 pub mod text_or_image;
 pub mod text_with_names;
 pub mod timestamp;
+pub mod underlined_button;
 pub mod bouncing_dots;
 pub mod unread_badge;
 pub mod username_label;
@@ -60,6 +61,7 @@ pub fn script_mod(vm: &mut ScriptVm, theme: Theme) {
     helpers::script_mod(vm);
     lazy_view::script_mod(vm);
     icon_button::script_mod(vm);
+    underlined_button::script_mod(vm);
     page_header::script_mod(vm);
     password_input::script_mod(vm);
     speech_text_input::script_mod(vm);

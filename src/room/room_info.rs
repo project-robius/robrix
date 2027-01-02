@@ -28,10 +28,11 @@ use crate::{
     room::{pane_dock::FRAME_PADDING, room_badges::{RoomSettings, show_badge}},
     settings::app_preferences::AppPreferencesGlobal,
     shared::{
-        avatar::{AvatarState, AvatarWidgetExt},
+        avatar::{AvatarState, AvatarWidgetExt, AvatarWidgetRefExt},
         collapsible_html::CollapsibleHtmlWidgetExt,
         context_menu::BUTTON_HEIGHT,
         popup_list::{PopupKind, enqueue_popup_notification},
+        underlined_button::UnderlinedButtonWidgetRefExt,
         verification_badge::UserVerificationBadgeWidgetExt,
     },
     sliding_sync::{MatrixRequest, RoomDataKind, TimelineEndpointsRecreated, UserPowerLevels, UserPowerLevelsUpdated, current_user_id, submit_async_request},
@@ -121,8 +122,8 @@ script_mod! {
         }
     }
 
-    // Looks like the other badges, but does something once it's clicked.
-    let GrayButtonBadge = RobrixIconButton {
+    // Makes an outlined badge in the given color, which does something once it's clicked.
+    let make_clickable_badge = |tone| UnderlinedButton {
         margin: 0
         padding: Inset{top: 9, bottom: 9, left: 14, right: 14}
         spacing: 0
@@ -133,31 +134,23 @@ script_mod! {
             color: (COLOR_PRIMARY)
             color_hover: (COLOR_FLOATING_ITEM_BG_HOVER)
             color_down: (COLOR_CONTEXT_MENU_ITEM_BG_DOWN)
-            border_color: (COLOR_TEXT_SUBTLE)
-            border_color_hover: (COLOR_TEXT_SUBTLE)
-            border_color_down: (COLOR_TEXT_SUBTLE)
+            border_color: tone
+            border_color_hover: tone
+            border_color_down: tone
         }
         draw_text +: {
             text_style: REGULAR_TEXT {font_size: 9}
+            // The longest possible address (255 bytes) takes up to 16 lines on a phone.
             max_lines: 16, text_overflow: TextOverflow.Ellipsis
-            // An address can be one very long word, which is easier to read if it breaks.
-            shrink_to_fit: false
-            color: (COLOR_TEXT_SUBTLE)
-            color_hover: (COLOR_TEXT_SUBTLE)
-            color_down: (COLOR_TEXT_SUBTLE)
+            color: tone
+            color_hover: tone
+            color_down: tone
         }
-    }
-    let BlueButtonBadge = GrayButtonBadge {
-        draw_bg +: {
-            border_color: (COLOR_ACTIVE_PRIMARY_DARKER)
-            border_color_hover: (COLOR_ACTIVE_PRIMARY_DARKER)
-            border_color_down: (COLOR_ACTIVE_PRIMARY_DARKER)
-        }
-        draw_text +: {
-            color: (COLOR_ACTIVE_PRIMARY_DARKER)
-            color_hover: (COLOR_ACTIVE_PRIMARY_DARKER)
-            color_down: (COLOR_ACTIVE_PRIMARY_DARKER)
-        }
+        // The icon goes in the left padding, where the other badges have an emoji, so there's always room for it.
+        icon_walk: Walk{width: 13, height: 13, margin: Inset{left: -17.25, right: 4.25, top: 0.6}}
+        wrap_label: false
+        flow: Flow.Right{wrap: true}
+        draw_icon.color: tone
     }
 
     // Opens the older room that a room replaced, from the top of its timeline or from its Room Info pane.
@@ -218,10 +211,10 @@ script_mod! {
                 }
 
                 // Copies the address once it's clicked.
-                room_alias := RobrixIconButton {
+                room_alias := UnderlinedButton {
                     width: Fill, height: Fit
-                    margin: Inset{top: -4}
-                    padding: Inset{top: 2, bottom: 6}, spacing: 0
+                    margin: Inset{top: -6, bottom: 5}
+                    padding: Inset{top: 4, bottom: 4, left: 0, right: 0}, spacing: 0
                     flow: Flow.Right{wrap: true}
                     icon_walk: Walk{width: 0, height: 0}
                     label_walk: Walk{width: Fill, height: Fit}
@@ -229,15 +222,15 @@ script_mod! {
                     enable_long_press: true
                     draw_bg +: {
                         color: (COLOR_TRANSPARENT)
-                        color_hover: (COLOR_TRANSPARENT)
-                        color_down: (COLOR_TRANSPARENT)
+                        color_hover: (COLOR_FLOATING_ITEM_BG_HOVER)
+                        color_down: (COLOR_CONTEXT_MENU_ITEM_BG_DOWN)
                     }
                     draw_text +: {
                         text_style: TITLE_TEXT {font_size: 10}
                         shrink_to_fit: false
-                        color: (COLOR_TEXT_FAINT)
-                        color_hover: (COLOR_ACTIVE_PRIMARY_DARKER)
-                        color_down: (COLOR_ACTIVE_PRIMARY_DARKER)
+                        color: (COLOR_TEXT_BODY)
+                        color_hover: (COLOR_TEXT_BODY)
+                        color_down: (COLOR_TEXT_BODY)
                     }
                 }
 
@@ -310,7 +303,7 @@ script_mod! {
                 width: Fill, height: Fit
                 flow: Down, spacing: 10
                 padding: Inset{left: 6, top: 4, bottom: 10}
-                copy_link_button := RobrixNeutralIconButton {
+                copy_link_button := RobrixIconButton {
                     padding: Inset{top: 10, bottom: 10, left: 12, right: 15}
                     margin: 0
                     draw_icon.svg: (ICON_LINK)
@@ -344,20 +337,39 @@ script_mod! {
                 visible: false
                 width: Fill, height: Fit
                 flow: Down, spacing: 6
-                padding: Inset{left: 6, bottom: 12}
+                padding: Inset{left: 6, right: 6, bottom: 12}
 
-                LineH { margin: Inset{left: -6, bottom: 6} }
-                badges := mod.widgets.RoomBadges {
-                    own_role := GrayButtonBadge { visible: false }
-                    created := GrayButtonBadge { visible: false }
-                }
-                // The spaces that the room is in, and its other addresses besides the one at the top.
-                space_and_address_badges := FlatList {
+                mod.widgets.PaneItemDivider { margin: Inset{bottom: 6} }
+                badges := mod.widgets.RoomBadges {}
+                // The user's own role, the room's creator, the spaces that it's in,
+                // and its other addresses besides the one at the top.
+                clickable_badges := FlatList {
                     width: Fill, height: Fit
                     flow: Flow.Right{wrap: true}, spacing: 6, wrap_spacing: 6
                     scroll_bars: ScrollBars { show_scroll_x: false, show_scroll_y: false }
-                    space := BlueButtonBadge {}
-                    address := GrayButtonBadge {}
+                    own_role := make_clickable_badge(COLOR_TEXT_PURPLE)
+                    created := make_clickable_badge(COLOR_ACTIVE_PRIMARY_DARKER)
+                    space := View {
+                        width: Fit, height: Fit
+                        flow: Overlay
+                        button := make_clickable_badge(COLOR_ACTIVE_PRIMARY_DARKER) {
+                            // The view around it is only as wide as this, so the list limits its width instead.
+                            width: Fit{max: FitBound.Rel{base: Base.Full, factor: 1.0}}
+                            padding.left: 32
+                        }
+                        avatar := Avatar {
+                            width: 17, height: 17
+                            margin: Inset{left: 10, top: 7.6}
+                            text_view +: { text +: { draw_text +: { text_style: REGULAR_TEXT {font_size: 7} } } }
+                        }
+                    }
+                    address := make_clickable_badge(COLOR_TEXT_BODY) {
+                        padding: Inset{top: 7.8, bottom: 10.2, left: 32, right: 14}
+                        icon_walk +: { margin +: {top: 1.8, bottom: -1.8} }
+                        draw_icon.svg: (ICON_COPY)
+                        // An address can be one very long word, which is easier to read if it breaks.
+                        draw_text.shrink_to_fit: false
+                    }
                 }
             }
         }
@@ -406,8 +418,8 @@ pub struct StoredRoomDetails {
     pub own_role: Option<Cow<'static, str>>,
     /// The lowest role that can send messages, or `None` if everyone can.
     pub posting_role: Option<RoomMemberRole>,
-    /// The user's spaces that the room is in.
-    pub spaces: Vec<RoomNameId>,
+    /// The user's spaces that the room is in, and their avatars.
+    pub spaces: Vec<(RoomNameId, RoomAvatar)>,
 }
 
 /// Describes the people who can join a room because they're in one of the given spaces,
@@ -510,16 +522,17 @@ impl Widget for RoomInfoView {
         // This must come before our children handle the event, else they'd claim the hover first.
         let scroll = self.view.child(id!(room_info_scroll));
         let room_alias = scroll.child(id!(room_header)).child(id!(room_alias));
-        let space_and_address_badges = scroll.child(id!(more_details)).child(id!(space_and_address_badges)).as_flat_list();
-        let badge = |id: &str| space_and_address_badges.borrow()
+        let clickable_badges = scroll.child(id!(more_details)).child(id!(clickable_badges)).as_flat_list();
+        let badge = |id: &str| clickable_badges.borrow()
             .and_then(|list| list.items.get(&LiveId::from_str(id)).map(|item| item.widget.clone()))
             .unwrap_or_default();
+        let space_badge = |space: &RoomNameId| badge(space.room_id().as_str()).child(id!(button));
         let (spaces, addresses) = self.details.as_ref()
             .map_or((&[][..], &[][..]), |details| (&details.stored.spaces, &details.other_addresses));
         self.tooltip.handle_event_with_text_buttons(
             cx,
             event,
-            spaces.iter().map(|space| (badge(space.room_id().as_str()), "Open this space"))
+            spaces.iter().map(|(space, _)| (space_badge(space), "Open this space"))
                 .chain(addresses.iter().map(|address| (badge(address.as_str()), "Copy this address")))
                 .chain([(room_alias.clone(), "Copy this address")]),
             TooltipPosition::Top,
@@ -599,8 +612,8 @@ impl Widget for RoomInfoView {
             });
         }
         if let Some(details) = self.details.as_ref() {
-            let was_clicked = |badge: WidgetRef| badge.as_button().clicked(actions);
-            if let Some(space) = details.stored.spaces.iter().find(|space| was_clicked(badge(space.room_id().as_str()))) {
+            let was_clicked = |badge: WidgetRef| badge.as_underlined_button().clicked(actions);
+            if let Some((space, _)) = details.stored.spaces.iter().find(|(space, _)| was_clicked(space_badge(space))) {
                 self.tooltip.hide(cx);
                 cx.action(AppStateAction::NavigateToSpace { space_name_id: space.clone() });
             }
@@ -611,10 +624,9 @@ impl Widget for RoomInfoView {
                 cx.copy_to_clipboard(address.as_str());
                 enqueue_popup_notification("Copied the address to the clipboard.", PopupKind::Success, Some(3.0));
             }
-            let badges = scroll.child(id!(more_details)).child(id!(badges));
-            let clicked_user = if was_clicked(badges.child(id!(own_role))) {
+            let clicked_user = if was_clicked(badge("own_role")) {
                 current_user_id()
-            } else if was_clicked(badges.child(id!(created))) {
+            } else if was_clicked(badge("created")) {
                 details.stored.created.as_ref().map(|(_, creator, _)| creator.clone())
             } else {
                 None
@@ -676,14 +688,34 @@ impl Widget for RoomInfoView {
         while let Some(step) = self.view.draw_walk(cx, scope, walk).step() {
             let list_ref = step.as_flat_list();
             let (Some(mut list), Some(details)) = (list_ref.borrow_mut(), self.details.as_ref()) else { continue };
-            for space in &details.stored.spaces {
+            let StoredRoomDetails { own_role, created, spaces, .. } = &details.stored;
+            if let Some(role) = own_role
+                && let Some(badge) = list.item(cx, id!(own_role), id!(own_role))
+            {
+                badge.as_underlined_button().show_text(cx, "👤 Your role: ", role);
+                badge.draw_all(cx, scope);
+            }
+            if let Some((created_at, _, creator)) = created
+                && let Some(date) = unix_time_millis_to_datetime(*created_at)
+                && let Some(badge) = list.item(cx, id!(created), id!(created))
+            {
+                let created = format!("Created {}", date.format("%b %-d, %Y"));
+                let badge_button = badge.as_underlined_button();
+                match creator {
+                    Some(creator) => badge_button.show_text(cx, &format!("📅 {created} by "), creator),
+                    None => badge_button.show_text(cx, "📅 ", &created),
+                }
+                badge.draw_all(cx, scope);
+            }
+            for (space, avatar) in spaces {
                 let Some(badge) = list.item(cx, LiveId::from_str(space.room_id().as_str()), id!(space)) else { continue };
-                badge.set_text(cx, &format!("🧩 Space: {space}"));
+                badge.child(id!(button)).as_underlined_button().show_text(cx, "Space: ", &space.display());
+                badge.child(id!(avatar)).as_avatar().show_room(cx, avatar, None);
                 badge.draw_all(cx, scope);
             }
             for address in &details.other_addresses {
                 let Some(badge) = list.item(cx, LiveId::from_str(address.as_str()), id!(address)) else { continue };
-                badge.set_text(cx, &format!("🔗 {address}"));
+                badge.set_text(cx, address.as_str());
                 badge.draw_all(cx, scope);
             }
         }
@@ -791,7 +823,7 @@ impl RoomInfoView {
         };
         self.view.label(cx, ids!(room_name)).set_text(cx, &name);
         let alias = alias.filter(|alias| *alias != name);
-        let room_alias = self.view.button(cx, ids!(room_alias));
+        let room_alias = self.view.widget(cx, ids!(room_alias));
         room_alias.set_text(cx, alias.unwrap_or_default());
         room_alias.set_visible(cx, alias.is_some());
     }
@@ -865,7 +897,7 @@ impl RoomInfoViewRef {
     }
 }
 
-/// Shows the given room's settings, its creation, and the user's role in it as badges.
+/// Shows the given room's settings as badges.
 fn show_badges(cx: &mut Cx, badges: &WidgetRef, details: &RoomInfoDetails) {
     let stored = &details.stored;
     RoomSettings {
@@ -884,19 +916,6 @@ fn show_badges(cx: &mut Cx, badges: &WidgetRef, details: &RoomInfoDetails) {
     }
     if let Some(posting_role) = &stored.posting_role {
         show_badge(cx, badges, id!(limited_posting), Some(format!("📣 {} can post", who_can_post(posting_role))));
-    }
-    let own_role = stored.own_role.as_ref().map(|role| format!("👤 Your role: {role}"));
-    let created = stored.created.as_ref().and_then(|(created_at, _, creator)| {
-        let date = unix_time_millis_to_datetime(*created_at)?.format("%b %-d, %Y");
-        Some(match creator {
-            Some(creator) => format!("📅 Created {date} by {creator}"),
-            None => format!("📅 Created {date}"),
-        })
-    });
-    for (badge, text) in [(id!(own_role), own_role), (id!(created), created)] {
-        let badge = badges.child(badge);
-        badge.set_visible(cx, text.is_some());
-        badge.set_text(cx, text.as_deref().unwrap_or_default());
     }
 }
 

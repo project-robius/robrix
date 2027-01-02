@@ -111,7 +111,7 @@ script_mod! {
             reset_hover_on_click: true
         }
 
-        badges := mod.widgets.RoomBadges {
+        badges := mod.widgets.RoomCardBadges {
             align: Align{x: 0.5}
             margin: Inset{top: 6}
         }

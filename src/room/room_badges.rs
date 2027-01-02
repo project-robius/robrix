@@ -12,15 +12,14 @@ script_mod! {
     use mod.prelude.widgets.*
     use mod.widgets.*
 
-    // A small outlined badge, which is colored by how open the setting is that it shows.
+    // A small badge, which is filled because it can't be clicked.
     let RoomBadge = RoundedView {
         visible: false
         width: Fit, height: Fit
-        padding: Inset{top: 9, bottom: 9, left: 14, right: 14}
+        padding: Inset{top: 5, bottom: 5, left: 9, right: 9}
         show_bg: true
         draw_bg +: {
-            color: (COLOR_PRIMARY)
-            border_size: 1.0
+            color: (COLOR_BG_NEUTRAL)
             border_radius: 9.0
         }
         label := Label {
@@ -28,57 +27,48 @@ script_mod! {
             padding: 0
             flow: Flow.Right{wrap: true}
             // A fit-width label only wraps once it has a max number of lines.
-            // The longest possible address (255 bytes) takes up to 16 lines on a phone.
             max_lines: 16
             text_overflow: Ellipsis
-            draw_text +: { text_style: REGULAR_TEXT {font_size: 9} }
+            draw_text +: {
+                text_style: REGULAR_TEXT {font_size: 9}
+                color: (COLOR_TEXT_SUBTLE)
+            }
             text: ""
         }
     }
-    let GreenBadge = RoomBadge {
-        draw_bg +: { border_color: (COLOR_FG_ACCEPT_GREEN) }
-        label +: { draw_text +: { color: (COLOR_FG_ACCEPT_GREEN) } }
-    }
-    let BlueBadge = RoomBadge {
-        draw_bg +: { border_color: (COLOR_ACTIVE_PRIMARY_DARKER) }
-        label +: { draw_text +: { color: (COLOR_ACTIVE_PRIMARY_DARKER) } }
-    }
-    let OrangeBadge = RoomBadge {
-        draw_bg +: { border_color: (COLOR_TEXT_WARNING_NOT_FOUND) }
-        label +: { draw_text +: { color: (COLOR_TEXT_WARNING_NOT_FOUND) } }
-    }
-    let PurpleBadge = RoomBadge {
-        draw_bg +: { border_color: (COLOR_TEXT_PURPLE) }
-        label +: { draw_text +: { color: (COLOR_TEXT_PURPLE) } }
-    }
-    let GrayBadge = RoomBadge {
-        draw_bg +: { border_color: (COLOR_TEXT_SUBTLE) }
-        label +: { draw_text +: { color: (COLOR_TEXT_SUBTLE) } }
-    }
 
-    // A badge for each of a room's settings, see `RoomSettings::show()`.
-    mod.widgets.RoomBadges = View {
-        width: Fill, height: Fit
-        flow: Flow.Right{wrap: true}
-        spacing: 6
-        wrap_spacing: 6
+    // Makes a badge for each of a room's settings out of the given one, see `RoomSettings::show()`.
+    let make_badges = |RoomBadge| {
+        // For a setting that only lets the room's members read its messages.
+        let GoodBadge = RoomBadge { label +: { draw_text +: { color: (COLOR_FG_ACCEPT_GREEN) } } }
+        // For a setting that lets more than the room's members read its messages.
+        let WarningBadge = RoomBadge { label +: { draw_text +: { color: (COLOR_TEXT_WARNING_NOT_FOUND) } } }
+        View {
+            width: Fill, height: Fit
+            flow: Flow.Right{wrap: true}
+            spacing: 6
+            wrap_spacing: 6
 
-        encrypted := GreenBadge { label +: { text: "🔒 End-to-end encrypted" } }
-        not_encrypted := OrangeBadge { label +: { text: "🔓 Not encrypted" } }
-        invite_only := GreenBadge { label +: { text: "📩 Invite only" } }
-        space_members_can_join := BlueBadge { label +: { text: "🧩 Space members can join" } }
-        ask_to_join := BlueBadge { label +: { text: "🙋 Ask to join" } }
-        anyone_can_join := BlueBadge { label +: { text: "🌐 Anyone can join" } }
-        in_room_directory := BlueBadge { label +: { text: "🔎 In room directory" } }
-        anyone_can_read := OrangeBadge { label +: { text: "👀 Anyone can read" } }
-        full_history := BlueBadge { label +: { text: "📜 Members see all history" } }
-        history_since_invite := GreenBadge { label +: { text: "📜 History since invite" } }
-        history_since_joining := GreenBadge { label +: { text: "📜 History since joining" } }
-        guests_allowed := OrangeBadge { label +: { text: "🧳 Guests allowed" } }
-        limited_posting := PurpleBadge { label +: { text: "📣 Limited posting" } }
-        local_only := GrayBadge {}
-        room_version := GrayBadge {}
+            encrypted := GoodBadge { label +: { text: "🔒 End-to-end encrypted" } }
+            not_encrypted := WarningBadge { label +: { text: "🔓 Not encrypted" } }
+            invite_only := RoomBadge { label +: { text: "📩 Invite only" } }
+            space_members_can_join := RoomBadge { label +: { text: "🧩 Space members can join" } }
+            ask_to_join := RoomBadge { label +: { text: "🙋 Ask to join" } }
+            anyone_can_join := RoomBadge { label +: { text: "🌐 Anyone can join" } }
+            in_room_directory := RoomBadge { label +: { text: "🔎 In room directory" } }
+            anyone_can_read := WarningBadge { label +: { text: "👀 Anyone can read" } }
+            full_history := RoomBadge { label +: { text: "📜 Members see all history" } }
+            history_since_invite := RoomBadge { label +: { text: "📜 History since invite" } }
+            history_since_joining := RoomBadge { label +: { text: "📜 History since joining" } }
+            guests_allowed := RoomBadge { label +: { text: "🧳 Guests allowed" } }
+            limited_posting := RoomBadge { label +: { text: "📣 Limited posting" } }
+            local_only := RoomBadge {}
+            room_version := RoomBadge {}
+        }
     }
+    mod.widgets.RoomBadges = make_badges(RoomBadge)
+    // For a card, which is as gray as the badges above.
+    mod.widgets.RoomCardBadges = make_badges(RoomBadge { draw_bg.color: (COLOR_BG_FLOATING) })
 }
 
 /// The settings of a room that are shown as badges.
@@ -101,7 +91,7 @@ pub struct RoomSettings {
 }
 
 impl RoomSettings {
-    /// Shows these settings in the given `RoomBadges`.
+    /// Shows these settings in the given `RoomBadges` or `RoomCardBadges`.
     pub fn show(&self, cx: &mut Cx, badges: &WidgetRef) {
         let Self {
             is_encrypted,

@@ -11,13 +11,13 @@ use matrix_sdk::{
         OwnedRoomId,
         api::{client::state::get_state_event_for_key, error::ErrorKind},
         events::{
-            MessageLikeEventType, StateEventType, SyncStateEvent,
+            AnySyncStateEvent, MessageLikeEventType, StateEventType, SyncStateEvent,
             room::{
                 create::RoomCreateEventContent,
                 guest_access::{GuestAccess, RoomGuestAccessEventContent, SyncRoomGuestAccessEvent},
                 join_rules::{AllowRule, JoinRule},
             },
-            space::child::{SpaceChildEventContent, SyncSpaceChildEvent},
+            space::child::SpaceChildEventContent,
         },
         serde::Raw,
     },
@@ -28,7 +28,7 @@ use tokio::{runtime::Handle, sync::{broadcast::error::RecvError, mpsc::Unbounded
 use crate::{
     profile::user_profile::member_display_name,
     room::{
-        PredecessorRoomDetails,
+        PredecessorRoomDetails, RoomAvatar,
         room_info::{NOTIFICATION_MODES, RoomInfoAction, RoomInfoDetails, RoomNotificationModes, StoredRoomDetails},
         room_members_list::role_text,
         room_topic::RoomTopic,
@@ -60,18 +60,23 @@ pub async fn room_info_subscriber_handler(
     let notification_settings = room.client().notification_settings().await;
     let mut notification_settings_changes = notification_settings.subscribe_to_changes();
     let mut room_info_stream = room.subscribe_info();
-    // A space says which rooms are in it, but those rooms don't.
-    let space_child_handler = room.client().add_event_handler({
+    // A space says which rooms are in it, but those rooms don't. We also show its name and avatar.
+    let space_handler = room.client().add_event_handler({
         let (room_id, resend_notifier) = (room_id.clone(), resend_notifier.clone());
-        // Once a room is taken out of a space, this event is empty, so it can't be deserialized.
-        move |event: Raw<SyncSpaceChildEvent>| {
-            if matches!(event.get_field::<OwnedRoomId>("state_key"), Ok(Some(child_id)) if child_id == room_id) {
+        // Once a room is taken out of a space, that event is empty, so it can't be deserialized.
+        move |event: Raw<AnySyncStateEvent>, space: Room| {
+            let has_changed = match event.get_field("type") {
+                Ok(Some(StateEventType::SpaceChild)) => matches!(event.get_field::<OwnedRoomId>("state_key"), Ok(Some(child_id)) if child_id == room_id),
+                Ok(Some(StateEventType::RoomName | StateEventType::RoomAvatar)) => space.is_space(),
+                _ => false,
+            };
+            if has_changed {
                 resend_notifier.notify_one();
             }
             std::future::ready(())
         }
     });
-    let _space_child_handler_guard = room.client().event_handler_drop_guard(space_child_handler);
+    let _space_handler_guard = room.client().event_handler_drop_guard(space_handler);
     // Our homeserver only tells us by itself whether guests can join once that changes, so we ask for it first.
     let (guest_access_sender, mut guest_access) = watch::channel(None);
     let guest_access_handler = room.add_event_handler({
@@ -327,10 +332,12 @@ async fn look_up_stored_details(room: &Room) -> StoredRoomDetails {
             && let Ok(SyncOrStrippedState::Sync(SyncStateEvent::Original(event))) = raw_event.deserialize()
             && !event.content.via.is_empty()
         {
-            details.spaces.push(RoomNameId::from_cached_name(&space));
+            let space_name_id = RoomNameId::from_room(&space).await;
+            let avatar = RoomAvatar::new(&space_name_id, space.avatar_url(), &[]);
+            details.spaces.push((space_name_id, avatar));
         }
     }
-    details.spaces.sort_by_cached_key(|space| space.display().to_lowercase());
+    details.spaces.sort_by_cached_key(|(space, _)| space.display().to_lowercase());
     details
 }
 
