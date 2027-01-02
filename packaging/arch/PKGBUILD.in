@@ -29,7 +29,7 @@ depends=(
   'wayland'
   'alsa-lib'
   'libpulse'
-  'openssl'
+  'openssl-3'   ## owns libssl.so.3 and libcrypto.so.3; openssl is version 4 now
   ## These five are dlopen'd, spawned, or read off disk rather than linked, so no
   ## tooling finds them and namcap calls them unneeded. Don't drop them.
   'libglvnd'         ## libEGL.so.1, loaded by Makepad at startup
