@@ -1109,6 +1109,22 @@ impl HtmlOrPlaintextRef {
         }
     }
 
+    /// Cuts off the HTML content after the given number of lines.
+    pub fn set_max_lines(&self, cx: &mut Cx, max_lines: usize) {
+        if let Some(mut inner) = self.borrow_mut()
+            && let Some(mut html) = inner.child_refs(cx).html.borrow_mut()
+        {
+            html.max_lines = max_lines;
+        }
+    }
+
+    /// Returns whether some of the HTML content was cut off when it was last drawn.
+    pub fn is_cut_off(&self, cx: &mut Cx) -> bool {
+        self.borrow_mut().is_some_and(|mut inner|
+            inner.child_refs(cx).html.borrow().is_some_and(|html| html.is_content_truncated())
+        )
+    }
+
     /// See [`HtmlOrPlaintext::set_link_color()`].
     pub fn set_link_color(&self, cx: &mut Cx, color: Option<Vec4>) {
         if let Some(mut inner) = self.borrow_mut() {
