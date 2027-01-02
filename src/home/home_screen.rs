@@ -231,7 +231,7 @@ script_mod! {
                             spacing: 2
                             align: Align{y: 0.5}
 
-                            // These are only shown if there's no window caption bar to show them, like on Android.
+                            // These are only shown if there's no window caption bar to show them, like on Android or KDE.
                             title_bar_buttons := LargeTitleBarButtons { visible: false, margin: Inset{left: -0.3} }
 
                             CachedWidget {
