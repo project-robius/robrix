@@ -393,9 +393,6 @@ script_mod! {
     mod.widgets.COLOR_ROOM_INPUT_MENU_ITEM_BG_DOWN = #xD0D8E8
     mod.widgets.COLOR_MENTION_POPUP_BORDER = #xC8C8C8
 
-    mod.widgets.COLOR_HEADER_FG = #F;
-    mod.widgets.COLOR_HEADER_BG = (mod.widgets.COLOR_ROBRIX_PURPLE); // the purple color from the Robrix logo
-
     mod.widgets.COLOR_WINDOW_CLEAR = #xFFFFFF00
     mod.widgets.COLOR_CAPTION_BAR_BG = #xF3F3F3
     mod.widgets.COLOR_CAPTION_BUTTON_ICON = #x00000099
@@ -629,7 +626,7 @@ script_mod! {
 
     mod.widgets.COLOR_IMAGE_VIEWER_META_BACKGROUND = #18181BCC
 
-    // Ensure all settings buttons have a consistent height
+    // Ensure all settings buttons have a consistent height, unless their text needs more lines
     mod.widgets.SETTINGS_BUTTON_HEIGHT = 40
 
     // The font size used for regular (non-title, non-subsection) text

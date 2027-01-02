@@ -11,6 +11,16 @@ use unicode_segmentation::UnicodeSegmentation;
 use crate::utils::unwrapped_text_width;
 
 const ELLIPSIS: &str = "…";
+/// How small a text can get in a narrow timeline, where that says more than shortening it.
+const MIN_FONT_SCALE: f64 = 0.5;
+
+/// Returns the font scale for a text that's `text_width` wide at its full size and should fit in `max_width`.
+///
+/// This only shrinks the text if the timeline `is_narrow`.
+pub fn font_scale_to_fit(text_width: f64, max_width: f64, is_narrow: bool) -> f32 {
+    // One less than the maximum, as rounding errors could otherwise make the scaled text a tiny bit too wide.
+    if is_narrow { ((max_width - 1.0) / text_width).clamp(MIN_FONT_SCALE, 1.0) as f32 } else { 1.0 }
+}
 
 /// A text that names people, whose names get shortened first if it doesn't fit.
 #[derive(Clone, Debug, Default, PartialEq)]

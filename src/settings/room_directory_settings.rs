@@ -17,9 +17,35 @@ use crate::{
     utils,
 };
 
+/// In a list that's narrower than this, server names are below the checkboxes. Between the checkbox and the
+/// remove button, a name as long as activematrixrooms.com would be less than three quarters of its normal size.
+const MIN_LIST_WIDTH_FOR_ONE_ROW: f64 = 210.0;
+
 script_mod! {
     use mod.prelude.widgets.*
     use mod.widgets.*
+
+    let ServerLink = LinkLabel {
+        width: Fit { max: "100%" }
+        margin: 0
+        draw_text +: {
+            text_style: mod.widgets.SETTINGS_REGULAR_TEXT_STYLE {},
+            color: (COLOR_LINK),
+            color_hover: (COLOR_LINK_HOVER),
+            color_down: (COLOR_LINK_HOVER),
+            color_focus: (COLOR_LINK),
+            max_lines: 1,
+            text_overflow: TextOverflow.Ellipsis,
+            shrink_to_fit: true
+        }
+        // This draws the link's underline.
+        draw_bg +: {
+            color: (COLOR_LINK),
+            color_hover: (COLOR_LINK_HOVER),
+            color_down: (COLOR_LINK_HOVER),
+            color_focus: (COLOR_LINK),
+        }
+    }
 
     mod.widgets.RoomDirectorySettings = #(RoomDirectorySettings::register_widget(vm)) {
         width: Fill, height: Fit
@@ -51,6 +77,7 @@ script_mod! {
                                 width: Fill, height: Fit
                                 flow: Right,
                                 padding: Inset{left: 12, right: 10, top: 5, bottom: 5}
+                                max_side_padding: "5%"
                                 align: Align{y: 0.5}
                                 spacing: 8
 
@@ -63,28 +90,9 @@ script_mod! {
                                 }
 
                                 // This takes up the space between the checkbox and remove button, so a long server name gets cut off.
-                                View {
+                                server_name := View {
                                     width: Fill, height: Fit
-                                    server_link := LinkLabel {
-                                        width: Fit { max: FitBound.Rel{base: Base.Full, factor: 1.0} }
-                                        margin: 0
-                                        draw_text +: {
-                                            text_style: mod.widgets.SETTINGS_REGULAR_TEXT_STYLE {},
-                                            color: (COLOR_LINK),
-                                            color_hover: (COLOR_LINK_HOVER),
-                                            color_down: (COLOR_LINK_HOVER),
-                                            color_focus: (COLOR_LINK),
-                                            max_lines: 1,
-                                            text_overflow: TextOverflow.Ellipsis,
-                                        }
-                                        // This draws the link's underline.
-                                        draw_bg +: {
-                                            color: (COLOR_LINK),
-                                            color_hover: (COLOR_LINK_HOVER),
-                                            color_down: (COLOR_LINK_HOVER),
-                                            color_focus: (COLOR_LINK),
-                                        }
-                                    }
+                                    server_link := ServerLink {}
                                 }
 
                                 remove_button := RobrixNegativeIconButton {
@@ -93,6 +101,15 @@ script_mod! {
                                     draw_icon.svg: (ICON_TRASH)
                                     icon_walk: Walk{width: 16, height: 16}
                                 }
+                            }
+
+                            // In a narrow list, the server name is here instead, where it has more space.
+                            server_name_below := View {
+                                visible: false
+                                width: Fill, height: Fit
+                                padding: Inset{left: 12, right: 10, bottom: 9}
+                                max_side_padding: "5%"
+                                server_link := ServerLink {}
                             }
 
                             // Hidden beneath the last entry, which sits on the list's border.
@@ -143,7 +160,8 @@ impl Widget for RoomDirectorySettings {
                 let Some(directory) = directories.iter_mut()
                     .find(|directory| LiveId::from_str(directory.server.as_str()) == key)
                 else { continue };
-                if item.link_label(cx, ids!(server_link)).clicked(actions) {
+                let server_links = [ids!(server_name.server_link), ids!(server_name_below.server_link)];
+                if server_links.iter().any(|link| item.link_label(cx, *link).clicked(actions)) {
                     utils::open_url(&format!("https://{}", directory.server));
                 }
                 if let Some(is_enabled) = item.check_box(cx, ids!(enabled_checkbox)).changed(actions) {
@@ -241,10 +259,14 @@ impl Widget for RoomDirectorySettings {
             let Some(mut list) = list_ref.borrow_mut() else { continue };
             let Some(app_state) = scope.data.get::<AppState>() else { continue };
             let mut directories = app_state.app_prefs.room_directories.iter_except(self.own_server.as_deref()).peekable();
+            let is_narrow = cx.turtle().inner_width() < MIN_LIST_WIDTH_FOR_ONE_ROW;
             while let Some(directory) = directories.next() {
                 let Some(item) = list.item(cx, LiveId::from_str(directory.server.as_str()), id!(room_directory_entry)) else { continue };
                 item.view(cx, ids!(separator)).set_visible(cx, directories.peek().is_some());
-                item.link_label(cx, ids!(server_link)).set_text(cx, directory.server.as_str());
+                let server_name = directory.server.as_str();
+                item.link_label(cx, ids!(server_name.server_link)).set_text(cx, if is_narrow { "" } else { server_name });
+                item.link_label(cx, ids!(server_name_below.server_link)).set_text(cx, server_name);
+                item.view(cx, ids!(server_name_below)).set_visible(cx, is_narrow);
                 let checkbox = item.check_box(cx, ids!(enabled_checkbox));
                 if checkbox.active(cx) != directory.is_enabled {
                     checkbox.set_active(cx, directory.is_enabled, Animate::No);

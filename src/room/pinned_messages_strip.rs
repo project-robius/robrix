@@ -28,6 +28,7 @@ use super::{
     message_list::RoomDataSubscription,
     pinned_messages_list::PinnedMessagesAction,
     room_action_bar::RoomActionTooltip,
+    room_input_bar::min_room_height,
 };
 
 /// How high the strip is, which makes its one line of text easy to tap.
@@ -62,8 +63,14 @@ const COUNT_PADDING: f64 = 7.0;
 /// A strip that's narrower than this leaves out which one of the messages it shows.
 /// Otherwise, there'd be hardly any more room for that message than for the name of who sent it.
 const MIN_WIDTH_WITH_COUNT: f64 = 260.0;
+/// A strip that's narrower than this also leaves out our pin icon, and who sent the shown message.
+/// Otherwise, there'd be no room for more than a word or two of that message.
+const MIN_WIDTH_WITH_SENDER: f64 = 200.0;
 /// With any less room than this, only the ellipsis at the end of the shown message would be left of it.
 const MIN_MESSAGE_WIDTH: f64 = 20.0;
+/// If we'd leave less height than this for the timeline, we aren't shown.
+/// It's enough for a short message with its sender's name, and the room info strip beneath it.
+const MIN_TIMELINE_HEIGHT: f64 = 80.0;
 
 /// How long it takes for the strip to turn into the bubble (and the other way around), and for a message to slide into place.
 const ANIMATION_DURATION_SECS: f64 = 0.25;
@@ -481,6 +488,10 @@ pub struct PinnedMessagesStrip {
     #[rust] loading_timeout: Timer,
     /// Whether we show someone's user ID until we know their name.
     #[rust] is_waiting_on_profile: bool,
+    /// Whether the strip is too narrow for everything that we usually show in it.
+    #[rust] is_narrow: bool,
+    /// Whether the room is high enough for us.
+    #[rust] has_space: bool,
 
     #[rust] is_minimized: bool,
     /// How far we're expanded, from 0 (the bubble) to 1 (the strip).
@@ -569,7 +580,7 @@ impl Widget for PinnedMessagesStrip {
 
 impl PinnedMessagesStrip {
     fn is_shown(&self) -> bool {
-        !self.saved.pinned_events.is_empty()
+        self.has_space && !self.saved.pinned_events.is_empty()
     }
 
     fn handle_actions(&mut self, cx: &mut Cx, actions: &Actions) {
@@ -638,7 +649,7 @@ impl PinnedMessagesStrip {
                     self.set_press_state(cx, PressState::Pressed);
                 }
                 // In the mobile view, swiping to the right goes back. That still works from the edge of the screen,
-                // i.e., if it starts on our pin icon.
+                // i.e., if it starts to the left of the message.
                 let can_swipe = !self.is_minimized && fe.abs.x >= places.message.pos.x && self.has_neighbors();
                 if can_swipe {
                     cx.claim_finger_drag(fe.digit_id);
@@ -831,6 +842,11 @@ impl PinnedMessagesStrip {
     /// Draws each of our parts in its place within the given `space`.
     fn draw_parts(&mut self, cx: &mut Cx2d, scope: &mut Scope, space: Rect) {
         self.slide.advance(cx);
+        let is_narrow = space.size.x < MIN_WIDTH_WITH_SENDER;
+        if self.is_narrow != is_narrow {
+            self.is_narrow = is_narrow;
+            self.needs_update = true;
+        }
         self.update_texts(cx);
         let [background, pin_icon, count_button, toggle_button] =
             [id!(background), id!(pin_icon), id!(count_button), id!(toggle_button)].map(|id| self.view.child(id));
@@ -861,7 +877,9 @@ impl PinnedMessagesStrip {
             pos: places.whole.pos - overhang,
             size: places.whole.size + dvec2(2.0 * overhang.x, overhang.y),
         }));
+        cx.push_clip_rect(places.whole);
         pin_icon.draw_walk_all(cx, scope, Walk::abs_rect(places.pin_icon));
+        cx.pop_clip_rect();
         if places.message.size.x >= MIN_MESSAGE_WIDTH {
             self.draw_messages(cx, scope, &places, color);
         }
@@ -920,11 +938,13 @@ impl PinnedMessagesStrip {
         let toggle_width = between(BUBBLE_TOGGLE_WIDTH, STRIP_TOGGLE_WIDTH);
         let toggle_button = button(right - button_margin - toggle_width, toggle_width);
         let count_button = button(toggle_button.pos.x - count_width, count_width);
+        // In a narrow strip, this icon is out of sight past the left edge.
+        let pin_icon_left = between(BUBBLE_PADDING, if self.is_narrow { -PIN_ICON_SIZE } else { STRIP_PADDING });
         let pin_icon = Rect {
-            pos: dvec2(left + between(BUBBLE_PADDING, STRIP_PADDING), whole.pos.y + (whole.size.y - PIN_ICON_SIZE) / 2.0),
+            pos: dvec2(left + pin_icon_left, whole.pos.y + (whole.size.y - PIN_ICON_SIZE) / 2.0),
             size: dvec2(PIN_ICON_SIZE, PIN_ICON_SIZE),
         };
-        let message_left = pin_icon.pos.x + PIN_ICON_SIZE + MESSAGE_SPACING;
+        let message_left = left + (pin_icon_left + PIN_ICON_SIZE + MESSAGE_SPACING).max(STRIP_PADDING);
         let message = Rect {
             pos: dvec2(message_left, whole.pos.y),
             size: dvec2((count_button.pos.x - MESSAGE_SPACING - message_left).max(0.0), whole.size.y),
@@ -1005,7 +1025,12 @@ impl PinnedMessagesStrip {
                     name.into_option()
                 }
             }.unwrap_or_else(|| event.sender().to_string());
-            let html = text_preview_of_timeline_item(event.content(), event.sender(), &sender_name).format_with(&sender_name, true);
+            let text_preview = text_preview_of_timeline_item(event.content(), event.sender(), &sender_name);
+            let html = if self.is_narrow {
+                text_preview.format_under_username(&sender_name, true)
+            } else {
+                text_preview.format_with(&sender_name, true)
+            };
             let is_showing_media = media_rules.should_show_media_from(cx, event.sender());
             preview.show_message_html(cx, &utils::replace_linebreaks_separators(&html, true), is_showing_media);
             self.messages[view] = Some(ShownMessage { index, item: item.clone(), sender_name, is_showing_media });
@@ -1025,7 +1050,8 @@ impl PinnedMessagesStrip {
 
 impl PinnedMessagesStripRef {
     /// Shows the messages with the given IDs (most recently pinned last), which are the ones that are pinned in the given room.
-    /// This hides us if there are none. The `header_bottom` is where the mobile view's header ends, if there is one.
+    /// This hides us if there are none, or if a room of the given size is too low for us.
+    /// The `header_bottom` is where the mobile view's header ends, if there is one.
     ///
     /// Call this right before we're drawn. It returns how much space we need above the timeline.
     pub fn update(
@@ -1034,6 +1060,7 @@ impl PinnedMessagesStripRef {
         room_id: &OwnedRoomId,
         pinned_events: &[OwnedEventId],
         is_minimized: bool,
+        room_size: Vec2d,
         header_bottom: Option<f64>,
     ) -> f64 {
         let Some(mut inner) = self.borrow_mut() else { return 0.0 };
@@ -1045,6 +1072,8 @@ impl PinnedMessagesStripRef {
 
         let target_fraction = if is_minimized { 0.0 } else { 1.0 };
         let was_shown = inner.is_shown();
+        let had_space = inner.has_space;
+        inner.has_space = room_size.y >= min_room_height(room_size.x) + STRIP_HEIGHT + MIN_TIMELINE_HEIGHT;
         let are_pins_changed = inner.saved.pinned_events != pinned_events;
         if are_pins_changed {
             // If something new was pinned, we show that. Otherwise, we keep showing the same message if it's still pinned.
@@ -1070,7 +1099,7 @@ impl PinnedMessagesStripRef {
             inner.view.button(cx, ids!(toggle_button)).reset_hover(cx);
             inner.tooltip.hide(cx);
             if !was_shown {
-                inner.expanded_fraction = 0.0;
+                inner.expanded_fraction = if had_space { 0.0 } else { target_fraction };
             }
             // When a room is shown, we're there from the start.
             inner.animation = (inner.is_drawn && inner.expanded_fraction != target_fraction)

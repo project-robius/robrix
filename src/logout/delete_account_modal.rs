@@ -66,7 +66,7 @@ script_mod! {
 
         buttons_view := ModalButtonsRow {
             cancel_button := RobrixNeutralIconButton {
-                width: Fit{min: FitBound.Abs(120.0)},
+                width: (MODAL_BUTTON_WIDTH),
                 align: Align{x: 0.5, y: 0.5}
                 padding: 15,
                 draw_icon.svg: (ICON_CLOSE)
@@ -75,7 +75,7 @@ script_mod! {
             }
 
             back_button := RobrixNeutralIconButton {
-                width: Fit{min: FitBound.Abs(120.0)},
+                width: (MODAL_BUTTON_WIDTH),
                 align: Align{x: 0.5, y: 0.5}
                 padding: 15,
                 draw_icon.svg: (ICON_ARROW_LEFT)
@@ -84,7 +84,7 @@ script_mod! {
             }
 
             delete_button := RobrixNegativeIconButton {
-                width: Fit{min: FitBound.Abs(120)},
+                width: (MODAL_BUTTON_WIDTH),
                 align: Align{x: 0.5, y: 0.5}
                 padding: 15,
                 draw_icon.svg: (ICON_TRASH)
@@ -93,7 +93,7 @@ script_mod! {
             }
 
             confirm_button := RobrixNegativeIconButton {
-                width: Fit{min: FitBound.Abs(120)},
+                width: (MODAL_BUTTON_WIDTH),
                 align: Align{x: 0.5, y: 0.5}
                 padding: 15,
                 draw_icon.svg: (ICON_TRASH)
@@ -102,7 +102,7 @@ script_mod! {
             }
 
             open_website_button := RobrixNegativeIconButton {
-                width: Fit{min: FitBound.Abs(120)},
+                width: (MODAL_BUTTON_WIDTH),
                 align: Align{x: 0.5, y: 0.5}
                 padding: 15,
                 draw_icon.svg: (ICON_EXTERNAL_LINK)
@@ -111,7 +111,7 @@ script_mod! {
             }
 
             quit_button := RobrixNegativeIconButton {
-                width: Fit{min: FitBound.Abs(120)},
+                width: (MODAL_BUTTON_WIDTH),
                 align: Align{x: 0.5, y: 0.5}
                 padding: 15,
                 draw_icon.svg: (ICON_LOGOUT)

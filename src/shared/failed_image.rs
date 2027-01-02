@@ -25,6 +25,10 @@ const NAME_LINE_HEIGHT: f64 = 16.0;
 /// How much the reason may shrink to fit on one line beside our buttons.
 /// Every reason fits that way on a 320-point-wide screen.
 const MIN_FONT_SCALE: f64 = 0.65;
+/// If the texts have less room than this beside our buttons, which is about ten letters per line, they go above them.
+const MIN_TEXT_WIDTH: f64 = 60.0;
+/// The space between the texts and the buttons in that case, and above and below them.
+const SMALL_SPACING: f64 = 4.0;
 
 script_mod! {
     use mod.prelude.widgets.*
@@ -265,6 +269,7 @@ impl FailedImage {
     ///
     /// If not, the icon goes first. If even that isn't enough, they're all beside each other instead,
     /// with smaller buttons, and the reason shrinks if it doesn't fit on one line.
+    /// A space that's too narrow for that, e.g., with a large UI zoom, has the smaller buttons beneath the texts.
     fn fit_to_size(&mut self, cx: &mut Cx2d, size: Vec2d) {
         let contents = self.view.child(id!(contents));
         let texts = contents.child(id!(texts));
@@ -282,16 +287,30 @@ impl FailedImage {
             .size_in_lpxs.height as f64;
         let height_without_icon = reason_height + TEXT_SPACING + NAME_LINE_HEIGHT + SPACING + BUTTON_SIZE;
         let height = size.y - 2.0 * SPACING;
-        let is_stacked = height_without_icon <= height;
+        let room_beside_buttons = width - 2.0 * SMALL_BUTTON_SIZE - SIDE_SPACING;
+        let has_room_for_all = height_without_icon <= height;
+        let is_stacked = has_room_for_all || room_beside_buttons - SIDE_SPACING < MIN_TEXT_WIDTH;
 
-        let (has_room_for_icon, text_spacing, button_size) = if is_stacked {
+        let mut is_name_shown = true;
+        let (has_room_for_icon, text_spacing, spacing, button_size) = if has_room_for_all {
             reason_label.max_lines = 0;
-            (ICON_SIZE + SPACING + height_without_icon <= height, TEXT_SPACING, BUTTON_SIZE)
+            (ICON_SIZE + SPACING + height_without_icon <= height, TEXT_SPACING, SPACING, BUTTON_SIZE)
+        } else if is_stacked {
+            let reason_width = utils::unwrapped_text_width(cx, &reason_label.draw_text, &reason) + 1.0;
+            let font_scale = (width / reason_width).clamp(MIN_FONT_SCALE, 1.0);
+            reason_label.draw_text.font_scale = font_scale as f32;
+            let line_height = utils::text_line_height(cx, &reason_label.draw_text);
+            let num_lines = reason_label.draw_text
+                .layout(cx, 0.0, 0.0, Some((width / font_scale) as f32), true, Align::default(), &reason)
+                .rows.len();
+            let room_for_texts = size.y - SMALL_BUTTON_SIZE - 3.0 * SMALL_SPACING;
+            reason_label.max_lines = ((room_for_texts / line_height) as usize).max(1);
+            is_name_shown = num_lines as f64 * line_height + NAME_LINE_HEIGHT <= room_for_texts;
+            (false, 0.0, SMALL_SPACING, SMALL_BUTTON_SIZE)
         } else {
             // The extra point keeps rounding from cutting off a text.
             let reason_width = utils::unwrapped_text_width(cx, &reason_label.draw_text, &reason) + 1.0;
             let name_width = utils::unwrapped_text_width(cx, &name_label.draw_text, &name_label.text()) + 1.0;
-            let room_beside_buttons = width - 2.0 * SMALL_BUTTON_SIZE - SIDE_SPACING;
             let room_beside_icon = room_beside_buttons - ICON_SIZE - 2.0 * SPACING;
             let has_room_for_icon = reason_width <= room_beside_icon;
             let room_for_texts = if has_room_for_icon { room_beside_icon } else { room_beside_buttons - SIDE_SPACING };
@@ -301,11 +320,14 @@ impl FailedImage {
             reason_label.max_lines = (((size.y - NAME_LINE_HEIGHT - 2.0 * TEXT_SPACING) / line_height) as usize).max(1);
             // In a very short space, this is as much as the space above and below the texts.
             let text_spacing = ((size.y - line_height - NAME_LINE_HEIGHT) / 3.0).clamp(0.0, TEXT_SPACING);
-            (has_room_for_icon, text_spacing, SMALL_BUTTON_SIZE)
+            let spacing = if has_room_for_icon { SPACING } else { SIDE_SPACING };
+            (has_room_for_icon, text_spacing, spacing, SMALL_BUTTON_SIZE)
         };
 
         let text_align = if is_stacked { 0.5 } else { 0.0 };
         reason_label.align.x = text_align;
+        drop((reason_label, name_label));
+        name_line.set_visible(cx, is_name_shown);
         if let Some(mut name_line) = name_line.as_view().borrow_mut() {
             name_line.layout.align.x = text_align;
         }
@@ -319,7 +341,7 @@ impl FailedImage {
         contents.child(id!(reason_icon)).set_visible(cx, has_room_for_icon);
         if let Some(mut contents) = contents.as_view().borrow_mut() {
             contents.layout.flow = if is_stacked { Flow::Down } else { Flow::right() };
-            contents.layout.spacing = if is_stacked || has_room_for_icon { SPACING } else { SIDE_SPACING };
+            contents.layout.spacing = spacing;
         }
     }
 }

@@ -13,13 +13,15 @@ use crate::{
         navigation_tab_bar::SelectedTab,
     },
     room::RoomAvatar,
-    shared::{avatar::AvatarWidgetRefExt, context_menu::{BUTTON_HEIGHT, ContextMenuClosed, MENU_PADDING, is_context_menu_cancelled, is_tap_outside, menu_position_margin}},
+    shared::{avatar::AvatarWidgetRefExt, context_menu::{BUTTON_HEIGHT, ContextMenuClosed, MENU_PADDING, MENU_WIDTH, is_context_menu_cancelled, is_tap_outside, menu_position_margin}},
     utils,
 };
 
 const HOME_LABEL: &str = "Home";
 const LABEL_PADDING_LEFT: f64 = 40.0;
 const LABEL_PADDING_RIGHT: f64 = 12.0;
+/// How far the menu stays away from the sides of a narrow window.
+const MIN_SIDE_GAP: f64 = 6.0;
 
 script_mod! {
     use mod.prelude.widgets.*
@@ -306,7 +308,7 @@ impl NavHistoryMenu {
     ) {
         let anchor = action.anchor;
         // A title bar button is above the container, so the menu can't start any higher than the container.
-        let anchor_pos = dvec2(anchor.pos.x, (anchor.pos.y + anchor.size.y).max(container_rect.pos.y));
+        let mut anchor_pos = dvec2(anchor.pos.x, (anchor.pos.y + anchor.size.y).max(container_rect.pos.y));
         // Like in a web browser, the menu is just wide enough to fit its widest label.
         let label_width = places.iter()
             .map(|place| {
@@ -315,8 +317,12 @@ impl NavHistoryMenu {
             })
             .fold(0.0, f64::max);
         let full_width = LABEL_PADDING_LEFT + label_width.ceil() + LABEL_PADDING_RIGHT + 2.0 * MENU_PADDING;
-        // The gap on the menu's right side never gets smaller than the gap on its left side.
-        let width = full_width.min(container_rect.size.x - 2.0 * (anchor_pos.x - container_rect.pos.x));
+        // The gap on the menu's right side never gets smaller than the gap on its left side,
+        // unless that would make the menu narrower than our other menus. It moves to the left then, if needed.
+        let max_width = (container_rect.size.x - 2.0 * (anchor_pos.x - container_rect.pos.x))
+            .max(MENU_WIDTH.min(container_rect.size.x - 2.0 * MIN_SIDE_GAP));
+        let width = full_width.min(max_width);
+        anchor_pos.x = anchor_pos.x.min(container_rect.pos.x + container_rect.size.x - MIN_SIDE_GAP - width);
         let one_row_height = BUTTON_HEIGHT + 2.0 * MENU_PADDING;
         // The list must scroll if it's too long to fit between the anchor and the bottom safe area.
         let full_height = places.len() as f64 * BUTTON_HEIGHT + 2.0 * MENU_PADDING;

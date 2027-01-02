@@ -76,7 +76,8 @@ script_mod! {
                     height: (mod.widgets.STACK_VIEW_HEADER_HEIGHT)
                     align: Align{y: 0.5}
                     left_button +: {
-                        width: 56, height: 40,
+                        // In a window narrower than 225 points, this leaves more room for the title.
+                        width: "min(56px, 25vw)", height: 40,
                         // Long-pressing shows the nav history popup menu
                         enable_long_press: true
                         padding: 8
@@ -88,19 +89,7 @@ script_mod! {
                         text: ""
                     }
                 }
-                title_container +: {
-                    // Reserve matching space on both sides to keep the title centered.
-                    padding: Inset{left: 63, right: 63}
-                    title +: {
-                        width: Fill
-                        align: Align{x: 0.5, y: 0.5}
-                        max_lines: 1
-                        text_overflow: TextOverflow.Ellipsis
-                        draw_text +: {
-                            color: (ROOM_NAME_TEXT_COLOR)
-                        }
-                    }
-                }
+                title_container := mod.widgets.StackPageTitle {}
             }
         }
         body +: {

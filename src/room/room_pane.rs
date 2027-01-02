@@ -206,7 +206,8 @@ pub fn drop_pending(timeline_kind: &TimelineKind) {
     with_room_panes(|rp| rp.pending.remove(timeline_kind));
 }
 
-/// Requests that a pane be shown in its own dock tab (desktop) or stack view (mobile).
+/// Requests that a pane be shown in its own dock tab (desktop) or stack view (mobile),
+/// with the given `saved` state if it was docked before.
 ///
 /// The `widget_uid` is that of the widget requesting the pop-out,
 /// which must be within the RoomScreen, just like when opening a thread.
@@ -216,12 +217,16 @@ pub fn pop_out(
     room_name_id: &RoomNameId,
     kind: RoomPaneKind,
     timeline_kind: TimelineKind,
-    saved: SavedPaneContent,
+    saved: Option<SavedPaneContent>,
 ) {
     with_room_panes(|rp| {
         let key = (room_name_id.room_id().clone(), kind.clone());
         rp.pane_origins.insert(key.clone(), timeline_kind);
-        rp.popped_out.insert(key, Some(saved));
+        // A pane that's already popped out keeps its state.
+        let popped_out_state = rp.popped_out.entry(key).or_default();
+        if saved.is_some() {
+            *popped_out_state = saved;
+        }
         rp.opened_in_place.retain(|(room_id, opened_kind), replaced_kind|
             room_id != room_name_id.room_id() || (*opened_kind != kind && *replaced_kind != kind)
         );

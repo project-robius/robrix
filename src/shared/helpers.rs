@@ -318,6 +318,8 @@ script_mod! {
         height: Fit { max: FitBound.Rel{base: Base.Full, factor: 1.0} }
         margin: (mod.widgets.MODAL_MARGIN)
         padding: Inset{top: 30, right: 25, bottom: 20, left: 25}
+        // Below 320 points, the narrowest phone's width, the sides shrink along with the window.
+        max_side_padding: "8%"
         flow: Down
 
         // Make the modal scrollable for cases when it's too tall for the app window.
@@ -355,8 +357,12 @@ script_mod! {
         draw_text +: {
             text_style: TITLE_TEXT {font_size: 13},
             color: (COLOR_TEXT_TITLE)
+            shrink_to_fit: true
         }
     }
+
+    // The width of a modal's buttons, so that short ones aren't too small.
+    mod.widgets.MODAL_BUTTON_WIDTH = Fit{min: "min(120px, 100%)", max: "100%"}
 
     // A modal body or description label, which fills the width and wraps.
     mod.widgets.ModalBody = Label {
@@ -400,8 +406,11 @@ script_mod! {
         flow: Flow.Right{wrap: true}
         align: Align{x: 1.0, y: 0.5}
         spacing: 15
-        // Sets the buttons apart from the modal's content above them. Below them, the modal's own
-        // bottom padding adds up to the same space as beside them.
-        padding: Inset{top: 40, bottom: 5}
+        // Along with the modal's own bottom padding, this adds up to the same space as beside the buttons.
+        padding: Inset{bottom: 5}
+
+        // Sets the buttons apart from the modal's content above them.
+        // Below 320 points, the narrowest phone's width, this shrinks along with the window.
+        space_above := View { width: Fill, height: "clamp(10px, 25vw - 40px, 40px)" }
     }
 }

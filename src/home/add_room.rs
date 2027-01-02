@@ -13,6 +13,9 @@ use crate::{app::AppStateAction, directory_search::{DirectorySearchAction, RoomK
 /// The width of the Go buttons and the Edit button below the room search box, so they line up.
 const SEARCH_BUTTON_WIDTH: f64 = 72.0;
 
+/// While we're narrower than this, a found room's name gets smaller if its longest word would break otherwise.
+const MIN_WIDTH_FOR_FULL_SIZE_NAME: f64 = 200.0;
+
 script_mod! {
     use mod.prelude.widgets.*
     use mod.widgets.*
@@ -23,16 +26,19 @@ script_mod! {
         width: Fill,
         height: Fit,
         margin: Inset{ top: 3, bottom: 4 }
+        padding: Inset{left: 5}
         align: Align{y: 0.5}
         spacing: 5
         flow: Right
+        // Leaves at least 100 for the search box beside the button.
+        stack_below_width: 190
     }
 
     // A search box with a button inside it that clears its text.
     let SearchInputBox = View {
-        width: Fill { max: 400 } // same width as the above `help_info`
+        width: Fill { max: 395 } // the same width as `help_info`, with the left padding of the row that we're in
         height: 40
-        margin: Inset{top: 0, left: 5, right: 5, bottom: 0},
+        margin: Inset{right: 5},
         flow: Overlay
         align: Align{x: 1.0, y: 0.5}
     }
@@ -107,6 +113,7 @@ script_mod! {
         width: Fill, height: Fill,
         flow: Down,
         padding: Inset{left: #(PAGE_SIDE_PADDING), right: #(PAGE_SIDE_PADDING)},
+        max_side_padding: (MAX_PAGE_SIDE_PADDING)
 
         // The mobile root view makes this as tall as how far the header has slid up,
         // so this content stays put while the header slides out of view.
@@ -117,17 +124,9 @@ script_mod! {
         }
 
         search_tips_header := CollapsibleHeader {
-            width: Fit, height: 30
             margin: Inset{left: 5, right: 5, top: 3, bottom: 3}
-            padding: Inset{left: 5, right: 12, top: 5, bottom: 5}
             starts_expanded: false
-            draw_bg +: { color: (COLOR_BG_LAVENDER) }
-            collapse_icon +: { draw_bg +: { color: (ROOM_NAME_TEXT_COLOR) } }
-            label +: {
-                width: Fit
-                text: "What you can search for:"
-                draw_text +: { color: (ROOM_NAME_TEXT_COLOR) }
-            }
+            label +: { text: "What you can search for:" }
         }
 
         help_view := View {
@@ -166,8 +165,8 @@ script_mod! {
             align: Align{y: 0.0}
 
             View {
-                width: Fill { max: 400 }, height: Fit
-                margin: Inset{left: 5, right: 5}
+                width: Fill { max: 395 }, height: Fit
+                margin: Inset{right: 5}
                 // The margins line up this label's text with the search box's text and the Edit button's text.
                 room_directories_label := Label {
                     width: Fill, height: Fit
@@ -239,6 +238,7 @@ script_mod! {
         fetched_room_summary := RoundedView {
             visible: false
             padding: 15
+            max_side_padding: "4.7vw"
             margin: Inset{top: 10, bottom: 5, left: 5, right: 5}
             flow: Down
             width: Fill, height: Fit
@@ -259,6 +259,8 @@ script_mod! {
                 spacing: 10
                 align: Align{y: 0.5}
                 flow: Right,
+                // Leaves at least 110 for the name beside the avatar.
+                stack_below_width: 175
 
                 room_avatar := Avatar {
                     width: 45, height: 45,
@@ -308,7 +310,7 @@ script_mod! {
                 flow: Flow.Right{wrap: true},
 
                 room_alias := Label {
-                    width: Fit, height: Fit
+                    width: Fit{max: "100%"}, height: Fit
                     flow: Flow.Right{wrap: true},
                     draw_text +: {
                         color: (MESSAGE_TEXT_COLOR),
@@ -317,7 +319,7 @@ script_mod! {
                 }
 
                 room_id := Label {
-                    width: Fit, height: Fit
+                    width: Fit{max: "100%"}, height: Fit
                     flow: Flow.Right{wrap: true},
                     draw_text +: {
                         color: (SMALL_STATE_TEXT_COLOR),
@@ -1119,6 +1121,7 @@ impl Widget for AddRoomScreen {
         let loading_room_view = self.view.view(cx, ids!(loading_room_view));
         let fetched_room_summary = self.view.view(cx, ids!(fetched_room_summary));
         let error_view = self.view.view(cx, ids!(error_view));
+        let is_narrow = cx.peek_walk_turtle(walk).size.x < MIN_WIDTH_FOR_FULL_SIZE_NAME;
 
         match &self.state {
             AddRoomState::WaitingOnUserInput => {
@@ -1160,7 +1163,11 @@ impl Widget for AddRoomScreen {
                     _ => ("room", "Room"),
                 };
                 let room_name = frp.room_name_id.display();
-                fetched_room_summary.label(cx, ids!(room_name)).set_text(cx, &room_name);
+                let room_name_label = fetched_room_summary.label(cx, ids!(room_name));
+                room_name_label.set_text(cx, &room_name);
+                if let Some(mut label) = room_name_label.borrow_mut() {
+                    label.draw_text.shrink_to_fit = is_narrow;
+                }
 
                 let alias = frp.canonical_alias.as_ref().map(|a| a.as_str());
                 // A room without a name already shows its alias as its name.

@@ -15,7 +15,7 @@ script_mod! {
     mod.widgets.RoomContextMenu = set_type_default() do #(RoomContextMenu::register_widget(vm)) {
         ..mod.widgets.ContextMenuBackdrop
 
-        main_content := mod.widgets.ContextMenuContent {
+        main_content := mod.widgets.ContextMenuContent { menu_items := mod.widgets.ContextMenuItems {
             mark_unread_button := mod.widgets.ContextMenuButton {
                 draw_icon +: { svg: (ICON_CHECKMARK) }
                 text: "Mark as Unread"
@@ -66,7 +66,7 @@ script_mod! {
                 draw_icon.svg: (ICON_LOGOUT)
                 text: "Leave Room"
             }
-        }
+        } }
     }
 }
 
@@ -224,6 +224,7 @@ impl RoomContextMenu {
         self.visible = true;
         self.cancel_scope = Some(self.begin_cancel_scope(cx));
         cx.set_key_focus(self.view.area());
+        self.view(cx, ids!(menu_items)).set_scroll_pos(cx, Vec2d::default());
         expected_menu_size(NUM_BUTTONS - num_hidden, NUM_DIVIDERS)
     }
 

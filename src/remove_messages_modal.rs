@@ -24,6 +24,14 @@ use crate::{
 
 /// How much of the window's height the list of messages can take up.
 const MAX_LIST_HEIGHT_FRACTION: f64 = 0.4;
+/// In a narrower window than this, a message in the list can take up more than one line,
+/// since a line would only have room for a word or two.
+const MIN_WIDTH_FOR_ONE_LINE_ROWS: f64 = 250.0;
+/// The most lines that such a message can take up, and the line with its details beneath.
+const MAX_PREVIEW_LINES: usize = 3;
+const MAX_DETAILS_LINES: usize = 2;
+/// The height of a row with that many lines beside its checkbox.
+const MAX_ROW_HEIGHT: f64 = 80.0;
 /// How long to show a popup about a removal that finished while this modal was hidden, in seconds.
 const RESULT_POPUP_DURATION: f64 = 8.0;
 
@@ -69,9 +77,13 @@ script_mod! {
                     draw_bg +: { color: (COLOR_ACTIVE_PRIMARY), stroke_width: 2.5 }
                 }
                 Label {
-                    width: Fit, height: Fit
+                    width: Fit{max: FitBound.Rel{base: Base.Line, factor: 1.0}}, height: Fit
                     padding: 0
-                    draw_text +: { color: (COLOR_LIST_ROW_TEXT_MUTED), text_style: theme.font_regular {font_size: 10} }
+                    draw_text +: {
+                        color: (COLOR_LIST_ROW_TEXT_MUTED)
+                        text_style: theme.font_regular {font_size: 10}
+                        shrink_to_fit: true
+                    }
                     text: "Loading messages…"
                 }
             }
@@ -91,10 +103,13 @@ script_mod! {
                 emit_scroll_actions: false
 
                 message_row := RoundedView {
-                    width: Fill, height: #(LIST_ROW_HEIGHT)
-                    flow: Right
+                    width: Fill, height: Fit, min_height: #(LIST_ROW_HEIGHT)
+                    flow: Right, spacing: 4
+                    // Leaves at least 60 for the text beside the checkbox.
+                    stack_below_width: 110
                     align: Align{y: 0.5}
-                    padding: Inset{left: 6, right: 12}
+                    padding: Inset{left: 6, right: 12, top: 5, bottom: 5}
+                    max_side_padding: "3.8vw"
                     show_bg: true, cursor: MouseCursor.Hand
                     grab_key_focus: false
                     draw_bg +: { color: (COLOR_TRANSPARENT), border_radius: 5.0 }
@@ -102,7 +117,7 @@ script_mod! {
                     // A real CheckBox would flip itself when a scroll is released over it, so the row takes all taps.
                     selection_box := RoundedView {
                         width: 20, height: 20
-                        margin: Inset{right: 10}
+                        margin: Inset{right: 6}
                         align: Align{x: 0.5, y: 0.5}
                         show_bg: true
                         draw_bg +: {
@@ -124,11 +139,13 @@ script_mod! {
                     info := View {
                         width: Fill, height: Fit, flow: Down, spacing: 1
                         preview := Label {
-                            width: Fill, height: Fit, max_lines: 1, text_overflow: Ellipsis, padding: 0
+                            width: Fill, height: Fit, text_overflow: Ellipsis, padding: 0
+                            flow: Flow.Right{wrap: true}
                             draw_text +: { color: (COLOR_TEXT), text_style: theme.font_regular {font_size: 11, line_spacing: 1.0} }
                         }
                         details := Label {
-                            width: Fill, height: Fit, max_lines: 1, text_overflow: Ellipsis, padding: 0
+                            width: Fill, height: Fit, text_overflow: Ellipsis, padding: 0
+                            flow: Flow.Right{wrap: true}
                             draw_text +: { color: (COLOR_LIST_ROW_TEXT_MUTED), text_style: theme.font_regular {font_size: 9.5, line_spacing: 1.0} }
                         }
                     }
@@ -151,7 +168,7 @@ script_mod! {
 
         buttons_view := ModalButtonsRow {
             cancel_button := RobrixNeutralIconButton {
-                width: Fit{min: FitBound.Abs(120.0)}
+                width: (MODAL_BUTTON_WIDTH)
                 align: Align{x: 0.5, y: 0.5}
                 padding: 15,
                 draw_icon.svg: (ICON_CLOSE)
@@ -161,7 +178,7 @@ script_mod! {
 
             back_button := RobrixNeutralIconButton {
                 visible: false
-                width: Fit{min: FitBound.Abs(120.0)}
+                width: (MODAL_BUTTON_WIDTH)
                 align: Align{x: 0.5, y: 0.5}
                 padding: 15,
                 draw_icon.svg: (ICON_ARROW_LEFT)
@@ -170,7 +187,7 @@ script_mod! {
             }
 
             remove_button := RobrixNegativeIconButton {
-                width: Fit{min: FitBound.Abs(120.0)}
+                width: (MODAL_BUTTON_WIDTH)
                 align: Align{x: 0.5, y: 0.5}
                 padding: 15,
                 draw_icon.svg: (ICON_TRASH)
@@ -180,7 +197,7 @@ script_mod! {
 
             confirm_button := RobrixNegativeIconButton {
                 visible: false
-                width: Fit{min: FitBound.Abs(120.0)}
+                width: (MODAL_BUTTON_WIDTH)
                 align: Align{x: 0.5, y: 0.5}
                 padding: 15,
                 draw_icon.svg: (ICON_TRASH)
@@ -190,7 +207,7 @@ script_mod! {
 
             stop_button := RobrixNegativeIconButton {
                 visible: false
-                width: Fit{min: FitBound.Abs(120.0)}
+                width: (MODAL_BUTTON_WIDTH)
                 align: Align{x: 0.5, y: 0.5}
                 padding: 15,
                 draw_icon.svg: (ICON_FORBIDDEN)
@@ -200,7 +217,7 @@ script_mod! {
 
             okay_button := RobrixIconButton {
                 visible: false
-                width: Fit{min: FitBound.Abs(120.0)}
+                width: (MODAL_BUTTON_WIDTH)
                 align: Align{x: 0.5, y: 0.5}
                 padding: 15,
                 draw_icon.svg: (ICON_CHECKMARK)
@@ -299,8 +316,14 @@ impl Widget for RemoveMessagesModal {
     }
 
     fn draw_walk(&mut self, cx: &mut Cx2d, scope: &mut Scope, walk: Walk) -> DrawStep {
-        let list_height = (self.messages.len() as f64 * LIST_ROW_HEIGHT)
-            .min(cx.current_pass_size().y * MAX_LIST_HEIGHT_FRACTION);
+        let window_size = cx.current_pass_size();
+        let (row_height, max_preview_lines, max_details_lines) = if window_size.x < MIN_WIDTH_FOR_ONE_LINE_ROWS {
+            (MAX_ROW_HEIGHT, MAX_PREVIEW_LINES, MAX_DETAILS_LINES)
+        } else {
+            (LIST_ROW_HEIGHT, 1, 1)
+        };
+        let list_height = (self.messages.len() as f64 * row_height)
+            .min(window_size.y * MAX_LIST_HEIGHT_FRACTION);
         if let Some(mut messages_view) = self.view.view(cx, ids!(messages_view)).borrow_mut() {
             messages_view.walk.height = Size::Fixed(list_height);
         }
@@ -312,8 +335,16 @@ impl Widget for RemoveMessagesModal {
             while let Some(index) = list.next_visible_item(cx) {
                 let Some(message) = self.messages.get(index) else { continue };
                 let row = list.item(cx, index, id!(message_row));
-                row.child_by_path(ids!(info.preview)).set_text(cx, &message.preview);
-                row.child_by_path(ids!(info.details)).set_text(cx, &message.details);
+                for (id, text, max_lines) in [
+                    (ids!(info.preview), &message.preview, max_preview_lines),
+                    (ids!(info.details), &message.details, max_details_lines),
+                ] {
+                    let label = row.label(cx, id);
+                    label.set_text(cx, text);
+                    if let Some(mut label) = label.borrow_mut() {
+                        label.max_lines = max_lines;
+                    }
+                }
                 row.child_by_path(ids!(checkmark)).set_visible(cx, self.selected_messages.contains(&index));
                 let color = if self.hovered_row == Some(index) { self.color_hover } else { self.color };
                 set_view_bg_color(cx, &row.as_view(), color);

@@ -37,6 +37,8 @@ script_mod! {
             width: Fill,
             height: Fit,
             flow: Right,
+            // Leaves at least 100 for the file's name beside the button.
+            stack_below_width: 205
             align: Align{x: 0.0, y: 0.5},
             spacing: 10,
 
@@ -53,7 +55,6 @@ script_mod! {
             }
 
             cancel_button := RobrixNegativeIconButton {
-                width: Fit,
                 align: Align{x: 0.5, y: 0.5}
                 padding: 13,
                 draw_icon.svg: (ICON_FORBIDDEN)
@@ -68,6 +69,7 @@ script_mod! {
             width: Fill,
             height: Fit,
             flow: Right,
+            stack_below_width: 170
             align: Align{x: 0.0, y: 0.5},
             spacing: 10,
 

@@ -97,6 +97,11 @@ script_mod! {
     }
 }
 
+/// If a text has less room than this beside the microphone and the `extra_buttons`, which can't be stacked,
+/// it gets the microphone's space.
+/// This fits about 10 letters.
+const MIN_TEXT_WIDTH: f64 = 60.0;
+
 /// Whether a stopped session is still transcribing its last words.
 ///
 /// Only one session can run at a time, so this is shared by all `SpeechTextInput`s.
@@ -167,8 +172,12 @@ pub struct SpeechTextInput {
     /// The inner text input, looked up once since we check its actions on every event.
     #[rust] text_input: OnceCell<TextInputRef>,
     #[rust] is_mic_shown: bool,
+    /// Whether the text has the microphone's space for now, see [`MIN_TEXT_WIDTH`].
+    #[rust] is_mic_left_out: bool,
     #[rust] are_buttons_stacked: bool,
-    /// Our width at the last draw, so we notice when a resize should stack or unstack the buttons.
+    /// Whether there's enough room around us to stack the buttons, which makes us taller. They never stack in a single-line input.
+    #[rust(true)] can_stack_buttons: bool,
+    /// Our width at the last draw, so we notice when a resize should rearrange the buttons.
     #[rust] last_drawn_width: f64,
     /// The inner text input's padding, as we last set it.
     #[rust] input_padding: Inset,
@@ -224,7 +233,7 @@ impl Widget for SpeechTextInput {
                 self.toggle(cx);
             }
             if self.extra_buttons_width > 0.0 && self.text_input_ref().changed(actions).is_some() {
-                self.update_button_stacking(cx);
+                self.rearrange_buttons(cx);
             }
         }
 
@@ -256,7 +265,7 @@ impl Widget for SpeechTextInput {
         let width = self.view.area().rect(cx).size.x;
         if width != self.last_drawn_width {
             self.last_drawn_width = width;
-            self.update_button_stacking(cx);
+            self.rearrange_buttons(cx);
         }
         DrawStep::done()
     }
@@ -269,7 +278,7 @@ impl Widget for SpeechTextInput {
     fn set_text(&mut self, cx: &mut Cx, text: &str) {
         self.cancel(cx);
         self.text_input_ref().set_text(cx, text);
-        self.update_button_stacking(cx);
+        self.rearrange_buttons(cx);
     }
 
     fn set_key_focus(&self, cx: &mut Cx) {
@@ -385,26 +394,47 @@ impl SpeechTextInput {
         self.is_mic_shown = show;
         // Without the mic, any extra buttons take its place.
         self.view.view(cx, ids!(speech_overlay)).set_visible(cx, show || self.extra_buttons_width > 0.0);
-        self.speech_button().set_visible(cx, show);
+        self.is_mic_left_out = self.should_leave_out_mic(cx);
         self.are_buttons_stacked = self.should_stack_buttons(cx);
         self.apply_gutter(cx);
     }
 
-    /// Stacks the buttons or puts them back side by side, as the text calls for.
-    fn update_button_stacking(&mut self, cx: &mut Cx) {
+    /// Stacks the buttons or puts them back side by side, and leaves out the microphone or brings it back, as the text calls for.
+    fn rearrange_buttons(&mut self, cx: &mut Cx) {
         let should_stack = self.should_stack_buttons(cx);
-        if should_stack != self.are_buttons_stacked {
+        let should_leave_out_mic = self.should_leave_out_mic(cx);
+        if should_stack != self.are_buttons_stacked || should_leave_out_mic != self.is_mic_left_out {
             self.are_buttons_stacked = should_stack;
+            self.is_mic_left_out = should_leave_out_mic;
             self.apply_gutter(cx);
             self.redraw(cx);
         }
+    }
+
+    fn has_extra_buttons(&self, cx: &mut Cx) -> bool {
+        self.extra_buttons_width > 0.0 && self.view.view(cx, ids!(extra_buttons)).visible()
+    }
+
+    /// Returns whether the text needs the microphone's space (see [`MIN_TEXT_WIDTH`]).
+    ///
+    /// The microphone stays while dictation is running, since that's also the button that stops it.
+    fn should_leave_out_mic(&self, cx: &mut Cx) -> bool {
+        if !self.is_mic_shown || self.phase().is_some() || !self.has_extra_buttons(cx)
+            || (self.can_stack_buttons && self.text_input_ref().is_multiline())
+        {
+            return false;
+        }
+        let width = self.view.area().rect(cx).size.x;
+        let far_padding = if self.are_buttons_on_left { self.text_padding.right } else { self.text_padding.left };
+        // We don't know how much room the text has until we've been drawn.
+        width > 0.0 && width - far_padding - self.mic_gutter - self.extra_buttons_width < MIN_TEXT_WIDTH
     }
 
     /// Returns whether the text would still wrap with the buttons stacked, leaving just one beside its line.
     ///
     /// Only then do they stack, so the text can't fit on one line again and unstack them.
     fn should_stack_buttons(&self, cx: &mut Cx) -> bool {
-        if !self.is_mic_shown || self.extra_buttons_width <= 0.0 || !self.text_input_ref().is_multiline() {
+        if !self.is_mic_shown || self.extra_buttons_width <= 0.0 || !self.can_stack_buttons || !self.text_input_ref().is_multiline() {
             return false;
         }
         let far_padding = if self.are_buttons_on_left { self.text_padding.right } else { self.text_padding.left };
@@ -426,14 +456,16 @@ impl SpeechTextInput {
     /// Once they stack, the top one sits in the top corner,
     /// and the input grows tall enough to fit both.
     fn apply_gutter(&mut self, cx: &mut Cx) {
-        let has_extra_buttons = self.extra_buttons_width > 0.0 && self.view.view(cx, ids!(extra_buttons)).visible();
-        let has_buttons = self.is_mic_shown || has_extra_buttons;
+        let has_extra_buttons = self.has_extra_buttons(cx);
+        let has_mic = self.is_mic_shown && !self.is_mic_left_out;
+        self.speech_button().set_visible(cx, has_mic);
+        let has_buttons = has_mic || has_extra_buttons;
         let is_stacked = self.are_buttons_stacked;
         let is_left = self.are_buttons_on_left;
         let mut padding = self.text_padding;
         if has_buttons {
             let mut gutter = self.mic_gutter;
-            if has_extra_buttons && self.is_mic_shown && !is_stacked {
+            if has_extra_buttons && has_mic && !is_stacked {
                 gutter += self.extra_buttons_width;
             }
             if is_left { padding.left = gutter; } else { padding.right = gutter; }
@@ -524,6 +556,7 @@ impl SpeechTextInput {
         }
         if new_phase != self.shown_phase {
             self.shown_phase = new_phase;
+            self.rearrange_buttons(cx);
             self.redraw(cx);
         }
         if levels != self.shown_levels {
@@ -609,12 +642,20 @@ impl SpeechTextInputRef {
         self.child_by_path(ids!(text_input)).as_text_input()
     }
 
+    /// Sets the padding on the left of the text, or makes it the same as the right one if it's `None`.
+    pub fn set_left_text_padding(&self, cx: &mut Cx, padding: Option<f64>) {
+        let Some(mut inner) = self.borrow_mut() else { return };
+        inner.text_padding.left = padding.unwrap_or(inner.text_padding.right);
+        inner.apply_gutter(cx);
+    }
+
     /// Shows or hides the `extra_buttons`, and the gutter they need.
     pub fn show_extra_buttons(&self, cx: &mut Cx, show: bool) {
         let Some(mut inner) = self.borrow_mut() else { return };
         let extra_buttons = inner.view.view(cx, ids!(extra_buttons));
         if extra_buttons.visible() != show {
             extra_buttons.set_visible(cx, show);
+            inner.is_mic_left_out = inner.should_leave_out_mic(cx);
             inner.apply_gutter(cx);
             inner.redraw(cx);
         }
@@ -631,7 +672,7 @@ impl SpeechTextInputRef {
     pub fn restore_text_input_state(&self, cx: &mut Cx, state: TextInputState) {
         let Some(mut inner) = self.borrow_mut() else { return };
         inner.text_input_ref().restore_state(cx, state);
-        inner.update_button_stacking(cx);
+        inner.rearrange_buttons(cx);
     }
 
     /// Returns whether the input's empty text would still fit on one line if the input were `narrower_by` narrower.
@@ -639,13 +680,22 @@ impl SpeechTextInputRef {
     /// Before we've been drawn we can't tell, so this says it fits.
     pub fn does_empty_text_fit(&self, cx: &mut Cx, narrower_by: f64) -> bool {
         let Some(inner) = self.borrow() else { return true };
+        if inner.view.area().is_empty() { return true; }
         let width = inner.view.area().rect(cx).size.x;
         let text_input = inner.text_input_ref();
         let Some(input) = text_input.borrow() else { return true };
-        if width <= 0.0 { return true; }
         let laidout = input.draw_text.layout(cx, 0.0, 0.0, None, false, Align::default(), input.empty_text());
         laidout.size_in_lpxs.width as f64 * input.draw_text.font_scale as f64
             <= width - inner.input_padding.left - inner.input_padding.right - narrower_by
+    }
+
+    /// Sets whether the buttons can stack, which makes us taller. If not, a text that's too narrow gets the microphone's space.
+    pub fn set_can_stack_buttons(&self, cx: &mut Cx, can_stack_buttons: bool) {
+        let Some(mut inner) = self.borrow_mut() else { return };
+        if inner.can_stack_buttons != can_stack_buttons {
+            inner.can_stack_buttons = can_stack_buttons;
+            inner.rearrange_buttons(cx);
+        }
     }
 
     /// Returns the smallest height our text input can be while still showing a full line of text,
@@ -661,14 +711,11 @@ impl SpeechTextInputRef {
         one_line_height.max(stacked_buttons_height)
     }
 
-    /// Returns how much height an ancestor's max must leave us, so our text input still shows a full line.
-    ///
-    /// A multi-line TextInput subtracts its own padding again when it fits itself
-    /// into an ancestor's max height, so we count that padding twice here.
-    pub fn get_min_height_for_ancestors(&self, cx: &mut Cx) -> f64 {
+    /// Returns the smallest height we can be while our text input still shows a full line of text.
+    pub fn get_min_height(&self, cx: &mut Cx) -> f64 {
         let min_text_input_height = self.get_min_text_input_height(cx);
         let Some(inner) = self.borrow() else { return 0.0 };
-        min_text_input_height + inner.text_padding.height() + inner.view.layout.padding.height()
+        min_text_input_height + inner.view.layout.padding.height()
     }
 
     /// Like [`Self::cancel_dictation()`] for callers without a `Cx`:

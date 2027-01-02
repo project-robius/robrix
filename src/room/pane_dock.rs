@@ -321,6 +321,9 @@ const MIN_HEADER_WIDTH: f64 = FRAME_PADDING + HEADER_PADDING + HEADER_ICON_WIDTH
     + HEADER_BUTTON_STEP * HEADER_BUTTONS.len() as f64 - HEADER_BUTTON_SPACING;
 /// The dock always leaves at least this much space for the timeline in the center.
 const MIN_CENTER_SIZE: f64 = 150.0;
+/// A dock that's narrower than this has no room for both the timeline and a pane beside it,
+/// so its panes open in their own tab or view instead.
+pub const MIN_WIDTH_FOR_PANES: f64 = 2.0 * MIN_CENTER_SIZE;
 /// The most of its room that an opening pane takes up, unless the user chose a size for panes.
 const MAX_OPENING_SHARE: f64 = 0.5;
 
@@ -559,6 +562,11 @@ pub struct RoomPaneDock {
     /// Whether our timeline is the focused one, since desktop can show several side by side.
     #[rust(true)] is_timeline_focused: bool,
     #[rust] sides_assigned: bool,
+    /// Whether our panes are hidden because we're narrower than `MIN_WIDTH_FOR_PANES`.
+    #[rust] is_narrow: bool,
+    /// The pane that the user asked for before our timeline was shown,
+    /// when we don't know yet whether there's room for it.
+    #[rust] requested_pane: Option<RoomPaneKind>,
     /// Whether we're in the middle of drawing (across multiple draw steps).
     #[rust] is_drawing: bool,
     #[rust] tooltip: RoomActionTooltip,
@@ -628,8 +636,11 @@ impl Widget for RoomPaneDock {
         }
         // A press on a grab handle is handled only by it, not by anything beneath it.
         if !grab_handle_pressed {
-            for pane in &self.panes {
-                pane.frame.handle_event(cx, event, scope);
+            // Hidden panes still follow what happens in their room.
+            if !self.is_narrow || !utils::is_interactive_hit_event(event) {
+                for pane in &self.panes {
+                    pane.frame.handle_event(cx, event, scope);
+                }
             }
             self.view.handle_event(cx, event, scope);
         }
@@ -759,17 +770,7 @@ impl Widget for RoomPaneDock {
                     }
                     self.place_panes(cx, true);
                 }
-                PaneButton::PopOut => {
-                    let saved = self.panes.iter()
-                        .find(|pane| pane.kind == kind)
-                        .map(|pane| save_content(&kind, &pane.frame));
-                    self.close_pane(cx, &kind);
-                    if let Some(timeline_kind) = self.timeline_kind.clone()
-                        && let Some(saved) = saved
-                    {
-                        room_pane::pop_out(cx, self.widget_uid(), &room_name_id, kind, timeline_kind, saved);
-                    }
-                }
+                PaneButton::PopOut => self.pop_out(cx, kind),
             }
         }
     }
@@ -779,9 +780,12 @@ impl Widget for RoomPaneDock {
         if !self.is_drawing {
             self.is_drawing = true;
             let rect = cx.peek_walk_turtle(walk);
-            self.size_opened_panes(cx, rect.size);
-            self.clamp_edges(cx, rect.size);
-            self.layout_headers(cx);
+            self.hide_panes_if_narrow(cx, rect.size.x);
+            if !self.is_narrow {
+                self.size_opened_panes(cx, rect.size);
+                self.clamp_edges(cx, rect.size);
+                self.layout_headers(cx);
+            }
         }
         // This yields the timeline's PortalList to our parent RoomScreen.
         let step = self.view.draw_walk(cx, scope, walk);
@@ -825,6 +829,9 @@ impl RoomPaneDock {
     }
 
     fn shown_panes(&self) -> Vec<RoomPaneKind> {
+        if self.is_narrow {
+            return Vec::new();
+        }
         self.panes.iter().map(|pane| pane.kind.clone()).collect()
     }
 
@@ -862,6 +869,7 @@ impl RoomPaneDock {
         self.timeline_kind = None;
         self.is_space = false;
         self.room_members = None;
+        self.requested_pane = None;
     }
 
     /// Shows the given timeline's saved panes right away, and then slides in any pending panes.
@@ -892,6 +900,13 @@ impl RoomPaneDock {
     fn dock_pending(&mut self, cx: &mut Cx) {
         let Some(timeline_kind) = self.timeline_kind.as_ref() else { return };
         for (kind, saved) in room_pane::take_pending(timeline_kind) {
+            // The user asked for this pane, unlike one that returns to us with its saved state.
+            if saved.is_none() {
+                self.requested_pane = Some(kind.clone());
+                if self.is_narrow {
+                    continue;
+                }
+            }
             if !self.has_pane(&kind) {
                 self.open_pane(cx, kind, saved);
             }
@@ -900,10 +915,13 @@ impl RoomPaneDock {
     }
 
     /// Opens the given kind of pane at the last-chosen layout, or closes it if it's open.
+    /// If there's no room for it here, it's shown in its own tab or view instead.
     ///
     /// If that kind of pane is hidden behind a pane that was opened from it, we go back to it instead.
     fn toggle(&mut self, cx: &mut Cx, kind: RoomPaneKind) {
-        if self.has_pane(&kind) {
+        if self.is_narrow {
+            self.pop_out(cx, kind);
+        } else if self.has_pane(&kind) {
             self.close_pane(cx, &kind);
         } else if let Some(pane) = self.panes.iter()
             .find(|pane| pane.opened_from.as_ref().is_some_and(|opened_from| opened_from.kind() == kind))
@@ -914,6 +932,16 @@ impl RoomPaneDock {
             self.open_pane(cx, kind, None);
             self.place_panes(cx, true);
         }
+    }
+
+    /// Shows the given kind of pane in its own tab or view, with the state of our docked one (if any).
+    fn pop_out(&mut self, cx: &mut Cx, kind: RoomPaneKind) {
+        let (Some(room_name_id), Some(timeline_kind)) = (self.room_name_id.clone(), self.timeline_kind.clone()) else { return };
+        let saved = self.panes.iter()
+            .find(|pane| pane.kind == kind)
+            .map(|pane| save_content(&kind, &pane.frame));
+        self.close_pane(cx, &kind);
+        room_pane::pop_out(cx, self.widget_uid(), &room_name_id, kind, timeline_kind, saved);
     }
 
     /// Closes the given pane, going back to the pane it was opened from (if any) in the same spot.
@@ -1065,6 +1093,28 @@ impl RoomPaneDock {
         }
     }
 
+    /// Hides our panes while we're too narrow for them, and shows them again once we're wide enough.
+    fn hide_panes_if_narrow(&mut self, cx: &mut Cx, width: f64) {
+        // We don't know how wide we are yet.
+        if width <= 0.0 {
+            return;
+        }
+        let is_narrow = width < MIN_WIDTH_FOR_PANES;
+        if self.is_narrow != is_narrow {
+            self.is_narrow = is_narrow;
+            for side in ALL_SIDES {
+                self.edge(cx, side).set_hidden(is_narrow);
+            }
+            self.update_cancel_scope(cx);
+            self.notify_shown_panes(cx);
+        }
+        if let Some(kind) = self.requested_pane.take()
+            && is_narrow
+        {
+            self.pop_out(cx, kind);
+        }
+    }
+
     /// Gives each edge with a pane that just opened without a size that the user chose
     /// the default size, or half of our room along that edge's axis if that's less.
     fn size_opened_panes(&mut self, cx: &mut Cx, dock_size: Vec2d) {
@@ -1121,7 +1171,7 @@ impl RoomPaneDock {
     }
 
     fn update_cancel_scope(&mut self, cx: &mut Cx) {
-        if !self.is_timeline_focused || !self.panes.iter().any(|pane| pane.opened_from.is_some()) {
+        if self.is_narrow || !self.is_timeline_focused || !self.panes.iter().any(|pane| pane.opened_from.is_some()) {
             self.cancel_scope = None;
         } else if self.cancel_scope.is_none() {
             self.cancel_scope = Some(self.begin_cancel_scope_for(cx, CancelScopeKind::Back));
@@ -1475,6 +1525,8 @@ pub struct RoomPaneEdge {
     #[rust(300.0)] size: f64,
     /// The most that this edge may extend, if limited.
     #[rust] max_extent: Option<f64>,
+    /// Whether our dock has no room for our panes, so they aren't drawn.
+    #[rust] is_hidden: bool,
     /// The finger dragging one of our dividers, and that drag.
     #[rust] drag: Option<(DigitId, Drag)>,
     #[rust] border_area: Area,
@@ -1782,6 +1834,9 @@ impl RoomPaneEdge {
 
     /// The size of this edge's panes as drawn, which may be less than the size the user chose.
     fn effective_size(&self) -> f64 {
+        if self.is_hidden {
+            return 0.0;
+        }
         self.max_extent.map_or(self.size, |max| self.size.min(max.max(EDGE_MIN_SIZE)))
     }
 
@@ -1827,7 +1882,7 @@ impl Widget for RoomPaneEdge {
 
     fn draw_walk(&mut self, cx: &mut Cx2d, _scope: &mut Scope, walk: Walk) -> DrawStep {
         self.has_panes_drawn = false;
-        if self.panes.is_empty() {
+        if self.panes.is_empty() || self.is_hidden {
             return DrawStep::done();
         }
         // The dock hands us our exact rect via our walk.
@@ -1918,6 +1973,12 @@ impl RoomPaneEdgeRef {
     /// How much of the dock's cross axis this edge wants, ignoring any limit.
     fn wanted_extent(&self) -> f64 {
         self.borrow().map_or(0.0, |inner| if inner.panes.is_empty() { 0.0 } else { inner.size })
+    }
+
+    fn set_hidden(&self, is_hidden: bool) {
+        let Some(mut inner) = self.borrow_mut() else { return };
+        inner.is_hidden = is_hidden;
+        inner.apply_walk();
     }
 
     fn set_max_extent(&self, max_extent: Option<f64>) {

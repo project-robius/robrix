@@ -16,12 +16,15 @@ const NUM_EMOJIS: usize = 5;
 /// There are more than fit, since we leave out the ones that the user already reacted with.
 const DEFAULT_EMOJIS: [&str; 10] = ["👍", "❤️", "😂", "🎉", "😮", "😢", "🙏", "🔥", "👀", "👏"];
 
+const BUTTON_SIZE: f64 = 32.0;
+const BUTTON_SPACING: f64 = 6.0;
+
 script_mod! {
     use mod.prelude.widgets.*
     use mod.widgets.*
 
     let ReactionStripButton = RobrixIconButton {
-        width: 32, height: 32
+        width: #(BUTTON_SIZE), height: #(BUTTON_SIZE)
         padding: 0, spacing: 0
         align: Align{x: 0.5, y: 0.5}
         draw_bg +: {
@@ -40,7 +43,7 @@ script_mod! {
         width: Fill, height: #(BUTTON_HEIGHT)
         flow: Right
         align: Align{y: 0.5}
-        spacing: 6
+        spacing: #(BUTTON_SPACING)
 
         emoji_0 := ReactionStripButton {}
         emoji_1 := ReactionStripButton {}
@@ -82,6 +85,15 @@ impl Widget for ReactionStrip {
     }
 
     fn draw_walk(&mut self, cx: &mut Cx2d, scope: &mut Scope, walk: Walk) -> DrawStep {
+        // A narrow menu only has room for some of the emoji beside the button that shows all of them.
+        let num_buttons = ((cx.peek_walk_turtle(walk).size.x + BUTTON_SPACING) / (BUTTON_SIZE + BUTTON_SPACING)) as usize;
+        let ChildRefs { emoji_buttons, .. } = self.child_refs(cx).clone();
+        for (index, (button, emoji)) in emoji_buttons.iter().zip(self.emojis).enumerate() {
+            let is_visible = emoji.is_some() && index + 1 < num_buttons;
+            if button.visible() != is_visible {
+                button.set_visible(cx, is_visible);
+            }
+        }
         self.view.draw_walk(cx, scope, walk)
     }
 }

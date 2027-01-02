@@ -42,7 +42,8 @@ script_mod! {
 
         LineH { draw_bg.color: (COLOR_LABELED_DIVIDER) }
         divider_label := Label {
-            width: Fit, height: Fit
+            width: Fit{max: "100%"}, height: Fit
+            align: Align{x: 0.5}
             padding: Inset{left: 4, right: 4, top: 0, bottom: 0}
             draw_text +: {
                 color: (COLOR_TEXT_HINT)
@@ -300,7 +301,6 @@ script_mod! {
                         mod.widgets.LoginDivider { divider_label.text: "Don't have an account?" }
 
                         signup_button := RobrixIconButton {
-                            width: Fit, height: Fit
                             padding: Inset{left: 15, right: 15, top: 10, bottom: 10}
                             margin: Inset{bottom: 5}
                             align: Align{x: 0.5, y: 0.5}
@@ -318,8 +318,9 @@ script_mod! {
 
                         mod.widgets.LoginHint { text: "By continuing, you agree to Robrix's" }
                         View {
-                            width: Fit, height: Fit
-                            flow: Right
+                            width: Fill, height: Fit
+                            flow: Flow.Right{wrap: true}
+                            align: Align{x: 0.5}
                             spacing: 4
 
                             terms_of_use_link := mod.widgets.LoginLink { text: "Terms of Use" }

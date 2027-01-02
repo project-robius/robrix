@@ -4,6 +4,8 @@ use makepad_widgets::*;
 
 /// The height of the glow, and of the room info strip and the typing notice that are shown in it.
 pub const INPUT_BAR_GLOW_HEIGHT: f64 = 30.0;
+/// In a timeline that's lower than this, e.g., above a phone's keyboard, there's no room for their text.
+pub const MIN_TIMELINE_HEIGHT_FOR_TEXT: f64 = 19.0;
 
 script_mod! {
     use mod.prelude.widgets.*
@@ -14,6 +16,8 @@ script_mod! {
     mod.widgets.InputBarGlow = View {
         width: Fill
         height: #(INPUT_BAR_GLOW_HEIGHT)
+        // In a timeline that's lower than this, its top gets cut off instead of its bottom.
+        margin: Inset{top: #(-INPUT_BAR_GLOW_HEIGHT)}
         show_bg: true
         draw_bg +: {
             // If this isn't transparent, it covers whatever is behind the glow.

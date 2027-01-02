@@ -9,6 +9,7 @@ use std::{ops::Range, sync::Arc};
 use chrono::{DateTime, Datelike, Local};
 use hashbrown::HashMap;
 use imbl::Vector;
+use makepad_widgets::Cx2d;
 use matrix_sdk_ui::timeline::{
     self, EncryptedMessage, EventTimelineItem, MemberProfileChange, MsgLikeContent, MsgLikeKind, OtherMessageLike, RoomMembershipChange, TimelineEventItemId, TimelineItem, TimelineItemContent, TimelineItemKind, VirtualTimelineItem,
 };
@@ -21,6 +22,7 @@ use crate::{
         state_event_group::{GroupItems, GroupableEvent, GroupingKind, StateEventGroup, StateEventGroups},
         state_event_summary::Membership,
     },
+    settings::app_preferences::{AppPreferencesGlobal, TimelineLayout},
     sliding_sync::TimelineKind,
     utils::unix_time_millis_to_datetime,
 };
@@ -731,6 +733,34 @@ fn is_no_op_membership_change(
     }
 }
 
+
+/// Returns whether the timestamps are above the timeline's items, since there's not enough room for them beside those.
+///
+/// Only call this right before drawing an item in the timeline's list, whose width this looks at.
+pub fn has_timestamps_above(cx: &Cx2d) -> bool {
+    /// Our own messages on the right also leave 70 pixels free on their left side,
+    /// so that's how much wider the timeline must be for as many words per line.
+    const MIN_WIDTH_WITH_OWN_ON_RIGHT: f64 = 270.0;
+
+    is_timeline_narrow(cx)
+        || (cx.turtle().inner_width() < MIN_WIDTH_WITH_OWN_ON_RIGHT
+            && cx.get_global_ref::<AppPreferencesGlobal>()
+                .is_some_and(|prefs| prefs.0.timeline_layout == TimelineLayout::OwnOnRight))
+}
+
+/// Returns whether the timeline is too narrow for timestamps beside its items, whichever side those are on.
+///
+/// Only call this right before drawing something that's as wide as the timeline.
+pub fn is_timeline_narrow(cx: &Cx2d) -> bool {
+    /// The timestamp and the space around it take up 76 pixels, so this leaves room for a few words per line.
+    const MIN_WINDOW_WIDTH: f64 = 200.0;
+    /// In a wider window, the timeline can be this narrow beside a pane. It doesn't change then,
+    /// or else everything in it would jump while that pane slides in.
+    const MIN_TIMELINE_WIDTH: f64 = 150.0;
+
+    cx.turtle().inner_width() < MIN_TIMELINE_WIDTH
+        || (cx.display_context.is_screen_size_known() && cx.display_context.screen_size.x < MIN_WINDOW_WIDTH)
+}
 
 /// The kinds of content that get drawn with the `SmallStateEvent` widget.
 #[derive(Clone, Copy)]

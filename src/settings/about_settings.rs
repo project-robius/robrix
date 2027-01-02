@@ -97,8 +97,8 @@ script_mod! {
                     wrap_spacing: 2
 
                     privacy_policy_button := RobrixIconButton {
-                        height: mod.widgets.SETTINGS_BUTTON_HEIGHT,
-                        padding: Inset{left: 12, right: 15}
+                        min_height: mod.widgets.SETTINGS_BUTTON_HEIGHT,
+                        padding: Inset{top: 10, bottom: 10, left: 12, right: 15}
                         margin: Inset{top: 5, bottom: 5}
                         draw_icon.svg: (ICON_EXTERNAL_LINK)
                         icon_walk: Walk{width: 16, height: 16}
@@ -106,8 +106,8 @@ script_mod! {
                     }
 
                     terms_of_use_button := RobrixIconButton {
-                        height: mod.widgets.SETTINGS_BUTTON_HEIGHT,
-                        padding: Inset{left: 12, right: 15}
+                        min_height: mod.widgets.SETTINGS_BUTTON_HEIGHT,
+                        padding: Inset{top: 10, bottom: 10, left: 12, right: 15}
                         margin: Inset{top: 5, bottom: 5}
                         draw_icon.svg: (ICON_EXTERNAL_LINK)
                         icon_walk: Walk{width: 16, height: 16}
@@ -129,8 +129,8 @@ script_mod! {
                     wrap_spacing: 2
 
                     homepage_button := RobrixIconButton {
-                        height: mod.widgets.SETTINGS_BUTTON_HEIGHT,
-                        padding: Inset{left: 12, right: 15}
+                        min_height: mod.widgets.SETTINGS_BUTTON_HEIGHT,
+                        padding: Inset{top: 10, bottom: 10, left: 12, right: 15}
                         margin: Inset{top: 5, bottom: 5}
                         draw_icon.svg: (ICON_EXTERNAL_LINK)
                         icon_walk: Walk{width: 16, height: 16}
@@ -138,8 +138,8 @@ script_mod! {
                     }
 
                     source_button := RobrixIconButton {
-                        height: mod.widgets.SETTINGS_BUTTON_HEIGHT,
-                        padding: Inset{left: 12, right: 15}
+                        min_height: mod.widgets.SETTINGS_BUTTON_HEIGHT,
+                        padding: Inset{top: 10, bottom: 10, left: 12, right: 15}
                         margin: Inset{top: 5, bottom: 5}
                         draw_icon.svg: (ICON_EXTERNAL_LINK)
                         icon_walk: Walk{width: 16, height: 16}
@@ -147,8 +147,8 @@ script_mod! {
                     }
 
                     issues_button := RobrixNegativeIconButton {
-                        height: mod.widgets.SETTINGS_BUTTON_HEIGHT,
-                        padding: Inset{left: 12, right: 15}
+                        min_height: mod.widgets.SETTINGS_BUTTON_HEIGHT,
+                        padding: Inset{top: 10, bottom: 10, left: 12, right: 15}
                         margin: Inset{top: 5, bottom: 5}
                         draw_icon.svg: (ICON_EXTERNAL_LINK)
                         icon_walk: Walk{width: 16, height: 16}
@@ -163,8 +163,8 @@ script_mod! {
             clear_cache_setting := mod.widgets.SettingsItem {
                 padding: Inset{left: 16.5, right: 16.5, top: 11.5, bottom: 6}
                 clear_cache_button := RobrixNegativeIconButton {
-                    height: mod.widgets.SETTINGS_BUTTON_HEIGHT,
-                    padding: Inset{left: 12, right: 15}
+                    min_height: mod.widgets.SETTINGS_BUTTON_HEIGHT,
+                    padding: Inset{top: 10, bottom: 10, left: 12, right: 15}
                     margin: Inset{top: 5, bottom: 5}
                     draw_icon.svg: (ICON_TRASH)
                     icon_walk: Walk{width: 16, height: 16}

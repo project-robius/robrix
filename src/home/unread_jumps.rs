@@ -16,6 +16,7 @@ use crate::{
     room::room_action_bar::RoomActionTooltip,
     sliding_sync::TimelineKind,
     unreads_sync::{UnreadMention, Unreads},
+    utils::unwrapped_text_width,
 };
 
 pub const PILL_HEIGHT: f64 = 30.0;
@@ -26,6 +27,8 @@ const PILL_LINE_SPACING: f64 = 6.0;
 const PILL_MARGIN: f64 = 8.0;
 /// The space between the top of the timeline and the pills, which keeps them clear of the shadow of the header above it.
 pub const PILL_TOP_MARGIN: f64 = 16.0;
+/// A timeline that's lower than this has only one line of pills, since two of them would cover more than half of it.
+const MIN_HEIGHT_FOR_TWO_LINES: f64 = 150.0;
 /// Each pill, with how much wider than its text it is, which is the sum of all other widths in it.
 const PILLS: [(LiveId, f64); 2] = [
     (id!(mentions_pill), 46.0),
@@ -264,26 +267,41 @@ impl UnreadPillsRef {
     ) {
         let Some(mut inner) = self.borrow_mut() else { return };
         let inner = &mut *inner;
+        // Each pill's text, and a shorter one for a timeline that's too narrow for that.
         let texts = [
-            (num_mentions > 0).then(|| format!("{num_mentions} mention{}", if num_mentions == 1 { "" } else { "s" })),
-            first_unread.map(|first_unread| first_unread.num_unread.to_string()),
+            (num_mentions > 0).then(|| (
+                format!("{num_mentions} mention{}", if num_mentions == 1 { "" } else { "s" }),
+                num_mentions.to_string(),
+            )),
+            first_unread.map(|first_unread| (first_unread.num_unread.to_string(), first_unread.num_unread.to_short_string())),
         ];
+        let max_width = (viewport.size.x - 2.0 * PILL_MARGIN).max(0.0);
         if let Some(first_unread) = first_unread
             && let Some(mut button) = inner.view.button(cx, ids!(unread_pill.jump_button)).borrow_mut()
         {
             button.draw_icon.svg = if first_unread.is_below { &inner.down_icon } else { &inner.up_icon }.clone();
         }
-        let mut widths = [None; 2];
-        for (index, (id, other_widths)) in PILLS.into_iter().enumerate() {
+        // What each pill says, and how wide it is.
+        let mut pills = [0, 1].map(|index| {
+            let (text, short_text) = texts[index].as_ref()?;
+            // Any less room than that would cut off the text.
+            let mut width_with = |text: &str| unwrapped_text_width(cx, &inner.draw_text, text).ceil() + 1.0 + PILLS[index].1;
+            let width = width_with(text);
+            Some(if width <= max_width { (text, width) } else { (short_text, width_with(short_text).min(max_width)) })
+        });
+        // If a low timeline only has room for one of them, the mentions come first, and then the other unread messages.
+        let height = viewport.size.y - bubble.map_or(0.0, |bubble| bubble.size.y + PILL_LINE_SPACING);
+        if height < MIN_HEIGHT_FOR_TWO_LINES
+            && let [Some((_, left)), Some((_, right))] = pills
+            && left + PILL_SPACING + right > max_width
+        {
+            pills[1] = None;
+        }
+        for (index, (id, _)) in PILLS.into_iter().enumerate() {
             let pill = inner.view.child(id);
-            let is_shown = texts[index].is_some();
-            if let Some(text) = &texts[index] {
+            let is_shown = pills[index].is_some();
+            if let Some((text, _)) = pills[index] {
                 pill.button(cx, ids!(jump_button)).set_text(cx, text);
-                let text_width = inner.draw_text.layout(cx, 0.0, 0.0, None, false, Align::default(), text).size_in_lpxs.width
-                    * inner.draw_text.font_scale;
-                // Any less room than that would cut off the text.
-                let width = (text_width as f64).ceil() + 1.0 + other_widths;
-                widths[index] = Some(width.min(viewport.size.x - 2.0 * PILL_MARGIN).max(0.0));
             } else if inner.is_shown[index] {
                 inner.tooltip.hide(cx);
                 // The mouse may still be over them, but we won't hear about it leaving.
@@ -296,7 +314,7 @@ impl UnreadPillsRef {
         }
         inner.view.visible = inner.is_shown.contains(&true);
         if inner.view.visible {
-            inner.place_pills(viewport, bubble, widths);
+            inner.place_pills(viewport, bubble, pills.map(|pill| pill.map(|(_, width)| width)));
         } else {
             inner.places = [None; 2];
         }
@@ -350,11 +368,18 @@ pub(super) struct NumUnread {
     has_more: bool,
 }
 
+impl NumUnread {
+    /// Returns this without the word "messages".
+    fn to_short_string(self) -> String {
+        let plus = if self.has_more { "+" } else { "" };
+        format!("{}{plus} new", self.num_loaded)
+    }
+}
+
 impl std::fmt::Display for NumUnread {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        let plus = if self.has_more { "+" } else { "" };
         let s = if self.num_loaded == 1 && !self.has_more { "" } else { "s" };
-        write!(f, "{}{plus} new message{s}", self.num_loaded)
+        write!(f, "{} message{s}", self.to_short_string())
     }
 }
 

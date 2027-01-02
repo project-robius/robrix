@@ -53,6 +53,7 @@ script_mod! {
                 flow: Right
                 align: Align{y: 0.5}
                 padding: Inset{left: 14, right: 14}
+                max_side_padding: "4.4vw"
                 show_bg: true
                 draw_bg +: {
                     color: (COLOR_ROBRIX_PURPLE)
@@ -63,6 +64,7 @@ script_mod! {
                     draw_text +: {
                         color: (COLOR_TEXT_ON_ACCENT)
                         text_style: theme.font_bold {font_size: 11.5, line_spacing: 1.0}
+                        shrink_to_fit: true
                     }
                 }
             }

@@ -44,7 +44,9 @@ script_mod! {
             border_radius: 9.0
         }
         label := Label {
-            draw_text +: { text_style: REGULAR_TEXT {font_size: 9} }
+            // The pill can be as wide as the `settings` view below, and this leaves room for its padding.
+            width: Fit{max: "100cqw - 16px"}
+            draw_text +: { text_style: REGULAR_TEXT {font_size: 9}, shrink_to_fit: true }
             text: ""
         }
     }
@@ -77,6 +79,7 @@ script_mod! {
         align: Align{x: 0.5}
         margin: Inset{top: 10, bottom: 6, left: 10, right: 10}
         padding: Inset{top: 18, bottom: 18, left: 16, right: 16}
+        max_side_padding: "5vw"
         spacing: 6
         show_bg: true
         draw_bg +: {
@@ -151,6 +154,7 @@ script_mod! {
         }
 
         settings := View {
+            container_id: @room_settings
             width: Fill, height: Fit
             flow: Flow.Right{wrap: true}
             align: Align{x: 0.5}

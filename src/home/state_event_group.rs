@@ -19,11 +19,17 @@ use crate::{
     home::{
         new_message_context_menu::{ContextMenuTrigger, MessageAbilities, MessageDetails},
         room_read_receipt::{AvatarRowRef, AvatarRowWidgetExt, AvatarRowWidgetRefExt},
+        timeline_items::has_timestamps_above,
     },
     settings::app_preferences::MaxTextWidth,
     shared::{avatar::{AvatarRef, AvatarWidgetRefExt, draw_stacked_avatars}, expand_arrow::ExpandArrow, hover_highlight::handle_hover_hit},
     sliding_sync::TimelineKind,
 };
+
+/// How far a group's toggle is from the left edge of the timeline, which puts it beneath the avatars next to it.
+const TOGGLE_INDENT: f64 = 64.5;
+/// The same in a narrow timeline, where it's beneath their timestamps.
+const NARROW_TOGGLE_INDENT: f64 = 8.0;
 
 script_mod! {
     use mod.prelude.widgets.*
@@ -67,7 +73,7 @@ script_mod! {
         width: Fill,
         height: Fit,
         margin: Inset{top: 4.0}
-        padding: Inset{ left: 64.5, top: 2.0, bottom: 2.0 }
+        padding: Inset{ left: #(TOGGLE_INDENT), top: 2.0, bottom: 2.0 }
         cursor: MouseCursor.Hand
 
         show_bg: true
@@ -173,26 +179,33 @@ script_mod! {
             padding: Inset{ left: 8.0, top: 3.0, bottom: 3.0, right: 10.0 }
             spacing: 5.0
 
-            left_container := View {
-                align: Align{x: 0.5, y: 0}
-                width: 50.0,
-                height: Fit
+            // The text goes below these in a narrow timeline.
+            View {
+                width: Fit, height: Fit
+                flow: Right,
+                spacing: 5.0
 
-                timestamp := Timestamp {
-                    margin: Inset{top: 3.13} // puts its baseline on the state text's baseline
+                left_container := View {
+                    align: Align{x: 0.5, y: 0}
+                    width: 50.0,
+                    height: Fit
+
+                    timestamp := Timestamp {
+                        margin: Inset{top: 3.13} // puts its baseline on the state text's baseline
+                    }
                 }
-            }
 
-            avatar := Avatar {
-                width: 19.,
-                height: 19.,
-                // Lines up with the avatar in a message's reply preview.
-                margin: Inset{left: 1.5}
+                avatar := Avatar {
+                    width: 19.,
+                    height: 19.,
+                    // Lines up with the avatar in a message's reply preview.
+                    margin: Inset{left: 1.5}
 
-                text_view +: {
-                    text +: {
-                        draw_text +: {
-                            text_style: TITLE_TEXT { font_size: 7.0 }
+                    text_view +: {
+                        text +: {
+                            draw_text +: {
+                                text_style: TITLE_TEXT { font_size: 7.0 }
+                            }
                         }
                     }
                 }
@@ -213,24 +226,30 @@ script_mod! {
                 text: "Invite to Room"
             }
 
-            // Keeps the read receipts at the right edge even if the text can't be that wide.
             View {
                 width: Fill, height: Fit
-                content := Label {
-                    width: Fill,
-                    height: Fit
-                    flow: Flow.Right{wrap: true},
-                    margin: Inset{top: 2.5}
-                    padding: Inset{ top: 0.0, bottom: 0.0, left: 0.0, right: 0.0 }
-                    draw_text +: {
-                        text_style: SMALL_STATE_TEXT_STYLE {},
-                        color: (SMALL_STATE_TEXT_COLOR)
-                    }
-                    text: ""
-                }
-            }
+                flow: Right,
+                spacing: 5.0
 
-            avatar_row := StateEventAvatarRow {}
+                // Keeps the read receipts at the right edge even if the text can't be that wide.
+                View {
+                    width: Fill, height: Fit
+                    content := Label {
+                        width: Fill,
+                        height: Fit
+                        flow: Flow.Right{wrap: true},
+                        margin: Inset{top: 2.5}
+                        padding: Inset{ top: 0.0, bottom: 0.0, left: 0.0, right: 0.0 }
+                        draw_text +: {
+                            text_style: SMALL_STATE_TEXT_STYLE {},
+                            color: (SMALL_STATE_TEXT_COLOR)
+                        }
+                        text: ""
+                    }
+                }
+
+                avatar_row := StateEventAvatarRow {}
+            }
         }
     }
 
@@ -320,7 +339,7 @@ script_mod! {
             width: Fill,
             height: Fit
             // Align it with the avatar/content column (left padding that's the same width as a timestamp).
-            padding: Inset{ left: 64.5, top: 1.0, bottom: 1.0 }
+            padding: Inset{ left: #(TOGGLE_INDENT), top: 1.0, bottom: 1.0 }
 
             toggle := mod.widgets.GroupToggle {}
         }
@@ -333,39 +352,51 @@ script_mod! {
             padding: Inset{ left: 8.0, top: 2.0, bottom: 2.0, right: 10.0 }
             spacing: 5.0
 
-            left_container := View {
-                align: Align{x: 0.5, y: 0}
-                width: 50.0,
-                height: Fit
+            View {
+                width: Fit, height: Fit
+                flow: Right,
+                spacing: 5.0
 
-                timestamp := Timestamp {
-                    margin: Inset{top: 3.13} // puts its baseline on the state text's baseline
+                left_container := View {
+                    align: Align{x: 0.5, y: 0}
+                    width: 50.0,
+                    height: Fit
+
+                    timestamp := Timestamp {
+                        margin: Inset{top: 3.13} // puts its baseline on the state text's baseline
+                    }
                 }
-            }
 
-            participants := mod.widgets.AvatarStack {
-                margin +: { left: 1.5 }
+                participants := mod.widgets.AvatarStack {
+                    margin +: { left: 1.5 }
+                }
             }
 
             View {
                 width: Fill, height: Fit
-                summary := Label {
-                    width: Fill,
-                    height: Fit
-                    flow: Flow.Right{wrap: true},
-                    margin: Inset{top: 2.5}
-                    padding: 0
-                    max_lines: 3
-                    text_overflow: TextOverflow.Ellipsis
-                    draw_text +: {
-                        text_style: SMALL_STATE_TEXT_STYLE {},
-                        color: (SMALL_STATE_TEXT_COLOR)
-                    }
-                    text: ""
-                }
-            }
+                flow: Right,
+                spacing: 5.0
 
-            avatar_row := StateEventAvatarRow {}
+                View {
+                    width: Fill, height: Fit
+                    summary := Label {
+                        width: Fill,
+                        height: Fit
+                        flow: Flow.Right{wrap: true},
+                        margin: Inset{top: 2.5}
+                        padding: 0
+                        max_lines: 3
+                        text_overflow: TextOverflow.Ellipsis
+                        draw_text +: {
+                            text_style: SMALL_STATE_TEXT_STYLE {},
+                            color: (SMALL_STATE_TEXT_COLOR)
+                        }
+                        text: ""
+                    }
+                }
+
+                avatar_row := StateEventAvatarRow {}
+            }
         }
     }
 
@@ -1218,6 +1249,11 @@ impl Widget for StateEventGroupHeader {
     fn draw_walk(&mut self, cx: &mut Cx2d, scope: &mut Scope, walk: Walk) -> DrawStep {
         let summary = self.view.label(cx, ids!(summary));
         limit_line_width(cx, &summary);
+        let is_narrow = has_timestamps_above(cx);
+        set_narrow(cx, &self.view, is_narrow);
+        if let Some(mut toggle_row) = self.view.view(cx, ids!(toggle_row)).borrow_mut() {
+            toggle_row.layout.padding.left = if is_narrow { NARROW_TOGGLE_INDENT } else { TOGGLE_INDENT };
+        }
         self.view.draw_walk(cx, scope, walk)
     }
 }
@@ -1320,6 +1356,7 @@ impl Widget for GroupToggleLine {
         if let Some(mut arrow) = self.view.widget(cx, ids!(toggle_arrow)).borrow_mut::<ExpandArrow>() {
             arrow.set_pointing_up_no_animate();
         }
+        self.view.layout.padding.left = if has_timestamps_above(cx) { NARROW_TOGGLE_INDENT } else { TOGGLE_INDENT };
         self.view.draw_walk(cx, scope, walk)
     }
 }
@@ -1335,6 +1372,17 @@ impl GroupToggleLineRef {
     /// Returns whether this line was just clicked to collapse its group.
     pub fn toggled(&self, actions: &Actions) -> bool {
         was_toggled(self.widget_uid(), actions)
+    }
+}
+
+/// Puts the text of the given small event or group header below its timestamp and avatars in a narrow timeline,
+/// or else beside them, the next time it's drawn.
+fn set_narrow(cx: &mut Cx, event_view: &View, is_narrow: bool) {
+    if let Some(mut body) = event_view.view(cx, ids!(body)).borrow_mut() {
+        (body.layout.flow, body.layout.spacing) = if is_narrow { (Flow::Down, 0.0) } else { (Flow::right(), 5.0) };
+    }
+    if let Some(mut left_container) = event_view.view(cx, ids!(left_container)).borrow_mut() {
+        left_container.layout.align.x = if is_narrow { 0.0 } else { 0.5 };
     }
 }
 
@@ -1400,6 +1448,8 @@ impl Widget for SmallStateEvent {
         }
         let content = self.view.label(cx, ids!(content));
         limit_line_width(cx, &content);
+        let is_narrow = has_timestamps_above(cx);
+        set_narrow(cx, &self.view, is_narrow);
         self.view.draw_walk(cx, scope, walk)
     }
 

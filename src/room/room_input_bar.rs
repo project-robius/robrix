@@ -32,6 +32,27 @@ use crate::{block_user_modal::{BlockUserModalAction, BlockUserRequest}, home::{e
 use crate::room::{membership::RoomMembership, room_membership_footer::RoomMembershipFooterWidgetExt};
 use crate::room::reply_preview::CollapsiblePreviewWidgetRefExt;
 
+/// In a room that's narrower than this, the message input gets a row of its own above the buttons,
+/// since not even its placeholder "Message…" would fit beside them.
+const MIN_WIDTH_FOR_ONE_ROW: f64 = 260.0;
+/// The height that the message input and the buttons need, in one row or in two.
+const ONE_ROW_HEIGHT: f64 = 60.0;
+const TWO_ROWS_HEIGHT: f64 = 100.0;
+/// How much more that is once the two buttons inside the message input are stacked.
+const STACKED_BUTTONS_HEIGHT: f64 = 32.0;
+/// In a room that's too low for two rows, e.g., on a small phone that's held sideways, everything stays in one row,
+/// unless the room is narrower than this. Then the message input couldn't even show a word there.
+const MIN_WIDTH_FOR_ONE_LOW_ROW: f64 = 200.0;
+/// How tall the buttons are and how wide the "+" button is, including their margins.
+const BUTTON_ROW_HEIGHT: f64 = 48.0;
+const ADD_BUTTON_WIDTH: f64 = 47.0;
+const TEXT_INPUT_MARGIN_BOTTOM: f64 = 5.75;
+
+/// Returns the least height that a room of the given width needs to show its message input.
+pub fn min_room_height(width: f64) -> f64 {
+    if width < MIN_WIDTH_FOR_ONE_ROW { TWO_ROWS_HEIGHT } else { ONE_ROW_HEIGHT }
+}
+
 script_mod! {
     use mod.prelude.widgets.*
     use mod.widgets.*
@@ -65,6 +86,14 @@ script_mod! {
         banners_and_previews := View {
             width: Fill, height: Fit
             flow: Down
+            // This keeps the scroll bar on screen despite our -4 margins, without making the banners any narrower.
+            margin: Inset{right: 4}
+            padding: Inset{right: -4}
+            // Only the banners can be too tall for a small window, since a replying preview collapses to fit.
+            scroll_bars: mod.widgets.ScrollBars {
+                show_scroll_x: false show_scroll_y: true
+                scroll_bar_y.drag_scrolling: true
+            }
 
             // The top-most elements warn about any room member whose identity was reset,
             // and about a failed message that is holding up this room's send queue.
@@ -139,6 +168,7 @@ script_mod! {
             input_bar := View {
                 width: Fill,
                 height: Fit
+                // In a narrow room, `layout_input_bar()` changes this so that the text input goes above the buttons.
                 flow: Right
                 // Bottom-align everything to ensure that buttons always stick to the bottom
                 // even when the mentionable_text_input box is very tall.
@@ -149,37 +179,44 @@ script_mod! {
                     margin: Inset { top: 4, left: 4, right: 4, bottom: 5}
                 }
 
-                // A checkbox that enables TSP signing for the outgoing message.
-                // If TSP is not enabled, this will be an empty invisible view.
-                tsp_sign_checkbox := TspSignAnycastCheckbox {
-                    margin: Inset{bottom: 9, left: 6, right: 0}
+                tsp_sign_view := View {
+                    width: Fit, height: Fit
+                    // A checkbox that enables TSP signing for the outgoing message.
+                    // If TSP is not enabled, this will be an empty invisible view.
+                    tsp_sign_checkbox := TspSignAnycastCheckbox {
+                        margin: Inset{bottom: 9, left: 6, right: 0}
+                    }
                 }
 
                 mentionable_text_input := MentionableTextInput {
                     width: Fill,
                     margin: Inset {
                         top: 3, // add some space between the top border of the text input and the top border of the room input bar
-                        bottom: 5.75, // to line up the middle of the text input with the middle of the buttons
+                        bottom: #(TEXT_INPUT_MARGIN_BOTTOM), // to line up the middle of the text input with the middle of the buttons
                         left: 3, right: 3 // to give a bit of breathing room between the text input and the buttons on the sides
                     },
 
                     speech_text_input +: {
                         text_input +: {
-                            empty_text: "Message (in Markdown)…"
+                            // `layout_input_bar()` sets the empty text.
                             keep_focus_on_submit: true
                         }
                     }
                 }
 
-                send_message_button := RobrixPositiveIconButton {
-                    // Disabled by default; enabled when text is inputted
-                    enabled: false,
-                    hide_keyboard_on_tap: false
-                    padding: 8
-                    margin: Inset { top: 4, left: 4, right: 4, bottom: 5}
-                    spacing: 0,
-                    draw_icon +: { svg: (ICON_SEND) }
-                    icon_walk: Walk{width: 23, height: 23},
+                send_message_view := View {
+                    width: Fit, height: Fit
+                    align: Align{x: 1.0}
+                    send_message_button := RobrixPositiveIconButton {
+                        // Disabled by default; enabled when text is inputted
+                        enabled: false,
+                        hide_keyboard_on_tap: false
+                        padding: 8
+                        margin: Inset { top: 4, left: 4, right: 4, bottom: 5}
+                        spacing: 0,
+                        draw_icon +: { svg: (ICON_SEND) }
+                        icon_walk: Walk{width: 23, height: 23},
+                    }
                 }
             }
 
@@ -256,6 +293,8 @@ struct ChildRefs {
     input_bar: ViewRef,
     mentionable_text_input: MentionableTextInputRef,
     attachment_buttons: AttachmentButtonsRef,
+    tsp_sign_view: ViewRef,
+    send_message_view: ViewRef,
     send_message_button: ButtonRef,
     cancel_reply_button: ButtonRef,
     send_location_button: ButtonRef,
@@ -367,6 +406,10 @@ impl Widget for RoomInputBar {
                 inner.walk.height = Size::Fixed((target * remapped).max(0.0));
             }
         }
+
+        self.layout_input_bar(cx);
+        let room_size = cx.turtle().rect().size;
+        editing_pane.fit_into_room(cx, room_size);
 
         reply_preview_content.set_visible(cx, true);
 
@@ -677,6 +720,8 @@ impl RoomInputBar {
             input_bar: self.view.view(cx, ids!(input_bar)),
             mentionable_text_input: self.view.mentionable_text_input(cx, ids!(mentionable_text_input)),
             attachment_buttons: self.view.attachment_buttons(cx, ids!(attachment_buttons)),
+            tsp_sign_view: self.view.view(cx, ids!(tsp_sign_view)),
+            send_message_view: self.view.view(cx, ids!(send_message_view)),
             send_message_button: self.view.button(cx, ids!(send_message_button)),
             cancel_reply_button: self.view.button(cx, ids!(cancel_reply_button)),
             send_location_button: self.view.button(cx, ids!(location_preview.send_location_button)),
@@ -705,16 +750,52 @@ impl RoomInputBar {
         }
         if input_bar.visible() {
             let speech_text_input = mentionable_text_input.speech_text_input_ref();
-            let paddings_height = mentionable_text_input.borrow()
-                .map_or(0.0, |inner| inner.layout.padding.height())
+            let height_around_input = mentionable_text_input.borrow()
+                .map_or(0.0, |inner| inner.walk.margin.height() + inner.layout.padding.height())
                 + input_bar.borrow().map_or(0.0, |inner| inner.layout.padding.height());
-            let min_height = speech_text_input.get_min_height_for_ancestors(cx) + paddings_height;
+            let min_height = speech_text_input.get_min_height(cx) + height_around_input;
             // The buttons beside the text input can make the input bar even taller than that.
             let extra_text_height = mentionable_text_input.text_input_ref().area().rect(cx).size.y
                 - speech_text_input.get_min_text_input_height(cx);
             return min_height.max(self.input_bar_natural_height - extra_text_height.max(0.0)) + safe_area_padding;
         }
         notices_height
+    }
+
+    /// Places the message input beside the buttons, or in a row of its own above them if our room is narrow.
+    fn layout_input_bar(&mut self, cx: &mut Cx2d) {
+        let ChildRefs {
+            input_bar,
+            attachment_buttons,
+            tsp_sign_view,
+            mentionable_text_input,
+            send_message_view,
+            ..
+        } = self.child_refs(cx).clone();
+        let room_size = cx.turtle().rect().size;
+        let is_narrow = room_size.x < MIN_WIDTH_FOR_ONE_ROW;
+        let has_two_rows = is_narrow && (room_size.y >= TWO_ROWS_HEIGHT || room_size.x < MIN_WIDTH_FOR_ONE_LOW_ROW);
+        attachment_buttons.set_is_below_input(cx, has_two_rows);
+        let min_height = if has_two_rows { TWO_ROWS_HEIGHT } else { ONE_ROW_HEIGHT };
+        mentionable_text_input.speech_text_input_ref()
+            .set_can_stack_buttons(cx, room_size.y >= min_height + STACKED_BUTTONS_HEIGHT);
+        let empty_text = if room_size.x < utils::MIN_PHONE_WIDTH { "Message…" } else { "Message (in Markdown)…" };
+        let text_input = mentionable_text_input.text_input_ref();
+        if text_input.borrow().is_some_and(|input| input.empty_text() != empty_text) {
+            text_input.set_empty_text(cx, empty_text.to_string());
+        }
+        if let Some(mut inner) = input_bar.borrow_mut() {
+            inner.layout.flow = if has_two_rows { Flow::Overlay } else { Flow::right() };
+        }
+        if let Some(mut inner) = mentionable_text_input.borrow_mut() {
+            inner.walk.margin.bottom = if has_two_rows { BUTTON_ROW_HEIGHT } else { TEXT_INPUT_MARGIN_BOTTOM };
+        }
+        if let Some(mut inner) = tsp_sign_view.borrow_mut() {
+            inner.walk.margin.left = if has_two_rows { ADD_BUTTON_WIDTH } else { 0.0 };
+        }
+        if let Some(mut inner) = send_message_view.borrow_mut() {
+            inner.walk.width = if has_two_rows { Size::fill() } else { Size::fit() };
+        }
     }
 
     /// Runs the given slash command action within this room.

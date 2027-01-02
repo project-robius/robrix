@@ -9,8 +9,10 @@ script_mod! {
     // See also the preset variants below:
     //   RobrixPositiveIconButton, RobrixNegativeIconButton, RobrixNeutralIconButton.
     mod.widgets.RobrixIconButton = Button {
-        width: Fit,
+        width: Fit{max: "100%"},
         height: Fit,
+        // The text wraps, and then shrinks, if the button's parent is too narrow for it.
+        wrap_label: true
         spacing: 10,
         padding: 10,
         align: Align{x: 0, y: 0.5}
@@ -68,6 +70,7 @@ script_mod! {
             color_down: (COLOR_TEXT_ON_ACCENT)
             color_disabled: (COLOR_FG_DISABLED)
             text_style: mod.widgets.REGULAR_TEXT {font_size: 10},
+            shrink_to_fit: true
         }
         text: ""
     }
@@ -123,6 +126,23 @@ script_mod! {
             color: (COLOR_TEXT)
             color_hover: (COLOR_TEXT)
             color_down: (COLOR_TEXT)
+        }
+    }
+
+    // The "X" close button beside the title of a large modal, which shrinks in windows narrower than 250 points.
+    mod.widgets.LargeModalCloseButton = mod.widgets.RobrixIconButton {
+        width: "min(42px, 16.8vw)", height: "min(42px, 16.8vw)"
+        padding: 0
+        spacing: 0
+        align: Align{x: 0.5, y: 0.5}
+        icon_walk: Walk{width: "min(18px, 7.2vw)", height: "min(18px, 7.2vw)", margin: 0}
+        draw_icon.svg: (ICON_CLOSE)
+        draw_icon.color: (COLOR_TEXT_MUTED)
+        draw_bg +: {
+            border_size: 0
+            color: (COLOR_TRANSPARENT)
+            color_hover: (COLOR_FLAT_ICON_BUTTON_BG_HOVER)
+            color_down: (COLOR_FLAT_ICON_BUTTON_BG_DOWN)
         }
     }
 

@@ -45,6 +45,8 @@ script_mod! {
             pixel: fn() {
                 let pos = self.pos * self.rect_size;
                 let indent = self.indent_width;
+                // With a smaller indent, each vertical line moves left, so that the arm stays at least 12 points long.
+                let stem_offset = min(self.stem_offset, indent + self.elbow_end_offset - 12.0);
                 // `pos` is in logical points, so one device pixel is 1/dpi of it.
                 let dpi = max(self.draw_pass.dpi_factor, 0.0001);
                 let px = 1.0 / dpi;
@@ -75,7 +77,7 @@ script_mod! {
                     if f32(i) > self.level { break; }
 
                     // This level's vertical line, snapped to the pixel grid.
-                    let vx = floor((f32(i) * indent + self.stem_offset - 0.5 + self.rect_pos.x) * dpi + 0.5);
+                    let vx = floor((f32(i) * indent + stem_offset - 0.5 + self.rect_pos.x) * dpi + 0.5);
                     let stem_l = vx / dpi - self.rect_pos.x;
                     let stem_r = (vx + lw) / dpi - self.rect_pos.x;
                     let stem_x = clamp((min(stem_r, pos.x + hp) - max(stem_l, pos.x - hp)) / px, 0.0, 1.0);

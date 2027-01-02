@@ -99,10 +99,12 @@ script_mod! {
         draw_label +: {
             text_style: SETTINGS_REGULAR_TEXT_STYLE { font_size: 10 }
             color: (MESSAGE_TEXT_COLOR)
+            shrink_to_fit: true
         }
         draw_selected_label +: {
             text_style: SETTINGS_BOLD_TEXT_STYLE { font_size: 10 }
             color: (COLOR_TEXT_PURPLE)
+            shrink_to_fit: true
         }
     }
 }
