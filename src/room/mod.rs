@@ -20,6 +20,7 @@ pub mod pinned_messages_list;
 pub mod pinned_messages_strip;
 pub mod reply_preview;
 pub mod room_action_bar;
+pub mod room_badges;
 pub mod room_info;
 pub mod room_info_strip;
 pub mod room_members_list;
@@ -50,6 +51,7 @@ pub fn script_mod(vm: &mut ScriptVm) {
     pinned_messages_list::script_mod(vm);
     pinned_messages_strip::script_mod(vm);
     threads_list::script_mod(vm);
+    room_badges::script_mod(vm);
     room_info::script_mod(vm);
     pane_dock::script_mod(vm);
 }

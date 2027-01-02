@@ -2063,6 +2063,15 @@ impl RoomNameId {
         )
     }
 
+    /// Creates a new `RoomNameId` from a `Room` with the name that it had last, without working out its name again.
+    pub fn from_cached_name(room: &matrix_sdk::Room) -> Self {
+        Self::new(
+            get_name_or_alias(room.cached_display_name(), room.canonical_alias().as_deref(), &room.alt_aliases()),
+            room.room_id().to_owned(),
+            room.is_space(),
+        )
+    }
+
     /// Creates a new `RoomNameId` from a room or space within a space.
     ///
     /// `SpaceRoom` only has the SDK's computed name as a string, so we work out which kind of name it is.

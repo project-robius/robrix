@@ -856,8 +856,10 @@ impl RoomActionTooltip {
             Event::Actions(actions) => {
                 let target = buttons.into_iter().find_map(|(button, text)| {
                     let rect = button.area().clipped_rect(cx);
+                    // Unlike `as_button()`, this also works for widgets that wrap a button.
+                    let action = actions.find_widget_action(button.widget_uid());
                     (button.visible()
-                        && button.as_button().long_pressed(actions)
+                        && matches!(action.cast(), ButtonAction::LongPressed)
                         && rect.size.x > 0.0 && rect.size.y > 0.0
                     )
                     .then_some((button.widget_uid(), text, rect))
