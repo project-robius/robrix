@@ -205,6 +205,11 @@ impl Widget for RoomMembersList {
         if self.room_name_id.is_none() { return }
         self.view.handle_event(cx, event, scope);
 
+        // An overlay can take a row's hover-out event, so we un-hover it ourselves.
+        if let Event::ClearHover = event && self.hovered_index.take().is_some() {
+            self.redraw(cx);
+        }
+
         let Event::Actions(actions) = event else { return };
 
         if actions.iter().any(|a| a.downcast_ref::<UserVerificationStatesUpdated>().is_some()) {

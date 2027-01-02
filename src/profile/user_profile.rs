@@ -1091,6 +1091,8 @@ impl UserProfileSlidingPane {
         cx.set_key_focus(self.view.area());
         self.animator_play(cx, ids!(panel.show));
         self.view(cx, ids!(bg_view)).set_visible(cx, true);
+        // We cover what the user clicked to open us, so it never gets the hover-out event.
+        cx.clear_all_hovers();
 
         self.view.button(cx, ids!(close_button)).reset_hover(cx);
         self.view.button(cx, ids!(direct_message_button)).reset_hover(cx);
