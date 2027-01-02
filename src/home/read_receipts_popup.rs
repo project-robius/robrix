@@ -117,6 +117,8 @@ pub struct ReadReceiptsPopup {
     #[rust] hovered_index: Option<usize>,
     /// Held while this popup is shown, so it receives Escape/Back cancel events.
     #[rust] cancel_scope: Option<CancelScope>,
+    /// The click that opened this popup. If it was a double-click, its second click shouldn't do anything in here.
+    #[rust] opening_click: OpeningClick,
 }
 
 impl ScriptHook for ReadReceiptsPopup {
@@ -136,6 +138,9 @@ impl Widget for ReadReceiptsPopup {
             if let Event::NextFrame(_) = event {
                 self.view.handle_event(cx, event, scope);
             }
+            return;
+        }
+        if self.opening_click.takes(cx, event, self.view.area()) {
             return;
         }
         self.view.handle_event(cx, event, scope);
@@ -261,6 +266,7 @@ impl ReadReceiptsPopup {
 
         self.visible = true;
         self.cancel_scope = Some(self.begin_cancel_scope(cx));
+        self.opening_click = OpeningClick::new(cx);
         cx.set_key_focus(self.view.area());
         self.redraw(cx);
     }

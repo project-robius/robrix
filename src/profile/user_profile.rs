@@ -593,10 +593,15 @@ pub struct UserProfileSlidingPane {
     /// Held while this pane is shown such that `Escape` closes this pane.
     /// This scope is dropped when the pane starts animating out or is reset.
     #[rust] cancel_scope: Option<CancelScope>,
+    /// The click that opened this pane. If it was a double-click, its second click shouldn't do anything in here.
+    #[rust] opening_click: OpeningClick,
 }
 
 impl Widget for UserProfileSlidingPane {
     fn handle_event(&mut self, cx: &mut Cx, event: &Event, scope: &mut Scope) {
+        if self.cancel_scope.is_some() && self.opening_click.takes(cx, event, self.view.area()) {
+            return;
+        }
         if self.is_animating_out && utils::is_interactive_hit_event(event) {
             // Our view covers the whole room and would take its input, so only the panel that's sliding out gets this.
             self.view(cx, ids!(main_content)).handle_event(cx, event, scope);
@@ -1077,6 +1082,7 @@ impl UserProfileSlidingPane {
     pub fn show(&mut self, cx: &mut Cx) {
         self.visible = true;
         self.cancel_scope = Some(self.begin_cancel_scope(cx));
+        self.opening_click = OpeningClick::new(cx);
         self.is_animating_out = false;
         cx.set_key_focus(self.view.area());
         self.animator_play(cx, ids!(panel.show));

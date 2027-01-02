@@ -145,6 +145,8 @@ pub struct LoadingPane {
     #[rust] orig_key_focus_area: Option<Area>,
     /// Hold a cancel scope while this pane is shown, so it receives Escape/Back cancel events.
     #[rust] cancel_scope: Option<CancelScope>,
+    /// The click that opened this pane. If it was a double-click, its second click shouldn't do anything in here.
+    #[rust] opening_click: OpeningClick,
 }
 
 
@@ -163,6 +165,9 @@ impl Widget for LoadingPane {
         self.visible = !matches!(self.state, LoadingPaneState::None);
         if !self.visible {
             self.cancel_scope = None;
+            return;
+        }
+        if self.opening_click.takes(cx, event, self.view.area()) {
             return;
         }
         self.view.handle_event(cx, event, scope);
@@ -316,6 +321,7 @@ impl LoadingPane {
             self.cancel_scope = None;
         } else if self.cancel_scope.is_none() {
             self.cancel_scope = Some(self.begin_cancel_scope(cx));
+            self.opening_click = OpeningClick::new(cx);
         }
         self.populate(cx);
     }
