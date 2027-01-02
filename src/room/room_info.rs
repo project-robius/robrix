@@ -197,7 +197,7 @@ script_mod! {
             }
             notification_mode_dropdown := mod.widgets.RobrixSettingsDropDown {
                 width: Fill {max: 320}
-                margin: Inset{left: 6, top: 4, bottom: 12}
+                margin: Inset{left: 6, top: 4, right: 6, bottom: 12}
                 popup_min_width: 220
             }
 
