@@ -297,7 +297,7 @@ fn text_preview_of_poll(question: &str) -> TextPreview {
 
 /// Returns an HTML preview of a poll that also shows how many people voted, or which answers won once it has ended.
 ///
-/// The given poll must come from a timeline, since the SDK doesn't know a poll's votes anywhere else.
+/// The given poll must include its votes, which the SDK's `LatestEventValue` doesn't.
 pub fn text_preview_of_poll_with_votes(poll: &PollData) -> TextPreview {
     let label = if poll.has_ended { "[Poll ended]" } else { "[Poll]" };
     let mut text = format!("{label}: {}", escape_single_line(&poll.question));
