@@ -6,7 +6,7 @@ use std::{borrow::Cow, cell::RefCell, ops::{DerefMut, Range}, path::PathBuf, syn
 use bitflags::bitflags;
 use hashbrown::{HashMap, HashSet};
 use imbl::Vector;
-use makepad_widgets::{image_cache::ImageBuffer, makepad_platform::event::finger::{ScrollPhase, TAP_COUNT_DISTANCE, TouchState}, *};
+use makepad_widgets::{image_cache::ImageBuffer, makepad_draw::turtle::RowAlign, makepad_platform::event::finger::{ScrollPhase, TAP_COUNT_DISTANCE, TouchState}, *};
 use matrix_sdk::reqwest::StatusCode;
 use matrix_sdk::{
     RoomState, media::{MediaFormat, MediaRequestParameters}, room::{RoomMember, reply::{EnforceThread, Reply}}, serde_helpers::extract_bundled_thread, ruma::{
@@ -28,7 +28,7 @@ use ruma::{MilliSecondsSinceUnixEpoch, OwnedUserId, api::client::receipt::create
 
 use matrix_sdk_ui::sync_service::State;
 use crate::{
-    app::{AppState, AppStateAction, PositiveConfirmationModalAction, SelectedRoom}, event_preview::{plaintext_body_of_timeline_item, text_preview_of_thread_reply, text_preview_of_timeline_item}, home::{edited_indicator::EditedIndicatorWidgetRefExt, invite_modal::InviteModalAction, link_preview::{LinkPreviewCache, LinkPreviewRef, LinkPreviewWidgetRefExt}, loading_pane::LoadingPaneWidgetExt, message_shield::MessageShieldWidgetRefExt, navigation_tab_bar::NavigationBarAction, read_receipts_popup::ShowReadReceiptsAction, room_image_viewer::{fetch_full_image_for_viewer, get_image_file_details, open_mxc_media}, rooms_list::{RoomsListAction, RoomsListRef, RoomsListUpdate, enqueue_rooms_list_update}, rooms_list_header::{RoomsListHeaderAction, SyncStatus, get_sync_status}, tombstone_footer::SuccessorRoomDetails}, media_cache::{get_image_cache_key, MediaCache, MediaCacheEntry}, moderation::ReportTarget, moderation_modal::{ModerationModalAction, ModerationRequest}, notifications::{RejectedEdit, TappedTimeline, TappedTimelineShown}, profile::{
+    app::{AppState, AppStateAction, PositiveConfirmationModalAction, SelectedRoom}, event_preview::{plaintext_body_of_timeline_item, text_preview_of_thread_reply, text_preview_of_timeline_item}, home::{edited_indicator::EditedIndicatorWidgetRefExt, invite_modal::InviteModalAction, link_preview::{LinkPreviewCache, LinkPreviewRef, LinkPreviewWidgetRefExt}, loading_pane::LoadingPaneWidgetExt, message_shield::{MessageShieldWidgetExt, MessageShieldWidgetRefExt}, navigation_tab_bar::NavigationBarAction, read_receipts_popup::ShowReadReceiptsAction, room_image_viewer::{fetch_full_image_for_viewer, get_image_file_details, open_mxc_media}, rooms_list::{RoomsListAction, RoomsListRef, RoomsListUpdate, enqueue_rooms_list_update}, rooms_list_header::{RoomsListHeaderAction, SyncStatus, get_sync_status}, tombstone_footer::SuccessorRoomDetails}, media_cache::{get_image_cache_key, MediaCache, MediaCacheEntry}, moderation::ReportTarget, moderation_modal::{ModerationModalAction, ModerationRequest}, notifications::{RejectedEdit, TappedTimeline, TappedTimelineShown}, profile::{
         user_profile::{RoomMembershipInfo, ShowUserProfileAction, UserProfile, UserProfileAndRoomId, UserProfilePaneAction, UserProfilePaneInfo, UserProfileSlidingPaneRef, UserProfileSlidingPaneWidgetExt},
         user_profile_cache::{self, CachedName},
         user_verification_cache::{UserVerificationStatesUpdated, get_or_fetch_user_verification_state},
@@ -53,7 +53,7 @@ use crate::home::unread_jumps::{PILL_SPACING, UnreadJumps, UnreadPillsRef, Unrea
 use crate::home::state_event_group::{self, StateEventGroupHeaderWidgetRefExt, StateEventGroups};
 use crate::home::small_state_event::{populate_small_state_event, populate_group_summary_item};
 use crate::home::room_creation_item::{get_creation_item_to_redraw, populate_room_creation_item};
-use crate::home::timeline_items::{ChangedItems, GroupEdge, ItemDraw, PendingKnocks, TimelineInfo, date_divider_text, divider_span_end, event_closest_to, goes_back_to, index_of_event, index_of_timeline_event, is_continued_by_next_message, is_timeline_event, item_draw, uses_compact_view};
+use crate::home::timeline_items::{ChangedItems, GroupEdge, ItemDraw, PendingKnocks, TimelineInfo, date_divider_text, divider_span_end, event_closest_to, goes_back_to, has_timestamps_above, index_of_event, index_of_timeline_event, is_continued_by_next_message, is_timeline_event, item_draw, uses_compact_view};
 use crate::room::{
     membership::{RoomMembership, RoomMembershipChanged, get_or_fetch_room_membership, get_room_membership},
     pane_dock::{RoomPaneDockAction, RoomPaneDockWidgetExt, RoomPaneDockWidgetRefExt, SavedRoomPane},
@@ -143,6 +143,9 @@ const ACTION_BAR_EXTRA_GAP: f64 = 10.0;
 /// Any further, and it would cover the timestamp of the message above.
 const ACTION_BAR_MAX_OVERHANG: f64 = 12.0;
 
+/// What the top of a timeline says while earlier messages are being loaded, and what it says if that doesn't fit on one line.
+const LOADING_TEXT: &str = "Loading earlier messages...";
+const SHORT_LOADING_TEXT: &str = "Loading...";
 /// How far the text of a `LoadingMessagesLabel` is from the sides of that label, and how far its middle is from the top.
 const LOADING_TEXT_MARGIN: f64 = 30.0;
 const LOADING_TEXT_CENTER: f64 = 28.0;
@@ -194,9 +197,9 @@ script_mod! {
         // The first slot holds the download button, which becomes a cancel button
         // while downloading, and an open button once the attachment has been downloaded.
         download_button := RobrixIconButton {
-            width: Fit{min: FitBound.Abs(#(DOWNLOAD_SLOT_MIN_WIDTH))}
-            height: mod.widgets.SETTINGS_BUTTON_HEIGHT,
-            padding: Inset{left: 12, right: 12}
+            width: Fit{min: "min(" + #(DOWNLOAD_SLOT_MIN_WIDTH) + "px, 80vw)", max: "100%"}
+            min_height: mod.widgets.SETTINGS_BUTTON_HEIGHT,
+            padding: Inset{top: 10, bottom: 10, left: 12, right: 12}
             margin: 0
             align: Align{x: 0.5, y: 0.5}
             draw_icon.svg: (ICON_DOWNLOAD)
@@ -206,9 +209,9 @@ script_mod! {
 
         cancel_download_button := RobrixNegativeIconButton {
             visible: false,
-            width: Fit{min: FitBound.Abs(#(DOWNLOAD_SLOT_MIN_WIDTH))}
-            height: mod.widgets.SETTINGS_BUTTON_HEIGHT,
-            padding: Inset{left: 12, right: 12}
+            width: Fit{min: "min(" + #(DOWNLOAD_SLOT_MIN_WIDTH) + "px, 80vw)", max: "100%"}
+            min_height: mod.widgets.SETTINGS_BUTTON_HEIGHT,
+            padding: Inset{top: 10, bottom: 10, left: 12, right: 12}
             margin: 0
             align: Align{x: 0.5, y: 0.5}
             draw_icon.svg: (ICON_CLOSE)
@@ -218,9 +221,9 @@ script_mod! {
 
         open_button := RobrixIconButton {
             visible: false,
-            width: Fit{min: FitBound.Abs(#(DOWNLOAD_SLOT_MIN_WIDTH))}
-            height: mod.widgets.SETTINGS_BUTTON_HEIGHT,
-            padding: Inset{left: 12, right: 12}
+            width: Fit{min: "min(" + #(DOWNLOAD_SLOT_MIN_WIDTH) + "px, 80vw)", max: "100%"}
+            min_height: mod.widgets.SETTINGS_BUTTON_HEIGHT,
+            padding: Inset{top: 10, bottom: 10, left: 12, right: 12}
             margin: 0
             align: Align{x: 0.5, y: 0.5}
             draw_icon.svg: (ICON_EXTERNAL_LINK)
@@ -230,9 +233,9 @@ script_mod! {
 
         // The second slot holds the share button, which becomes a cancel button while sharing.
         share_button := RobrixIconButton {
-            width: Fit{min: FitBound.Abs(#(SHARE_SLOT_MIN_WIDTH))}
-            height: mod.widgets.SETTINGS_BUTTON_HEIGHT,
-            padding: Inset{left: 12, right: 12}
+            width: Fit{min: "min(" + #(SHARE_SLOT_MIN_WIDTH) + "px, 80vw)", max: "100%"}
+            min_height: mod.widgets.SETTINGS_BUTTON_HEIGHT,
+            padding: Inset{top: 10, bottom: 10, left: 12, right: 12}
             margin: 0
             align: Align{x: 0.5, y: 0.5}
             draw_icon.svg: (ICON_SHARE)
@@ -242,9 +245,9 @@ script_mod! {
 
         cancel_share_button := RobrixNegativeIconButton {
             visible: false,
-            width: Fit{min: FitBound.Abs(#(SHARE_SLOT_MIN_WIDTH))}
-            height: mod.widgets.SETTINGS_BUTTON_HEIGHT,
-            padding: Inset{left: 12, right: 12}
+            width: Fit{min: "min(" + #(SHARE_SLOT_MIN_WIDTH) + "px, 80vw)", max: "100%"}
+            min_height: mod.widgets.SETTINGS_BUTTON_HEIGHT,
+            padding: Inset{top: 10, bottom: 10, left: 12, right: 12}
             margin: 0
             align: Align{x: 0.5, y: 0.5}
             draw_icon.svg: (ICON_CLOSE)
@@ -299,11 +302,13 @@ script_mod! {
         visible: false
         width: Fill,
         height: Fit
-        flow: Right,
-        align: Align{x: 0.0, y: 0.5}
+        // The latest reply goes below the number of replies if there's too little room beside it.
+        flow: Flow.Right{wrap: true, row_align: RowAlign.Center}
         spacing: 5.0
+        wrap_spacing: 5.0
         margin: Inset{ top: 5.0 }
-        padding: 12,
+        padding: Inset{left: 18, right: 12, top: 12, bottom: 12}
+        max_side_padding: "9%"
         cursor: MouseCursor.Hand
 
         show_bg: true
@@ -315,15 +320,18 @@ script_mod! {
         }
 
         thread_summary_count := Label {
-            width: Fit,
+            width: Fit{max: "100%"}, max_lines: 1
+            padding +: { left: 0 }
             draw_text +: {
                 text_style: USERNAME_TEXT_STYLE { font_size: 11 }
                 color: (mod.widgets.COLOR_THREAD_SUMMARY_REPLY_COUNT)
+                shrink_to_fit: true
             }
             text: ""
         }
 
-        Icon {
+        thread_summary_icon := Icon {
+            is_optional: true
             width: Fit, height: Fit,
             align: Align{x: 0.5, y: 0.5}
             draw_icon +: {
@@ -334,7 +342,7 @@ script_mod! {
         }
 
         thread_summary_latest_view := View {
-            width: Fill, height: Fit
+            width: Fill{min: 70}, max_width: "100%", height: Fit
             thread_summary_latest := MessageHtml {
                 max_lines: 2
                 text_overflow: Ellipsis
@@ -765,6 +773,7 @@ script_mod! {
         draw_text +: {
             text_style: MESSAGE_TEXT_STYLE { font_size: 10 },
             color: (TIMESTAMP_TEXT_COLOR)
+            shrink_to_fit: true
         }
     }
 
@@ -781,7 +790,7 @@ script_mod! {
         draw_bg.color: (COLOR_TIMELINE_LOADING_BG), // mostly opaque light green
 
         label := mod.widgets.LoadingMessagesLabel {
-            text: "Loading earlier messages..."
+            text: #(LOADING_TEXT)
         }
     }
 
@@ -2093,8 +2102,11 @@ impl Widget for RoomScreen {
         }
 
         self.update_top_space_visibility(cx);
-        let header_bottom = (!effective_is_desktop(cx)).then(|| cx.peek_walk_turtle(walk).pos.y);
-        self.update_pinned_messages_strip(cx, scope.data.get::<AppState>(), header_bottom);
+        let rect = cx.peek_walk_turtle(walk);
+        let header_bottom = (!effective_is_desktop(cx)).then_some(rect.pos.y);
+        // The soft keyboard covers the bottom of the room.
+        let room_size = rect.size - dvec2(0.0, cx.keyboard.virtual_keyboard_height());
+        self.update_pinned_messages_strip(cx, scope.data.get::<AppState>(), room_size, header_bottom);
         let RoomScreenWidgetRefs {
             portal_list, top_space, jump_to_bottom_button, unread_pills, pinned_messages_strip, room_input_bar, input_bar_glow, background, room_info_strip, typing_notice, ..
         } = self.cached_widget_refs(cx);
@@ -2471,10 +2483,11 @@ impl RoomScreen {
     fn show_room_input_popup_menu(&mut self, cx: &mut Cx, button_rect: Rect) {
         let popup_menu = self.room_input_popup_menu(cx, ids!(room_input_popup_menu));
         let room_screen_rect = self.view(cx, ids!(room_screen_wrapper)).area().rect(cx);
+        let space_beside = button_rect.pos.x - room_screen_rect.pos.x;
         let margin = Inset {
-            left: button_rect.pos.x - room_screen_rect.pos.x,
+            left: space_beside,
             top: 0.0,
-            right: 0.0,
+            right: space_beside,
             // The menu adds the bottom safe area itself, as opening it can close the soft keyboard in front of that area.
             bottom: room_screen_rect.pos.y + room_screen_rect.size.y
                 - utils::bottom_safe_area_overlap(cx, room_screen_rect)
@@ -2482,10 +2495,7 @@ impl RoomScreen {
                 + 9.0
         };
 
-        if let Some(mut main_content) = popup_menu.view(cx, ids!(main_content)).borrow_mut() {
-            main_content.walk.margin = margin;
-        }
-        popup_menu.show(cx);
+        popup_menu.show(cx, margin);
         self.view.redraw(cx);
     }
 
@@ -4277,12 +4287,12 @@ impl RoomScreen {
     /// Has the strip at the top show this room's pinned messages, and makes room for it above the timeline.
     ///
     /// This must happen right before both of them are drawn.
-    fn update_pinned_messages_strip(&mut self, cx: &mut Cx, app_state: Option<&AppState>, header_bottom: Option<f64>) {
+    fn update_pinned_messages_strip(&mut self, cx: &mut Cx, app_state: Option<&AppState>, room_size: Vec2d, header_bottom: Option<f64>) {
         let RoomScreenWidgetRefs { pinned_messages_strip, pinned_messages_space, .. } = self.cached_widget_refs(cx);
         // A thread's messages aren't what the room's pinned messages are about.
         let height = if let Some(TimelineKind::MainRoom { room_id }) = self.timeline_kind.as_ref() {
             let is_minimized = app_state.is_some_and(|app_state| app_state.minimized_pinned_messages.contains_key(room_id));
-            pinned_messages_strip.update(cx, room_id, &self.pinned_events, is_minimized, header_bottom)
+            pinned_messages_strip.update(cx, room_id, &self.pinned_events, is_minimized, room_size, header_bottom)
         } else {
             0.0
         };
@@ -8023,7 +8033,8 @@ fn populate_thread_root_summary(
             };
             fully_drawn = cached_name.was_found();
             let sender_name = cached_name.as_deref().unwrap_or(embedded_event.sender.as_str());
-            text_preview_of_thread_reply(&embedded_event.sender, sender_name, Some(&embedded_event.content)).into()
+            let preview = text_preview_of_thread_reply(&embedded_event.sender, sender_name, Some(&embedded_event.content));
+            utils::replace_linebreaks_separators(&preview, true).into_owned().into()
         }
         (_, Some(preview)) => {
             fully_drawn = true;
@@ -8677,9 +8688,11 @@ impl Widget for Message {
         let is_mention = self.details.as_ref().is_some_and(|d| d.should_be_highlighted);
         self.view.draw_bg.set_dyn_instance(cx, id!(mention), &[if is_mention { 1.0 } else { 0.0 }]);
         self.view.draw_bg.set_dyn_instance(cx, id!(in_bubble), &[if self.bubble_style.is_some() { 1.0 } else { 0.0 }]);
+        let is_narrow = has_timestamps_above(cx);
         if self.is_on_right {
             let timeline_width = cx.turtle().inner_width();
-            self.set_left_gutter(cx, LEFT_GUTTER_MIN_WIDTH.max(timeline_width * LEFT_GUTTER_FRACTION));
+            let min_width = if is_narrow { 0.0 } else { LEFT_GUTTER_MIN_WIDTH };
+            self.set_left_gutter(cx, min_width.max(timeline_width * LEFT_GUTTER_FRACTION));
         }
 
         // A swipe moves us to the left of where we belong, without changing our width.
@@ -8693,7 +8706,11 @@ impl Widget for Message {
                 if let Some(mut thread_summary) = self.thread_root_summary_view(cx).borrow_mut() {
                     thread_summary.walk.max_width = MaxTextWidth::current_bound(cx);
                 }
-                self.view.draw_walk(cx, scope, walk)
+                if is_narrow {
+                    self.draw_narrow(cx, scope, walk)
+                } else {
+                    self.view.draw_walk(cx, scope, walk)
+                }
             }
         };
         if step.is_done() {
@@ -8719,6 +8736,85 @@ impl Message {
         self.view.children.push((id!(speech_bubble), (*bubble).clone()));
         let step = self.view.draw_walk(cx, scope, walk);
         self.view.children = children;
+        step
+    }
+
+    /// Draws our view for a narrow timeline, where the timestamp (and anything else beneath it) is above our content
+    /// instead of beside it.
+    fn draw_narrow(&mut self, cx: &mut Cx2d, scope: &mut Scope, walk: Walk) -> DrawStep {
+        /// The bar of a reply preview is in line with our text, and the preview leaves just enough room for the bar's curved end.
+        const REPLY_MARGIN: f64 = -4.0;
+        const REPLY_PADDING: f64 = 18.0;
+        /// The space between the sender's avatar, which is in line with our text too, and their name.
+        const AVATAR_SPACING: f64 = 8.0;
+
+        let is_on_right = self.is_on_right;
+        let mirrored = |mut inset: Inset| {
+            if is_on_right {
+                utils::mirror_inset(&mut inset);
+            }
+            inset
+        };
+        let reply = self.replied_to_message_view(cx);
+        let header = self.view.view(cx, ids!(header));
+        let avatar_box = self.view.view(cx, ids!(header.avatar_box));
+        let body = self.view.view(cx, ids!(body));
+        let profile = self.view.view(cx, ids!(body.profile));
+        let pinned_badge = self.view.view(cx, ids!(profile.pinned_badge));
+        let edited_indicator = self.view.lazy_view(cx, ids!(profile.edited_indicator)).content().as_edited_indicator();
+        let message_shield = self.view.message_shield(cx, ids!(profile.message_shield));
+
+        // Our template is for how we're usually drawn, so we only change our layout until we've been drawn.
+        let mut swap_layout = {
+            let (mut reply_margin, mut reply_padding) = (REPLY_MARGIN, REPLY_PADDING);
+            // The name has enough space after it already.
+            let mut header_padding = mirrored(Inset { left: 8.0, ..Inset::default() });
+            let mut avatar_margin = avatar_box.borrow().map(|view| view.walk.margin).unwrap_or_default();
+            let sides = mirrored(Inset { right: AVATAR_SPACING, ..Inset::default() });
+            (avatar_margin.left, avatar_margin.right) = (sides.left, sides.right);
+            let mut body_flow = Flow::Down;
+            let mut profile_walk = Walk { margin: Inset { bottom: 2.0, ..Inset::default() }, ..Walk::fill_fit() };
+            let mut profile_layout = Layout {
+                flow: Flow::Right { row_align: RowAlign::Center, wrap: true },
+                spacing: 6.0,
+                align: Align { x: if is_on_right { 1.0 } else { 0.0 }, y: 0.0 },
+                ..Layout::default()
+            };
+            let mut indicator_walks = [Walk::fit(); 3];
+            move |cx: &mut Cx2d| {
+                reply.swap_indent(cx, &mut reply_margin, &mut reply_padding);
+                if let Some(mut header) = header.borrow_mut() {
+                    std::mem::swap(&mut header.layout.padding, &mut header_padding);
+                }
+                if let Some(mut avatar_box) = avatar_box.borrow_mut() {
+                    std::mem::swap(&mut avatar_box.walk.margin, &mut avatar_margin);
+                }
+                if let Some(mut body) = body.borrow_mut() {
+                    std::mem::swap(&mut body.layout.flow, &mut body_flow);
+                    // The timestamp is usually last on the right side.
+                    if is_on_right {
+                        body.children.reverse();
+                    }
+                }
+                if let Some(mut profile) = profile.borrow_mut() {
+                    std::mem::swap(&mut profile.walk, &mut profile_walk);
+                    std::mem::swap(&mut profile.layout, &mut profile_layout);
+                }
+                let [pinned_walk, edited_walk, shield_walk] = &mut indicator_walks;
+                if let Some(mut badge) = pinned_badge.borrow_mut() {
+                    std::mem::swap(&mut badge.walk, pinned_walk);
+                }
+                if let Some(mut edited) = edited_indicator.borrow_mut() {
+                    std::mem::swap(&mut edited.walk, edited_walk);
+                }
+                if let Some(mut shield) = message_shield.borrow_mut() {
+                    std::mem::swap(&mut shield.walk, shield_walk);
+                }
+            }
+        };
+        swap_layout(cx);
+        let step = self.view.draw_walk(cx, scope, walk);
+        swap_layout(cx);
         step
     }
 
@@ -8959,12 +9055,18 @@ impl Message {
             rect.pos.x -= ACTION_BAR_EXTRA_GAP;
             rect.size.x += ACTION_BAR_EXTRA_GAP;
         }
-        // The avatar is right above the timestamp.
-        let timestamp = self.view.view(cx, ids!(body.profile)).area().rect(cx);
-        avoid.push(Rect {
-            pos: dvec2(timestamp.pos.x, message_rect.pos.y),
-            size: dvec2(timestamp.size.x, message_rect.size.y),
-        });
+        let timestamp_view = self.view.view(cx, ids!(body.profile)).area().rect(cx);
+        if timestamp_view.size.x < message_rect.size.x * 0.5 {
+            // The avatar is right above the timestamp.
+            avoid.push(Rect {
+                pos: dvec2(timestamp_view.pos.x, message_rect.pos.y),
+                size: dvec2(timestamp_view.size.x, message_rect.size.y),
+            });
+        } else {
+            // In a narrow timeline, the timestamp has its own line above the content, which is as wide as us.
+            avoid.push(self.view.view(cx, ids!(header.avatar_box)).area().rect(cx));
+            avoid.push(self.view.widget(cx, ids!(body.profile.timestamp)).area().rect(cx));
+        }
         avoid
     }
 
@@ -9425,10 +9527,21 @@ fn draw_message_swipe_icons(cx: &mut Cx2d, portal_list: &PortalListRef) {
 ///
 /// Without any pills, the text goes next to the `bubble` with the pinned messages (if any), or beneath it if there's not enough room.
 fn place_top_space_text(cx: &mut Cx, top_space: &ViewRef, viewport: Rect, pills_height: f64, bubble: Option<Rect>) {
+    let label = top_space.label(cx, ids!(label));
+    let mut width_of = |text: &str| label.borrow().map_or(0.0, |label| utils::unwrapped_text_width(cx, &label.draw_text, text));
+    let mut text = LOADING_TEXT;
+    let mut text_width = width_of(text);
+    if 2.0 * LOADING_TEXT_MARGIN + text_width > viewport.size.x {
+        text = SHORT_LOADING_TEXT;
+        text_width = width_of(text);
+    }
+    let is_new_text = label.text() != text;
+    if is_new_text {
+        label.set_text(cx, text);
+    }
+
     let mut padding = Inset { top: pills_height, ..Default::default() };
     if pills_height == 0.0 && let Some(bubble) = bubble {
-        let text_width = top_space.label(cx, ids!(label)).borrow()
-            .map_or(0.0, |label| utils::unwrapped_text_width(cx, &label.draw_text, &label.text()));
         let free_width = bubble.pos.x - PILL_SPACING - viewport.pos.x;
         if LOADING_TEXT_MARGIN + text_width <= free_width {
             padding.top = bubble.center().y - viewport.pos.y - LOADING_TEXT_CENTER;
@@ -9442,7 +9555,7 @@ fn place_top_space_text(cx: &mut Cx, top_space: &ViewRef, viewport: Rect, pills_
     padding.top += STRIP_CORNER_HEIGHT;
     if let Some(mut top_space) = top_space.borrow_mut() {
         let old = std::mem::replace(&mut top_space.layout.padding, padding);
-        if [old.top, old.right, old.bottom] != [padding.top, padding.right, padding.bottom] {
+        if is_new_text || [old.top, old.right, old.bottom] != [padding.top, padding.right, padding.bottom] {
             // The top space is drawn before the pills are updated, so it has to be drawn again.
             cx.redraw_area_in_draw(top_space.area());
         }

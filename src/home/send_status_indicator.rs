@@ -519,6 +519,18 @@ impl SendStatusIndicatorRef {
         self.borrow().is_some_and(|inner| inner.info.as_ref().is_some_and(SendStatusInfo::is_shown))
     }
 
+    /// Returns how wide this indicator and its margin are on one line, or zero if it doesn't show anything.
+    pub fn one_line_width(&self, cx: &mut Cx) -> f64 {
+        let Some(inner) = self.borrow() else { return 0.0 };
+        let Some(info) = inner.info.as_ref().filter(|info| info.is_shown()) else { return 0.0 };
+        let label_width = match &inner.label_widget {
+            Some((_, label)) if info.label().is_some() => label.borrow()
+                .map_or(0.0, |label| utils::unwrapped_text_width(cx, &label.draw_text, &label.text())),
+            _ => 0.0,
+        };
+        label_width + ICON_WITH_SPACING + inner.walk.margin.width()
+    }
+
     /// Whether `abs` is within this indicator's hit area and it has a tooltip to show there.
     pub fn has_tooltip_at(&self, cx: &Cx, abs: DVec2) -> bool {
         let Some(inner) = self.borrow() else { return false };

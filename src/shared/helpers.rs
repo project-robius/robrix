@@ -230,6 +230,30 @@ script_mod! {
         draw_bg.color: (COLOR_DIVIDER_DARK)
     }
 
+    // A light divider between the items of a side pane, with round ends.
+    mod.widgets.PaneItemDivider = View {
+        width: Fill, height: 2
+        show_bg: true
+        draw_bg +: {
+            color: (COLOR_DIVIDER)
+            pixel: fn() {
+                // This is in screen pixels. The line is a whole number of them thick, so that all of these lines look the same.
+                let dpi = max(self.draw_pass.dpi_factor, 0.0001)
+                let p = self.pos * self.rect_size * dpi
+                let radius = 0.5 * max(floor(1.5 * dpi + 0.5), 1.0)
+                let y = floor(p.y) + 0.5 - radius
+                if abs(y) > radius {
+                    return #0000
+                }
+                // The ends are as soft as the edges of an `Sdf2d` shape, so that they line up with the button or avatar above them.
+                let end = radius - sqrt(radius * radius - y * y)
+                let x = min(p.x, self.rect_size.x * dpi - p.x)
+                let alpha = self.color.a * clamp((x - end) * 0.7071, 0.0, 1.0)
+                return vec4(self.color.rgb * alpha, alpha)
+            }
+        }
+    }
+
     mod.widgets.Filler = View { width: Fill, height: Fill }
 
     mod.widgets.FillerX = View { width: Fill, height: Fit }
@@ -294,6 +318,8 @@ script_mod! {
         height: Fit { max: FitBound.Rel{base: Base.Full, factor: 1.0} }
         margin: (mod.widgets.MODAL_MARGIN)
         padding: Inset{top: 30, right: 25, bottom: 20, left: 25}
+        // Below 320 points, the narrowest phone's width, the sides shrink along with the window.
+        max_side_padding: "8%"
         flow: Down
 
         // Make the modal scrollable for cases when it's too tall for the app window.
@@ -331,8 +357,12 @@ script_mod! {
         draw_text +: {
             text_style: TITLE_TEXT {font_size: 13},
             color: (COLOR_TEXT_TITLE)
+            shrink_to_fit: true
         }
     }
+
+    // The width of a modal's buttons, so that short ones aren't too small.
+    mod.widgets.MODAL_BUTTON_WIDTH = Fit{min: "min(120px, 100%)", max: "100%"}
 
     // A modal body or description label, which fills the width and wraps.
     mod.widgets.ModalBody = Label {
@@ -376,8 +406,11 @@ script_mod! {
         flow: Flow.Right{wrap: true}
         align: Align{x: 1.0, y: 0.5}
         spacing: 15
-        // Sets the buttons apart from the modal's content above them. Below them, the modal's own
-        // bottom padding adds up to the same space as beside them.
-        padding: Inset{top: 40, bottom: 5}
+        // Along with the modal's own bottom padding, this adds up to the same space as beside the buttons.
+        padding: Inset{bottom: 5}
+
+        // Sets the buttons apart from the modal's content above them.
+        // Below 320 points, the narrowest phone's width, this shrinks along with the window.
+        space_above := View { width: Fill, height: "clamp(10px, 25vw - 40px, 40px)" }
     }
 }

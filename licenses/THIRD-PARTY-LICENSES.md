@@ -336,13 +336,13 @@ crate are in [THIRD-PARTY-NOTICES.html](THIRD-PARTY-NOTICES.html).
 | `matchit` | 0.8.4 | MIT AND BSD-3-Clause |
 | `matrix-pickle` | 0.2.3 | Apache-2.0 |
 | `matrix-pickle-derive` | 0.2.3 | Apache-2.0 |
-| `matrix-sdk` | 0.20.0 | Apache-2.0 |
-| `matrix-sdk-base` | 0.20.0 | Apache-2.0 |
-| `matrix-sdk-common` | 0.20.0 | Apache-2.0 |
-| `matrix-sdk-crypto` | 0.20.0 | Apache-2.0 |
-| `matrix-sdk-sqlite` | 0.20.0 | Apache-2.0 |
-| `matrix-sdk-store-encryption` | 0.20.0 | Apache-2.0 |
-| `matrix-sdk-ui` | 0.20.0 | Apache-2.0 |
+| `matrix-sdk` | 0.20.1 | Apache-2.0 |
+| `matrix-sdk-base` | 0.20.1 | Apache-2.0 |
+| `matrix-sdk-common` | 0.20.1 | Apache-2.0 |
+| `matrix-sdk-crypto` | 0.20.1 | Apache-2.0 |
+| `matrix-sdk-sqlite` | 0.20.1 | Apache-2.0 |
+| `matrix-sdk-store-encryption` | 0.20.1 | Apache-2.0 |
+| `matrix-sdk-ui` | 0.20.1 | Apache-2.0 |
 | `memchr` | 2.7.6 | Unlicense OR MIT |
 | `memchr` | 2.7.6 | Unlicense OR MIT |
 | `memoffset` | 0.9.1 | MIT |

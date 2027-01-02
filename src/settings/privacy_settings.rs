@@ -35,13 +35,15 @@ script_mod! {
         View {
             width: Fill, height: Fit
             flow: Right,
+            // Leaves at least 80 for the user ID beside the button.
+            stack_below_width: 180
             padding: 10,
             spacing: 10,
             align: Align{y: 0.5}
 
             unblock_button := RobrixPositiveIconButton {
-                height: mod.widgets.SETTINGS_BUTTON_HEIGHT,
-                padding: Inset{left: 12, right: 15}
+                min_height: mod.widgets.SETTINGS_BUTTON_HEIGHT,
+                padding: Inset{top: 10, bottom: 10, left: 12, right: 15}
                 icon_walk: Walk{width: 0, height: 0}
                 spacing: 0
                 text: "Unblock"

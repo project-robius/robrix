@@ -36,7 +36,7 @@ script_mod! {
                 mod.widgets.SettingsRow {
                     mod.widgets.SettingsRowLabel { text: "Show preview of latest message:" }
                     show_latest_message_preview_dropdown := mod.widgets.RobrixSettingsDropDown {
-                        width: 240,
+                        width: "min(240px, 100%)",
                         labels: ["Automatic (default)", "Always", "Never"]
                         selected_item: 0
                     }
@@ -55,7 +55,7 @@ script_mod! {
                 mod.widgets.SettingsRow {
                     mod.widgets.SettingsRowLabel { text: "Mark a room as read:" }
                     mark_as_read_dropdown := mod.widgets.RobrixSettingsDropDown {
-                        width: 240,
+                        width: "min(240px, 100%)",
                         labels: ["When viewing messages", "Only manually"]
                         selected_item: 0
                     }

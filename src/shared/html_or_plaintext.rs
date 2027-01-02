@@ -314,6 +314,8 @@ struct RobrixHtmlLink {
     // Matrix link details parsed from `url` one time (in `on_after_new_scoped`).
     #[rust] matrix_id: Option<MatrixId>,
     #[rust] via: Vec<OwnedServerName>,
+    /// Whether the `Html` widget is drawing the text of this link, which has no `url`.
+    #[rust] is_drawing_label: bool,
 }
 
 impl ScriptHook for RobrixHtmlLink {
@@ -351,6 +353,8 @@ impl Widget for RobrixHtmlLink {
         // A Matrix link renders as a pill; anything else as regular inline Html link.
         if self.matrix_id.is_some() {
             self.draw_matrix_pill(cx, scope, walk)
+        } else if self.url.is_empty() {
+            self.draw_plain_text(cx, scope)
         } else {
             self.draw_html_link(cx, scope, walk)
         }
@@ -427,6 +431,20 @@ impl RobrixHtmlLink {
             return DrawStep::done();
         };
         html_link.draw_walk(cx, scope, walk)
+    }
+
+    /// Draws our text like the text around it, since a link without a `url` can't be opened.
+    fn draw_plain_text(&mut self, cx: &mut Cx2d, scope: &mut Scope) -> DrawStep {
+        let Some(tf) = scope.data.get_mut::<TextFlow>() else {
+            return DrawStep::done();
+        };
+        // The `Html` widget draws our text if it's more than plain text, and then draws us again.
+        if !self.is_drawing_label {
+            self.is_drawing_label = true;
+            tf.draw_label(cx, self.text.as_ref())?;
+        }
+        self.is_drawing_label = false;
+        DrawStep::done()
     }
 }
 
@@ -1107,6 +1125,22 @@ impl HtmlOrPlaintextRef {
         } else {
             self.show_html(cx, hide_inline_images(html));
         }
+    }
+
+    /// Cuts off the HTML content after the given number of lines.
+    pub fn set_max_lines(&self, cx: &mut Cx, max_lines: usize) {
+        if let Some(mut inner) = self.borrow_mut()
+            && let Some(mut html) = inner.child_refs(cx).html.borrow_mut()
+        {
+            html.max_lines = max_lines;
+        }
+    }
+
+    /// Returns whether some of the HTML content was cut off when it was last drawn.
+    pub fn is_cut_off(&self, cx: &mut Cx) -> bool {
+        self.borrow_mut().is_some_and(|mut inner|
+            inner.child_refs(cx).html.borrow().is_some_and(|html| html.is_content_truncated())
+        )
     }
 
     /// See [`HtmlOrPlaintext::set_link_color()`].

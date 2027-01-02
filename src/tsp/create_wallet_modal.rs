@@ -26,6 +26,7 @@ script_mod! {
             height: Fit,
             spacing: 15,
             padding: 15,
+            max_side_padding: "6vw"
             align: Align{x: 0.5}
             flow: Down,
 
@@ -97,7 +98,9 @@ script_mod! {
                     }
 
                     Label {
-                        width: Fit, height: Fit
+                        width: Fit{max: "100%"}, height: Fit
+                        flow: Flow.Right{wrap: true}
+                        align: Align{x: 0.5}
                         padding: 0
                         draw_text +: {
                             color: (COLOR_TSP_FIELD_CAPTION_TEXT)
@@ -115,7 +118,7 @@ script_mod! {
 
         buttons_view := ModalButtonsRow {
             cancel_button := RobrixNegativeIconButton {
-                width: Fit{min: FitBound.Abs(100.0)},
+                width: Fit{min: "min(100px, 100%)", max: "100%"},
                 align: Align{x: 0.5, y: 0.5}
                 padding: 15,
                 draw_icon.svg: (ICON_FORBIDDEN)
@@ -124,7 +127,7 @@ script_mod! {
             }
 
             accept_button := RobrixPositiveIconButton {
-                width: Fit{min: FitBound.Abs(140.0)}
+                width: Fit{min: "min(140px, 100%)", max: "100%"}
                 align: Align{x: 0.5, y: 0.5}
                 padding: 15,
                 draw_icon.svg: (ICON_CHECKMARK)
@@ -134,7 +137,7 @@ script_mod! {
 
             okay_button := RobrixIconButton {
                 visible: false
-                width: Fit{min: FitBound.Abs(140.0)}
+                width: Fit{min: "min(140px, 100%)", max: "100%"}
                 align: Align{x: 0.5, y: 0.5}
                 padding: 15,
                 draw_icon.svg: (ICON_CHECKMARK)

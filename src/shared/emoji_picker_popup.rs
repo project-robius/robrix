@@ -115,6 +115,8 @@ pub struct EmojiPickerPopup {
     /// How much of the window the soft keyboard covers, which the sheet stays above.
     #[rust] keyboard_height: f64,
     #[rust] cancel_scope: Option<CancelScope>,
+    /// The click that opened this popup. If it was a double-click, its second click shouldn't do anything in here.
+    #[rust] opening_click: OpeningClick,
     #[rust] child_refs: Option<ChildRefs>,
 }
 
@@ -133,7 +135,7 @@ impl Widget for EmojiPickerPopup {
                 self.redraw(cx);
             }
         }
-        if self.purpose.is_none() {
+        if self.purpose.is_none() || self.opening_click.takes(cx, event, self.view.area()) {
             return;
         }
 
@@ -227,6 +229,7 @@ impl EmojiPickerPopup {
         let has_backdrop = matches!(purpose, EmojiPickerPurpose::React { .. });
         // Our own scope is the newest one, so a Back press closes us rather than a pane behind us.
         self.cancel_scope = Some(cx.begin_widget_cancel_scope(self.widget_uid().0, CancelScopeKind::Both));
+        self.opening_click = OpeningClick::new(cx);
         self.anchor = anchor;
         self.is_sheet = is_sheet;
         self.purpose = Some(purpose);

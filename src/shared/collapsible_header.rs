@@ -19,36 +19,35 @@ script_mod! {
     mod.widgets.CollapsibleHeader = set_type_default() do #(CollapsibleHeader::register_widget(vm)) {
         ..mod.widgets.RoundedView
 
-        width: Fill,
-        height: 35,
+        width: Fit,
+        height: Fit,
+        min_height: 30
         align: Align{ x: 0.0, y: 0.5 },
-        margin: Inset{top: 3, bottom: 3, left: 0, right: 0},
-        padding: 5
+        padding: Inset{left: 5, right: 12, top: 5, bottom: 5}
         flow: Right,
 
         cursor: MouseCursor.Hand,
         draw_bg +: {
             border_radius: 4.0
-            color: mod.widgets.COLOR_HEADER_BG
+            color: (mod.widgets.COLOR_BG_LAVENDER)
         }
 
         collapse_icon := mod.widgets.ExpandArrow {
             width: 20, height: 20,
             margin: Inset{left: 5, right: 6, top: 0, bottom: 0},
-            draw_bg.color: mod.widgets.COLOR_HEADER_FG
+            draw_bg.color: (mod.widgets.ROOM_NAME_TEXT_COLOR)
         }
 
         label := Label {
             padding: 0,
-            width: Fill,
+            width: Fit{max: FitBound.Rel{base: Base.Line, factor: 1.0}},
             height: Fit,
-            flow: Flow.Right { wrap: false }
+            flow: Flow.Right { wrap: true }
             text: "",
-            text_overflow: TextOverflow.Ellipsis,
-            max_lines: 1
             draw_text +: {
                 text_style: mod.widgets.REGULAR_TEXT {font_size: 11},
-                color: (mod.widgets.COLOR_HEADER_FG),
+                color: (mod.widgets.ROOM_NAME_TEXT_COLOR),
+                shrink_to_fit: true
             }
         }
     }

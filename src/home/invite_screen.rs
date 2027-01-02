@@ -20,7 +20,8 @@ script_mod! {
 
     // One part of an invite's details row: the join rule or the member count.
     mod.widgets.InviteRoomDetailsLabel = Label {
-        width: Fit, height: Fit
+        width: Fit{max: "100%"}, height: Fit
+        align: Align{x: 0.5, y: 0}
         padding: 0
         text: ""
         draw_text +: {
@@ -45,6 +46,7 @@ script_mod! {
         flow: Down,
         align: Align{x: 0.5, y: 0}
         padding: Inset{left: 20, right: 20, top: 50}
+        max_side_padding: "6.25%"
         spacing: 0,
 
         show_bg: true,
@@ -105,7 +107,7 @@ script_mod! {
             }
 
             LineH {
-                width: 240,
+                width: "min(240px, 100%)",
                 draw_bg.color: (COLOR_DIVIDER)
             }
         }
@@ -208,7 +210,7 @@ script_mod! {
             wrap_spacing: 22
 
             cancel_button := RobrixNegativeIconButton {
-                width: 135
+                width: "min(135px, 100%)"
                 align: Align{x: 0.5, y: 0.5}
                 padding: 15,
                 draw_icon.svg: (ICON_FORBIDDEN)
@@ -217,7 +219,7 @@ script_mod! {
             }
 
             accept_button := RobrixPositiveIconButton {
-                width: 135
+                width: "min(135px, 100%)"
                 align: Align{x: 0.5, y: 0.5}
                 padding: 15,
                 draw_icon.svg: (ICON_CHECKMARK)

@@ -20,7 +20,7 @@ use crate::{
     utils::RoomNameId,
 };
 use super::{
-    message_list::{MessageListRowAction, MessageListState, ROW_BUTTON_SIZE, RowMessage, SavedMessageList},
+    message_list::{AVATAR_SIZE, MessageListRowAction, MessageListRowWidgetRefExt, MessageListState, RowMessage, SavedMessageList},
     room_action_bar::RoomActionTooltip,
 };
 
@@ -37,18 +37,18 @@ script_mod! {
 
         pinned_list := mod.widgets.MessageListPortalList {
             pinned_row := mod.widgets.MessageListRow {
-                message +: {
+                message +: { avatar_column +: {
                     // Shown by default, since hiding a row's button before its first draw costs nothing, unlike showing it.
                     button_view +: {
                         visible: true
                         unpin_button := RobrixNeutralIconButton {
-                            width: #(ROW_BUTTON_SIZE), height: #(ROW_BUTTON_SIZE)
+                            width: #(AVATAR_SIZE), height: #(AVATAR_SIZE)
                             padding: 0, spacing: 0, margin: 0
                             align: Align{x: 0.5, y: 0.5}
                             draw_icon.svg: (ICON_UNPIN)
                         }
                     }
-                }
+                } }
             }
             loading_row := mod.widgets.ListLoadingRow {}
             empty_row := mod.widgets.ListEmptyRow {}
@@ -140,8 +140,8 @@ impl Widget for PinnedMessagesList {
         if let Some(list) = list_ref.borrow() {
             let unpin_buttons = list.items().values()
                 .filter(|item| item.template == id!(pinned_row))
-                .map(|item| (item.widget.child(id!(message)).child(id!(button_view)).child(id!(unpin_button)), "Unpin"));
-            self.tooltip.handle_event(cx, event, unpin_buttons, TooltipPosition::Top);
+                .map(|item| (item.widget.as_message_list_row().button_view().child(id!(unpin_button)), "Unpin"));
+            self.tooltip.handle_event(cx, event, unpin_buttons, TooltipPosition::Bottom);
         }
 
         self.view.handle_event(cx, event, scope);
@@ -180,7 +180,7 @@ impl Widget for PinnedMessagesList {
             let Some(room_name_id) = self.state.room_name_id().cloned() else { continue };
             let room_id = room_name_id.room_id().clone();
 
-            let unpin_button = row.child(id!(message)).child(id!(button_view)).child(id!(unpin_button)).as_button();
+            let unpin_button = row.as_message_list_row().button_view().child(id!(unpin_button)).as_button();
             if let Some(modifiers) = unpin_button.clicked_modifiers(actions) {
                 self.tooltip.hide(cx);
                 if modifiers.shift {
@@ -232,28 +232,18 @@ impl Widget for PinnedMessagesList {
             let Some(mut list) = list_ref.borrow_mut() else { continue };
             let count = if status.is_some() { 1 } else { self.messages.as_ref().map_or(0, |m| m.len()) };
             self.state.prepare_list_for_draw(cx, &mut list, count);
+            if status.is_none() && self.state.must_fit_rows(cx, count)
+                && let Some(rows) = (0..count).map(|index| self.populate_row(cx, &mut list, index)).collect::<Option<Vec<_>>>()
+            {
+                self.state.fit_rows(cx, scope, &rows, self.num_pinned.saturating_sub(count + self.num_unavailable));
+            }
             while let Some(index) = list.next_visible_item(cx) {
                 if index >= count { continue; }
-                let row = if let Some((text, is_loading)) = &status {
-                    status_row(cx, &mut list, index, *is_loading, text)
-                } else {
-                    let Some(event) = self.messages.as_ref()
-                        .and_then(|m| m.get(index))
-                        .and_then(|item| item.as_event())
-                    else { continue };
-                    let message = RowMessage {
-                        sender: event.sender(),
-                        sender_profile: event.sender_profile(),
-                        timestamp: event.timestamp(),
-                        content: Some(event.content()),
-                    };
-                    let (row, is_new_content) = self.state.populate_message_row(cx, &mut list, index, id!(pinned_row), message);
-                    if is_new_content {
-                        row.child(id!(message)).child(id!(button_view)).set_visible(cx, self.can_unpin);
-                    }
-                    row
-                };
-                row.draw_all(cx, scope);
+                if let Some((text, is_loading)) = &status {
+                    status_row(cx, &mut list, index, *is_loading, text).draw_all(cx, scope);
+                } else if let Some(row) = self.populate_row(cx, &mut list, index) {
+                    self.state.draw_row(cx, scope, index, &row);
+                }
             }
         }
         DrawStep::done()
@@ -263,6 +253,22 @@ impl Widget for PinnedMessagesList {
 impl PinnedMessagesList {
     fn pinned_list(&self) -> PortalListRef {
         self.view.child(id!(pinned_list)).as_portal_list()
+    }
+
+    /// Returns the row at `index` with its pinned message in it, or `None` if there is none.
+    fn populate_row(&mut self, cx: &mut Cx, list: &mut PortalList, index: usize) -> Option<WidgetRef> {
+        let event = self.messages.as_ref()?.get(index)?.as_event()?;
+        let message = RowMessage {
+            sender: event.sender(),
+            sender_profile: event.sender_profile(),
+            timestamp: event.timestamp(),
+            content: Some(event.content()),
+        };
+        let (row, is_new_content) = self.state.populate_message_row(cx, list, index, id!(pinned_row), message);
+        if is_new_content {
+            row.as_message_list_row().button_view().set_visible(cx, self.can_unpin);
+        }
+        Some(row)
     }
 
     /// Shows the pinned messages for the given room.

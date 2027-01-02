@@ -7,9 +7,9 @@ use eyeball_im::VectorDiff;
 use futures_util::{future::{Abortable, OptionFuture, join_all}, pin_mut, stream::{self, FuturesUnordered}, StreamExt};
 use imbl::Vector;
 use makepad_widgets::{error, log, warning, Cx, SignalToUI, WidgetUid};
-use matrix_sdk_base::{crypto::{DecryptionSettings, TrustRequirement}, latest_event::LatestEventValue as BaseLatestEventValue};
+use matrix_sdk_base::{crypto::{DecryptionSettings, TrustRequirement}, event_cache::store::{EventCacheStoreLockGuard, EventCacheStoreLockState}, latest_event::LatestEventValue as BaseLatestEventValue};
 use matrix_sdk::{
-    authentication::oauth::{error::{OAuthDiscoveryError, OAuthError}, registration::{ApplicationType, ClientMetadata, Localized, OAuthGrantType}, OAuthAuthorizationData}, config::RequestConfig, cross_process_lock::CrossProcessLockConfig, encryption::{identities::{Device, ManualVerifyError}, recovery::{IdentityResetHandle, RecoveryError, RecoveryState}, secret_storage::{ImportError, SecretStorageError}, CrossSigningResetAuthType, EncryptionSettings, VerificationState}, event_cache::{EventCacheDropHandles, RoomEventCache, ThreadEventCache}, event_handler::EventHandlerDropGuard, media::MediaRequestParameters, room::{edit::EditedContent, reply::Reply, Receipts, RoomMemberRole}, serde_helpers::{extract_relation, extract_thread_root}, ruma::{
+    authentication::oauth::{error::{OAuthDiscoveryError, OAuthError}, registration::{ApplicationType, ClientMetadata, Localized, OAuthGrantType}, OAuthAuthorizationData}, config::RequestConfig, cross_process_lock::CrossProcessLockConfig, encryption::{identities::{Device, ManualVerifyError}, recovery::{IdentityResetHandle, RecoveryError, RecoveryState}, secret_storage::{ImportError, SecretStorageError}, CrossSigningResetAuthType, EncryptionSettings, VerificationState}, event_cache::{EventCacheDropHandles, RoomEventCache, RoomEventCacheUpdate, ThreadEventCache}, event_handler::EventHandlerDropGuard, linked_chunk::LinkedChunkId, media::MediaRequestParameters, room::{edit::EditedContent, reply::Reply, Receipts, RoomMemberRole}, serde_helpers::{extract_relation, extract_thread_root}, ruma::{
         api::{client::{alias::get_alias, authenticated_media::get_media_preview, discovery::get_authorization_server_metadata::v1::{AccountManagementAction, AccountManagementActionData, Prompt}, membership::joined_rooms, profile::{AvatarUrl, DisplayName}, receipt::create_receipt::v3::ReceiptType, session::get_login_types::v3::LoginType, state::get_state_event_for_key, uiaa::{self, AuthData, AuthType, MatrixUserIdentifier, UserIdentifier}}, error::{ErrorKind, RetryAfter}}, events::{
             media_preview_config::MediaPreviewConfigEventContent,
             receipt::{ReceiptThread, ReceiptType as ReceiptEventType},
@@ -6449,7 +6449,8 @@ async fn add_new_room(new_room: &RoomListServiceRoomInfo) -> Result<()> {
     Cx::post_action(TimelineEndpointsRecreated { room_id: new_room.room_id.clone() });
 
     let latest_event = new_room.room.latest_event().await;
-    let latest = get_latest_event_details(&latest_event, None, &new_room.room).await;
+    let poll = get_latest_poll(&new_room.room, &latest_event).await;
+    let latest = get_latest_event_details(&latest_event, poll.as_ref(), &new_room.room).await;
     let room_name_id = RoomNameId::from((new_room.display_name.clone(), new_room.room_id.clone()));
     rooms_list::enqueue_rooms_list_update(RoomsListUpdate::AddJoinedRoom(JoinedRoomInfo {
         latest,
@@ -7619,13 +7620,13 @@ async fn text_preview_of_latest_thread_reply(
 /// If the sender profile of the event is not yet available, this function will
 /// generate a preview using the sender's user ID instead of their display name.
 ///
-/// If the latest event is a poll, `timeline_poll` is that same poll from the room's timeline (if known),
-/// in which case the preview includes its votes. The `latest_event_value` doesn't have those.
+/// If the latest event is a poll, `poll` is that same poll with its votes (see [`get_latest_poll()`]),
+/// which the preview then includes. The `latest_event_value` doesn't have those.
 ///
 /// A message in a thread gets a "[Thread]" prefix, to tell it apart from messages in the main timeline.
 async fn get_latest_event_details(
     latest_event_value: &LatestEventValue,
-    timeline_poll: Option<&PollData>,
+    poll: Option<&PollData>,
     room: &Room,
 ) -> Option<LatestEventPreview> {
     let client = &room.client();
@@ -7646,7 +7647,7 @@ async fn get_latest_event_details(
         }};
     }
     let get_text = |content: &TimelineItemContent, sender: &UserId, sender_username: &str| {
-        let preview = match timeline_poll {
+        let preview = match poll {
             Some(poll) => text_preview_of_poll_with_votes(poll),
             None => text_preview_of_timeline_item(content, sender, sender_username),
         };
@@ -7723,7 +7724,8 @@ async fn is_latest_event_in_thread(room: &Room) -> bool {
 /// to update the latest event in the RoomsListEntry for the given room.
 async fn update_latest_event(room: &Room) {
     let latest_event = room.latest_event().await;
-    let latest = get_latest_event_details(&latest_event, None, room).await;
+    let poll = get_latest_poll(room, &latest_event).await;
+    let latest = get_latest_event_details(&latest_event, poll.as_ref(), room).await;
     if latest.is_none() {
         // Some latest events have no preview, like one from a blocked user, so we leave the current preview as is.
         if room.latest_event_timestamp().is_some() { return }
@@ -7773,23 +7775,23 @@ fn start_latest_event_updater(room: &Room, mut latest_event: LatestEventValue) {
     }
     let mut all_joined_rooms = ALL_JOINED_ROOMS.lock().unwrap();
     let Some(jrd) = all_joined_rooms.get_mut(room.room_id()) else { return };
-    let timeline = jrd.main_timeline.timeline.clone();
+    let room = room.clone();
     jrd.latest_event_updater = Some(Handle::current().spawn(async move {
-        let room = timeline.room();
         if is_sender_unknown && let LatestEventValue::Remote { sender, profile, .. } = &mut latest_event {
-            match fetch_member_profile(room, sender).await {
+            match fetch_member_profile(&room, sender).await {
                 Ok(sender_profile) => {
                     *profile = TimelineDetails::Ready(sender_profile);
+                    let poll = get_latest_poll(&room, &latest_event).await;
                     enqueue_rooms_list_update(RoomsListUpdate::UpdateLatestEvent {
                         room_id: room.room_id().to_owned(),
-                        latest: get_latest_event_details(&latest_event, None, room).await,
+                        latest: get_latest_event_details(&latest_event, poll.as_ref(), &room).await,
                     });
                 }
                 Err(e) => warning!("Failed to fetch the name of {sender} for the preview of room {}: {e}", room.room_id()),
             }
         }
         if let Some(poll_id) = poll_id {
-            latest_poll_subscriber_handler(timeline, poll_id, latest_event).await;
+            latest_poll_subscriber_handler(&room, &poll_id, &latest_event).await;
         }
     }));
 }
@@ -7830,7 +7832,7 @@ fn get_latest_poll_id(room: &Room, latest_event: &LatestEventValue) -> Option<Ow
     // There isn't one until the poll has been sent, upon which we update the latest event again.
     let base_latest_event = room.deref().latest_event();
     let poll_id = base_latest_event.event_id()?;
-    // The latest event of an edited poll is its newest edit, but the timeline only has the poll itself.
+    // The latest event of an edited poll is its newest edit, but its votes are for the poll itself.
     if let BaseLatestEventValue::Remote(event) = &base_latest_event
         && let Some((RelationType::Replacement, edited_poll_id)) = extract_relation(event.raw())
     {
@@ -7839,40 +7841,100 @@ fn get_latest_poll_id(room: &Room, latest_event: &LatestEventValue) -> Option<Ow
     Some(poll_id)
 }
 
+/// If the given latest event of the given room is a poll, this returns that poll with its votes.
+async fn get_latest_poll(room: &Room, latest_event: &LatestEventValue) -> Option<PollData> {
+    let poll_id = get_latest_poll_id(room, latest_event)?;
+    load_poll(room, &poll_id).await
+}
+
+/// Loads the given poll along with the votes, edits, and end that we've received for it.
+///
+/// These all come from the SDK's event cache on disk, so this never asks the homeserver for anything.
+/// The room's timeline isn't enough, since it only has the newest few events of a room that wasn't opened
+/// since the app started, e.g., the last vote but not the poll itself.
+///
+/// Returns `None` if we don't have the poll, e.g., because it was deleted.
+async fn load_poll(room: &Room, poll_id: &EventId) -> Option<PollData> {
+    let room_id = room.room_id();
+    let result: Result<Option<PollData>> = async {
+        let store = match room.client().event_cache_store().lock().await? {
+            EventCacheStoreLockState::Clean(store) | EventCacheStoreLockState::Dirty(store) => store,
+        };
+        let Some(poll) = store.find_event(room_id, poll_id).await? else { return Ok(None) };
+        // This comes before the votes, since something else might be loading the missing ones right now.
+        let is_missing_votes = has_gap_after(&store, room_id, poll_id).await?;
+        // Votes and ends refer to the poll, while edits replace it.
+        let relation_types = [RelationType::Reference, RelationType::Replacement];
+        let related_events = store.find_event_relations(room_id, poll_id, Some(&relation_types)).await?;
+        let poll = PollData::from_events(&poll, related_events.iter().map(|(event, _)| event));
+        Ok(poll.map(|poll| PollData { is_missing_votes, ..poll }))
+    }.await;
+    result.unwrap_or_else(|e| {
+        error!("Failed to load the votes of poll {poll_id} in room {room_id}: {e:?}");
+        None
+    })
+}
+
+/// Returns whether we might not have all of the events that came after the given one in the given room.
+///
+/// A sync only brings a room's newest events, so it leaves a gap if there were more new ones than that,
+/// e.g., while the app wasn't running. The gap is there until the events in it get loaded, which the SDK
+/// soon does by itself unless the user has turned that off.
+async fn has_gap_after(store: &EventCacheStoreLockGuard, room_id: &RoomId, event_id: &EventId) -> Result<bool> {
+    let linked_chunk_id = LinkedChunkId::Room(room_id);
+    // This returns where the given events are in the room.
+    let event_chunk_id = store.filter_duplicated_events(linked_chunk_id, vec![event_id.to_owned()]).await?
+        .first()
+        .map(|(_, position)| position.chunk_identifier());
+    let chunks: HashMap<_, _> = store.load_all_chunks_metadata(linked_chunk_id).await?
+        .into_iter()
+        .map(|chunk| (chunk.identifier, chunk))
+        .collect();
+    let newest_chunk = chunks.values().find(|chunk| chunk.next.is_none());
+    Ok(std::iter::successors(newest_chunk, |chunk| chunks.get(&chunk.previous?))
+        .take_while(|chunk| Some(chunk.identifier) != event_chunk_id)
+        // Only a gap has no events.
+        .any(|chunk| chunk.num_items == 0))
+}
+
 /// Updates a room's preview in the rooms list whenever the poll that it shows changes,
 /// e.g., when someone votes in it, or when it's edited or ended.
 ///
-/// The SDK's latest event doesn't include a poll's votes, nor does it change when someone votes or ends the poll.
-/// Instead, we get all of that from the room's timeline, which the SDK keeps up to date even if the room was never opened.
-async fn latest_poll_subscriber_handler(
-    timeline: Arc<Timeline>,
-    poll_id: OwnedEventId,
-    latest_event: LatestEventValue,
-) {
-    let room = timeline.room();
-    // This only ever has one item (the poll), or none if the timeline doesn't have the poll right now.
-    // Unlike `subscribe()`, it covers the entire timeline, not just its newest items.
-    let (mut polls, poll_changes) = timeline.subscribe_filter_map(|item| {
-        let event = item.as_event().filter(|event| event.event_id() == Some(&*poll_id))?;
-        // The preview is the same for everyone, no matter what they're allowed to do with the poll.
-        Some(PollData::new(event.content().as_poll()?, None, true, false, false))
-    }).await;
-    pin_mut!(poll_changes);
+/// The SDK's latest event doesn't change when someone votes in the poll or ends it,
+/// so we load the poll again whenever the room gets new events.
+async fn latest_poll_subscriber_handler(room: &Room, poll_id: &EventId, latest_event: &LatestEventValue) {
+    let room_id = room.room_id();
+    let Some((event_cache, _drop_handles)) = get_room_event_cache(&room.client(), room_id).await else { return };
+    let mut updates = match event_cache.subscribe().await {
+        Ok((_events, updates)) => updates,
+        Err(e) => {
+            error!("Failed to watch for votes in poll {poll_id} in room {room_id}: {e:?}");
+            return;
+        }
+    };
     let mut shown_text = None;
     loop {
-        if let Some(poll) = polls.last()
-            && let Some(latest) = get_latest_event_details(&latest_event, Some(poll), room).await
-            // Other things change the poll's timeline item too, like read receipts.
+        // Loading the poll once is enough for all updates that we have so far.
+        while updates.try_recv().is_ok() {}
+        // If the poll was deleted, we're about to get a different latest event, so the preview stays as is until then.
+        if let Some(poll) = load_poll(room, poll_id).await
+            && let Some(latest) = get_latest_event_details(latest_event, Some(&poll), room).await
             && shown_text.as_ref() != Some(&latest.text)
         {
             shown_text = Some(latest.text.clone());
             enqueue_rooms_list_update(RoomsListUpdate::UpdateLatestEvent {
-                room_id: room.room_id().to_owned(),
+                room_id: room_id.to_owned(),
                 latest: Some(latest),
             });
         }
-        let Some(change) = poll_changes.next().await else { return };
-        change.apply(&mut polls);
+        loop {
+            match updates.recv().await {
+                Ok(RoomEventCacheUpdate::UpdateTimelineEvents(_)) | Err(broadcast::error::RecvError::Lagged(_)) => break,
+                // Other things don't affect the poll, like read receipts.
+                Ok(_) => {}
+                Err(broadcast::error::RecvError::Closed) => return,
+            }
+        }
     }
 }
 

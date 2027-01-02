@@ -35,7 +35,7 @@ use crate::{
         verification_badge::UserVerificationBadgeWidgetExt,
     },
     sliding_sync::{MatrixRequest, RoomDataKind, TimelineEndpointsRecreated, UserPowerLevels, UserPowerLevelsUpdated, current_user_id, submit_async_request},
-    utils::{RoomNameId, unix_time_millis_to_datetime, unwrapped_text_width},
+    utils::{RoomNameId, unix_time_millis_to_datetime},
 };
 use super::{
     BasicRoomDetails, PredecessorRoomDetails, RoomAvatar,
@@ -47,8 +47,11 @@ script_mod! {
     use mod.widgets.*
 
     let RoomInfoButton = mod.widgets.ContextMenuButton {
-        label_walk: Walk{width: Fill, height: Fit}
-        draw_text +: { max_lines: 1, text_overflow: TextOverflow.Ellipsis }
+        height: Fit, min_height: #(BUTTON_HEIGHT)
+        padding: Inset{left: 10, right: 27, top: 9, bottom: 9}
+        // Our arrow is within the right padding.
+        max_side_padding: 27
+        draw_text +: { max_lines: 2 }
         draw_bg +: {
             // This is 0.0 if the user turned off highlighting items on hover.
             highlight_on_hover: instance(1.0)
@@ -70,32 +73,29 @@ script_mod! {
         align: Align{x: 1.0, y: 0.5}
     }
 
-    let RoomInfoPaneArrow = View {
-        width: Fit, height: Fit
+    let RoomInfoPaneArrow = Icon {
         margin: Inset{right: 12}
-        clip_x: false, clip_y: false
-        Icon {
-            icon_walk: Walk{width: 7, height: 12}
-            draw_icon +: {
-                svg: crate_resource("self://resources/icons/forward.svg")
-                color: (COLOR_TEXT_SUBTLE)
-            }
+        icon_walk: Walk{width: 7, height: 12}
+        draw_icon +: {
+            svg: crate_resource("self://resources/icons/forward.svg")
+            color: (COLOR_TEXT_SUBTLE)
         }
     }
 
     // A row like the ones above, but with a toggle at its end, which a click anywhere on the row flips.
     let RoomInfoToggle = mod.widgets.RobrixSettingsToggle {
-        width: Fill, height: #(BUTTON_HEIGHT)
-        flow: Right
+        width: Fill, height: Fit, min_height: #(BUTTON_HEIGHT)
+        flow: Flow.Right{wrap: true, row_align: RowAlign.Center}
         align: Align{x: 0, y: 0.5}
         margin: 0
-        padding: Inset{left: 10, right: 51, top: 9, bottom: 9}
-        spacing: 10
-        icon_walk: Walk{width: 18, height: 18}
+        padding: Inset{left: 5, right: 51, top: 9, bottom: 9}
+        spacing: 0
+        // The icon is in the middle of this space, which goes to the text instead if the row is very narrow.
+        icon_walk: Walk{width: "clamp(0px, (100% - 83px) * 10000, 28px)", height: 18, margin: Inset{right: 5}}
         label_walk: Walk{width: Fill, height: Fit}
         draw_icon +: { color: (COLOR_TEXT_BODY) }
         draw_text +: {
-            max_lines: 1, text_overflow: TextOverflow.Ellipsis
+            max_lines: 2, text_overflow: TextOverflow.Ellipsis
             text_style: REGULAR_TEXT {font_size: 11}
             color: (COLOR_TEXT_BODY)
             color_hover: (COLOR_TEXT_BODY)
@@ -121,19 +121,9 @@ script_mod! {
         }
     }
 
-    // The layout of a button whose text wraps if there isn't enough room for it.
-    let WrappingButtonLayout = {
-        width: Fit{max: FitBound.Rel{base: Base.Parent, factor: 1.0}}
-        margin: 0
-        flow: Flow.Right{wrap: true}
-        // The text wraps to fit between the paddings without counting the icon, so the icon goes in the left padding.
-        padding: Inset{top: 10, bottom: 10, left: 36, right: 15}
-        icon_walk: Walk{width: 16, height: 16, margin: Inset{left: -25, right: -1}}
-    }
-
     // Looks like the other badges, but does something once it's clicked.
     let GrayButtonBadge = RobrixIconButton {
-        ..WrappingButtonLayout
+        margin: 0
         padding: Inset{top: 9, bottom: 9, left: 14, right: 14}
         spacing: 0
         enable_long_press: true
@@ -150,6 +140,8 @@ script_mod! {
         draw_text +: {
             text_style: REGULAR_TEXT {font_size: 9}
             max_lines: 16, text_overflow: TextOverflow.Ellipsis
+            // An address can be one very long word, which is easier to read if it breaks.
+            shrink_to_fit: false
             color: (COLOR_TEXT_SUBTLE)
             color_hover: (COLOR_TEXT_SUBTLE)
             color_down: (COLOR_TEXT_SUBTLE)
@@ -170,9 +162,14 @@ script_mod! {
 
     // Opens the older room that a room replaced, from the top of its timeline or from its Room Info pane.
     mod.widgets.OlderRoomButton = RobrixIconButton {
-        ..WrappingButtonLayout
         visible: false
+        width: Fit{max: FitBound.Rel{base: Base.Parent, factor: 1.0}}
+        margin: 0
+        flow: Flow.Right{wrap: true}
+        // The text wraps to fit between the paddings without counting the icon, so the icon goes in the left padding.
+        padding: Inset{top: 10, bottom: 10, left: 36, right: 15}
         draw_icon.svg: (ICON_JUMP)
+        icon_walk: Walk{width: 16, height: 16, margin: Inset{left: -25, right: -1}}
         // A fit-width label only wraps once it has a max number of lines.
         draw_text +: { max_lines: 3, text_overflow: TextOverflow.Ellipsis }
         text: "View messages in older room"
@@ -181,7 +178,6 @@ script_mod! {
     mod.widgets.RoomInfoView = #(RoomInfoView::register_widget(vm)) {
         width: Fill, height: Fill
         flow: Down
-        button_text_measure: RoomInfoButton.draw_text
 
         room_info_scroll := ScrollYView {
             width: Fill, height: Fill
@@ -238,6 +234,7 @@ script_mod! {
                     }
                     draw_text +: {
                         text_style: TITLE_TEXT {font_size: 10}
+                        shrink_to_fit: false
                         color: (COLOR_TEXT_FAINT)
                         color_hover: (COLOR_ACTIVE_PRIMARY_DARKER)
                         color_down: (COLOR_ACTIVE_PRIMARY_DARKER)
@@ -257,16 +254,21 @@ script_mod! {
                 older_room_button := mod.widgets.OlderRoomButton {}
             }
 
-            LineH { margin: Inset{bottom: 6} }
+            mod.widgets.PaneItemDivider { margin: Inset{right: 6, bottom: 6, left: 6} }
 
-            // The texts of the first two buttons are set in `RoomInfoView::show_counts()`.
             members := RoomInfoPaneButton {
-                button := RoomInfoButton { draw_icon.svg: (ICON_MEMBERS) }
-                arrow := RoomInfoPaneArrow {}
+                button := RoomInfoButton {
+                    draw_icon.svg: (ICON_MEMBERS)
+                    text: "Members"
+                }
+                RoomInfoPaneArrow {}
             }
             pinned_messages := RoomInfoPaneButton {
-                button := RoomInfoButton { draw_icon.svg: (ICON_PIN) }
-                arrow := RoomInfoPaneArrow {}
+                button := RoomInfoButton {
+                    draw_icon.svg: (ICON_PIN)
+                    text: "Pinned messages"
+                }
+                RoomInfoPaneArrow {}
             }
             threads := RoomInfoPaneButton {
                 button := RoomInfoButton {
@@ -274,10 +276,10 @@ script_mod! {
                     icon_walk +: { margin: Inset{top: 1.125, bottom: -1.125} }
                     text: "Threads"
                 }
-                arrow := RoomInfoPaneArrow {}
+                RoomInfoPaneArrow {}
             }
 
-            LineH { margin: Inset{top: 6, bottom: 6} }
+            mod.widgets.PaneItemDivider { margin: 6 }
 
             favorite := RoomInfoToggle {
                 draw_icon.svg: (ICON_STAR)
@@ -300,7 +302,7 @@ script_mod! {
             }
             notification_mode_dropdown := mod.widgets.RobrixSettingsDropDown {
                 width: Fill {max: 320}
-                margin: Inset{left: 6, top: 4, bottom: 12}
+                margin: Inset{left: 6, top: 4, right: 6, bottom: 12}
                 popup_min_width: 220
             }
 
@@ -309,28 +311,31 @@ script_mod! {
                 flow: Down, spacing: 10
                 padding: Inset{left: 6, top: 4, bottom: 10}
                 copy_link_button := RobrixNeutralIconButton {
-                    ..WrappingButtonLayout
+                    padding: Inset{top: 10, bottom: 10, left: 12, right: 15}
+                    margin: 0
                     draw_icon.svg: (ICON_LINK)
-                    draw_text +: { max_lines: 2, text_overflow: TextOverflow.Ellipsis }
+                    icon_walk: Walk{width: 16, height: 16, margin: Inset{left: -1, right: -1}}
                     text: "Copy Link to Room"
                 }
                 invite_button := RobrixPositiveIconButton {
-                    ..WrappingButtonLayout
+                    padding: Inset{top: 10, bottom: 10, left: 12, right: 15}
+                    margin: 0
                     draw_icon.svg: (ICON_ADD_USER)
-                    padding: Inset{top: 10, bottom: 10, left: 35, right: 15}
-                    draw_text +: { max_lines: 2, text_overflow: TextOverflow.Ellipsis }
+                    icon_walk: Walk{width: 16, height: 16, margin: Inset{left: -2, right: -1}}
                     text: "Invite"
                 }
                 report_button := RobrixNegativeIconButton {
-                    ..WrappingButtonLayout
+                    padding: Inset{top: 10, bottom: 10, left: 12, right: 15}
+                    margin: 0
                     draw_icon.svg: (ICON_FLAG)
-                    draw_text +: { max_lines: 2, text_overflow: TextOverflow.Ellipsis }
+                    icon_walk: Walk{width: 16, height: 16, margin: Inset{left: -1, right: -1}}
                     text: "Report Room"
                 }
                 leave_button := RobrixNegativeIconButton {
-                    ..WrappingButtonLayout
+                    padding: Inset{top: 10, bottom: 10, left: 12, right: 15}
+                    margin: 0
                     draw_icon.svg: (ICON_LOGOUT)
-                    draw_text +: { max_lines: 2, text_overflow: TextOverflow.Ellipsis }
+                    icon_walk: Walk{width: 16, height: 16, margin: Inset{left: -1, right: -1}}
                     text: "Leave Room"
                 }
             }
@@ -358,12 +363,6 @@ script_mod! {
         }
     }
 }
-
-/// How much of this pane's width the text of a button that opens another pane can't use:
-/// the button's left padding, its icon, the space after that, its right padding, and then the pane's own padding.
-const BUTTON_NON_TEXT_WIDTH: f64 = 10.0 + 18.0 + 10.0 + 12.0 + FRAME_PADDING;
-/// The width of the arrow at the end of such a button, and of the space between the text and the arrow.
-const BUTTON_ARROW_WIDTH: f64 = 7.0 + 8.0;
 
 pub(crate) const NOTIFICATION_MODES: [(Option<RoomNotificationMode>, &str); 4] = [
     (None, "Default"),
@@ -476,8 +475,6 @@ pub struct SavedRoomInfoView {
 #[derive(Script, Widget)]
 pub struct RoomInfoView {
     #[deref] view: View,
-    /// Used to measure the texts of the buttons that open another pane, so we know which ones fit.
-    #[live] button_text_measure: DrawText,
 
     #[rust] room_name_id: Option<RoomNameId>,
     #[rust] subscription: Option<RoomDataSubscription>,
@@ -676,9 +673,6 @@ impl Widget for RoomInfoView {
             }
         }
 
-        let max_text_width = cx.peek_walk_turtle(walk).size.x - BUTTON_NON_TEXT_WIDTH;
-        self.show_counts(cx, max_text_width);
-
         while let Some(step) = self.view.draw_walk(cx, scope, walk).step() {
             let list_ref = step.as_flat_list();
             let (Some(mut list), Some(details)) = (list_ref.borrow_mut(), self.details.as_ref()) else { continue };
@@ -748,42 +742,23 @@ impl RoomInfoView {
         more_details.set_visible(cx, true);
 
         self.details = Some(details);
+        self.show_counts(cx);
         self.show_room_name(cx);
         self.redraw(cx);
     }
 
     /// Shows how many members and pinned messages there are after the names of their buttons.
-    /// Each button's text and arrow together can be as wide as the given width.
-    fn show_counts(&self, cx: &mut Cx, max_width: f64) {
+    fn show_counts(&self, cx: &mut Cx) {
         let details = self.details.as_ref();
         let num_members = details.map(|details| details.num_joined_members).filter(|num_members| *num_members > 0);
-        let num_pinned_messages = details.map(|details| details.num_pinned_messages);
-        // Each button has a short name too, for when there isn't enough room for its full one.
-        let buttons = [
-            (id!(members), ["Members", "Members"], num_members.map(|n| n.to_string())),
-            (id!(pinned_messages), ["Pinned messages", "Pinned"], num_pinned_messages.map(|n| n.to_string())),
-        ];
-        let find_fitting_name = |cx: &mut Cx, names: [&'static str; 2], count: &Option<String>, max_width: f64| {
-            names.into_iter().find(|name| {
-                let text = format!("{name} ({})", count.as_deref().unwrap_or("0"));
-                unwrapped_text_width(cx, &self.button_text_measure, &text) <= max_width
-            })
-        };
-        // The numbers are more useful than the arrows, if there isn't enough room for both.
-        let has_arrows = buttons.iter().all(|(_, names, count)|
-            find_fitting_name(cx, *names, count, max_width - BUTTON_ARROW_WIDTH).is_some()
-        );
-        let max_text_width = if has_arrows { max_width - BUTTON_ARROW_WIDTH } else { max_width };
+        let num_pinned_messages = details.map(|details| details.num_pinned_messages as u64);
         let scroll = self.view.child(id!(room_info_scroll));
-        for (id, names, count) in buttons {
-            let text = match (find_fitting_name(cx, names, &count, max_text_width), count) {
-                (Some(name), Some(count)) => format!("{name} ({count})"),
-                (name, _) => name.unwrap_or(names[1]).to_string(),
-            };
+        for (id, name, count) in [
+            (id!(members), "Members", num_members),
+            (id!(pinned_messages), "Pinned messages", num_pinned_messages),
+        ] {
+            let text = count.map_or_else(|| name.into(), |count| format!("{name} ({count})"));
             scroll.child(id).child(id!(button)).set_text(cx, &text);
-        }
-        for id in [id!(members), id!(pinned_messages), id!(threads)] {
-            scroll.child(id).child(id!(arrow)).set_visible(cx, has_arrows);
         }
     }
 
@@ -844,6 +819,7 @@ impl RoomInfoView {
             scroll.child(id).as_check_box().set_active(cx, false, Animate::No);
         }
         scroll.child(id!(more_details)).set_visible(cx, false);
+        self.show_counts(cx);
         self.show_notification_modes(cx);
         self.view.view(cx, ids!(room_info_scroll)).set_scroll_pos(cx, Vec2d::default());
         self.redraw(cx);

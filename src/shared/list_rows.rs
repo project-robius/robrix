@@ -16,12 +16,13 @@ script_mod! {
     mod.widgets.AvatarListRow = RoundedView {
         width: Fill, height: #(LIST_ROW_HEIGHT), flow: Right, spacing: 9, align: Align{y: 0.5}
         padding: Inset{left: 10, right: 10}
+        max_side_padding: "3.2vw"
         show_bg: true, cursor: MouseCursor.Hand
         // Tapping a row shouldn't take key focus away from a text input.
         grab_key_focus: false
         draw_bg +: { color: (COLOR_TRANSPARENT), border_radius: 5.0 }
         avatar_box := View {
-            width: 30, height: 30
+            width: "min(30px, 18vw)", height: "min(30px, 18vw)"
             flow: Overlay
             align: Align{x: 1.0, y: 0.0}
             avatar := Avatar { width: Fill, height: Fill }
@@ -63,13 +64,14 @@ script_mod! {
     mod.widgets.ListLoadingRow = View {
         width: Fill, height: Fit, flow: Right, spacing: 10, align: Align{x: 0.5, y: 0.5}
         padding: Inset{left: 12, right: 12, top: 13, bottom: 13}
+        max_side_padding: "6%"
         loading_spinner := LoadingSpinner {
             width: 20, height: 20
             draw_bg +: { color: (COLOR_ACTIVE_PRIMARY), stroke_width: 2.5 }
         }
         loading_label := Label {
             width: Fit{max: FitBound.Rel{base: Base.Line, factor: 1.0}}, height: Fit, text_overflow: Ellipsis
-            draw_text +: { color: (COLOR_LIST_ROW_TEXT_MUTED), text_style: theme.font_regular {font_size: 10.5} }
+            draw_text +: { color: (COLOR_LIST_ROW_TEXT_MUTED), text_style: theme.font_regular {font_size: 10.5}, shrink_to_fit: true }
         }
     }
 

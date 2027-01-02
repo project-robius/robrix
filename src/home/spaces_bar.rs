@@ -16,7 +16,7 @@ use ruma::{OwnedRoomAliasId, OwnedRoomId, room::JoinRuleSummary};
 use rustc_hash::FxBuildHasher;
 
 use crate::{
-    app::AppStateAction, home::{navigation_tab_bar::{NavigationBarAction, SelectedTab}, rooms_list::{RoomAvatarUpdated, get_invited_rooms}}, logout::logout_confirm_modal::LogoutAction, room::{RoomAvatar, room_display_filter::{FilterableRoom, RoomDisplayFilter, RoomDisplayFilterBuilder, RoomFilterCriteria, SortFn}}, settings::app_preferences::{AppPreferencesAction, ViewModeOverride}, shared::{avatar::AvatarWidgetExt, navigation_bar_button::NavigationBarButton, room_filter_input_bar::MainFilterAction, unread_badge::UnreadBadgeWidgetExt as _}, utils::RoomNameId
+    app::AppStateAction, home::{home_screen::effective_is_desktop, navigation_tab_bar::{NavigationBarAction, SelectedTab}, rooms_list::{RoomAvatarUpdated, get_invited_rooms}}, logout::logout_confirm_modal::LogoutAction, room::{RoomAvatar, room_display_filter::{FilterableRoom, RoomDisplayFilter, RoomDisplayFilterBuilder, RoomFilterCriteria, SortFn}}, settings::app_preferences::{AppPreferencesAction, ViewModeOverride}, shared::{avatar::AvatarWidgetExt, navigation_bar_button::NavigationBarButton, room_filter_input_bar::MainFilterAction, unread_badge::UnreadBadgeWidgetExt as _}, utils::RoomNameId
 };
 
 script_mod! {
@@ -207,6 +207,10 @@ impl Widget for SpacesBarEntry {
         // SpacesBarAction variants that include this entry's space identity.
         if let Event::Actions(actions) = event {
             if self.inner.clicked(actions) {
+                // On mobile, the spaces bar hides itself now, so this never gets the hover-out event.
+                if !effective_is_desktop(cx) {
+                    self.inner.reset_hover(cx);
+                }
                 if let Some(space_name_id) = self.space_name_id.clone() {
                     cx.widget_action(
                         self.widget_uid(),

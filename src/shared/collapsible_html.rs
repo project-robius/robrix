@@ -17,9 +17,9 @@ script_mod! {
     // The show more button (to expand) and show less button (to collapse) tall content.
     mod.widgets.ShowMoreLessButton = RobrixIconButton {
         visible: false
-        width: Fit, height: Fit
         spacing: 4
         padding: Inset{ top: 4, bottom: 4, left: 8, right: 8 }
+        max_side_padding: "2.5vw"
         draw_icon +: { color: (COLOR_TEXT_MUTED) }
         icon_walk: Walk{ width: 10, height: 10 }
         draw_text +: {

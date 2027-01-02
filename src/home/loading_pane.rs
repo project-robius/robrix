@@ -9,6 +9,9 @@ script_mod! {
     use mod.widgets.*
 
 
+    // This shrinks in windows lower than 500 points, which keeps the button below it in view.
+    let Gap = View { width: Fill, height: "clamp(4px, 36vh - 140px, 40px)" }
+
     mod.widgets.LoadingPane = set_type_default() do #(LoadingPane::register_widget(vm)) {
         ..mod.widgets.SolidView
 
@@ -26,9 +29,15 @@ script_mod! {
         main_content := RoundedView {
             flow: Down
             width: Fill {max: 400}
-            height: Fit
+            height: Fit{max: "100%"}
             padding: Inset{top: 25, right: 30 bottom: 30 left: 45}
+            max_side_padding: "18% - 12px"
             spacing: 10
+            // This only scrolls in a window that's too low for everything in it.
+            scroll_bars: mod.widgets.ScrollBars {
+                show_scroll_x: false show_scroll_y: true
+                scroll_bar_y.drag_scrolling: true
+            }
 
             show_bg: true
             draw_bg +: {
@@ -39,24 +48,27 @@ script_mod! {
             title_view := View {
                 width: Fill,
                 height: Fit,
-                flow: Right
-                padding: Inset{top: 0, bottom: 40}
+                flow: Down
                 align: Align{x: 0.5, y: 0.0}
 
                 title := Label {
+                    width: Fit{max: "100%"}
+                    flow: Flow.Right{wrap: true}
+                    align: Align{x: 0.5}
                     text: "Loading content..."
                     draw_text +: {
                         text_style: TITLE_TEXT {font_size: 13},
                         color: (COLOR_TEXT_TITLE)
+                        shrink_to_fit: true
                     }
                 }
+                Gap {}
             }
 
             body := View {
                 width: Fill,
                 height: Fit, // TODO: ideally this would be a range, maybe like 300-500 px
                 flow: Down,
-                spacing: 40,
 
                 status := Label {
                     width: Fill,
@@ -69,6 +81,7 @@ script_mod! {
                         color: (COLOR_TEXT_BODY)
                     }
                 }
+                Gap {}
 
                 View {
                     width: Fill, height: Fit
@@ -145,6 +158,8 @@ pub struct LoadingPane {
     #[rust] orig_key_focus_area: Option<Area>,
     /// Hold a cancel scope while this pane is shown, so it receives Escape/Back cancel events.
     #[rust] cancel_scope: Option<CancelScope>,
+    /// The click that opened this pane. If it was a double-click, its second click shouldn't do anything in here.
+    #[rust] opening_click: OpeningClick,
 }
 
 
@@ -163,6 +178,9 @@ impl Widget for LoadingPane {
         self.visible = !matches!(self.state, LoadingPaneState::None);
         if !self.visible {
             self.cancel_scope = None;
+            return;
+        }
+        if self.opening_click.takes(cx, event, self.view.area()) {
             return;
         }
         self.view.handle_event(cx, event, scope);
@@ -316,7 +334,9 @@ impl LoadingPane {
             self.cancel_scope = None;
         } else if self.cancel_scope.is_none() {
             self.cancel_scope = Some(self.begin_cancel_scope(cx));
+            self.opening_click = OpeningClick::new(cx);
         }
+        self.view(cx, ids!(main_content)).set_scroll_pos(cx, Vec2d::default());
         self.populate(cx);
     }
 

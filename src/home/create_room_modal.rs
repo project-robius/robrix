@@ -139,6 +139,8 @@ script_mod! {
             View {
                 width: Fill, height: Fit
                 flow: Right, spacing: 15
+                // Just narrow enough for the avatar with one of the buttons beside it.
+                stack_below_width: 222
                 align: Align{y: 0.5}
 
                 avatar := Avatar {
@@ -185,15 +187,23 @@ script_mod! {
             View {
                 width: Fill, height: Fit
                 flow: Right, spacing: 5
+                // Leaves at least 80 for the input beside the name of most servers.
+                stack_below_width: 220
                 align: Align{y: 0.5}
 
-                AddressPart { text: "#" }
-                alias_input := FormTextInput {
-                    empty_text: "my-room"
-                    autocapitalize: None,
-                    autocorrect: Disabled,
+                View {
+                    width: Fill, height: Fit
+                    flow: Right, spacing: 5
+                    align: Align{y: 0.5}
+
+                    AddressPart { text: "#" }
+                    alias_input := FormTextInput {
+                        empty_text: "my-room"
+                        autocapitalize: None,
+                        autocorrect: Disabled,
+                    }
                 }
-                alias_server_label := AddressPart {}
+                alias_server_label := AddressPart { width: Fit{max: "100%"} }
             }
             FieldDescription { text: "People can use this address to find, join, and link to the room." }
 
@@ -215,17 +225,9 @@ script_mod! {
             FieldDescription { text: "Only its members can read its messages. This can't be turned off later." }
 
             advanced_header := CollapsibleHeader {
-                width: Fit, height: 30
                 margin: Inset{top: 20}
-                padding: Inset{left: 5, right: 12, top: 5, bottom: 5}
                 starts_expanded: false
-                draw_bg +: { color: (COLOR_BG_LAVENDER) }
-                collapse_icon +: { draw_bg +: { color: (ROOM_NAME_TEXT_COLOR) } }
-                label +: {
-                    width: Fit
-                    text: "Advanced options"
-                    draw_text +: { color: (ROOM_NAME_TEXT_COLOR) }
-                }
+                label +: { text: "Advanced options" }
             }
 
             advanced_view := View {
@@ -316,7 +318,7 @@ script_mod! {
                 draw_bg +: { color: (COLOR_ACTIVE_PRIMARY), stroke_width: 2.5 }
             }
             Label {
-                width: Fit, height: Fit
+                width: Fit{max: FitBound.Rel{base: Base.Line, factor: 1.0}}, height: Fit
                 draw_text +: { color: (COLOR_TEXT_BODY), text_style: REGULAR_TEXT {font_size: 11} }
                 text: "Creating the room..."
             }
@@ -324,7 +326,7 @@ script_mod! {
 
         buttons_view := ModalButtonsRow {
             cancel_button := RobrixNeutralIconButton {
-                width: Fit{min: FitBound.Abs(120.0)}
+                width: (MODAL_BUTTON_WIDTH)
                 align: Align{x: 0.5, y: 0.5}
                 padding: 15,
                 draw_icon.svg: (ICON_FORBIDDEN)
@@ -334,7 +336,7 @@ script_mod! {
 
             back_button := RobrixNeutralIconButton {
                 visible: false
-                width: Fit{min: FitBound.Abs(120.0)}
+                width: (MODAL_BUTTON_WIDTH)
                 align: Align{x: 0.5, y: 0.5}
                 padding: 15,
                 draw_icon.svg: (ICON_ARROW_LEFT)
@@ -343,7 +345,7 @@ script_mod! {
             }
 
             review_button := RobrixIconButton {
-                width: Fit{min: FitBound.Abs(120.0)}
+                width: (MODAL_BUTTON_WIDTH)
                 align: Align{x: 0.5, y: 0.5}
                 padding: 15,
                 draw_icon.svg: (ICON_ARROW_RIGHT)
@@ -353,7 +355,7 @@ script_mod! {
 
             create_button := RobrixPositiveIconButton {
                 visible: false
-                width: Fit{min: FitBound.Abs(120.0)}
+                width: (MODAL_BUTTON_WIDTH)
                 align: Align{x: 0.5, y: 0.5}
                 padding: 15,
                 draw_icon.svg: (ICON_CHECKMARK)

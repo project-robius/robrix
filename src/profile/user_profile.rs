@@ -91,6 +91,7 @@ script_mod! {
         height: Fill,
         align: Align{x: 0.5, y: 0},
         padding: Inset{left: 15, right: 15, top: 15, bottom: 50}
+        max_side_padding: "5%"
         spacing: 20,
         flow: Down,
         cursor: MouseCursor.Default,
@@ -99,15 +100,15 @@ script_mod! {
             width: Fill, height: Fit
             align: Align{x: 0.5, y: 0.0}
             padding: Inset{left: 10, right: 10}
+            max_side_padding: "5%"
             spacing: 3
             flow: Down
 
             avatar_box := View {
-                // The avatar is up to 150 wide, since `max` includes the margins.
-                // They keep it and its badge out from under the close button in a narrow pane.
-                width: Fill{max: 208}, height: Fit
+                // The space on both sides keeps it and its badge out from under the close button in a narrow pane.
+                width: "min(150px, 100% - min(58px, 28vw))", height: Fit
                 aspect: 1.0
-                margin: Inset{left: 29, right: 29, top: 10, bottom: 10}
+                margin: Inset{top: 10, bottom: 10}
                 flow: Overlay,
                 align: Align{x: 1.0, y: 0.0}
                 // The badge sticks out a bit above the avatar, so don't clip it.
@@ -132,7 +133,7 @@ script_mod! {
 
                 // Sized and placed like the nav bar's `ProfileIcon` badge, scaled up to this avatar.
                 verification_badge := UserVerificationBadge {
-                    width: 56.7, height: 56.7
+                    width: "min(56.7px, 60%)", height: "min(56.7px, 60%)"
                     margin: Inset{top: -3.75}
                 }
             }
@@ -225,6 +226,7 @@ script_mod! {
             spacing: 3,
             align: Align{x: 0.0, y: 0.0}
             padding: Inset{left: 10, right: 10}
+            max_side_padding: "5%"
 
             membership_title_label := Label {
                 width: Fill, height: Fit
@@ -266,6 +268,7 @@ script_mod! {
             flow: Down,
             spacing: 10,
             padding: Inset{left: 10., right: 10, bottom: 10}
+            max_side_padding: "5%"
 
             ActionsTitle { text: "Actions" }
 
@@ -427,13 +430,14 @@ script_mod! {
 
             // The "X" close button on the top right
             close_button := RobrixNeutralIconButton {
-                width: Fit,
-                height: Fit,
+                width: "min(44px, 16vw)",
+                height: "min(46px, 16.7vw)",
+                align: Align{x: 0.5, y: 0.5}
                 spacing: 0,
                 margin: 10,
-                padding: 15,
+                padding: 0,
                 draw_icon.svg: (ICON_CLOSE)
-                icon_walk: Walk{width: 14, height: 14}
+                icon_walk: Walk{width: "min(14px, 5.09vw)", height: "min(14px, 5.09vw)"}
             }
         }
 
@@ -593,10 +597,15 @@ pub struct UserProfileSlidingPane {
     /// Held while this pane is shown such that `Escape` closes this pane.
     /// This scope is dropped when the pane starts animating out or is reset.
     #[rust] cancel_scope: Option<CancelScope>,
+    /// The click that opened this pane. If it was a double-click, its second click shouldn't do anything in here.
+    #[rust] opening_click: OpeningClick,
 }
 
 impl Widget for UserProfileSlidingPane {
     fn handle_event(&mut self, cx: &mut Cx, event: &Event, scope: &mut Scope) {
+        if self.cancel_scope.is_some() && self.opening_click.takes(cx, event, self.view.area()) {
+            return;
+        }
         if self.is_animating_out && utils::is_interactive_hit_event(event) {
             // Our view covers the whole room and would take its input, so only the panel that's sliding out gets this.
             self.view(cx, ids!(main_content)).handle_event(cx, event, scope);
@@ -1077,6 +1086,7 @@ impl UserProfileSlidingPane {
     pub fn show(&mut self, cx: &mut Cx) {
         self.visible = true;
         self.cancel_scope = Some(self.begin_cancel_scope(cx));
+        self.opening_click = OpeningClick::new(cx);
         self.is_animating_out = false;
         cx.set_key_focus(self.view.area());
         self.animator_play(cx, ids!(panel.show));

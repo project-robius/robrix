@@ -219,19 +219,8 @@ script_mod! {
                 spacing: 8
                 wrap_spacing: 6
 
-                devices_header := CollapsibleHeader {
-                    width: Fit, height: 30
-                    margin: 0
-                    padding: Inset{left: 5, right: 12, top: 5, bottom: 5}
-                    // Most people don't need to see each device, so the list starts out collapsed.
-                    starts_expanded: false
-                    draw_bg +: { color: (COLOR_BG_LAVENDER) }
-                    collapse_icon +: { draw_bg +: { color: (ROOM_NAME_TEXT_COLOR) } }
-                    label +: {
-                        width: Fit
-                        draw_text +: { color: (ROOM_NAME_TEXT_COLOR) }
-                    }
-                }
+                // Most people don't need to see each device, so the list starts out collapsed.
+                devices_header := CollapsibleHeader { starts_expanded: false }
 
                 summary_verified_tag := VerifiedTag {}
                 summary_unverified_tag := UnverifiedTag {}

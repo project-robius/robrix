@@ -79,8 +79,7 @@ script_mod! {
                     wrap_spacing: 10
 
                     verify_with_device_button := RobrixIconButton {
-                        width: Fit,
-                        height: mod.widgets.SETTINGS_BUTTON_HEIGHT,
+                        min_height: mod.widgets.SETTINGS_BUTTON_HEIGHT,
                         padding: Inset{top: 10, bottom: 10, left: 12, right: 15}
                         margin: 0
                         draw_icon.svg: (VERIFICATION_YES)
@@ -90,8 +89,7 @@ script_mod! {
 
                     // Hidden if the account doesn't have a recovery key.
                     verify_with_recovery_key_button := RobrixIconButton {
-                        width: Fit,
-                        height: mod.widgets.SETTINGS_BUTTON_HEIGHT,
+                        min_height: mod.widgets.SETTINGS_BUTTON_HEIGHT,
                         padding: Inset{top: 10, bottom: 10, left: 12, right: 15}
                         margin: 0
                         draw_icon.svg: (ICON_KEY)
@@ -141,8 +139,8 @@ script_mod! {
                     spacing: 20,
 
                     our_own_avatar := Avatar {
-                        width: 100,
-                        height: 100,
+                        width: "min(100px, 74vw)",
+                        height: "min(100px, 74vw)",
                         margin: Inset{top: 10, bottom: 10},
                         text_view +: {
                             text +: {
@@ -168,8 +166,9 @@ script_mod! {
                             spacing: 10
 
                             upload_avatar_button := RobrixIconButton {
-                                width: 140,
-                                height: mod.widgets.SETTINGS_BUTTON_HEIGHT,
+                                // Narrow windows leave less than 140 for it and its spinner.
+                                width: "min(140px, 76vw - 36px)",
+                                min_height: mod.widgets.SETTINGS_BUTTON_HEIGHT,
                                 padding: Inset{top: 10, bottom: 10, left: 12, right: 15}
                                 margin: 0,
                                 draw_icon.svg: (ICON_UPLOAD)
@@ -191,8 +190,9 @@ script_mod! {
                             spacing: 10
 
                             delete_avatar_button := RobrixNegativeIconButton {
-                                width: 140,
-                                height: mod.widgets.SETTINGS_BUTTON_HEIGHT,
+                                // Narrow windows leave less than 140 for it and its spinner.
+                                width: "min(140px, 76vw - 36px)",
+                                min_height: mod.widgets.SETTINGS_BUTTON_HEIGHT,
                                 padding: Inset{top: 10, bottom: 10, left: 12, right: 15}
                                 margin: 0,
                                 draw_icon.svg: (ICON_TRASH)
@@ -236,8 +236,7 @@ script_mod! {
                     // RobrixNeutralIconButton / RobrixPositiveIconButton.
                     cancel_display_name_button := RobrixNeutralIconButton {
                         enabled: false,
-                        width: Fit,
-                        height: mod.widgets.SETTINGS_BUTTON_HEIGHT,
+                        min_height: mod.widgets.SETTINGS_BUTTON_HEIGHT,
                         padding: 10,
                         draw_icon.svg: (ICON_FORBIDDEN)
                         icon_walk: Walk{width: 16, height: 16, margin: 0}
@@ -246,8 +245,7 @@ script_mod! {
 
                     accept_display_name_button := RobrixPositiveIconButton {
                         enabled: false,
-                        width: Fit,
-                        height: mod.widgets.SETTINGS_BUTTON_HEIGHT,
+                        min_height: mod.widgets.SETTINGS_BUTTON_HEIGHT,
                         padding: 10,
                         draw_icon.svg: (ICON_CHECKMARK)
                         icon_walk: Walk{width: 16, height: 16, margin: 0}
@@ -312,15 +310,15 @@ script_mod! {
                     wrap_spacing: 10
 
                     manage_account_button := RobrixIconButton {
-                        height: mod.widgets.SETTINGS_BUTTON_HEIGHT,
-                        padding: Inset{left: 12, right: 15}
+                        min_height: mod.widgets.SETTINGS_BUTTON_HEIGHT,
+                        padding: Inset{top: 10, bottom: 10, left: 12, right: 15}
                         draw_icon.svg: (ICON_EXTERNAL_LINK)
                         icon_walk: Walk{width: 16, height: 16}
                         text: "Manage Account"
                     }
 
                     logout_button := RobrixNegativeIconButton {
-                        height: mod.widgets.SETTINGS_BUTTON_HEIGHT,
+                        min_height: mod.widgets.SETTINGS_BUTTON_HEIGHT,
                         padding: Inset{top: 10, bottom: 10, left: 12, right: 15}
                         draw_icon.svg: (ICON_LOGOUT)
                         icon_walk: Walk{ width: 16, height: 16, margin: Inset{right: -2} }
@@ -328,7 +326,7 @@ script_mod! {
                     }
 
                     delete_account_button := RobrixNegativeIconButton {
-                        height: mod.widgets.SETTINGS_BUTTON_HEIGHT,
+                        min_height: mod.widgets.SETTINGS_BUTTON_HEIGHT,
                         padding: Inset{top: 10, bottom: 10, left: 12, right: 15}
                         draw_icon.svg: (ICON_TRASH)
                         icon_walk: Walk{ width: 16, height: 16, margin: Inset{right: -2} }

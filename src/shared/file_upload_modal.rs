@@ -12,7 +12,7 @@ use crate::{
     settings::account_settings::AccountSettingsAction,
     shared::popup_list::{PopupKind, enqueue_popup_notification},
     sliding_sync::{MatrixRequest, TimelineKind, submit_async_request},
-    utils::{file_type_label, format_decimal_file_size, format_media_length, stringify_file_picker_error, stringify_io_error},
+    utils::{file_type_label, format_decimal_file_size, format_media_length, is_window_tiny, stringify_file_picker_error, stringify_io_error},
 };
 
 const TEXT_PREVIEW_MAX_BYTES: u64 = 128 * 1024;
@@ -30,6 +30,10 @@ const SKIP_PREVIEW_DELAY: f64 = 2.0;
 /// The preview's frame must be this tall for the skip button to fit below the spinner. If it's shorter,
 /// e.g., on a phone in landscape, they're side by side.
 const MIN_HEIGHT_FOR_STACKED_SKIP_BUTTON: f64 = 110.0;
+
+/// The preview's frame is at least this tall in a tiny window, where the whole modal scrolls.
+/// It fits the spinner, its text, and the skip button below each other.
+const MIN_HEIGHT_IN_TINY_WINDOW: f64 = 160.0;
 
 /// The preview's frame must be this tall for an icon to fit above "No preview available".
 const MIN_HEIGHT_FOR_NO_PREVIEW_ICON: f64 = 170.0;
@@ -58,6 +62,7 @@ script_mod! {
         draw_text +: {
             text_style: REGULAR_TEXT { font_size: 10 },
             color: (SMALL_STATE_TEXT_COLOR)
+            shrink_to_fit: true
         }
         text: "Preview truncated to 128 KB."
     }
@@ -80,25 +85,12 @@ script_mod! {
                 draw_text +: {
                     text_style: TITLE_TEXT { font_size: 16 },
                     color: (COLOR_TEXT_TITLE)
+                    shrink_to_fit: true
                 }
                 text: "Upload File"
             }
 
-            close_button := RobrixIconButton {
-                width: Fit, height: Fit,
-                padding: 12,
-                spacing: 0
-                align: Align{x: 0.5, y: 0.5}
-                icon_walk: Walk{width: 18, height: 18, margin: 0}
-                draw_icon.svg: (ICON_CLOSE)
-                draw_icon.color: (COLOR_TEXT_MUTED)
-                draw_bg +: {
-                    border_size: 0
-                    color: (COLOR_TRANSPARENT)
-                    color_hover: (COLOR_FLAT_ICON_BUTTON_BG_HOVER)
-                    color_down: (COLOR_FLAT_ICON_BUTTON_BG_DOWN)
-                }
-            }
+            close_button := mod.widgets.LargeModalCloseButton {}
         }
 
         caption_view := View {
@@ -140,6 +132,7 @@ script_mod! {
             draw_text +: {
                 text_style: REGULAR_TEXT { font_size: 11 },
                 color: (COLOR_TEXT_WARNING_NOT_FOUND)
+                shrink_to_fit: true
             }
             text: "This file is large (over 10 MB). Are you sure you want to upload it to the homeserver?"
         }
@@ -153,6 +146,7 @@ script_mod! {
             draw_text +: {
                 text_style: REGULAR_TEXT { font_size: 11 },
                 color: (COLOR_TEXT_WARNING_NOT_FOUND)
+                shrink_to_fit: true
             }
             text: "This file is empty (0 bytes). Are you sure you want to upload it?"
         }
@@ -179,6 +173,8 @@ script_mod! {
                     View {
                         width: Fill, height: Fit,
                         flow: Right,
+                        // "Generating" doesn't fit beside the spinner in a narrower one.
+                        stack_below_width: 115
                         align: Align{x: 0.5, y: 0.5},
                         spacing: 12
 
@@ -192,6 +188,7 @@ script_mod! {
                             draw_text +: {
                                 text_style: REGULAR_TEXT { font_size: 13 },
                                 color: (SMALL_STATE_TEXT_COLOR)
+                                shrink_to_fit: true
                             }
                             text: "Generating preview..."
                         }
@@ -199,7 +196,7 @@ script_mod! {
 
                     // This keeps the button's space free until it shows up, so that the spinner doesn't move.
                     View {
-                        width: 110, height: 40,
+                        width: "min(110px, 100%)", height: 40,
                         align: Align{x: 0.5, y: 0.5}
 
                         skip_preview_button := RobrixNeutralIconButton {
@@ -337,11 +334,13 @@ script_mod! {
 
                     Label {
                         width: Fill, height: Fit,
+                        padding: Inset{top: theme.space_1, bottom: theme.space_1}
                         align: Align {x: 0.5}
                         flow: Flow.Right { wrap: true }
                         draw_text +: {
                             text_style: TITLE_TEXT { font_size: 15 },
                             color: (SMALL_STATE_TEXT_COLOR)
+                            shrink_to_fit: true
                         }
                         text: "No preview available"
                     }
@@ -362,9 +361,10 @@ script_mod! {
 
         buttons := View {
             width: Fill, height: Fit,
-            flow: Right,
+            flow: Flow.Right{wrap: true, row_align: RowAlign.Center},
             align: Align{x: 1.0, y: 0.5},
             spacing: 10,
+            wrap_spacing: 10,
 
             cancel_button := RobrixNeutralIconButton {
                 padding: 13
@@ -603,6 +603,15 @@ impl Widget for FileUploadModal {
             loading_page.layout.flow = if has_room_below_spinner { Flow::Down } else { Flow::right() };
         }
         self.view(cx, ids!(no_preview_icon_badge)).set_visible(cx, has_room_for_icon);
+        if let Some(mut preview_block) = self.view(cx, ids!(preview_block)).borrow_mut()
+            && let Size::Fill { min, .. } = &mut preview_block.walk.height
+        {
+            *min = is_window_tiny(cx).then(|| {
+                // A text scrolls by itself, so leave enough room beside it to scroll the whole modal.
+                let max = if self.is_text_preview { 0.5 * cx.display_context.screen_size.y } else { f64::INFINITY };
+                MIN_HEIGHT_IN_TINY_WINDOW.min(max)
+            });
+        }
 
         let step = self.view.draw_walk(cx, scope, walk);
 

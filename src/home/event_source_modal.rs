@@ -4,7 +4,10 @@ use makepad_code_editor::code_view::CodeViewWidgetExt;
 use makepad_widgets::*;
 use matrix_sdk::ruma::{OwnedEventId, OwnedRoomId};
 
-use crate::shared::popup_list::{PopupKind, enqueue_popup_notification};
+use crate::{
+    shared::popup_list::{PopupKind, enqueue_popup_notification},
+    utils::limit_modal_body_height,
+};
 
 
 script_mod! {
@@ -35,8 +38,6 @@ script_mod! {
 
         padding: Inset{top: 20}
         cursor: MouseCursor.Default
-        // The body below the title does the scrolling here, not the whole modal.
-        scroll_bars: ScrollBars { show_scroll_x: false, show_scroll_y: false }
 
         // Title and close button (outside scroll so it stays visible)
         title_view := View {
@@ -44,40 +45,30 @@ script_mod! {
             flow: Right,
             align: Align{y: 0.5}
             padding: Inset{left: 25, right: 25}
+            max_side_padding: "8vw"
 
             title := Label {
                 width: Fill, height: Fit,
                 draw_text +: {
                     text_style: TITLE_TEXT {font_size: 16},
                     color: (COLOR_TEXT_TITLE)
+                    shrink_to_fit: true
                 }
                 text: "View Event Source"
             }
 
-            close_button := RobrixIconButton {
-                width: Fit, height: Fit,
-                padding: 12,
-                spacing: 0
-                align: Align{x: 0.5, y: 0.5}
-                icon_walk: Walk{width: 18, height: 18, margin: 0}
-                draw_icon.svg: (ICON_CLOSE)
-                draw_icon.color: (COLOR_TEXT_MUTED)
-                draw_bg +: {
-                    border_size: 0
-                    color: (COLOR_TRANSPARENT)
-                    color_hover: (COLOR_FLAT_ICON_BUTTON_BG_HOVER)
-                    color_down: (COLOR_FLAT_ICON_BUTTON_BG_DOWN)
-                }
-            }
+            close_button := mod.widgets.LargeModalCloseButton {}
         }
 
         // Everything below the title scrolls as one, up to the height left in the modal.
         body_view := View {
             width: Fill
-            height: Fit { max: FitBound.Rel{base: Base.Unused, factor: 1.0} }
+            // This gets a maximum whenever it's drawn.
+            height: Fit
             flow: Down
             margin: Inset{top: -1}
             padding: Inset{right: 25, bottom: 20, left: 25}
+            max_side_padding: "8vw"
 
             // Make this a ScrollYView
             scroll_bars: ScrollBars {
@@ -102,7 +93,7 @@ script_mod! {
                     text: "Room ID:"
                 }
                 room_id_value := Label {
-                    width: Fit, height: Fit,
+                    width: Fit{max: "100%"}, height: Fit,
                     // the top margin is a hack to fix vertical alignment
                     margin: Inset{top: 1, left: 4}
                     draw_text +: {
@@ -133,7 +124,7 @@ script_mod! {
                     text: "Event ID:"
                 }
                 event_id_value := Label {
-                    width: Fit, height: Fit,
+                    width: Fit{max: "100%"}, height: Fit,
                     // the top margin is a hack to fix vertical alignment
                     margin: Inset{top: 1, left: 4}
                     draw_text +: {
@@ -164,6 +155,7 @@ script_mod! {
                     draw_text +: {
                         text_style: TITLE_TEXT {font_size: 13},
                         color: (COLOR_TEXT_TITLE)
+                        shrink_to_fit: true
                     }
                     text: "Latest event source"
                 }
@@ -257,6 +249,7 @@ impl Widget for EventSourceModal {
         if let Some(json) = &self.latest_json {
             self.view.code_view(cx, ids!(code_view)).set_text(cx, json);
         }
+        limit_modal_body_height(cx, &self.view.view(cx, ids!(body_view)));
         self.view.draw_walk(cx, scope, walk)
     }
 }

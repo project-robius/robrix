@@ -16,11 +16,12 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     app::AppState,
+    home::timeline_items::is_timeline_narrow,
     notifications::get_message_type_text,
-    room::{input_bar_glow::INPUT_BAR_GLOW_HEIGHT, message_list::RoomDataSubscription, room_pane::RoomPaneKind, room_topic::RoomTopic, threads_list::ThreadsListAction},
+    room::{input_bar_glow::{INPUT_BAR_GLOW_HEIGHT, MIN_TIMELINE_HEIGHT_FOR_TEXT}, message_list::RoomDataSubscription, room_pane::RoomPaneKind, room_topic::RoomTopic, threads_list::ThreadsListAction},
     room_info_sync::num_joined_members,
     settings::app_preferences::AppPreferencesGlobal,
-    shared::text_with_names::TextWithNames,
+    shared::text_with_names::{TextWithNames, font_scale_to_fit},
     sliding_sync::{RoomDataKind, TimelineEndpointsRecreated, current_user_id, get_client},
     threads_list_sync::{ThreadListItem, get_latest_activity},
     utils::{distinct_user_labels, keep_key_focus_on_press, time_ago, unix_time_millis_to_datetime, unwrapped_text_width},
@@ -39,8 +40,10 @@ const MEMBERS_WAIT_SECS: f64 = 1.0;
 
 /// The space between our sides and the pause button on the left, or the current info on the right.
 const SIDE_MARGIN: f64 = 12.0;
-/// The furthest left that an info can start, which is right after the pause button.
-const INFO_MIN_LEFT: f64 = 40.0;
+/// The same in a narrow timeline, which lines up the pause button's icon with the messages' text.
+const NARROW_SIDE_MARGIN: f64 = 0.0;
+/// The width of the pause button and the space after it.
+const BUTTON_WIDTH: f64 = 28.0;
 /// The space between an info's text and the edges of its highlight.
 const INFO_PADDING: f64 = 8.0;
 /// The space between an info's icon and its text.
@@ -106,6 +109,8 @@ script_mod! {
     mod.widgets.RoomInfoStrip = #(RoomInfoStrip::register_widget(vm)) {
         width: Fill
         height: #(INPUT_BAR_GLOW_HEIGHT)
+        // In a timeline that's lower than this, its top gets cut off instead of its bottom.
+        margin: Inset{top: #(-INPUT_BAR_GLOW_HEIGHT)}
         flow: Overlay
         padding: Inset{top: 11}
 
@@ -113,11 +118,11 @@ script_mod! {
         color_hover: (COLOR_TEXT_MUTED)
 
         // An info is centered on us if there's room for that, and otherwise it starts right after the pause button.
-        // `fit_info()` sets how it's aligned.
+        // `fit_info()` sets how it's aligned, and our side margins.
         info_row := View {
             width: Fill, height: Fill
             align: Align{x: 0.5}
-            padding: Inset{left: #(INFO_MIN_LEFT), right: #(SIDE_MARGIN)}
+            padding: Inset{left: #(SIDE_MARGIN + BUTTON_WIDTH), right: #(SIDE_MARGIN)}
 
             // If there's a pane with more about the current info, clicking this opens it.
             info := View {
@@ -637,7 +642,7 @@ impl Widget for RoomInfoStrip {
             self.offset = (hidden_height / INPUT_BAR_GLOW_HEIGHT).clamp(0.0, 1.0);
         }
         let was_drawn = self.is_drawn;
-        self.is_drawn = self.space.is_some() && !self.is_covered;
+        self.is_drawn = self.space.is_some() && !self.is_covered && timeline.size.y >= MIN_TIMELINE_HEIGHT_FOR_TEXT;
         if !self.is_drawn {
             if was_drawn {
                 self.reset_button_hover(cx);
@@ -645,7 +650,8 @@ impl Widget for RoomInfoStrip {
             }
             return DrawStep::done();
         }
-        self.fit_info(cx, timeline.size.x);
+        let is_narrow = is_timeline_narrow(cx);
+        self.fit_info(cx, timeline.size.x, is_narrow);
         walk.margin.bottom = -self.offset * INPUT_BAR_GLOW_HEIGHT;
         self.view.draw_walk(cx, scope, walk)
     }
@@ -676,13 +682,18 @@ impl RoomInfoStrip {
 
     /// Fits the current info into our `width`, shortening the names in it before the rest of it,
     /// and centers it on us if there's room for that, or else has it start right after the pause button.
-    fn fit_info(&mut self, cx: &mut Cx, width: f64) {
+    fn fit_info(&mut self, cx: &mut Cx, width: f64, is_narrow: bool) {
         if self.fitted_width == Some(width) { return }
         let Some(info) = self.info.as_ref() else { return };
-        let row_width = width - INFO_MIN_LEFT - SIDE_MARGIN;
+        let side_margin = if is_narrow { NARROW_SIDE_MARGIN } else { SIDE_MARGIN };
+        let info_min_left = side_margin + BUTTON_WIDTH;
+        let row_width = width - info_min_left - side_margin;
         let max_text_width = row_width - 2.0 * INFO_PADDING - ICON_SIZE - INFO_SPACING;
         let label = self.view.label(cx, ids!(label));
-        let Some((text, text_width)) = label.borrow().map(|label| {
+        let Some((text, text_width)) = label.borrow_mut().map(|mut label| {
+            label.draw_text.font_scale = 1.0;
+            let full_width = unwrapped_text_width(cx, &label.draw_text, &info.text.to_string());
+            label.draw_text.font_scale = font_scale_to_fit(full_width, max_text_width, is_narrow);
             let text = info.text.fit(cx, &label.draw_text, max_text_width);
             let text_width = unwrapped_text_width(cx, &label.draw_text, &text).min(max_text_width);
             (text, text_width)
@@ -691,12 +702,17 @@ impl RoomInfoStrip {
         let info_width = 2.0 * INFO_PADDING + ICON_SIZE + INFO_SPACING + text_width;
         let free_width = row_width - info_width;
         let align_x = if free_width > 0.0 {
-            (((width - info_width) / 2.0 - INFO_MIN_LEFT) / free_width).clamp(0.0, 1.0)
+            (((width - info_width) / 2.0 - info_min_left) / free_width).clamp(0.0, 1.0)
         } else {
             0.0
         };
         if let Some(mut row) = self.view.view(cx, ids!(info_row)).borrow_mut() {
             row.layout.align.x = align_x;
+            row.layout.padding.left = info_min_left;
+            row.layout.padding.right = side_margin;
+        }
+        if let Some(mut buttons) = self.view.view(cx, ids!(buttons)).borrow_mut() {
+            buttons.walk.margin.left = side_margin;
         }
         self.fitted_width = Some(width);
     }

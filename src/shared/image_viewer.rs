@@ -31,6 +31,7 @@ const ZOOM_STEP: f64 = 1.2;
 
 /// The layout of the button groups and the sender info, which `draw_walk` uses to fit the top bar.
 const BUTTON_SIZE: f64 = 44.0;
+/// Slots only get narrower than this in windows that don't have room for a whole group of them.
 const MIN_BUTTON_SLOT_WIDTH: f64 = 52.0;
 const BUTTON_SLOT_WIDTH: f64 = 67.0;
 const BUTTON_GROUP_PADDING: f64 = 4.0;
@@ -39,6 +40,18 @@ const AVATAR_SIZE: f64 = 36.0;
 const SENDER_SPACING: f64 = 10.0;
 const SENDER_PADDING: f64 = 8.0;
 const SENDER_PADDING_RIGHT: f64 = 22.0;
+const AVATAR_AND_PADDING_WIDTH: f64 = SENDER_PADDING + AVATAR_SIZE + SENDER_SPACING + SENDER_PADDING_RIGHT;
+
+/// The space between the overlay and the window's edges, and the least of it in small windows.
+const OVERLAY_MARGIN: f64 = 20.0;
+const MIN_OVERLAY_MARGIN: f64 = 6.0;
+
+/// The layout of the image's caption and file name, which `draw_walk` uses to fit them between the two button groups.
+const BOTTOM_BAR_SPACING: f64 = 12.0;
+const NAME_PADDING: f64 = 8.0;
+const NAME_LINE_HEIGHT: f64 = 23.0;
+const MAX_CAPTION_LINES: usize = 4;
+const MAX_FILE_NAME_LINES: usize = 2;
 
 /// Whether the overlay's rounded views show a blurred copy of the image behind them.
 const BLUR_BEHIND_ROUNDED_VIEWS: bool = true;
@@ -102,7 +115,7 @@ script_mod! {
             svg: (ICON_ZOOM_OUT),
             color: (COLOR_IMAGE_VIEWER_FG)
         }
-        icon_walk: Walk{width: 27, height: 27}
+        icon_walk: Walk{width: "min(27px, 17vw)", height: "min(27px, 17vw)"}
     }
 
     // A translucent dark box with rounded corners that floats over the image.
@@ -226,18 +239,19 @@ script_mod! {
             }
         }
         image_size := Label {
-            width: Fit, height: Fit
+            width: Fit{max: FitBound.Rel{base: Base.Line, factor: 1.0}}, height: Fit
             padding: 0
+            max_lines: 1, text_overflow: Ellipsis
             draw_text +: {
                 text_style: theme.font_regular {font_size: 9.5},
                 color: (COLOR_IMAGE_VIEWER_FG_MUTED)
+                shrink_to_fit: true
             }
         }
     }
 
     // A label that hugs its text and centers its lines, up to the width available to it.
-    mod.widgets.CenteredLabel = #(CenteredLabel::register_widget(vm)) {
-        ..mod.widgets.Label
+    let CenteredLabel = Label {
         width: Fit{max: FitBound.Rel{base: Base.Line, factor: 1.0}}, height: Fit
         padding: 0
         align: Align{x: 0.5}
@@ -274,6 +288,7 @@ script_mod! {
             status_view := View {
                 width: Fill, height: Fit,
                 flow: Right
+                stack_below_width: 200
                 padding: 10
                 align: Align{x: 0.5, y: 0.5}
                 spacing: 10
@@ -306,9 +321,11 @@ script_mod! {
                     width: Fit{max: FitBound.Rel{base: Base.Line, factor: 1.0}}, height: Fit,
                     text_overflow: Ellipsis,
                     text: "Loading image...",
+                    align: Align{x: 0.5}
                     draw_text +: {
                         text_style: REGULAR_TEXT {font_size: 14},
                         color: (COLOR_IMAGE_VIEWER_FG)
+                        shrink_to_fit: true
                     }
                 }
             }
@@ -317,10 +334,10 @@ script_mod! {
         bottom_bar_view := View {
             width: Fill, height: Fill,
             // placeholder values: real values are set in Rust code, see `draw_walk`.
-            margin: Inset{top: 20, left: 20, right: 20, bottom: 20}
+            margin: #(OVERLAY_MARGIN)
             flow: Down
             align: Align{x: 0.5, y: 1.0},
-            spacing: 12
+            spacing: #(BOTTOM_BAR_SPACING)
             clip_x: false, clip_y: false
 
             image_name_view := View {
@@ -332,12 +349,13 @@ script_mod! {
                     flow: Down
                     align: Align{x: 0.5}
                     spacing: 4
-                    padding: Inset{top: 8, bottom: 8, left: 22, right: 22}
+                    padding: Inset{top: #(NAME_PADDING), bottom: #(NAME_PADDING), left: 22, right: 22}
                     draw_bg +: { border_radius: 14.0 }
 
+                    // `draw_walk` sets how many lines of these two there's room for.
+
                     // The image's caption, or its file name if it has no caption.
-                    image_caption := mod.widgets.CenteredLabel {
-                        max_lines: 4
+                    image_caption := CenteredLabel {
                         draw_text +: {
                             text_style: REGULAR_TEXT {font_size: 12},
                             color: (COLOR_IMAGE_VIEWER_FG)
@@ -345,8 +363,7 @@ script_mod! {
                     }
 
                     // The file name below the caption, only when there's both.
-                    image_file_name := mod.widgets.CenteredLabel {
-                        max_lines: 2
+                    image_file_name := CenteredLabel {
                         draw_text +: {
                             text_style: REGULAR_TEXT {font_size: 10},
                             color: (COLOR_IMAGE_VIEWER_FG_MUTED)
@@ -366,25 +383,25 @@ script_mod! {
                 zoom_out_button := mod.widgets.ImageViewerButton {
                     width: Fill{max: 50}
                     draw_icon +: { svg: (ICON_ZOOM_OUT) }
-                    icon_walk: Walk{width: 27, height: 27, margin: Inset{left: 2}}
+                    icon_walk +: { margin: Inset{left: 2} }
                 }
 
                 zoom_in_button := mod.widgets.ImageViewerButton {
                     width: Fill{max: 50}
                     draw_icon +: { svg: (ICON_ZOOM_IN) }
-                    icon_walk: Walk{width: 27, height: 27, margin: Inset{left: 2}}
+                    icon_walk +: { margin: Inset{left: 2} }
                 }
 
                 rotate_cw_button := mod.widgets.ImageViewerButton {
                     width: Fill{max: 50}
                     draw_icon +: { svg: (ICON_ROTATE_CW) }
-                    icon_walk: Walk{width: 30, height: 30, margin: Inset{left: 2}}
+                    icon_walk: Walk{width: "min(30px, 19vw)", height: "min(30px, 19vw)", margin: Inset{left: 2}}
                 }
 
                 zoom_to_fit_button := mod.widgets.ImageViewerButton {
                     width: Fill{max: 50}
                     draw_icon +: { svg: (ICON_ZOOM_TO_FIT) }
-                    icon_walk: Walk{width: 25, height: 25}
+                    icon_walk: Walk{width: "min(25px, 16vw)", height: "min(25px, 16vw)"}
                 }
             }
         }
@@ -394,7 +411,7 @@ script_mod! {
             width: Fill, height: Fit
             flow: Right
             // Placeholder, see `bottom_bar_view` above.
-            margin: Inset{top: 20, left: 20, right: 20}
+            margin: Inset{top: #(OVERLAY_MARGIN), left: #(OVERLAY_MARGIN), right: #(OVERLAY_MARGIN)}
             align: Align{x: 0.5, y: 0.5},
             spacing: #(TOP_BAR_SPACING)
             clip_x: false, clip_y: false
@@ -454,19 +471,19 @@ script_mod! {
                 download_button := mod.widgets.ImageViewerButton {
                     width: Fill{max: 50}
                     draw_icon +: { svg: (ICON_DOWNLOAD) }
-                    icon_walk: Walk{width: 24, height: 24}
+                    icon_walk: Walk{width: "min(24px, 15vw)", height: "min(24px, 15vw)"}
                 }
 
                 share_button := mod.widgets.ImageViewerButton {
                     width: Fill{max: 50}
                     draw_icon +: { svg: (ICON_SHARE) }
-                    icon_walk: Walk{width: 24, height: 24}
+                    icon_walk: Walk{width: "min(24px, 15vw)", height: "min(24px, 15vw)"}
                 }
 
                 close_button := mod.widgets.ImageViewerButton {
                     width: Fill{max: 50}
                     draw_icon +: { svg: (ICON_CLOSE) }
-                    icon_walk: Walk{width: 21, height: 21 }
+                    icon_walk: Walk{width: "min(21px, 13vw)", height: "min(21px, 13vw)"}
                 }
             }
         }
@@ -585,6 +602,10 @@ struct ImageViewer {
     /// The width the sender info needs to show everything without cutting anything short,
     /// e.g., the whole username and the full timestamp.
     #[rust] sender_info_width: f64,
+    /// The height that the sender info had when it was last drawn.
+    #[rust] sender_info_height: f64,
+    /// Whether the image has a caption, which shows its file name below it.
+    #[rust] has_caption: bool,
     /// A tiny copy of the image, which the overlay's rounded views stretch out into a blur.
     #[rust] blur_texture: Option<Texture>,
 }
@@ -818,25 +839,35 @@ impl Widget for ImageViewer {
         // Position the overlays based on the animated `ui_overlay_slide` value,
         // in which 0.0 means fully visible and 1.0 means fully off-screen.
         let slide = self.ui_overlay_slide as f64;
+        let button_group_height = BUTTON_SIZE + 2.0 * BUTTON_GROUP_PADDING;
         let insets = cx.display_context.safe_area_insets;
         // Keep the top bar below the window's own buttons, e.g., the macOS traffic lights.
         let window_buttons = cx.get_current_window_id()
             .map_or(Rect::default(), |window_id| cx.windows[window_id].window_geom.window_chrome_buttons);
-        let top    = 20.0_f64.max(insets.top).max(window_buttons.pos.y * 2.0 + window_buttons.size.y + 8.0);
-        let left   = 20.0_f64.max(insets.left);
-        let right  = 20.0_f64.max(insets.right);
-        let bottom = 20.0_f64.max(insets.bottom);
 
-        // Both button groups share one slot width, squeezed only to fit the sender info beside the top
-        // buttons without cutting it short. If even compact slots can't do that, it goes below them.
-        let bar_width = self.image_container_size.x - left - right;
         let get_button_count = |view: ViewRef| view.borrow()
             .map_or(0, |view| view.children.iter().filter(|(_, button)| button.visible()).count()) as f64;
         let top_button_count = get_button_count(self.view(cx, ids!(actions_rounded_view)));
         let bottom_button_count = get_button_count(self.view(cx, ids!(controls_rounded_view)));
         let get_group_width = |slot_width: f64, button_count: f64| button_count * slot_width + 2.0 * BUTTON_GROUP_PADDING;
+
+        // A window that's too narrow for a group of compact slots gives up most of its side margins first,
+        // and then the slots get narrower, so that all of the buttons stay within reach.
+        let side_margin = (0.5 * (self.image_container_size.x - get_group_width(MIN_BUTTON_SLOT_WIDTH, bottom_button_count)))
+            .clamp(MIN_OVERLAY_MARGIN, OVERLAY_MARGIN);
+        // The same goes for a window that's too low for both groups.
+        let vertical_margin = (0.5 * (self.image_container_size.y - 2.0 * button_group_height - MIN_OVERLAY_MARGIN))
+            .clamp(MIN_OVERLAY_MARGIN, OVERLAY_MARGIN);
+        let top    = vertical_margin.max(insets.top).max(window_buttons.pos.y * 2.0 + window_buttons.size.y + 8.0);
+        let left   = side_margin.max(insets.left);
+        let right  = side_margin.max(insets.right);
+        let bottom = vertical_margin.max(insets.bottom);
+
+        // Both button groups share one slot width, squeezed only to fit the sender info beside the top
+        // buttons without cutting it short. If even compact slots can't do that, it goes below them.
+        let bar_width = self.image_container_size.x - left - right;
         let max_slot_width = ((bar_width - 2.0 * BUTTON_GROUP_PADDING) / bottom_button_count)
-            .clamp(MIN_BUTTON_SLOT_WIDTH, BUTTON_SLOT_WIDTH);
+            .clamp(0.0, BUTTON_SLOT_WIDTH);
         let room_for_both = bar_width - TOP_BAR_SPACING;
         let (slot_width, is_sender_below) = if self.sender_info_width + get_group_width(MIN_BUTTON_SLOT_WIDTH, top_button_count) <= room_for_both {
             let room_for_slots = room_for_both - self.sender_info_width - 2.0 * BUTTON_GROUP_PADDING;
@@ -858,12 +889,15 @@ impl Widget for ImageViewer {
             controls_rounded_view.walk.width = Size::Fixed(get_group_width(slot_width, bottom_button_count));
         }
         if let Some(mut sender_view) = self.view(cx, ids!(sender_view)).borrow_mut() {
-            sender_view.walk.margin.top = if is_sender_below {
-                BUTTON_SIZE + 2.0 * BUTTON_GROUP_PADDING + TOP_BAR_SPACING
-            } else {
-                0.0
-            };
+            sender_view.walk.margin.top = if is_sender_below { button_group_height + TOP_BAR_SPACING } else { 0.0 };
             sender_view.layout.align.x = if is_sender_below { 0.5 } else { 0.0 };
+        }
+        // The avatar is left out if the timestamp and the size don't fit beside it.
+        let min_sender_text_width = self.view.image_timestamp_and_size(cx, ids!(timestamp_and_size)).get_min_width();
+        let has_room_for_avatar = AVATAR_AND_PADDING_WIDTH + min_sender_text_width <= bar_width;
+        self.view.avatar(cx, ids!(sender_rounded_view.avatar)).set_visible(cx, has_room_for_avatar);
+        if let Some(mut sender_rounded_view) = self.view(cx, ids!(sender_rounded_view)).borrow_mut() {
+            sender_rounded_view.layout.padding.left = if has_room_for_avatar { SENDER_PADDING } else { SENDER_PADDING_RIGHT };
         }
         if let Some(mut bottom_bar_view) = self.view(cx, ids!(bottom_bar_view)).borrow_mut() {
             bottom_bar_view.walk.margin = Inset {
@@ -872,6 +906,31 @@ impl Widget for ImageViewer {
                 right,
                 bottom: bottom - (slide * 320.0), // visible → -300
             };
+        }
+
+        // In a low window, only what fits between the two button groups is shown: first the sender info,
+        // if it isn't beside the top one, and then as many lines of the caption and the file name as there's room for.
+        let room_between_groups = self.image_container_size.y - top - bottom - 2.0 * button_group_height;
+        let sender_height_below_group = if is_sender_below {
+            TOP_BAR_SPACING + self.sender_info_height
+        } else {
+            (self.sender_info_height - button_group_height).max(0.0)
+        };
+        let is_sender_shown = !is_sender_below || sender_height_below_group + BOTTOM_BAR_SPACING <= room_between_groups;
+        self.view.view(cx, ids!(sender_rounded_view)).set_visible(cx, is_sender_shown);
+        let room_for_name = room_between_groups - sender_height_below_group - 2.0 * BOTTOM_BAR_SPACING;
+        let max_name_lines = ((room_for_name - 2.0 * NAME_PADDING) / NAME_LINE_HEIGHT).max(0.0) as usize;
+        let caption_lines = max_name_lines.min(MAX_CAPTION_LINES);
+        let file_name_lines = if self.has_caption { (max_name_lines - caption_lines).min(MAX_FILE_NAME_LINES) } else { 0 };
+        self.view.view(cx, ids!(image_name_view)).set_visible(cx, caption_lines > 0);
+        for (label, lines) in [
+            (self.view.label(cx, ids!(image_name_rounded_view.image_caption)), caption_lines),
+            (self.view.label(cx, ids!(image_name_rounded_view.image_file_name)), file_name_lines),
+        ] {
+            label.set_visible(cx, lines > 0);
+            if let Some(mut label) = label.borrow_mut() {
+                label.max_lines = lines;
+            }
         }
 
         // Line the rounded views' blurred copy of the image up with the image itself.
@@ -897,7 +956,13 @@ impl Widget for ImageViewer {
             draw_vars.set_uniform(cx, live_id!(has_blur), &[if self.blur_texture.is_some() { 1.0 } else { 0.0 }]);
         }
 
-        self.view.draw_walk(cx, scope, walk)
+        let step = self.view.draw_walk(cx, scope, walk);
+        let sender_info_height = self.view(cx, ids!(sender_rounded_view)).area().rect(cx).size.y;
+        if sender_info_height > 0.0 && self.sender_info_height != sender_info_height {
+            self.sender_info_height = sender_info_height;
+            self.refit_next_frame = cx.new_next_frame();
+        }
+        step
     }
 }
 
@@ -1285,12 +1350,13 @@ impl ImageViewer {
             metadata.image_format.as_deref(),
         );
         let caption = metadata.image_caption.as_deref();
+        self.has_caption = caption.is_some();
         self.view
-            .widget(cx, ids!(image_name_rounded_view.image_caption))
+            .label(cx, ids!(image_name_rounded_view.image_caption))
             .set_text(cx, caption.unwrap_or(&metadata.image_name));
-        let file_name_label = self.view.widget(cx, ids!(image_name_rounded_view.image_file_name));
-        file_name_label.set_text(cx, &metadata.image_name);
-        file_name_label.set_visible(cx, caption.is_some());
+        self.view
+            .label(cx, ids!(image_name_rounded_view.image_file_name))
+            .set_text(cx, &metadata.image_name);
 
         self.loaded_bytes = None;
         self.downloadable = metadata.downloadable.clone();
@@ -1316,8 +1382,7 @@ impl ImageViewer {
         let username = username_label.text();
         let username_width = username_label.borrow()
             .map_or(0.0, |label| utils::unwrapped_text_width(cx, &label.draw_text, &username));
-        let avatar_and_padding_width = SENDER_PADDING + AVATAR_SIZE + SENDER_SPACING + SENDER_PADDING_RIGHT;
-        self.sender_info_width = (avatar_and_padding_width + username_width.max(timestamp_and_size.get_preferred_width())).ceil();
+        self.sender_info_width = (AVATAR_AND_PADDING_WIDTH + username_width.max(timestamp_and_size.get_preferred_width())).ceil();
     }
 }
 
@@ -1451,44 +1516,10 @@ impl ImageTimestampAndSizeRef {
     pub fn get_preferred_width(&self) -> f64 {
         self.borrow().map_or(0.0, |inner| inner.get_stacked_width(inner.full_timestamp_width))
     }
-}
 
-/// A label that hugs its text and centers its lines. A plain `Fit` label would center them
-/// across its max width instead, so we size this one to its widest line before drawing it.
-#[derive(Script, ScriptHook, Widget)]
-struct CenteredLabel {
-    #[source] source: ScriptObjectRef,
-    #[deref] label: Label,
-    /// The available width that `text_width` was measured for.
-    #[rust] measured_for_width: Option<f64>,
-    #[rust] text_width: f64,
-}
-
-impl Widget for CenteredLabel {
-    fn draw_walk(&mut self, cx: &mut Cx2d, scope: &mut Scope, walk: Walk) -> DrawStep {
-        let Some(available) = cx.find_line_available_width() else {
-            return self.label.draw_walk(cx, scope, walk);
-        };
-        if self.measured_for_width != Some(available) {
-            self.measured_for_width = Some(available);
-            // Label only copies these into its draw_text when it draws, so we do it now to measure like it will.
-            self.label.draw_text.max_lines = self.label.max_lines;
-            self.label.draw_text.text_overflow = self.label.text_overflow;
-            let scale = (self.label.draw_text.font_scale as f64).max(0.0001);
-            let text = self.label.text();
-            let laidout = self.label.draw_text.layout(cx, 0.0, 0.0, Some((available / scale) as f32), true, self.label.align, &text);
-            self.text_width = (laidout.size_in_lpxs.width as f64 * scale).ceil();
-        }
-        self.label.draw_walk(cx, scope, Walk { width: Size::Fixed(self.text_width), ..walk })
-    }
-
-    fn text(&self) -> String {
-        self.label.text()
-    }
-
-    fn set_text(&mut self, cx: &mut Cx, v: &str) {
-        self.measured_for_width = None;
-        self.label.set_text(cx, v);
+    /// Like [`Self::get_preferred_width()`], but with the short timestamp.
+    fn get_min_width(&self) -> f64 {
+        self.borrow().map_or(0.0, |inner| inner.get_stacked_width(inner.short_timestamp_width))
     }
 }
 

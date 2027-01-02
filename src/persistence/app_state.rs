@@ -328,6 +328,8 @@ fn load_device_setting<T: DeserializeOwned + Default>(file_name: &str) -> T {
 }
 
 fn save_device_setting<T: Serialize + Debug>(file_name: &str, setting: T) -> anyhow::Result<()> {
+    // Nothing else may have made it yet on the first start.
+    std::fs::create_dir_all(app_data_dir())?;
     std::fs::write(
         app_data_dir().join(file_name),
         serde_json::to_string(&setting)?,

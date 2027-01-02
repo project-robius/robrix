@@ -4,6 +4,7 @@
 //! While the message input is empty and the user hasn't focused it (the app focusing it doesn't count),
 //! all four buttons show in a row, as long as the input's empty text still fits on one line beside them.
 //! Otherwise they slide away behind one "+" button, which shows them in a popup menu instead.
+//! That's also all there's room for below the input, which is where we are in a narrow room.
 
 use makepad_widgets::{animator::Ease, text_input::TextInputAction, *};
 use crate::shared::{
@@ -73,6 +74,8 @@ pub struct AttachmentButtons {
     #[rust] input: SpeechTextInputRef,
     /// The text input inside `input`, looked up once since we check its actions on every event.
     #[rust] text_input: TextInputRef,
+    /// Whether we're below the message input rather than beside it, since our room is narrow.
+    #[rust] is_below_input: bool,
     /// The input bar's width at our last draw, so we notice when a resize changes what fits.
     #[rust] last_bar_width: f64,
     /// Fires once a resize has been drawn, to check again whether the expanded row fits.
@@ -227,6 +230,7 @@ impl AttachmentButtons {
             && !cx.has_key_focus_from_user(self.text_input.area())
             && !get_emoji_picker_popup(cx).is_currently_shown()
             && self.text_input.text().is_empty()
+            && !self.is_below_input
             && self.does_expanded_row_fit(cx);
         let to_fraction = if is_expanded { 1.0 } else { 0.0 };
         if self.animation.as_ref().map_or(self.expanded_fraction, |animation| animation.to_fraction) == to_fraction {
@@ -249,10 +253,16 @@ impl AttachmentButtons {
 
     /// Returns whether the message input's empty text would still fit on one line beside the fully expanded row.
     fn does_expanded_row_fit(&mut self, cx: &mut Cx) -> bool {
+        let current_width = self.view.area().rect(cx).size.x;
+        if current_width <= 0.0 {
+            // We can't tell while we're not shown, e.g., since the previous room had a notice instead of an input bar.
+            // So this makes our next draw check again.
+            self.last_bar_width = 0.0;
+            return true;
+        }
         let spacing = self.child_refs(cx).row.borrow().map_or(0.0, |row| row.layout.spacing);
         let expanded_width = NUM_EXPANDED_BUTTONS * self.get_button_width(cx) + (NUM_EXPANDED_BUTTONS - 1.0) * spacing;
-        let narrower_by = expanded_width - self.view.area().rect(cx).size.x;
-        self.input.does_empty_text_fit(cx, narrower_by)
+        self.input.does_empty_text_fit(cx, expanded_width - current_width)
     }
 
     /// Shows the "+" button unless the row is all the way out, and the others unless they're all tucked away.
@@ -279,6 +289,16 @@ impl AttachmentButtonsRef {
         let Some(mut inner) = self.borrow_mut() else { return };
         inner.text_input = input.text_input_ref();
         inner.input = input;
+    }
+
+    /// Sets whether we're below the message input. If we no longer are, our next draw notices the changed width.
+    pub fn set_is_below_input(&self, cx: &mut Cx, is_below_input: bool) {
+        let Some(mut inner) = self.borrow_mut() else { return };
+        if inner.is_below_input == is_below_input { return }
+        inner.is_below_input = is_below_input;
+        if is_below_input {
+            inner.update_for_input(cx, false);
+        }
     }
 
     /// Handles clicks on our buttons, and any focus or text changes in the message input.

@@ -17,6 +17,20 @@ use crate::{
     utils::{self, has_only_soft_keyboard},
 };
 
+/// How tall this pane is with one line of text. In a room that's narrower than `MIN_WIDTH_FOR_ONE_ROW_HEADER`,
+/// its title is above the buttons. In a room that's too low for that, it's left out.
+const HEIGHT: f64 = 129.0;
+const HEIGHT_WITH_TWO_ROW_HEADER: f64 = 164.0;
+const HEIGHT_WITHOUT_TITLE: f64 = 107.0;
+const MIN_WIDTH_FOR_ONE_ROW_HEADER: f64 = 180.0;
+/// How much taller it is once the two buttons inside the text input are stacked.
+const STACKED_BUTTONS_HEIGHT: f64 = 32.0;
+/// In a room that's lower still, the buttons are beside the text input, unless the room is narrower than this.
+/// Then the text input couldn't even show a word there.
+const MIN_WIDTH_FOR_ONE_ROW: f64 = 200.0;
+/// The width of both buttons, including the space around them.
+const BUTTONS_WIDTH: f64 = 104.0;
+
 script_mod! {
     use mod.prelude.widgets.*
     use mod.widgets.*
@@ -25,9 +39,12 @@ script_mod! {
     mod.widgets.EditingContent = RoundedView {
         width: Fill,
         height: Fit,
-        padding: Inset{ left: 20, right: 20, top: 10, bottom: 10 }
-        spacing: 10,
+        // The text input's maximum height only accounts for margins, so there's no `spacing` or bottom padding here.
+        padding: Inset{ left: 20, right: 20, top: 10 }
+        max_side_padding: "6.25vw"
+        // `fit_into_room()` changes this in a low room.
         flow: Down,
+        align: Align{y: 1.0}
 
         // this must match the RoomInputBar exactly such that it overlaps atop it.
         margin: Inset{left: -4, right: -4, bottom: -4 }
@@ -45,10 +62,13 @@ script_mod! {
         View {
             width: Fill, height: Fit
             flow: Right
-            align: Align{y: 0.5}
+            // Leaves enough room for the title beside the buttons.
+            stack_below_width: 165
+            align: Align{x: 1.0, y: 0.5}
             padding: Inset{left: 5, right: 5}
+            margin: Inset{bottom: 10}
 
-            Label {
+            title := Label {
                 width: Fill,
                 flow: Flow.Right { wrap: true },
                 margin: Inset{top: 3}
@@ -59,36 +79,35 @@ script_mod! {
                 text: "Editing:"
             }
 
-            cancel_button := RobrixNegativeIconButton {
-                width: Fit,
-                height: Fit,
-                padding: 13,
-                spacing: 0,
-                margin: Inset{left: 5, right: 5},
+            View {
+                width: Fit, height: Fit
+                flow: Right
 
-                draw_icon.svg: (ICON_CLOSE)
-                icon_walk: Walk{width: 16, height: 16, margin: 0}
-            }
+                cancel_button := RobrixNegativeIconButton {
+                    padding: 13,
+                    spacing: 0,
+                    margin: Inset{left: 5, right: 5},
 
-            accept_button := RobrixPositiveIconButton {
-                width: Fit,
-                height: Fit,
-                padding: 13,
-                spacing: 0,
-                margin: Inset{left: 5},
+                    draw_icon.svg: (ICON_CLOSE)
+                    icon_walk: Walk{width: 16, height: 16, margin: 0}
+                }
 
-                draw_icon.svg: (ICON_CHECKMARK)
-                icon_walk: Walk{width: 16, height: 16, margin: 0}
+                accept_button := RobrixPositiveIconButton {
+                    padding: 13,
+                    spacing: 0,
+                    margin: Inset{left: 5},
+
+                    draw_icon.svg: (ICON_CHECKMARK)
+                    icon_walk: Walk{width: 16, height: 16, margin: 0}
+                }
             }
         }
 
-        LineH { }
+        line_below_header := LineH { margin: Inset{bottom: 10} }
 
         edit_text_input := MentionableTextInput {
-            width: Fill
-            // Only take the height that's left below the header.
-            height: Fit{max: FitBound.Rel{base: Base.Unused, factor: 1.0}}
-            margin: Inset{ bottom: 5, top: 5 }
+            // `fit_into_room()` sets the margins and the maximum height.
+            width: Fill, height: Fit
             // Editing sends an edit rather than a new message, so slash commands don't apply.
             allow_slash_commands: false
         }
@@ -588,10 +607,47 @@ impl EditingPaneRef {
     /// Returns the smallest height this pane can be while still showing a full line of its text input.
     pub fn get_min_height(&self, cx: &mut Cx) -> f64 {
         let Some(inner) = self.borrow() else { return 0.0 };
-        let content_height = inner.view(cx, ids!(editing_content)).area().rect(cx).size.y;
+        let content_top = inner.view(cx, ids!(editing_content)).area().rect(cx).pos.y;
         let input = inner.mentionable_text_input(cx, ids!(editing_content.edit_text_input));
-        let text_input_height = input.text_input_ref().area().rect(cx).size.y;
-        content_height - text_input_height + input.speech_text_input_ref().get_min_text_input_height(cx)
+        let text_input_top = input.text_input_ref().area().rect(cx).pos.y;
+        let margin_bottom = input.borrow().map_or(0.0, |input| input.walk.margin.bottom);
+        text_input_top - content_top + input.speech_text_input_ref().get_min_text_input_height(cx) + margin_bottom
+    }
+
+    /// Leaves out our title if our room is too low for it, e.g., above a phone's keyboard.
+    /// If that's not enough, the buttons move beside the text input.
+    pub fn fit_into_room(&self, cx: &mut Cx, room_size: Vec2d) {
+        let Some(inner) = self.borrow() else { return };
+        let full_height = if room_size.x < MIN_WIDTH_FOR_ONE_ROW_HEADER { HEIGHT_WITH_TWO_ROW_HEADER } else { HEIGHT };
+        let has_title = room_size.y >= full_height;
+        let is_one_row = room_size.y < HEIGHT_WITHOUT_TITLE && room_size.x >= MIN_WIDTH_FOR_ONE_ROW;
+        let content = inner.view(cx, ids!(editing_content));
+        content.label(cx, ids!(title)).set_visible(cx, has_title);
+        content.view(cx, ids!(line_below_header)).set_visible(cx, has_title);
+        // The text input only takes the height that's left below the header, but at least one line of text.
+        let (flow, max_height, margin) = if is_one_row {
+            // These margins center a single line of text beside the buttons.
+            (Flow::Overlay, Base::Full, Inset { left: 0.0, right: BUTTONS_WIDTH, top: 1.5, bottom: 11.5 })
+        } else if has_title {
+            (Flow::Down, Base::Unused, Inset { top: 5.0, bottom: 15.0, ..Inset::default() })
+        } else {
+            (Flow::Down, Base::Unused, Inset { bottom: 10.0, ..Inset::default() })
+        };
+        if let Some(mut content) = content.borrow_mut() {
+            content.layout.flow = flow;
+        }
+        let text_input = content.mentionable_text_input(cx, ids!(edit_text_input));
+        let speech_text_input = text_input.speech_text_input_ref();
+        let height = if has_title { full_height } else { HEIGHT_WITHOUT_TITLE };
+        speech_text_input.set_can_stack_buttons(cx, room_size.y >= height + STACKED_BUTTONS_HEIGHT);
+        let min_height = speech_text_input.get_min_text_input_height(cx) + margin.height();
+        if let Some(mut text_input) = text_input.borrow_mut() {
+            text_input.walk.height = Size::Fit {
+                min: Some(FitBound::Abs(min_height)),
+                max: Some(FitBound::Rel { base: max_height, factor: 1.0 }),
+            };
+            text_input.walk.margin = margin;
+        }
     }
 
     /// See [`EditingPane::handle_edit_result()`].

@@ -136,11 +136,13 @@ script_mod! {
 
         reply_expand_button := mod.widgets.ShowMoreLessButton {
             draw_icon +: { svg: (ICON_TRIANGLE_DOWN) }
+            draw_text.max_lines: 1
             text: "Show more…"
         }
 
         reply_collapse_button := mod.widgets.ShowMoreLessButton {
             draw_icon +: { svg: (ICON_TRIANGLE_UP) }
+            draw_text.max_lines: 1
             text: "Show less"
         }
     }
@@ -161,6 +163,7 @@ script_mod! {
         height: Fit
         flow: Down
         padding: Inset{ left: 9, right: 9 }
+        max_side_padding: "2.9vw"
 
         // Displays a "Replying to" label, the sender, and a cancel button
         // above the preview of the message being replied to.
@@ -170,6 +173,7 @@ script_mod! {
             flow: Right
             align: Align{y: 0.5}
             padding: Inset{left: 14, right: 6, top: 10, bottom: 0}
+            max_side_padding: "4.4vw"
 
             // The sender moves to the next line only if they don't fit beside "Replying to:".
             View {
@@ -180,12 +184,13 @@ script_mod! {
                 wrap_spacing: 4
 
                 Label {
-                    width: Fit,
+                    width: Fit{max: "100%"},
                     // Start at the row's left edge, like a sender who wrapped to the next line.
                     padding: 0
                     draw_text +: {
                         text_style: REGULAR_TEXT {},
                         color: (COLOR_TEXT_MUTED),
+                        shrink_to_fit: true
                     }
                     text: "Replying to:"
                 }
@@ -424,7 +429,7 @@ impl Widget for CollapsiblePreview {
                 Layout { flow: Flow::right(), align: Align { x: align_x, y: 0.0 }, ..Layout::default() },
             );
             let button_walk = Walk {
-                width: Size::fit(),
+                width: Size::Fit { min: None, max: Some(FitBound::Rel { base: Base::Parent, factor: 1.0 }) },
                 height: Size::Fixed(REPLY_PREVIEW_TOGGLE_BUTTON_HEIGHT),
                 ..Walk::default()
             };
@@ -566,6 +571,20 @@ impl CollapsiblePreviewRef {
         child_refs.reply_preview_body.set_on_right(cx, is_on_right);
         if let Some(mut bar) = child_refs.reply_left_bar.borrow_mut::<View>() {
             bar.draw_bg.set_dyn_instance(cx, id!(is_on_right), &[if is_on_right { 1.0 } else { 0.0 }]);
+        }
+    }
+
+    /// Swaps the space outside and inside of the left bar with the given `margin` and `padding`, but doesn't redraw anything.
+    pub fn swap_indent(&self, cx: &mut Cx, margin: &mut f64, padding: &mut f64) {
+        fn side(inset: &mut Inset, is_on_right: bool) -> &mut f64 {
+            if is_on_right { &mut inset.right } else { &mut inset.left }
+        }
+
+        let Some(mut inner) = self.borrow_mut() else { return };
+        let is_on_right = inner.is_on_right;
+        if let Some(mut content) = inner.child_refs(cx).preview_content.borrow_mut() {
+            std::mem::swap(side(&mut content.walk.margin, is_on_right), margin);
+            std::mem::swap(side(&mut content.layout.padding, is_on_right), padding);
         }
     }
 

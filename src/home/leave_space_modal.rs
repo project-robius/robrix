@@ -22,11 +22,22 @@ use crate::{
         styles::set_view_bg_color,
     },
     space_service_sync::{SpaceRequest, SpaceRoomExt, SpaceRoomListAction},
-    utils::{RoomNameId, stringify_leave_space_error},
+    utils::{RoomNameId, is_window_tiny, stringify_leave_space_error},
 };
 
 /// The horizontal indent width (in pixels) per tree level.
 const TREE_INDENT_WIDTH: f64 = 28.0;
+
+/// In a narrower list than this, which leaves about 110 points beside an avatar,
+/// the rooms' names wrap, and take the place of the avatars.
+const MIN_LIST_WIDTH_WITH_AVATARS: f64 = 200.0;
+
+/// The height of a room's row without a second line beneath its name.
+const MIN_ROW_HEIGHT: f64 = 42.0;
+
+/// The list shows at least this many rooms in a tiny window, where the whole modal has to scroll anyway.
+/// In any other window, it's just one, so that there's room for the buttons below.
+const MIN_ROWS_IN_TINY_WINDOW: f64 = 2.5;
 
 
 script_mod! {
@@ -93,6 +104,7 @@ script_mod! {
         rooms_view := View {
             width: Fill
             // We can't take all of the unused height, since the buttons below need a big part of it on small phones.
+            // This also gets a minimum whenever it's drawn.
             height: Fit { max: FitBound.Rel{base: Base.Unused, factor: 0.58} }
             flow: Down
             // Most of the space above the buttons is part of this list, so if it has to scroll,
@@ -125,32 +137,35 @@ script_mod! {
                         flow: Right
                         align: Align{y: 0.5}
                         padding: Inset{left: 6, right: 12, top: 6, bottom: 6}
+                        max_side_padding: "3.8vw"
 
                         indent_spacer := View { width: 0, height: Fit }
 
                         // The box is drawn at its left edge, so the rest of its width is a gap before the avatar.
                         checkbox := CheckBoxFlat {
-                            width: 30, height: 30
+                            width: "clamp(24px, 9.5vw, 30px)", height: 30
                             padding: 0
                             label_walk: Walk{width: 0, height: 0}
                             draw_bg +: { size: 20.0 }
                         }
-                        avatar := Avatar { width: 30, height: 30 }
+                        avatar_box := View {
+                            width: 39, height: 30
+                            avatar := Avatar { width: 30, height: 30 }
+                        }
 
                         info := View {
                             width: Fit, height: Fit, flow: Down, spacing: 1
-                            margin: Inset{left: 9}
                             title := Label {
-                                width: Fit, height: Fit, padding: 0
+                                width: Fit{max: "100%"}, height: Fit, padding: 0
                                 draw_text +: { color: (COLOR_TEXT), text_style: theme.font_bold {font_size: 11, line_spacing: 1.0} }
                             }
                             subtitle := Label {
-                                width: Fit, height: Fit, padding: 0
+                                width: Fit{max: "100%"}, height: Fit, padding: 0
                                 draw_text +: { color: (COLOR_LIST_ROW_TEXT_MUTED), text_style: theme.font_regular {font_size: 9.5, line_spacing: 1.0} }
                             }
                             notice := Label {
                                 visible: false
-                                width: Fit, height: Fit, padding: 0
+                                width: Fit{max: "100%"}, height: Fit, padding: 0
                                 draw_text +: { color: (COLOR_FG_INFO_BLUE), text_style: theme.font_regular {font_size: 9, line_spacing: 1.0} }
                             }
                         }
@@ -169,8 +184,11 @@ script_mod! {
         }
 
         buttons_view := ModalButtonsRow {
+            // The list above uses most of this space, so it never shrinks.
+            space_above +: { height: 40 }
+
             cancel_button := RobrixNeutralIconButton {
-                width: Fit{min: FitBound.Abs(120.0)}
+                width: (MODAL_BUTTON_WIDTH)
                 align: Align{x: 0.5, y: 0.5}
                 padding: 15,
                 draw_icon.svg: (ICON_FORBIDDEN)
@@ -180,7 +198,7 @@ script_mod! {
 
             back_button := RobrixNeutralIconButton {
                 visible: false
-                width: Fit{min: FitBound.Abs(120.0)}
+                width: (MODAL_BUTTON_WIDTH)
                 align: Align{x: 0.5, y: 0.5}
                 padding: 15,
                 draw_icon.svg: (ICON_ARROW_LEFT)
@@ -189,7 +207,7 @@ script_mod! {
             }
 
             leave_button := RobrixNegativeIconButton {
-                width: Fit{min: FitBound.Abs(120.0)}
+                width: (MODAL_BUTTON_WIDTH)
                 align: Align{x: 0.5, y: 0.5}
                 padding: 15,
                 draw_icon.svg: (ICON_LOGOUT)
@@ -199,7 +217,7 @@ script_mod! {
 
             confirm_button := RobrixNegativeIconButton {
                 visible: false
-                width: Fit{min: FitBound.Abs(120.0)}
+                width: (MODAL_BUTTON_WIDTH)
                 align: Align{x: 0.5, y: 0.5}
                 padding: 15,
                 draw_icon.svg: (ICON_LOGOUT)
@@ -209,7 +227,7 @@ script_mod! {
 
             okay_button := RobrixIconButton {
                 visible: false
-                width: Fit{min: FitBound.Abs(120.0)}
+                width: (MODAL_BUTTON_WIDTH)
                 align: Align{x: 0.5, y: 0.5}
                 padding: 15,
                 draw_icon.svg: (ICON_CHECKMARK)
@@ -297,10 +315,23 @@ impl Widget for LeaveSpaceModal {
     }
 
     fn draw_walk(&mut self, cx: &mut Cx2d, scope: &mut Scope, walk: Walk) -> DrawStep {
+        if let Some(mut rooms_view) = self.view.view(cx, ids!(rooms_view)).borrow_mut() {
+            let min_rows = if is_window_tiny(cx) { MIN_ROWS_IN_TINY_WINDOW } else { 1.0 };
+            let min_height = (min_rows.min(self.tree_entries.len() as f64) * MIN_ROW_HEIGHT)
+                // Leave enough room beside the list to scroll the whole modal.
+                .min(0.5 * cx.current_pass_size().y);
+            let margin = rooms_view.walk.margin.height();
+            if let Size::Fit { min, .. } = &mut rooms_view.walk.height {
+                *min = Some(FitBound::Abs(min_height + margin));
+            }
+        }
+
         while let Some(step) = self.view.draw_walk(cx, scope, walk).step() {
             // Here, we only need to handle drawing the list of rooms.
             let list_ref = step.as_flat_list();
             let Some(mut list) = list_ref.borrow_mut() else { continue };
+            let list_width = cx.compute_max_width_from_ancestors();
+            let is_narrow = list_width < MIN_LIST_WIDTH_WITH_AVATARS;
             for (index, entry) in self.tree_entries.iter().enumerate() {
                 let TreeEntry::Item { info, level, is_last, parent_mask } = entry else { continue };
                 let key = LiveId(index as u64);
@@ -353,6 +384,15 @@ impl Widget for LeaveSpaceModal {
                 }
                 let color = if is_joined && self.hovered_row == Some(key) { self.color_hover } else { self.color };
                 set_view_bg_color(cx, &item.as_view(), color);
+                // A name at a deeper level gets the same width, since the list can scroll sideways.
+                let row_width = list_width + *level as f64 * TREE_INDENT_WIDTH;
+                if let Some(mut row_content) = item.view(cx, ids!(row_content)).borrow_mut() {
+                    row_content.walk.width = if is_narrow { Size::Fixed(row_width) } else { Size::fit() };
+                }
+                if let Some(mut room_info) = item.view(cx, ids!(info)).borrow_mut() {
+                    room_info.walk.width = if is_narrow { Size::fill() } else { Size::fit() };
+                }
+                item.view(cx, ids!(avatar_box)).set_visible(cx, !is_narrow);
                 item.draw_all(cx, scope);
             }
             // Drop the rows of any previously-shown space.

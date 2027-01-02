@@ -37,6 +37,7 @@ script_mod! {
         align: Align{x: 0.5}
         margin: Inset{top: 10, bottom: 6, left: 10, right: 10}
         padding: Inset{top: 18, bottom: 18, left: 16, right: 16}
+        max_side_padding: "5vw"
         spacing: 6
         show_bg: true
         draw_bg +: {

@@ -22,7 +22,7 @@ script_mod! {
     mod.widgets.NewMessageContextMenu = set_type_default() do #(NewMessageContextMenu::register_widget(vm)) {
         ..mod.widgets.ContextMenuBackdrop
 
-        main_content := mod.widgets.ContextMenuContent {
+        main_content := mod.widgets.ContextMenuContent { menu_items := mod.widgets.ContextMenuItems {
             retry_send_button := mod.widgets.ContextMenuButton {
                 draw_icon +: { svg: (ICON_ROTATE_CW) }
                 text: "Retry Sending"
@@ -138,7 +138,7 @@ script_mod! {
                 draw_icon.svg: (ICON_TRASH)
                 text: "Delete"
             }
-        }
+        } }
     }
 }
 
@@ -423,6 +423,8 @@ pub struct NewMessageContextMenu {
     #[rust] details: Option<MessageDetails>,
     /// Hold a cancel scope while this context menu is shown, so it receives Escape/Back cancel events.
     #[rust] cancel_scope: Option<CancelScope>,
+    /// The click that opened this menu. If it was a double-click, its second click shouldn't do anything in here.
+    #[rust] opening_click: OpeningClick,
     /// Whether to put the key focus in the reaction text input once it's drawn, since it can't take it before that.
     #[rust] is_reaction_input_focus_pending: bool,
 }
@@ -445,7 +447,7 @@ impl Widget for NewMessageContextMenu {
     }
 
     fn handle_event(&mut self, cx: &mut Cx, event: &Event, scope: &mut Scope) {
-        if !self.visible { return; }
+        if !self.visible || self.opening_click.takes(cx, event, self.view.area()) { return; }
         self.view.handle_event(cx, event, scope);
 
         let area = self.view.area();
@@ -646,12 +648,14 @@ impl NewMessageContextMenu {
         self.details = Some(details);
         self.visible = true;
         self.cancel_scope = Some(self.begin_cancel_scope(cx));
+        self.opening_click = OpeningClick::new(cx);
         cx.set_key_focus(self.view.area());
         let expected_size = self.set_button_visibility(cx);
         let margin = menu_position_margin(cx, container_rect, abs_pos, expected_size);
         if let Some(mut main_content) = self.view(cx, ids!(main_content)).borrow_mut() {
             main_content.walk.margin = margin;
         }
+        self.view(cx, ids!(menu_items)).set_scroll_pos(cx, Vec2d::default());
     }
 
     /// Sets up all of the buttons based this context menu's inner details.

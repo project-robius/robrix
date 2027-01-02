@@ -27,18 +27,30 @@ script_mod! {
         spacing: 0.0,
         align: Align{x: 0.5, y: 0.5}
 
-        left_line := LineH { }
+        // The space beside the date belongs to the lines, so that it's available to a date that's too wide for them.
+        left_line := View {
+            width: Fill, height: Fit
+            padding: Inset{right: 14.0}
+            line := LineH { }
+        }
 
         date := Label {
-            padding: Inset{left: 7.0, right: 7.0}
+            width: Fit{max: "100%"}, max_lines: 1
+            padding: 0
             draw_text +: {
+                // For a long range of dates in a narrow timeline.
+                shrink_to_fit: true
                 text_style: TEXT_SUB {},
                 color: (COLOR_DATE_DIVIDER_TEXT)
             }
             text: "<date>"
         }
 
-        right_line := LineH { }
+        right_line := View {
+            width: Fill, height: Fit
+            padding: Inset{left: 14.0}
+            line := LineH { }
+        }
     }
 
     mod.widgets.ReadMarker = #(ReadMarker::register_widget(vm)) {
@@ -47,17 +59,20 @@ script_mod! {
         flow: Down,
 
         divider := mod.widgets.DateDivider {
-            left_line := LineH {
-                draw_bg.color: (mod.widgets.COLOR_READ_MARKER)
+            left_line +: {
+                padding: Inset{right: 6.0}
+                line +: { draw_bg.color: (mod.widgets.COLOR_READ_MARKER) }
             }
 
             date := Label {
+                padding +: { left: 0, right: 0 }
                 draw_text.color: (mod.widgets.COLOR_READ_MARKER)
                 text: "New Messages"
             }
 
-            right_line := LineH {
-                draw_bg.color: (mod.widgets.COLOR_READ_MARKER)
+            right_line +: {
+                padding: Inset{left: 6.0}
+                line +: { draw_bg.color: (mod.widgets.COLOR_READ_MARKER) }
             }
         }
     }

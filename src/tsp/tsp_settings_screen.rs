@@ -51,8 +51,7 @@ script_mod! {
                 }
 
                 republish_identity_button := RobrixIconButton {
-                    width: Fit,
-                    height: mod.widgets.SETTINGS_BUTTON_HEIGHT,
+                    min_height: mod.widgets.SETTINGS_BUTTON_HEIGHT,
                     padding: 10,
                     margin: Inset{top: 8, bottom: 5},
                     draw_icon.svg: (ICON_UPLOAD)
@@ -104,8 +103,7 @@ script_mod! {
                     wrap_spacing: 2
 
                     create_did_button := RobrixPositiveIconButton {
-                        width: Fit,
-                        height: mod.widgets.SETTINGS_BUTTON_HEIGHT,
+                        min_height: mod.widgets.SETTINGS_BUTTON_HEIGHT,
                         padding: 10,
                         margin: Inset{top: 5, bottom: 5},
                         draw_icon.svg: (ICON_ADD_USER)
@@ -114,8 +112,7 @@ script_mod! {
                     }
 
                     create_wallet_button := RobrixPositiveIconButton {
-                        width: Fit,
-                        height: mod.widgets.SETTINGS_BUTTON_HEIGHT,
+                        min_height: mod.widgets.SETTINGS_BUTTON_HEIGHT,
                         padding: 10,
                         margin: Inset{top: 5, bottom: 5},
                         draw_icon.svg: (ICON_ADD_WALLET)
@@ -124,8 +121,7 @@ script_mod! {
                     }
 
                     import_wallet_button := RobrixIconButton {
-                        width: Fit,
-                        height: mod.widgets.SETTINGS_BUTTON_HEIGHT,
+                        min_height: mod.widgets.SETTINGS_BUTTON_HEIGHT,
                         padding: Inset{top: 10, bottom: 10, left: 12, right: 15}
                         margin: Inset{top: 5, bottom: 5}
                         text: "Import Existing Wallet"

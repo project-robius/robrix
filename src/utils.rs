@@ -4,7 +4,7 @@ use url::Url;
 
 use unicode_segmentation::UnicodeSegmentation;
 use chrono::{DateTime, Duration, Local, TimeZone};
-use makepad_widgets::{error, live_id, live_id_num, log, Align, Cx, DrawText, Event, ImageRef, Inset, LiveId, Rect, Vec2d, image_cache::{looks_like_svg, ImageError}, makepad_platform::event::finger::TouchState};
+use makepad_widgets::{error, live_id, live_id_num, log, Align, Base, Cx, DrawText, Event, FitBound, ImageRef, Inset, LiveId, Rect, Size, Vec2d, ViewRef, image_cache::{looks_like_svg, ImageError}, makepad_platform::event::finger::TouchState};
 use matrix_sdk::{HttpError, RefreshTokenError, authentication::oauth::error::{OAuthAuthorizationCodeError, OAuthClientRegistrationError, OAuthDiscoveryError, OAuthError, OAuthTokenRevocationError, RequestTokenError}, media::{MediaFormat, MediaThumbnailSettings}, reqwest::StatusCode, ruma::{api::{client::media::get_content_thumbnail::v3::Method, error::{ErrorBody, ErrorKind}}, events::room::message::{FormattedBody, MessageFormat, MessageType}, html::{ElementData, Html, NodeRef, SanitizerConfig}, matrix_uri::MatrixId, MatrixToUri, MatrixUri, MilliSecondsSinceUnixEpoch, OwnedRoomAliasId, OwnedRoomId, OwnedServerName, RoomAliasId, RoomId}, RoomDisplayName};
 use matrix_sdk_ui::{spaces::SpaceRoom, timeline::{EventTimelineItem, PaginationError, TimelineDetails}};
 
@@ -711,6 +711,34 @@ pub fn is_supported_avatar_mimetype(mimetype: &str) -> bool {
             | "image/webp"
             | "image/avif"
     )
+}
+
+/// The width of the narrowest phones.
+pub const MIN_PHONE_WIDTH: f64 = 320.0;
+/// What's left of that when they're held sideways, without the system's own bars.
+const MIN_PHONE_HEIGHT: f64 = 280.0;
+
+/// Returns whether our window is lower than any phone's screen, e.g., due to a large UI zoom on a phone held sideways.
+pub fn is_window_low(cx: &Cx) -> bool {
+    cx.display_context.is_screen_size_known() && cx.display_context.screen_size.y < MIN_PHONE_HEIGHT
+}
+
+/// Returns whether our window is smaller than any phone's screen, e.g., due to a large UI zoom.
+pub fn is_window_tiny(cx: &Cx) -> bool {
+    is_window_low(cx)
+        || cx.display_context.is_screen_size_known() && cx.display_context.screen_size.x < MIN_PHONE_WIDTH
+}
+
+/// Limits the height of a modal's body to what's left in the modal, such that only the body scrolls, not the title above it.
+///
+/// In a low window, there's not enough room left for that, so the title scrolls along with the body.
+pub fn limit_modal_body_height(cx: &Cx, body: &ViewRef) {
+    let max_height = (!is_window_low(cx)).then_some(FitBound::Rel { base: Base::Unused, factor: 1.0 });
+    if let Some(mut body) = body.borrow_mut()
+        && let Size::Fit { max, .. } = &mut body.walk.height
+    {
+        *max = max_height;
+    }
 }
 
 /// Returns the width of the given text laid out by the given `DrawText` on one unwrapped line.

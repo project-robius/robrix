@@ -18,6 +18,7 @@ script_mod! {
         // Leaves 11 on each side of "Sound", the widest label, and at least 3 if there's less space, like on a phone.
         choice_width: 65
         min_choice_width: 49
+        min_label_margin: 3
         num_columns: 3
 
         highlight_color_off: (COLOR_TOGGLE_BG_HOVER)
@@ -113,6 +114,8 @@ pub struct SegmentedControl {
     #[live] choice_width: f64,
     /// How narrow the choices can get before the whole control moves to the next row instead.
     #[live] min_choice_width: f64,
+    /// The space on each side of the widest label at which the labels start to shrink, if even a whole row is too narrow.
+    #[live] min_label_margin: f64,
     /// How many choices to leave space for, so that controls below each other line up even if one has fewer.
     #[live] num_columns: f64,
 
@@ -214,14 +217,15 @@ impl Widget for SegmentedControl {
             .collect();
         let num_choices = self.labels.len() as f64;
         let num_columns = self.num_columns.max(num_choices);
-        let width_left = cx.turtle().unused_inner_width_for_current_row() - cx.turtle_next_walk_offset().x - walk.margin.width();
-        let fitting_width = ((width_left - HIGHLIGHT_INSET * 2.0) / num_columns).floor();
-        let choice_width = if fitting_width >= self.min_choice_width {
-            self.choice_width.min(fitting_width)
-        } else {
-            self.choice_width
-        };
+        let get_fitting_width = |row_width: f64| ((row_width - walk.margin.width() - HIGHLIGHT_INSET * 2.0) / num_columns).floor();
+        let mut fitting_width = get_fitting_width(cx.turtle().unused_inner_width_for_current_row() - cx.turtle_next_walk_offset().x);
+        if fitting_width < self.min_choice_width {
+            fitting_width = get_fitting_width(cx.turtle().inner_rect().size.x);
+        }
+        let choice_width = self.choice_width.min(fitting_width);
         self.shown_choice_width = choice_width;
+        let widest_label = label_sizes.iter().map(|size| size.x).fold(1.0, f64::max);
+        let label_scale = ((choice_width - self.min_label_margin * 2.0) / widest_label).clamp(0.1, 1.0);
         let mut walk = Walk { width: Size::Fixed(choice_width * num_choices + HIGHLIGHT_INSET * 2.0), ..walk };
         walk.margin.right += (num_columns - num_choices) * choice_width;
 
@@ -244,7 +248,10 @@ impl Widget for SegmentedControl {
         let rect = self.draw_bg.draw_walk(cx, walk);
 
         let selected_label_color = self.get_color(self.label_color_off, self.label_color_partly_on, self.label_color_on);
+        let font_scale = self.draw_label.font_scale;
+        self.draw_label.font_scale *= label_scale as f32;
         for (index, (label, size)) in self.labels.iter().zip(label_sizes).enumerate() {
+            let size = size * label_scale;
             // How much of this choice the highlight covers.
             let covered = match self.selected {
                 Some(_) => (1.0 - (self.highlight_position - index as f64).abs()).max(0.0),
@@ -259,6 +266,7 @@ impl Widget for SegmentedControl {
             let position = rect.pos + dvec2(left, (rect.size.y - size.y) * 0.5);
             self.draw_label.draw_abs(cx, position, label);
         }
+        self.draw_label.font_scale = font_scale;
         if !self.is_disabled {
             cx.add_nav_stop(self.draw_bg.area(), NavRole::TextInput, Inset::default());
         }

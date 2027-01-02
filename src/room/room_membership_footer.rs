@@ -24,13 +24,21 @@ script_mod! {
         ..mod.widgets.View
 
         visible: false,
-        width: Fill, height: Fit
+        width: Fill,
+        height: Fit{max: FitBound.Rel{base: Base.Full, factor: 0.75}}
         flow: Down,
         align: Align{x: 0.5}
         // Uneven so the content looks centered: the RoomInputBar's -4 bottom margin hides 4 of the bottom padding,
         // and the text has more space above its letters than below them.
-        padding: Inset{top: 16, bottom: 24, left: 20, right: 20}
+        padding: Inset{top: 16, bottom: 24, left: 20, right: 16}
+        margin: Inset{right: 4} // ensure the scroll bar stays on screen
         spacing: 12
+
+        // make this a ScrollYView
+        scroll_bars: mod.widgets.ScrollBars {
+            show_scroll_x: false show_scroll_y: true
+            scroll_bar_y.drag_scrolling: true
+        }
 
         membership_status := Label {
             width: Fill, height: Fit,
@@ -145,6 +153,7 @@ impl RoomMembershipFooter {
         // A request that we're waiting on is only for the room and membership that we had when it was sent.
         if self.room_id.as_ref() != Some(room_id) || self.membership.as_ref() != Some(membership) {
             self.is_request_pending = false;
+            self.view.set_scroll_pos(cx, Vec2d::default());
         }
         self.room_id = Some(room_id.clone());
         self.membership = Some(membership.clone());

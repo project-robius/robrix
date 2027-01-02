@@ -34,7 +34,7 @@ script_mod! {
 
         buttons_view := ModalButtonsRow {
             cancel_button := RobrixNeutralIconButton {
-                width: Fit{min: FitBound.Abs(120.0)},
+                width: (MODAL_BUTTON_WIDTH),
                 align: Align{x: 0.5, y: 0.5}
                 padding: 12,
                 draw_icon.svg: (ICON_FORBIDDEN)
@@ -43,7 +43,7 @@ script_mod! {
             }
 
             confirm_button := RobrixPositiveIconButton {
-                width: Fit{min: FitBound.Abs(120.0)}
+                width: (MODAL_BUTTON_WIDTH)
                 align: Align{x: 0.5, y: 0.5}
                 padding: 12,
                 draw_icon.svg: (ICON_ADD_USER)
@@ -53,7 +53,7 @@ script_mod! {
 
             okay_button := RobrixIconButton {
                 visible: false
-                width: Fit{min: FitBound.Abs(120.0)}
+                width: (MODAL_BUTTON_WIDTH)
                 align: Align{x: 0.5, y: 0.5}
                 padding: 12,
                 draw_icon.svg: (ICON_CHECKMARK)

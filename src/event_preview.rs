@@ -73,7 +73,7 @@ impl TextPreview {
 /// The preview of a message whose content couldn't be parsed.
 pub const UNSUPPORTED_MESSAGE_PREVIEW: &str = "[Unsupported message]";
 
-/// Returns an HTML preview of a reply in a thread, beginning with the given name of its sender.
+/// Returns an HTML preview of a reply in a thread, beginning with the given name of its sender, with its line breaks.
 ///
 /// The `content` is `None` if the reply couldn't be parsed.
 pub fn text_preview_of_thread_reply(
@@ -81,14 +81,10 @@ pub fn text_preview_of_thread_reply(
     sender_name: &str,
     content: Option<&TimelineItemContent>,
 ) -> String {
-    let preview = content.map_or_else(
+    content.map_or_else(
         || TextPreview::from((String::from(UNSUPPORTED_MESSAGE_PREVIEW), BeforeText::UsernameWithColon)),
         |content| text_preview_of_timeline_item(content, sender, sender_name),
-    ).format_with(sender_name, true);
-    match utils::replace_linebreaks_separators(&preview, true) {
-        Cow::Borrowed(_) => preview,
-        Cow::Owned(replaced) => replaced,
-    }
+    ).format_with(sender_name, true)
 }
 
 /// Returns a text preview of the given timeline event as an Html-formatted string.
@@ -301,7 +297,7 @@ fn text_preview_of_poll(question: &str) -> TextPreview {
 
 /// Returns an HTML preview of a poll that also shows how many people voted, or which answers won once it has ended.
 ///
-/// The given poll must come from a timeline, since the SDK doesn't know a poll's votes anywhere else.
+/// The given poll must include its votes, which the SDK's `LatestEventValue` doesn't.
 pub fn text_preview_of_poll_with_votes(poll: &PollData) -> TextPreview {
     let label = if poll.has_ended { "[Poll ended]" } else { "[Poll]" };
     let mut text = format!("{label}: {}", escape_single_line(&poll.question));

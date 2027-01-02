@@ -234,9 +234,6 @@ script_mod! {
     mod.widgets.COLOR_ROOM_INPUT_MENU_ITEM_BG_DOWN = #x3E3E3E
     mod.widgets.COLOR_MENTION_POPUP_BORDER = #x555555
 
-    mod.widgets.COLOR_HEADER_FG = #xFFFFFF
-    mod.widgets.COLOR_HEADER_BG = (mod.widgets.COLOR_ROBRIX_PURPLE)
-
     mod.widgets.COLOR_WINDOW_CLEAR = #x1E1E1E00
     mod.widgets.COLOR_CAPTION_BAR_BG = #x191919
     mod.widgets.COLOR_CAPTION_BUTTON_ICON = #xFFFFFF99

@@ -90,8 +90,9 @@ script_mod! {
                         align: Align{y: 0.5}
                         spacing: 4
 
+                        // At the largest zoom, there's just enough room for the input between both buttons.
                         ui_zoom_minus_button := RobrixNeutralIconButton {
-                            width: 28, height: 28,
+                            width: "min(28px, 40vw - 38px)", height: 28,
                             padding: 0
                             align: Align{x: 0.5, y: 0.5}
                             draw_text +: {
@@ -101,16 +102,16 @@ script_mod! {
                         }
 
                         ui_zoom_input := RobrixTextInput {
-                            width: 60, height: Fit
+                            width: 66, height: Fit
                             align: Align {y: 0.5}
-                            padding: Inset{left: 8, right: 8, top: 5, bottom: 5}
+                            padding: Inset{left: 8, right: 6, top: 5, bottom: 5}
                             empty_text: "100%"
                             autocapitalize: None,
                             autocorrect: Disabled,
                         }
 
                         ui_zoom_plus_button := RobrixNeutralIconButton {
-                            width: 28, height: 28,
+                            width: "min(28px, 40vw - 38px)", height: 28,
                             padding: 0
                             align: Align{x: 0.5, y: 0.5}
                             draw_text +: {
