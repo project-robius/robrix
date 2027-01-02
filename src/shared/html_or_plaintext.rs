@@ -314,6 +314,8 @@ struct RobrixHtmlLink {
     // Matrix link details parsed from `url` one time (in `on_after_new_scoped`).
     #[rust] matrix_id: Option<MatrixId>,
     #[rust] via: Vec<OwnedServerName>,
+    /// Whether the `Html` widget is drawing the text of this link, which has no `url`.
+    #[rust] is_drawing_label: bool,
 }
 
 impl ScriptHook for RobrixHtmlLink {
@@ -351,6 +353,8 @@ impl Widget for RobrixHtmlLink {
         // A Matrix link renders as a pill; anything else as regular inline Html link.
         if self.matrix_id.is_some() {
             self.draw_matrix_pill(cx, scope, walk)
+        } else if self.url.is_empty() {
+            self.draw_plain_text(cx, scope)
         } else {
             self.draw_html_link(cx, scope, walk)
         }
@@ -427,6 +431,20 @@ impl RobrixHtmlLink {
             return DrawStep::done();
         };
         html_link.draw_walk(cx, scope, walk)
+    }
+
+    /// Draws our text like the text around it, since a link without a `url` can't be opened.
+    fn draw_plain_text(&mut self, cx: &mut Cx2d, scope: &mut Scope) -> DrawStep {
+        let Some(tf) = scope.data.get_mut::<TextFlow>() else {
+            return DrawStep::done();
+        };
+        // The `Html` widget draws our text if it's more than plain text, and then draws us again.
+        if !self.is_drawing_label {
+            self.is_drawing_label = true;
+            tf.draw_label(cx, self.text.as_ref())?;
+        }
+        self.is_drawing_label = false;
+        DrawStep::done()
     }
 }
 
