@@ -10,7 +10,7 @@ use matrix_sdk_ui::{spaces::SpaceRoom, timeline::{EventTimelineItem, PaginationE
 
 use crate::{
     settings::{settings_catalog::parse_settings_link, settings_screen::open_settings},
-    shared::{matrix_links::{ELEMENTS_WITHOUT_LINKS, add_matrix_links, find_ids, get_server_name_len, starts_user_id, starts_with_matrix_link}, popup_list::{enqueue_popup_notification, PopupKind}},
+    shared::{confirmation_modal::ConfirmationModalContent, matrix_links::{ELEMENTS_WITHOUT_LINKS, add_matrix_links, find_ids, get_server_name_len, starts_user_id, starts_with_matrix_link}, popup_list::{enqueue_popup_notification, PopupKind}},
     sliding_sync::{submit_async_request, MatrixRequest, TimelineKind},
     space_service_sync::SpaceRoomExt,
 };
@@ -18,13 +18,70 @@ use crate::{
 /// The scheme for GEO links, used for location messages in Matrix.
 pub const GEO_URI_SCHEME: &str = "geo:";
 
+/// The schemes of the links that we open right away. Any other link might open a local file or start an app.
+const USUAL_LINK_SCHEMES: [&str; 7] = ["https", "http", "ftp", "mailto", "magnet", "matrix", "geo"];
+
 /// Opens the given URL or shows an error popup.
+///
+/// Anyone can send a link that starts an app, so we ask the user before opening any unusual link.
 pub fn open_url(url: &str) {
     // Links to the settings screen, like `robrix://settings/appearance/theme`, open it right here.
     if let Some(target) = parse_settings_link(url) {
         open_settings(target);
         return;
     }
+    let opens_right_away = match url.split_once(':') {
+        Some((scheme, _)) => USUAL_LINK_SCHEMES.iter().any(|usual| scheme.eq_ignore_ascii_case(usual)),
+        // Without a scheme, it might be the path of a local file.
+        None => url.is_empty(),
+    };
+    if opens_right_away {
+        open_url_without_asking(url);
+    } else {
+        Cx::post_action(ConfirmOpenUrlAction(url.to_owned()));
+    }
+}
+
+/// An action to ask the user whether to open the given URL.
+///
+/// This is NOT a widget action.
+#[derive(Debug)]
+pub struct ConfirmOpenUrlAction(pub String);
+
+impl ConfirmOpenUrlAction {
+    /// Returns what the confirmation modal shows, which opens the URL if the user accepts.
+    pub fn modal_content(&self) -> ConfirmationModalContent {
+        let url = self.0.clone();
+        ConfirmationModalContent {
+            title_text: "Open this link?".into(),
+            body_text: format!(
+                "This link opens a file or another app on your device:\n\n{}\n\nOnly open it if you trust whoever it's from.",
+                shorten_url(&url),
+            ).into(),
+            accept_button_text: Some("Open".into()),
+            on_accept_clicked: Some(Box::new(move |_cx| open_url_without_asking(&url))),
+            ..Default::default()
+        }
+    }
+}
+
+/// Returns the given URL without any line breaks, and without its middle if it's very long.
+fn shorten_url(url: &str) -> String {
+    /// These take up about ten lines on a phone.
+    const MAX_CHARS: usize = 300;
+    /// How many of them are from the end, which says what kind of file it is.
+    const END_CHARS: usize = 100;
+    let url = url.split_whitespace().collect::<Vec<_>>().join("%20");
+    let num_chars = url.chars().count();
+    if num_chars <= MAX_CHARS {
+        return url;
+    }
+    let start: String = url.chars().take(MAX_CHARS - END_CHARS).collect();
+    let end: String = url.chars().skip(num_chars - END_CHARS).collect();
+    format!("{start}…{end}")
+}
+
+fn open_url_without_asking(url: &str) {
     log!("Opening URL \"{}\"", url);
     let on_late_failure = {
         let url = url.to_owned();
@@ -41,7 +98,7 @@ pub fn open_url(url: &str) {
 
 fn enqueue_open_url_failed_notification(url: &str) {
     enqueue_popup_notification(
-        format!("Could not open URL: {url}"),
+        format!("Could not open URL: {}", shorten_url(url)),
         PopupKind::Error,
         Some(6.0),
     );
