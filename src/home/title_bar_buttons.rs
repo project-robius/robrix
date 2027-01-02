@@ -99,12 +99,16 @@ impl TitleBarButtons {
 ///
 /// Without a caption bar (like on Android), this shows and updates the desktop home screen's buttons instead.
 pub fn enable_title_bar_buttons(cx: &mut Cx, ui: &WidgetRef, app_state: &AppState) {
-    let buttons = if ui.view(cx, ids!(caption_bar)).visible() {
+    let caption_bar = ui.view(cx, ids!(caption_bar));
+    // On Linux desktops that draw the title bar themselves (KDE, and all of them on X11),
+    // the caption bar is visible, but it has no height.
+    let has_caption_bar = caption_bar.visible() && caption_bar.area().rect(cx).size.y > 0.0;
+    let home_screen_buttons = ui.title_bar_buttons(cx, ids!(home_screen.title_bar_buttons));
+    home_screen_buttons.set_visible(cx, !has_caption_bar);
+    let buttons = if has_caption_bar {
         ui.title_bar_buttons(cx, ids!(caption_bar.title_bar_buttons))
     } else {
-        let buttons = ui.title_bar_buttons(cx, ids!(home_screen.title_bar_buttons));
-        buttons.set_visible(cx, true);
-        buttons
+        home_screen_buttons
     };
     // The home screen has no buttons of its own in mobile view mode.
     if buttons.is_empty() { return; }
