@@ -8,7 +8,7 @@ use matrix_sdk::{
 };
 use matrix_sdk_ui::timeline::{EventTimelineItem, MsgLikeKind, TimelineEventItemId, TimelineItemContent};
 
-use crate::shared::mentionable_text_input::{contains_room_mention, MentionableTextInputWidgetExt, MentionableTextInputWidgetRefExt, MentionableTextInputState};
+use crate::shared::mentionable_text_input::{contains_room_mention, contains_user_mention, MentionableTextInputWidgetExt, MentionableTextInputWidgetRefExt, MentionableTextInputState};
 use crate::{
     home::send_status_indicator::stringify_timeline_send_error,
     notifications::RejectedEdit,
@@ -254,7 +254,7 @@ impl Widget for EditingPane {
                                 let mut mentions = mentionable_input.get_mentions_in(&edited_text);
                                 if let Some(existing) = message.mentions() {
                                     for user_id in &existing.user_ids {
-                                        if edited_text.contains(&format!("]({})", user_id.matrix_to_uri())) {
+                                        if contains_user_mention(&edited_text, user_id) {
                                             mentions.user_ids.insert(user_id.clone());
                                         }
                                     }

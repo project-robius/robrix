@@ -224,6 +224,7 @@ ruma = { git = "https://github.com/project-robius/ruma.git", branch = "tsp" }
 ## ignoring push rules that are only there to have encrypted messages pushed,
 ## pausing all writes to the databases, and stopping sync only once its last response is saved,
 ## correct unread counts and room previews after ignoring a user, not losing messages when a timeline is cleared,
+## saying which pinned messages aren't available, and not requesting them again for each new message,
 ## and fixes for room names, the names of people who left, member counts, unread counts, read receipts, the read marker,
 ## date dividers on Android and Windows, rooms that the user left elsewhere, joining a space's rooms again,
 ## following the system's proxy settings, and formatted topics

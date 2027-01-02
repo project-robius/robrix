@@ -6,7 +6,7 @@ use std::{collections::{HashMap, HashSet}, sync::Arc, time::Instant};
 
 use chrono::{DateTime, Duration, Local};
 use imbl::Vector;
-use makepad_widgets::{makepad_platform::event::finger::TouchState, *};
+use makepad_widgets::*;
 use matrix_sdk::{room::RoomMember, ruma::{
     MilliSecondsSinceUnixEpoch, OwnedEventId, OwnedRoomId, UserId,
     events::room::{member::MembershipState, message::{MessageType, NoticeMessageEventContent, TextMessageEventContent}},
@@ -23,7 +23,7 @@ use crate::{
     shared::text_with_names::TextWithNames,
     sliding_sync::{RoomDataKind, TimelineEndpointsRecreated, current_user_id, get_client},
     threads_list_sync::{ThreadListItem, get_latest_activity},
-    utils::{distinct_user_labels, time_ago, unix_time_millis_to_datetime, unwrapped_text_width},
+    utils::{distinct_user_labels, keep_key_focus_on_press, time_ago, unix_time_millis_to_datetime, unwrapped_text_width},
 };
 
 /// How often the next info takes the place of the current one, which includes fading from one to the other.
@@ -606,18 +606,7 @@ impl ScriptHook for RoomInfoStrip {
 impl Widget for RoomInfoStrip {
     fn handle_event(&mut self, cx: &mut Cx, event: &Event, scope: &mut Scope) {
         // Pausing us shouldn't take the key focus away from the message that the user is writing.
-        let press = match event {
-            Event::MouseDown(e) => Some((e.abs, live_id!(mouse).into())),
-            Event::TouchUpdate(e) => e.touches.iter()
-                .find(|touch| touch.state == TouchState::Start)
-                .map(|touch| (touch.abs, live_id_num!(touch, touch.uid).into())),
-            _ => None,
-        };
-        if let Some((abs, digit_id)) = press
-            && self.view.view(cx, ids!(buttons)).area().rect(cx).contains(abs)
-        {
-            cx.fingers.mark_press_as_keeping_key_focus(digit_id);
-        }
+        keep_key_focus_on_press(cx, event, |cx, abs| self.view.view(cx, ids!(buttons)).area().rect(cx).contains(abs));
 
         self.view.handle_event(cx, event, scope);
         self.handle_info_hits(cx, event);

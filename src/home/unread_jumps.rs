@@ -18,14 +18,14 @@ use crate::{
     unreads_sync::{UnreadMention, Unreads},
 };
 
-const PILL_HEIGHT: f64 = 30.0;
+pub const PILL_HEIGHT: f64 = 30.0;
 /// The space between two pills on the same line, and between two lines.
-const PILL_SPACING: f64 = 10.0;
+pub const PILL_SPACING: f64 = 10.0;
 const PILL_LINE_SPACING: f64 = 6.0;
 /// The least space between the pills and the sides of the timeline.
 const PILL_MARGIN: f64 = 8.0;
 /// The space between the top of the timeline and the pills, which keeps them clear of the shadow of the header above it.
-const PILL_TOP_MARGIN: f64 = 16.0;
+pub const PILL_TOP_MARGIN: f64 = 16.0;
 /// Each pill, with how much wider than its text it is, which is the sum of all other widths in it.
 const PILLS: [(LiveId, f64); 2] = [
     (id!(mentions_pill), 46.0),
@@ -188,18 +188,34 @@ impl UnreadPills {
         self.pointer.is_some_and(|pointer| self.places.iter().flatten().any(|place| place.contains(pointer)))
     }
 
-    /// Finds a place for each pill with a width.
-    fn place_pills(&mut self, viewport: Rect, widths: [Option<f64>; 2]) {
+    /// Finds a place for each pill with a width, clear of the `bubble` in the top right corner (if any).
+    fn place_pills(&mut self, viewport: Rect, bubble: Option<Rect>, widths: [Option<f64>; 2]) {
         // The viewport's height often changes by itself, e.g., when someone starts typing.
         let is_kept_in_place = self.is_pointer_over_pills()
             && viewport.pos == self.viewport.pos && viewport.size.x == self.viewport.size.x;
         self.viewport = viewport;
         let left_edge = viewport.pos.x + PILL_MARGIN;
         let right_edge = viewport.pos.x + viewport.size.x - PILL_MARGIN;
-        let first_line = viewport.pos.y + PILL_TOP_MARGIN;
-        let second_line = first_line + PILL_HEIGHT + PILL_LINE_SPACING;
+        let line_height = PILL_HEIGHT + PILL_LINE_SPACING;
+        let mut first_line = viewport.pos.y + PILL_TOP_MARGIN;
+        let mut first_line_end = right_edge;
+        if let Some(bubble) = bubble {
+            let end = bubble.pos.x - PILL_SPACING;
+            if widths.iter().flatten().all(|width| left_edge + width <= end) {
+                first_line_end = end;
+            } else {
+                // A pill doesn't fit beside the bubble, so they go beneath it.
+                first_line += line_height;
+            }
+        }
+        let second_line = first_line + line_height;
+        let end_of = |line: f64| if line == first_line { first_line_end } else { right_edge };
         let place = |x: f64, y: f64, width: f64| Rect { pos: dvec2(x, y), size: dvec2(width, PILL_HEIGHT) };
-        let centered = |y: f64, width: f64| place((viewport.pos.x + (viewport.size.x - width) / 2.0).round(), y, width);
+        let centered = |y: f64, width: f64| place(
+            (viewport.pos.x + (viewport.size.x - width) / 2.0).round().min(end_of(y) - width),
+            y,
+            width,
+        );
 
         // Otherwise, a pill that comes or goes would put the other one beneath the pointer of a user
         // who clicks through their mentions. So until they move on, a new pill goes wherever there's room.
@@ -210,7 +226,7 @@ impl UnreadPills {
                     (Some(old), _) => place(old.pos.x, old.pos.y, width),
                     (None, Some(other)) => {
                         let x = if index == 0 { other.pos.x - PILL_SPACING - width } else { other.pos.x + other.size.x + PILL_SPACING };
-                        if x >= left_edge && x + width <= right_edge {
+                        if x >= left_edge && x + width <= end_of(other.pos.y) {
                             place(x, other.pos.y, width)
                         } else {
                             centered(if other.pos.y == first_line { second_line } else { first_line }, width)
@@ -222,7 +238,7 @@ impl UnreadPills {
             return;
         }
         self.places = match widths {
-            [Some(left), Some(right)] if left + PILL_SPACING + right <= right_edge - left_edge => {
+            [Some(left), Some(right)] if left + PILL_SPACING + right <= first_line_end - left_edge => {
                 let both = centered(first_line, left + PILL_SPACING + right);
                 [Some(place(both.pos.x, first_line, left)), Some(place(both.pos.x + left + PILL_SPACING, first_line, right))]
             }
@@ -236,8 +252,16 @@ impl UnreadPillsRef {
     /// Shows how many mentions and unread messages there are to jump to, or hides the pills that have none.
     ///
     /// This doesn't redraw them. Call it while the timeline is being drawn, before they are,
-    /// with the part of the timeline that's on screen as the `viewport`.
-    pub(super) fn update(&self, cx: &mut Cx, viewport: Rect, num_mentions: usize, first_unread: Option<&FirstUnread>) {
+    /// with the part of the timeline that's on screen as the `viewport`. The `bubble` in its top right corner,
+    /// if there is one, holds the room's pinned messages.
+    pub(super) fn update(
+        &self,
+        cx: &mut Cx,
+        viewport: Rect,
+        bubble: Option<Rect>,
+        num_mentions: usize,
+        first_unread: Option<&FirstUnread>,
+    ) {
         let Some(mut inner) = self.borrow_mut() else { return };
         let inner = &mut *inner;
         let texts = [
@@ -272,7 +296,7 @@ impl UnreadPillsRef {
         }
         inner.view.visible = inner.is_shown.contains(&true);
         if inner.view.visible {
-            inner.place_pills(viewport, widths);
+            inner.place_pills(viewport, bubble, widths);
         } else {
             inner.places = [None; 2];
         }

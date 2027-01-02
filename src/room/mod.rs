@@ -17,6 +17,7 @@ pub mod membership;
 pub mod message_list;
 pub mod pane_dock;
 pub mod pinned_messages_list;
+pub mod pinned_messages_strip;
 pub mod reply_preview;
 pub mod room_action_bar;
 pub mod room_info;
@@ -47,6 +48,7 @@ pub fn script_mod(vm: &mut ScriptVm) {
     room_members_list::script_mod(vm);
     message_list::script_mod(vm);
     pinned_messages_list::script_mod(vm);
+    pinned_messages_strip::script_mod(vm);
     threads_list::script_mod(vm);
     room_info::script_mod(vm);
     pane_dock::script_mod(vm);
