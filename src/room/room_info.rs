@@ -1,29 +1,52 @@
 //! A view of a room's details, e.g., its avatar, topic, and member count, with buttons for common actions.
 //! It subscribes to its room's info itself, so it can be docked within a RoomScreen or popped out.
 
+use std::borrow::Cow;
+
 use makepad_widgets::*;
-use matrix_sdk::{notification_settings::RoomNotificationMode, ruma::{OwnedRoomAliasId, OwnedRoomId}};
+use matrix_sdk::{
+    notification_settings::RoomNotificationMode,
+    room::RoomMemberRole,
+    ruma::{
+        MilliSecondsSinceUnixEpoch, OwnedRoomAliasId, OwnedRoomId, OwnedServerName, OwnedUserId, RoomVersionId,
+        events::room::{guest_access::GuestAccess, history_visibility::HistoryVisibility, join_rules::JoinRule},
+    },
+};
 
 use crate::{
     app::AppStateAction,
-    home::{invite_modal::InviteModalAction, rooms_list::{RoomAvatarUpdated, RoomsListRef}},
+    home::{
+        invite_modal::InviteModalAction,
+        rooms_list::{RoomAvatarUpdated, RoomsListRef},
+    },
     moderation::ReportTarget,
     moderation_modal::{ModerationModalAction, ModerationRequest},
-    profile::user_verification_cache::{UserVerificationStatesUpdated, get_or_fetch_dm_user_verification_state},
-    room::pane_dock::FRAME_PADDING,
+    profile::{
+        user_profile::{ShowUserProfileAction, UserProfile, UserProfileAndRoomId},
+        user_verification_cache::{UserVerificationStatesUpdated, get_or_fetch_dm_user_verification_state},
+    },
+    room::{pane_dock::FRAME_PADDING, room_badges::{RoomSettings, show_badge}},
     settings::app_preferences::AppPreferencesGlobal,
-    shared::{avatar::AvatarWidgetExt, collapsible_html::CollapsibleHtmlWidgetExt, verification_badge::UserVerificationBadgeWidgetExt},
-    sliding_sync::{MatrixRequest, RoomDataKind, TimelineEndpointsRecreated, UserPowerLevels, UserPowerLevelsUpdated, submit_async_request},
-    utils::RoomNameId,
+    shared::{
+        avatar::{AvatarState, AvatarWidgetExt},
+        collapsible_html::CollapsibleHtmlWidgetExt,
+        context_menu::BUTTON_HEIGHT,
+        popup_list::{PopupKind, enqueue_popup_notification},
+        verification_badge::UserVerificationBadgeWidgetExt,
+    },
+    sliding_sync::{MatrixRequest, RoomDataKind, TimelineEndpointsRecreated, UserPowerLevels, UserPowerLevelsUpdated, current_user_id, submit_async_request},
+    utils::{RoomNameId, unix_time_millis_to_datetime, unwrapped_text_width},
 };
-use super::{BasicRoomDetails, PredecessorRoomDetails, RoomAvatar, message_list::RoomDataSubscription, room_pane::RoomPaneKind, room_topic::RoomTopic};
+use super::{
+    BasicRoomDetails, PredecessorRoomDetails, RoomAvatar,
+    message_list::RoomDataSubscription, room_action_bar::RoomActionTooltip, room_members_list::RoomMembersChanged, room_pane::RoomPaneKind, room_topic::RoomTopic,
+};
 
 script_mod! {
     use mod.prelude.widgets.*
     use mod.widgets.*
 
     let RoomInfoButton = mod.widgets.ContextMenuButton {
-        padding: Inset{left: 10, right: 27, top: 9, bottom: 9}
         label_walk: Walk{width: Fill, height: Fit}
         draw_text +: { max_lines: 1, text_overflow: TextOverflow.Ellipsis }
         draw_bg +: {
@@ -47,34 +70,109 @@ script_mod! {
         align: Align{x: 1.0, y: 0.5}
     }
 
-    let RoomInfoPaneArrow = Icon {
-        margin: Inset{right: 12}
-        icon_walk: Walk{width: 7, height: 12}
-        draw_icon +: {
-            svg: crate_resource("self://resources/icons/forward.svg")
-            color: (COLOR_TEXT_SUBTLE)
-        }
-    }
-
-    let RoomInfoDetailsLabel = Label {
+    let RoomInfoPaneArrow = View {
         width: Fit, height: Fit
-        draw_text +: {
-            text_style: REGULAR_TEXT {font_size: 10}
-            color: (COLOR_TEXT_SUBTLE)
+        margin: Inset{right: 12}
+        clip_x: false, clip_y: false
+        Icon {
+            icon_walk: Walk{width: 7, height: 12}
+            draw_icon +: {
+                svg: crate_resource("self://resources/icons/forward.svg")
+                color: (COLOR_TEXT_SUBTLE)
+            }
         }
-        text: ""
     }
 
-    // Opens the older room that a room replaced, from the top of its timeline or from its Room Info pane.
-    mod.widgets.OlderRoomButton = RobrixIconButton {
-        visible: false
+    // A row like the ones above, but with a toggle at its end, which a click anywhere on the row flips.
+    let RoomInfoToggle = mod.widgets.RobrixSettingsToggle {
+        width: Fill, height: #(BUTTON_HEIGHT)
+        flow: Right
+        align: Align{x: 0, y: 0.5}
+        margin: 0
+        padding: Inset{left: 10, right: 51, top: 9, bottom: 9}
+        spacing: 10
+        icon_walk: Walk{width: 18, height: 18}
+        label_walk: Walk{width: Fill, height: Fit}
+        draw_icon +: { color: (COLOR_TEXT_BODY) }
+        draw_text +: {
+            max_lines: 1, text_overflow: TextOverflow.Ellipsis
+            text_style: REGULAR_TEXT {font_size: 11}
+            color: (COLOR_TEXT_BODY)
+            color_hover: (COLOR_TEXT_BODY)
+            color_down: (COLOR_TEXT_BODY)
+            color_focus: (COLOR_TEXT_BODY)
+            color_active: (COLOR_TEXT_BODY)
+        }
+        draw_bg +: {
+            // As high as the icon.
+            size: 18.0
+            row_color_hover: uniform((COLOR_FLOATING_ITEM_BG_HOVER))
+            row_color_down: uniform((COLOR_CONTEXT_MENU_ITEM_BG_DOWN))
+            highlight_on_hover: instance(1.0)
+            pixel: fn() {
+                let sdf = Sdf2d.viewport(self.pos * self.rect_size)
+                sdf.box(0.0, 0.0, self.rect_size.x, self.rect_size.y, 4.0)
+                let hover_color = vec4(self.row_color_hover.xyz, self.row_color_hover.w * self.hover * self.highlight_on_hover)
+                sdf.fill(mix(hover_color, self.row_color_down, self.down))
+                // The toggle ends where the arrows of the rows above do.
+                let toggle = self.draw_toggle(self.rect_size.x - self.size * 1.6 - 12.0)
+                return toggle + sdf.result * (1.0 - toggle.w)
+            }
+        }
+    }
+
+    // The layout of a button whose text wraps if there isn't enough room for it.
+    let WrappingButtonLayout = {
         width: Fit{max: FitBound.Rel{base: Base.Parent, factor: 1.0}}
         margin: 0
         flow: Flow.Right{wrap: true}
         // The text wraps to fit between the paddings without counting the icon, so the icon goes in the left padding.
         padding: Inset{top: 10, bottom: 10, left: 36, right: 15}
-        draw_icon.svg: (ICON_JUMP)
         icon_walk: Walk{width: 16, height: 16, margin: Inset{left: -25, right: -1}}
+    }
+
+    // Looks like the other badges, but does something once it's clicked.
+    let GrayButtonBadge = RobrixIconButton {
+        ..WrappingButtonLayout
+        padding: Inset{top: 9, bottom: 9, left: 14, right: 14}
+        spacing: 0
+        enable_long_press: true
+        draw_bg +: {
+            border_size: 1.0
+            border_radius: 9.0
+            color: (COLOR_PRIMARY)
+            color_hover: (COLOR_FLOATING_ITEM_BG_HOVER)
+            color_down: (COLOR_CONTEXT_MENU_ITEM_BG_DOWN)
+            border_color: (COLOR_TEXT_SUBTLE)
+            border_color_hover: (COLOR_TEXT_SUBTLE)
+            border_color_down: (COLOR_TEXT_SUBTLE)
+        }
+        draw_text +: {
+            text_style: REGULAR_TEXT {font_size: 9}
+            max_lines: 16, text_overflow: TextOverflow.Ellipsis
+            color: (COLOR_TEXT_SUBTLE)
+            color_hover: (COLOR_TEXT_SUBTLE)
+            color_down: (COLOR_TEXT_SUBTLE)
+        }
+    }
+    let BlueButtonBadge = GrayButtonBadge {
+        draw_bg +: {
+            border_color: (COLOR_ACTIVE_PRIMARY_DARKER)
+            border_color_hover: (COLOR_ACTIVE_PRIMARY_DARKER)
+            border_color_down: (COLOR_ACTIVE_PRIMARY_DARKER)
+        }
+        draw_text +: {
+            color: (COLOR_ACTIVE_PRIMARY_DARKER)
+            color_hover: (COLOR_ACTIVE_PRIMARY_DARKER)
+            color_down: (COLOR_ACTIVE_PRIMARY_DARKER)
+        }
+    }
+
+    // Opens the older room that a room replaced, from the top of its timeline or from its Room Info pane.
+    mod.widgets.OlderRoomButton = RobrixIconButton {
+        ..WrappingButtonLayout
+        visible: false
+        draw_icon.svg: (ICON_JUMP)
         // A fit-width label only wraps once it has a max number of lines.
         draw_text +: { max_lines: 3, text_overflow: TextOverflow.Ellipsis }
         text: "View messages in older room"
@@ -83,6 +181,7 @@ script_mod! {
     mod.widgets.RoomInfoView = #(RoomInfoView::register_widget(vm)) {
         width: Fill, height: Fill
         flow: Down
+        button_text_measure: RoomInfoButton.draw_text
 
         room_info_scroll := ScrollYView {
             width: Fill, height: Fill
@@ -122,27 +221,27 @@ script_mod! {
                     text: ""
                 }
 
-                room_alias := Label {
+                // Copies the address once it's clicked.
+                room_alias := RobrixIconButton {
                     width: Fill, height: Fit
-                    align: Align{x: 0.5, y: 0}
                     margin: Inset{top: -4}
+                    padding: Inset{top: 2, bottom: 6}, spacing: 0
                     flow: Flow.Right{wrap: true}
+                    icon_walk: Walk{width: 0, height: 0}
+                    label_walk: Walk{width: Fill, height: Fit}
+                    label_align: Align{x: 0.5, y: 0}
+                    enable_long_press: true
+                    draw_bg +: {
+                        color: (COLOR_TRANSPARENT)
+                        color_hover: (COLOR_TRANSPARENT)
+                        color_down: (COLOR_TRANSPARENT)
+                    }
                     draw_text +: {
                         text_style: TITLE_TEXT {font_size: 10}
                         color: (COLOR_TEXT_FAINT)
+                        color_hover: (COLOR_ACTIVE_PRIMARY_DARKER)
+                        color_down: (COLOR_ACTIVE_PRIMARY_DARKER)
                     }
-                    text: ""
-                }
-
-                room_details := View {
-                    width: Fill, height: Fit
-                    flow: Flow.Right{wrap: true}
-                    align: Align{x: 0.5, y: 0}
-                    spacing: 14
-                    // The same spacing between two regular wrapped lines of text.
-                    wrap_spacing: 3.52
-                    room_encryption := RoomInfoDetailsLabel {}
-                    room_member_count := RoomInfoDetailsLabel {}
                 }
 
                 room_topic := CollapsibleHtml {
@@ -160,19 +259,14 @@ script_mod! {
 
             LineH { margin: Inset{bottom: 6} }
 
+            // The texts of the first two buttons are set in `RoomInfoView::show_counts()`.
             members := RoomInfoPaneButton {
-                button := RoomInfoButton {
-                    draw_icon.svg: (ICON_MEMBERS)
-                    text: "Members"
-                }
-                RoomInfoPaneArrow {}
+                button := RoomInfoButton { draw_icon.svg: (ICON_MEMBERS) }
+                arrow := RoomInfoPaneArrow {}
             }
             pinned_messages := RoomInfoPaneButton {
-                button := RoomInfoButton {
-                    draw_icon.svg: (ICON_PIN)
-                    text: "Pinned messages"
-                }
-                RoomInfoPaneArrow {}
+                button := RoomInfoButton { draw_icon.svg: (ICON_PIN) }
+                arrow := RoomInfoPaneArrow {}
             }
             threads := RoomInfoPaneButton {
                 button := RoomInfoButton {
@@ -180,10 +274,19 @@ script_mod! {
                     icon_walk +: { margin: Inset{top: 1.125, bottom: -1.125} }
                     text: "Threads"
                 }
-                RoomInfoPaneArrow {}
+                arrow := RoomInfoPaneArrow {}
             }
 
             LineH { margin: Inset{top: 6, bottom: 6} }
+
+            favorite := RoomInfoToggle {
+                draw_icon.svg: (ICON_STAR)
+                text: "Favorite"
+            }
+            low_priority := RoomInfoToggle {
+                draw_icon.svg: (ICON_ARROW_DOWN)
+                text: "Low priority"
+            }
 
             notifications_label := Label {
                 width: Fill, height: Fit
@@ -206,37 +309,61 @@ script_mod! {
                 flow: Down, spacing: 10
                 padding: Inset{left: 6, top: 4, bottom: 10}
                 copy_link_button := RobrixNeutralIconButton {
-                    padding: Inset{top: 10, bottom: 10, left: 12, right: 15}
-                    margin: 0
+                    ..WrappingButtonLayout
                     draw_icon.svg: (ICON_LINK)
-                    icon_walk: Walk{width: 16, height: 16, margin: Inset{left: -1, right: -1}}
+                    draw_text +: { max_lines: 2, text_overflow: TextOverflow.Ellipsis }
                     text: "Copy Link to Room"
                 }
                 invite_button := RobrixPositiveIconButton {
-                    padding: Inset{top: 10, bottom: 10, left: 12, right: 15}
-                    margin: 0
+                    ..WrappingButtonLayout
                     draw_icon.svg: (ICON_ADD_USER)
-                    icon_walk: Walk{width: 16, height: 16, margin: Inset{left: -2, right: -1}}
+                    padding: Inset{top: 10, bottom: 10, left: 35, right: 15}
+                    draw_text +: { max_lines: 2, text_overflow: TextOverflow.Ellipsis }
                     text: "Invite"
                 }
                 report_button := RobrixNegativeIconButton {
-                    padding: Inset{top: 10, bottom: 10, left: 12, right: 15}
-                    margin: 0
+                    ..WrappingButtonLayout
                     draw_icon.svg: (ICON_FLAG)
-                    icon_walk: Walk{width: 16, height: 16, margin: Inset{left: -1, right: -1}}
+                    draw_text +: { max_lines: 2, text_overflow: TextOverflow.Ellipsis }
                     text: "Report Room"
                 }
                 leave_button := RobrixNegativeIconButton {
-                    padding: Inset{top: 10, bottom: 10, left: 12, right: 15}
-                    margin: 0
+                    ..WrappingButtonLayout
                     draw_icon.svg: (ICON_LOGOUT)
-                    icon_walk: Walk{width: 16, height: 16, margin: Inset{left: -1, right: -1}}
+                    draw_text +: { max_lines: 2, text_overflow: TextOverflow.Ellipsis }
                     text: "Leave Room"
+                }
+            }
+
+            more_details := View {
+                visible: false
+                width: Fill, height: Fit
+                flow: Down, spacing: 6
+                padding: Inset{left: 6, bottom: 12}
+
+                LineH { margin: Inset{left: -6, bottom: 6} }
+                badges := mod.widgets.RoomBadges {
+                    own_role := GrayButtonBadge { visible: false }
+                    created := GrayButtonBadge { visible: false }
+                }
+                // The spaces that the room is in, and its other addresses besides the one at the top.
+                space_and_address_badges := FlatList {
+                    width: Fill, height: Fit
+                    flow: Flow.Right{wrap: true}, spacing: 6, wrap_spacing: 6
+                    scroll_bars: ScrollBars { show_scroll_x: false, show_scroll_y: false }
+                    space := BlueButtonBadge {}
+                    address := GrayButtonBadge {}
                 }
             }
         }
     }
 }
+
+/// How much of this pane's width the text of a button that opens another pane can't use:
+/// the button's left padding, its icon, the space after that, its right padding, and then the pane's own padding.
+const BUTTON_NON_TEXT_WIDTH: f64 = 10.0 + 18.0 + 10.0 + 12.0 + FRAME_PADDING;
+/// The width of the arrow at the end of such a button, and of the space between the text and the arrow.
+const BUTTON_ARROW_WIDTH: f64 = 7.0 + 8.0;
 
 pub(crate) const NOTIFICATION_MODES: [(Option<RoomNotificationMode>, &str); 4] = [
     (None, "Default"),
@@ -255,6 +382,55 @@ pub struct RoomInfoDetails {
     pub num_joined_members: u64,
     /// The older room that this room replaced, if this room is the newer version of an upgraded room.
     pub predecessor_room: Option<PredecessorRoomDetails>,
+    pub num_pinned_messages: usize,
+    pub is_favorite: bool,
+    pub is_low_priority: bool,
+    pub join_rule: JoinRule,
+    /// The spaces whose members can join, if the join rule says so, or `None` for each one that the user isn't in.
+    pub joinable_from: Vec<Option<RoomNameId>>,
+    /// The server whose users are the only ones who can join, if the room doesn't federate.
+    pub local_only_server: Option<OwnedServerName>,
+    pub history_visibility: HistoryVisibility,
+    /// This is `false` if we don't know it yet.
+    pub are_guests_allowed: bool,
+    /// The room's addresses besides the one in `alias`.
+    pub other_addresses: Vec<OwnedRoomAliasId>,
+    pub room_version: Option<RoomVersionId>,
+    pub stored: StoredRoomDetails,
+}
+
+/// The details of a room that we have to look up in the local store.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct StoredRoomDetails {
+    /// When the room was created, who created it, and their name if we know it yet.
+    pub created: Option<(MilliSecondsSinceUnixEpoch, OwnedUserId, Option<String>)>,
+    pub own_role: Option<Cow<'static, str>>,
+    /// The lowest role that can send messages, or `None` if everyone can.
+    pub posting_role: Option<RoomMemberRole>,
+    /// The user's spaces that the room is in.
+    pub spaces: Vec<RoomNameId>,
+}
+
+/// Describes the people who can join a room because they're in one of the given spaces,
+/// with `None` for each space that the user isn't in.
+fn space_members(joinable_from: &[Option<RoomNameId>]) -> String {
+    let mut spaces: Vec<_> = joinable_from.iter().flatten().map(RoomNameId::display).collect();
+    if spaces.is_empty() {
+        return "Space members".into();
+    }
+    if joinable_from.contains(&None) {
+        spaces.push("another space".into());
+    }
+    format!("Members of {}", spaces.join(" or "))
+}
+
+/// Describes who can send messages in a room where that takes the given role.
+fn who_can_post(lowest_role: &RoomMemberRole) -> &'static str {
+    match lowest_role {
+        RoomMemberRole::Creator | RoomMemberRole::Administrator => "Only admins",
+        RoomMemberRole::Moderator => "Only moderators",
+        RoomMemberRole::User => "Only some members",
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -267,6 +443,7 @@ pub struct RoomNotificationModes {
 ///
 /// This is NOT a widget action.
 #[derive(Debug)]
+#[allow(clippy::large_enum_variant)]
 pub enum RoomInfoAction {
     Updated {
         room_id: OwnedRoomId,
@@ -299,6 +476,8 @@ pub struct SavedRoomInfoView {
 #[derive(Script, Widget)]
 pub struct RoomInfoView {
     #[deref] view: View,
+    /// Used to measure the texts of the buttons that open another pane, so we know which ones fit.
+    #[live] button_text_measure: DrawText,
 
     #[rust] room_name_id: Option<RoomNameId>,
     #[rust] subscription: Option<RoomDataSubscription>,
@@ -306,6 +485,8 @@ pub struct RoomInfoView {
     #[rust] notification_modes: Option<RoomNotificationModes>,
     /// Whether our buttons were last told to highlight on hover, or `None` if they weren't since our last reload.
     #[rust] highlight_on_hover: Option<bool>,
+    /// Shows the tooltips of the room's spaces and addresses.
+    #[rust] tooltip: RoomActionTooltip,
 }
 
 impl ScriptHook for RoomInfoView {
@@ -328,6 +509,25 @@ impl ScriptHook for RoomInfoView {
 impl Widget for RoomInfoView {
     fn handle_event(&mut self, cx: &mut Cx, event: &Event, scope: &mut Scope) {
         if self.room_name_id.is_none() { return }
+
+        // This must come before our children handle the event, else they'd claim the hover first.
+        let scroll = self.view.child(id!(room_info_scroll));
+        let room_alias = scroll.child(id!(room_header)).child(id!(room_alias));
+        let space_and_address_badges = scroll.child(id!(more_details)).child(id!(space_and_address_badges)).as_flat_list();
+        let badge = |id: &str| space_and_address_badges.borrow()
+            .and_then(|list| list.items.get(&LiveId::from_str(id)).map(|item| item.widget.clone()))
+            .unwrap_or_default();
+        let (spaces, addresses) = self.details.as_ref()
+            .map_or((&[][..], &[][..]), |details| (&details.stored.spaces, &details.other_addresses));
+        self.tooltip.handle_event_with_text_buttons(
+            cx,
+            event,
+            spaces.iter().map(|space| (badge(space.room_id().as_str()), "Open this space"))
+                .chain(addresses.iter().map(|address| (badge(address.as_str()), "Copy this address")))
+                .chain([(room_alias.clone(), "Copy this address")]),
+            TooltipPosition::Top,
+        );
+
         self.view.handle_event(cx, event, scope);
 
         let Event::Actions(actions) = event else { return };
@@ -360,10 +560,15 @@ impl Widget for RoomInfoView {
             if action.downcast_ref::<UserVerificationStatesUpdated>().is_some() {
                 self.view.redraw(cx);
             }
+            // This also says that the room's power levels changed.
+            if let Some(RoomMembersChanged { room_id }) = action.downcast_ref()
+                && self.is_showing_room(room_id)
+            {
+                self.subscribe();
+            }
         }
 
         let Some(room_name_id) = self.room_name_id.as_ref() else { return };
-        let scroll = self.view.child(id!(room_info_scroll));
         for (id, kind) in [
             (id!(members), RoomPaneKind::Members),
             (id!(pinned_messages), RoomPaneKind::PinnedMessages),
@@ -372,6 +577,12 @@ impl Widget for RoomInfoView {
             if scroll.child(id).child(id!(button)).as_button().clicked(actions) {
                 cx.widget_action(self.widget_uid(), RoomInfoViewAction::ShowPane(kind));
             }
+        }
+        if let Some(is_favorite) = scroll.child(id!(favorite)).as_check_box().changed(actions) {
+            submit_async_request(MatrixRequest::SetIsFavorite { room_id: room_name_id.room_id().clone(), is_favorite });
+        }
+        if let Some(is_low_priority) = scroll.child(id!(low_priority)).as_check_box().changed(actions) {
+            submit_async_request(MatrixRequest::SetIsLowPriority { room_id: room_name_id.room_id().clone(), is_low_priority });
         }
         if let Some(index) = scroll.child(id!(notification_mode_dropdown)).as_drop_down2().changed(actions)
             && let Some((mode, _)) = NOTIFICATION_MODES.get(index)
@@ -389,6 +600,35 @@ impl Widget for RoomInfoView {
                 destination_room: predecessor_room.into(),
                 thread_root_event_id: None,
             });
+        }
+        if let Some(details) = self.details.as_ref() {
+            let was_clicked = |badge: WidgetRef| badge.as_button().clicked(actions);
+            if let Some(space) = details.stored.spaces.iter().find(|space| was_clicked(badge(space.room_id().as_str()))) {
+                self.tooltip.hide(cx);
+                cx.action(AppStateAction::NavigateToSpace { space_name_id: space.clone() });
+            }
+            let clicked_address = details.other_addresses.iter().find(|address| was_clicked(badge(address.as_str())))
+                .or_else(|| details.alias.as_ref().filter(|_| was_clicked(room_alias)));
+            if let Some(address) = clicked_address {
+                self.tooltip.hide(cx);
+                cx.copy_to_clipboard(address.as_str());
+                enqueue_popup_notification("Copied the address to the clipboard.", PopupKind::Success, Some(3.0));
+            }
+            let badges = scroll.child(id!(more_details)).child(id!(badges));
+            let clicked_user = if was_clicked(badges.child(id!(own_role))) {
+                current_user_id()
+            } else if was_clicked(badges.child(id!(created))) {
+                details.stored.created.as_ref().map(|(_, creator, _)| creator.clone())
+            } else {
+                None
+            };
+            if let Some(user_id) = clicked_user {
+                // The user profile pane fills in their name and avatar itself.
+                cx.widget_action(self.widget_uid(), ShowUserProfileAction::ShowUserProfile(UserProfileAndRoomId {
+                    user_profile: UserProfile { user_id, username: None, avatar_state: AvatarState::Unknown },
+                    room_id: room_name_id.room_id().clone(),
+                }));
+            }
         }
         let room_actions = scroll.child(id!(room_actions));
         if room_actions.child(id!(copy_link_button)).as_button().clicked(actions) {
@@ -422,14 +662,38 @@ impl Widget for RoomInfoView {
         if self.highlight_on_hover != Some(highlight_on_hover) {
             self.highlight_on_hover = Some(highlight_on_hover);
             let scroll = self.view.child(id!(room_info_scroll));
-            for id in [id!(members), id!(pinned_messages), id!(threads)] {
-                let mut button = scroll.child(id).child(id!(button));
-                script_apply_eval!(cx, button, {
+            let pane_button = |id: LiveId| scroll.child(id).child(id!(button));
+            for mut row in [
+                pane_button(id!(members)),
+                pane_button(id!(pinned_messages)),
+                pane_button(id!(threads)),
+                scroll.child(id!(favorite)),
+                scroll.child(id!(low_priority)),
+            ] {
+                script_apply_eval!(cx, row, {
                     draw_bg +: { highlight_on_hover: #(if highlight_on_hover { 1.0 } else { 0.0 }) }
                 });
             }
         }
-        self.view.draw_walk(cx, scope, walk)
+
+        let max_text_width = cx.peek_walk_turtle(walk).size.x - BUTTON_NON_TEXT_WIDTH;
+        self.show_counts(cx, max_text_width);
+
+        while let Some(step) = self.view.draw_walk(cx, scope, walk).step() {
+            let list_ref = step.as_flat_list();
+            let (Some(mut list), Some(details)) = (list_ref.borrow_mut(), self.details.as_ref()) else { continue };
+            for space in &details.stored.spaces {
+                let Some(badge) = list.item(cx, LiveId::from_str(space.room_id().as_str()), id!(space)) else { continue };
+                badge.set_text(cx, &format!("🧩 Space: {space}"));
+                badge.draw_all(cx, scope);
+            }
+            for address in &details.other_addresses {
+                let Some(badge) = list.item(cx, LiveId::from_str(address.as_str()), id!(address)) else { continue };
+                badge.set_text(cx, &format!("🔗 {address}"));
+                badge.draw_all(cx, scope);
+            }
+        }
+        DrawStep::done()
     }
 }
 
@@ -468,23 +732,59 @@ impl RoomInfoView {
     }
 
     fn set_details(&mut self, cx: &mut Cx, details: RoomInfoDetails) {
-        let encryption = match details.is_encrypted {
-            Some(true) => "🔒  Encrypted",
-            Some(false) => "🔓  Not encrypted",
-            None => "",
-        };
-        self.view.label(cx, ids!(room_encryption)).set_text(cx, encryption);
-        let member_count = match details.num_joined_members {
-            0 => String::from("👥  ?? members"),
-            1 => String::from("👥  1 member"),
-            n => format!("👥  {n} members"),
-        };
-        self.view.label(cx, ids!(room_member_count)).set_text(cx, &member_count);
         self.view.collapsible_html(cx, ids!(room_topic)).show_topic(cx, details.topic.as_ref());
         self.view.button(cx, ids!(older_room_button)).set_visible(cx, details.predecessor_room.is_some());
+
+        let scroll = self.view.child(id!(room_info_scroll));
+        let is_first_time = self.details.is_none();
+        for (id, is_on) in [(id!(favorite), details.is_favorite), (id!(low_priority), details.is_low_priority)] {
+            let toggle = scroll.child(id).as_check_box();
+            if is_first_time || toggle.active(cx) != is_on {
+                toggle.set_active(cx, is_on, if is_first_time { Animate::No } else { Animate::Yes });
+            }
+        }
+        let more_details = scroll.child(id!(more_details));
+        show_badges(cx, &more_details.child(id!(badges)), &details);
+        more_details.set_visible(cx, true);
+
         self.details = Some(details);
         self.show_room_name(cx);
         self.redraw(cx);
+    }
+
+    /// Shows how many members and pinned messages there are after the names of their buttons.
+    /// Each button's text and arrow together can be as wide as the given width.
+    fn show_counts(&self, cx: &mut Cx, max_width: f64) {
+        let details = self.details.as_ref();
+        let num_members = details.map(|details| details.num_joined_members).filter(|num_members| *num_members > 0);
+        let num_pinned_messages = details.map(|details| details.num_pinned_messages);
+        // Each button has a short name too, for when there isn't enough room for its full one.
+        let buttons = [
+            (id!(members), ["Members", "Members"], num_members.map(|n| n.to_string())),
+            (id!(pinned_messages), ["Pinned messages", "Pinned"], num_pinned_messages.map(|n| n.to_string())),
+        ];
+        let find_fitting_name = |cx: &mut Cx, names: [&'static str; 2], count: &Option<String>, max_width: f64| {
+            names.into_iter().find(|name| {
+                let text = format!("{name} ({})", count.as_deref().unwrap_or("0"));
+                unwrapped_text_width(cx, &self.button_text_measure, &text) <= max_width
+            })
+        };
+        // The numbers are more useful than the arrows, if there isn't enough room for both.
+        let has_arrows = buttons.iter().all(|(_, names, count)|
+            find_fitting_name(cx, *names, count, max_width - BUTTON_ARROW_WIDTH).is_some()
+        );
+        let max_text_width = if has_arrows { max_width - BUTTON_ARROW_WIDTH } else { max_width };
+        let scroll = self.view.child(id!(room_info_scroll));
+        for (id, names, count) in buttons {
+            let text = match (find_fitting_name(cx, names, &count, max_text_width), count) {
+                (Some(name), Some(count)) => format!("{name} ({count})"),
+                (name, _) => name.unwrap_or(names[1]).to_string(),
+            };
+            scroll.child(id).child(id!(button)).set_text(cx, &text);
+        }
+        for id in [id!(members), id!(pinned_messages), id!(threads)] {
+            scroll.child(id).child(id!(arrow)).set_visible(cx, has_arrows);
+        }
     }
 
     fn show_notification_modes(&mut self, cx: &mut Cx) {
@@ -516,7 +816,7 @@ impl RoomInfoView {
         };
         self.view.label(cx, ids!(room_name)).set_text(cx, &name);
         let alias = alias.filter(|alias| *alias != name);
-        let room_alias = self.view.label(cx, ids!(room_alias));
+        let room_alias = self.view.button(cx, ids!(room_alias));
         room_alias.set_text(cx, alias.unwrap_or_default());
         room_alias.set_visible(cx, alias.is_some());
     }
@@ -534,11 +834,16 @@ impl RoomInfoView {
         self.subscription = None;
         self.details = None;
         self.notification_modes = None;
-        for id in [ids!(room_name), ids!(room_alias), ids!(room_encryption), ids!(room_member_count)] {
-            self.view.label(cx, id).set_text(cx, "");
+        for id in [ids!(room_name), ids!(room_alias)] {
+            self.view.widget(cx, id).set_text(cx, "");
         }
         self.view.collapsible_html(cx, ids!(room_topic)).show_topic(cx, None);
         self.view.button(cx, ids!(older_room_button)).set_visible(cx, false);
+        let scroll = self.view.child(id!(room_info_scroll));
+        for id in [id!(favorite), id!(low_priority)] {
+            scroll.child(id).as_check_box().set_active(cx, false, Animate::No);
+        }
+        scroll.child(id!(more_details)).set_visible(cx, false);
         self.show_notification_modes(cx);
         self.view.view(cx, ids!(room_info_scroll)).set_scroll_pos(cx, Vec2d::default());
         self.redraw(cx);
@@ -581,6 +886,41 @@ impl RoomInfoViewRef {
         }
         inner.notification_modes = saved.notification_modes;
         inner.show_notification_modes(cx);
+    }
+}
+
+/// Shows the given room's settings, its creation, and the user's role in it as badges.
+fn show_badges(cx: &mut Cx, badges: &WidgetRef, details: &RoomInfoDetails) {
+    let stored = &details.stored;
+    RoomSettings {
+        is_encrypted: details.is_encrypted,
+        join_rule: Some(details.join_rule.clone()),
+        history_visibility: Some(details.history_visibility.clone()),
+        guest_access: details.are_guests_allowed.then_some(GuestAccess::CanJoin),
+        is_posting_limited: stored.posting_role.is_some(),
+        is_in_room_directory: false,
+        local_only_server: details.local_only_server.clone(),
+        room_version: details.room_version.clone(),
+    }.show(cx, badges);
+    // We know more about these two than the badges say by default.
+    if !details.joinable_from.is_empty() {
+        show_badge(cx, badges, id!(space_members_can_join), Some(format!("🧩 {} can join", space_members(&details.joinable_from))));
+    }
+    if let Some(posting_role) = &stored.posting_role {
+        show_badge(cx, badges, id!(limited_posting), Some(format!("📣 {} can post", who_can_post(posting_role))));
+    }
+    let own_role = stored.own_role.as_ref().map(|role| format!("👤 Your role: {role}"));
+    let created = stored.created.as_ref().and_then(|(created_at, _, creator)| {
+        let date = unix_time_millis_to_datetime(*created_at)?.format("%b %-d, %Y");
+        Some(match creator {
+            Some(creator) => format!("📅 Created {date} by {creator}"),
+            None => format!("📅 Created {date}"),
+        })
+    });
+    for (badge, text) in [(id!(own_role), own_role), (id!(created), created)] {
+        let badge = badges.child(badge);
+        badge.set_visible(cx, text.is_some());
+        badge.set_text(cx, text.as_deref().unwrap_or_default());
     }
 }
 

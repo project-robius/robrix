@@ -290,9 +290,10 @@ script_mod! {
             color_down: (COLOR_TOGGLE_BG_HOVER)
             color_active_hover: uniform((COLOR_TOGGLE_BG_ACTIVE_HOVER))
 
-            // This is ToggleFlat's shader, except hovering an enabled toggle darkens its purple instead of turning it gray.
-            pixel: fn() {
-                let sdf = Sdf2d.viewport(self.pos * self.rect_size)
+            // This is ToggleFlat's shader, except hovering an enabled toggle darkens its purple instead of turning it gray,
+            // and the toggle can be anywhere in its row.
+            draw_toggle: fn(left: float) -> vec4 {
+                let sdf = Sdf2d.viewport(self.pos * self.rect_size - vec2(left, 0.0))
 
                 let sz_px = vec2(self.size * 1.6, self.size)
                 let center_px = vec2(sz_px.x * 0.5, self.rect_size.y * 0.5 + self.mark_box_offset_y)
@@ -344,6 +345,9 @@ script_mod! {
 
                 sdf.fill(mark_color)
                 return sdf.result
+            }
+            pixel: fn() {
+                return self.draw_toggle(0.0)
             }
         }
         draw_text +: {

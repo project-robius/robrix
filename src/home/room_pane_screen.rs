@@ -5,7 +5,7 @@ use makepad_widgets::*;
 
 use crate::{
     app::AppStateAction,
-    profile::user_profile::UserProfileSlidingPaneWidgetExt,
+    profile::user_profile::{RoomMembershipInfo, ShowUserProfileAction, UserProfileAndRoomId, UserProfilePaneInfo, UserProfileSlidingPaneWidgetExt},
     room::{
         room_members_list::{MembersUpdate, RoomMembersListAction, RoomMembersListWidgetRefExt, get_members_update, show_member_profile},
         pane_dock::{SavedPaneContent, populate_content, restore_content, save_content, set_pane_header},
@@ -153,8 +153,22 @@ impl Widget for RoomPaneScreen {
 
         let mut unhandled = ActionsBuf::new();
         for action in actions {
-            if let RoomMembersListAction::MemberClicked { room_name_id, member } = action.as_widget_action().cast() {
+            let was_user_clicked = if let RoomMembersListAction::MemberClicked { room_name_id, member } = action.as_widget_action().cast() {
                 show_member_profile(cx, &profile_pane, &room_name_id, member);
+                true
+            } else if let ShowUserProfileAction::ShowUserProfile(UserProfileAndRoomId { user_profile, room_id }) = action.as_widget_action().cast()
+                && let Some((room_name_id, _)) = self.displayed.as_ref()
+            {
+                profile_pane.set_info(cx, UserProfilePaneInfo {
+                    user_profile,
+                    room: Some(RoomMembershipInfo { room_id, room_name: room_name_id.to_string(), room_member: None }),
+                });
+                profile_pane.show(cx);
+                true
+            } else {
+                false
+            };
+            if was_user_clicked {
                 // There's no timeline here in which to jump to a read receipt.
                 profile_pane.button(cx, ids!(jump_to_read_receipt_button)).set_visible(cx, false);
                 self.redraw(cx);

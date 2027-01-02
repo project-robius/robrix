@@ -140,7 +140,7 @@ impl MemberEntry {
 }
 
 /// Returns the role of the given member to show beneath their name.
-fn role_text(member: &RoomMember) -> Cow<'static, str> {
+pub(crate) fn role_text(member: &RoomMember) -> Cow<'static, str> {
     match member.membership() {
         MembershipState::Invite => return "Invited".into(),
         MembershipState::Ban => return "Banned".into(),

@@ -30,9 +30,9 @@ use rustc_hash::FxHashSet;
 use crate::{
     app::AppStateAction,
     directory_search::{DirectorySearchAction, SEARCH_PAGE_SIZE, Search, SearchQuery, UserSearchResult},
-    home::room_creation_item::{RoomIntroCardWidgetExt, RoomSettings, format_room_version},
+    home::room_creation_item::RoomIntroCardWidgetExt,
     profile::user_profile::UserProfile,
-    room::{BasicRoomDetails, room_topic::{RoomTopic, topic_content_from_markdown}},
+    room::{BasicRoomDetails, room_badges::{RoomSettings, format_room_version}, room_topic::{RoomTopic, topic_content_from_markdown}},
     shared::{
         avatar::{AvatarRef, AvatarState, AvatarWidgetExt, AvatarWidgetRefExt},
         collapsible_header::{CollapsibleHeaderAction, CollapsibleHeaderWidgetExt},
@@ -915,7 +915,7 @@ impl CreateRoomModal {
         summary_card.label(cx, ids!(room_name)).set_text(cx, &details.name);
         let topic = details.topic.as_ref().and_then(RoomTopic::from_content);
         summary_card.show_details(cx, alias.as_deref(), topic.as_ref(), &RoomSettings {
-            is_encrypted: details.is_encrypted,
+            is_encrypted: Some(details.is_encrypted),
             join_rule: Some(details.join_rule.clone()),
             history_visibility: Some(details.history_visibility.clone()),
             guest_access: Some(details.guest_access.clone()),

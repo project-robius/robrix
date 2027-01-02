@@ -6,10 +6,7 @@
 use std::sync::Arc;
 use imbl::Vector;
 use makepad_widgets::*;
-use matrix_sdk::ruma::{
-    OwnedRoomId, OwnedServerName, RoomVersionId,
-    events::{StateEventContentChange, room::{guest_access::GuestAccess, history_visibility::HistoryVisibility, join_rules::JoinRule}},
-};
+use matrix_sdk::ruma::{OwnedRoomId, events::StateEventContentChange};
 use matrix_sdk_ui::timeline::{AnyOtherStateEventContentChange, EventTimelineItem, TimelineItem, TimelineItemContent};
 
 use crate::{
@@ -23,7 +20,7 @@ use crate::{
         state_event_group::{SmallStateEventWidgetRefExt, StateEventGroup, StateEventGroupHeaderWidgetRefExt},
         timeline_items::{ChangedItems, SmallStateContent, TimelineInfo, is_room_create, items_in},
     },
-    room::{PredecessorRoomDetails, room_info::get_rooms_list_avatar, room_topic::RoomTopic},
+    room::{PredecessorRoomDetails, room_badges::RoomSettings, room_info::get_rooms_list_avatar, room_topic::RoomTopic},
     shared::{avatar::AvatarWidgetExt, collapsible_html::CollapsibleHtmlWidgetExt},
     utils::RoomNameId,
 };
@@ -31,43 +28,6 @@ use crate::{
 script_mod! {
     use mod.prelude.widgets.*
     use mod.widgets.*
-
-    // A small outlined pill for one of the room's settings, which is colored by how open that setting is.
-    let SettingPill = RoundedView {
-        visible: false
-        width: Fit, height: Fit
-        padding: Inset{top: 3, bottom: 3, left: 8, right: 8}
-        show_bg: true
-        draw_bg +: {
-            color: (COLOR_PRIMARY)
-            border_size: 1.0
-            border_radius: 9.0
-        }
-        label := Label {
-            draw_text +: { text_style: REGULAR_TEXT {font_size: 9} }
-            text: ""
-        }
-    }
-    let GreenPill = SettingPill {
-        draw_bg +: { border_color: (COLOR_FG_ACCEPT_GREEN) }
-        label +: { draw_text +: { color: (COLOR_FG_ACCEPT_GREEN) } }
-    }
-    let BluePill = SettingPill {
-        draw_bg +: { border_color: (COLOR_ACTIVE_PRIMARY_DARKER) }
-        label +: { draw_text +: { color: (COLOR_ACTIVE_PRIMARY_DARKER) } }
-    }
-    let OrangePill = SettingPill {
-        draw_bg +: { border_color: (COLOR_TEXT_WARNING_NOT_FOUND) }
-        label +: { draw_text +: { color: (COLOR_TEXT_WARNING_NOT_FOUND) } }
-    }
-    let PurplePill = SettingPill {
-        draw_bg +: { border_color: (COLOR_TEXT_PURPLE) }
-        label +: { draw_text +: { color: (COLOR_TEXT_PURPLE) } }
-    }
-    let GrayPill = SettingPill {
-        draw_bg +: { border_color: (COLOR_TEXT_SUBTLE) }
-        label +: { draw_text +: { color: (COLOR_TEXT_SUBTLE) } }
-    }
 
     // A card with a room's avatar, name, alias, topic and settings, shown at the very beginning of its timeline.
     mod.widgets.RoomIntroCard = set_type_default() do #(RoomIntroCard::register_widget(vm)) {
@@ -150,29 +110,9 @@ script_mod! {
             reset_hover_on_click: true
         }
 
-        settings := View {
-            width: Fill, height: Fit
-            flow: Flow.Right{wrap: true}
+        badges := mod.widgets.RoomBadges {
             align: Align{x: 0.5}
             margin: Inset{top: 6}
-            spacing: 6
-            wrap_spacing: 6
-
-            encrypted := GreenPill { label +: { text: "🔒 End-to-end encrypted" } }
-            not_encrypted := OrangePill { label +: { text: "🔓 Not encrypted" } }
-            invite_only := GreenPill { label +: { text: "📩 Invite only" } }
-            space_members_can_join := BluePill { label +: { text: "🧩 Space members can join" } }
-            ask_to_join := BluePill { label +: { text: "🙋 Ask to join" } }
-            anyone_can_join := BluePill { label +: { text: "🌐 Anyone can join" } }
-            in_room_directory := BluePill { label +: { text: "🔎 In room directory" } }
-            anyone_can_read := OrangePill { label +: { text: "👀 Anyone can read" } }
-            full_history := BluePill { label +: { text: "📜 Members see all history" } }
-            history_since_invite := GreenPill { label +: { text: "📜 History since invite" } }
-            history_since_joining := GreenPill { label +: { text: "📜 History since joining" } }
-            guests_allowed := OrangePill { label +: { text: "🧳 Guests allowed" } }
-            limited_posting := PurplePill { label +: { text: "📣 Limited posting" } }
-            local_only := GrayPill {}
-            room_version := GrayPill {}
         }
     }
 
@@ -190,24 +130,6 @@ script_mod! {
             margin: Inset{ top: 0.0, bottom: 4.0 }
         }
     }
-}
-
-/// The settings of a room that a [`RoomIntroCard`] shows as pills.
-#[derive(Clone, Debug)]
-pub struct RoomSettings {
-    pub is_encrypted: bool,
-    /// A room without a join rule is invite only.
-    pub join_rule: Option<JoinRule>,
-    /// A room without a history visibility shares all of its history with its members.
-    pub history_visibility: Option<HistoryVisibility>,
-    pub guest_access: Option<GuestAccess>,
-    /// Whether only some of its members can send messages, e.g., just its moderators.
-    pub is_posting_limited: bool,
-    /// Whether it's listed in its server's room directory, which we only know for a room that we're creating.
-    pub is_in_room_directory: bool,
-    /// The server whose users are the only ones who can join it, if it doesn't federate.
-    pub local_only_server: Option<OwnedServerName>,
-    pub room_version: Option<RoomVersionId>,
 }
 
 #[derive(Script, ScriptHook, Widget)]
@@ -234,51 +156,7 @@ impl RoomIntroCardRef {
         room_alias.set_visible(cx, alias.is_some());
         inner.view.collapsible_html(cx, ids!(room_topic)).show_topic(cx, topic);
 
-        let RoomSettings {
-            is_encrypted,
-            join_rule,
-            history_visibility,
-            guest_access,
-            is_posting_limited,
-            is_in_room_directory,
-            local_only_server,
-            room_version,
-        } = settings;
-        let pills = inner.view.widget(cx, ids!(settings));
-        // A room without these settings uses the defaults, which are invite-only with shared history.
-        for (pill, is_shown) in [
-            (id!(encrypted), *is_encrypted),
-            (id!(not_encrypted), !is_encrypted),
-            (id!(invite_only), matches!(join_rule, None | Some(JoinRule::Invite | JoinRule::Private))),
-            (id!(space_members_can_join), matches!(join_rule, Some(JoinRule::Restricted(_) | JoinRule::KnockRestricted(_)))),
-            (id!(ask_to_join), matches!(join_rule, Some(JoinRule::Knock | JoinRule::KnockRestricted(_)))),
-            (id!(anyone_can_join), matches!(join_rule, Some(JoinRule::Public))),
-            (id!(in_room_directory), *is_in_room_directory),
-            (id!(anyone_can_read), matches!(history_visibility, Some(HistoryVisibility::WorldReadable))),
-            (id!(full_history), matches!(history_visibility, None | Some(HistoryVisibility::Shared))),
-            (id!(history_since_invite), matches!(history_visibility, Some(HistoryVisibility::Invited))),
-            (id!(history_since_joining), matches!(history_visibility, Some(HistoryVisibility::Joined))),
-            (id!(guests_allowed), matches!(guest_access, Some(GuestAccess::CanJoin))),
-            (id!(limited_posting), *is_posting_limited),
-            (id!(local_only), local_only_server.is_some()),
-            (id!(room_version), room_version.is_some()),
-        ] {
-            pills.child(pill).set_visible(cx, is_shown);
-        }
-        if let Some(server) = local_only_server {
-            inner.view.label(cx, ids!(local_only.label)).set_text(cx, &format!("🏠 {server} users only"));
-        }
-        if let Some(room_version) = room_version {
-            inner.view.label(cx, ids!(room_version.label)).set_text(cx, &format!("🔢 Room {}", format_room_version(room_version)));
-        }
-    }
-}
-
-/// Returns a room version as we show it, e.g., "v11", or the whole ID of an unstable version.
-pub fn format_room_version(room_version: &RoomVersionId) -> String {
-    match room_version.as_str().parse::<u32>() {
-        Ok(number) => format!("v{number}"),
-        Err(_) => room_version.to_string(),
+        settings.show(cx, &inner.view.widget(cx, ids!(badges)));
     }
 }
 
@@ -387,7 +265,7 @@ impl RoomCreationItem {
             alias.flatten().map(|alias| alias.as_str()),
             topic.and_then(RoomTopic::from_content).as_ref(),
             &RoomSettings {
-                is_encrypted,
+                is_encrypted: Some(is_encrypted),
                 join_rule: join_rule.cloned(),
                 history_visibility: history_visibility.cloned(),
                 guest_access: guest_access.cloned(),

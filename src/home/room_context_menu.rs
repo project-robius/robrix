@@ -22,12 +22,12 @@ script_mod! {
             }
 
             favorite_button := mod.widgets.ContextMenuButton {
-                draw_icon +: { svg: (ICON_PIN) }
+                draw_icon +: { svg: (ICON_STAR) }
                 text: "Favorite"
             }
 
             priority_button := mod.widgets.ContextMenuButton {
-                draw_icon +: { svg: (ICON_TOMBSTONE) }
+                draw_icon +: { svg: (ICON_ARROW_DOWN) }
                 text: "Set Low Priority"
             }
 

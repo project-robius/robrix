@@ -367,6 +367,7 @@ fn show_members(cx: &mut Cx, list: &RoomMembersListRef, room_name_id: &RoomNameI
 ///
 /// This is saved and then restored when the pane is hidden and then shown,
 /// popped-out and then returned, or docked elsewhere, or its timeline is hidden/shown.
+#[allow(clippy::large_enum_variant)]
 pub enum SavedPaneContent {
     Members(SavedRoomMembersList),
     PinnedMessages(SavedPinnedMessagesList),
