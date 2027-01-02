@@ -70,8 +70,7 @@ script_mod! {
 
                     View {
                         width: Fill, height: Fit
-                        flow: Right,
-                        align: Align{y: 0.5}
+                        flow: Flow.Right{wrap: true, row_align: RowAlign.Center},
                         spacing: 6,
 
                         double_tap_react_radio := mod.widgets.RobrixSettingsRadioButton {

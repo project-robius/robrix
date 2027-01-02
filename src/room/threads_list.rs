@@ -35,7 +35,7 @@ script_mod! {
                 reply_summary := View {
                     width: Fill, height: Fit
                     margin: Inset{top: 4}
-                    flow: Right, spacing: 5
+                    flow: Flow.Right{wrap: true}, spacing: 5
                     // The icon is centered beneath the avatar on the reply count's line,
                     // and the count starts where the message text above it does.
                     View {
@@ -68,7 +68,9 @@ script_mod! {
                         }
                     }
                     // A bit smaller than the reply count beside it, with a small top margin so the two share a baseline.
+                    // It gets its own line if there isn't even room for about 10 letters beside the count.
                     latest_reply := mod.widgets.MessagePreview {
+                        width: Fill{min: 60}, max_width: "100%"
                         margin: Inset{top: 1.3}
                         latest_message +: {
                             html_view +: { html +: {

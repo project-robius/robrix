@@ -42,7 +42,7 @@ use crate::{
         popup_list::{PopupKind, enqueue_popup_notification},
     },
     sliding_sync::{MatrixRequest, submit_async_request},
-    utils::{self, unix_time_millis_to_datetime},
+    utils::{self, limit_modal_body_height, unix_time_millis_to_datetime},
     widget_ref_from_live_ptr,
 };
 
@@ -91,7 +91,7 @@ script_mod! {
                     spacing: 8
 
                     version_label := Label {
-                        width: Fit, height: Fit
+                        width: Fit{max: "100%"}, height: Fit
                         padding: 0
                         draw_text +: {
                             text_style: theme.font_bold {font_size: 10.5}
@@ -99,7 +99,7 @@ script_mod! {
                         }
                     }
                     time_label := Label {
-                        width: Fit, height: Fit
+                        width: Fit{max: "100%"}, height: Fit
                         padding: 0
                         draw_text +: {
                             text_style: REGULAR_TEXT {font_size: 10}
@@ -120,8 +120,6 @@ script_mod! {
 
         padding: Inset{top: 20}
         cursor: MouseCursor.Default
-        // The body below the title does the scrolling here, not the whole modal.
-        scroll_bars: ScrollBars { show_scroll_x: false, show_scroll_y: false }
 
         // The title and close button stay in view while the body scrolls.
         title_view := View {
@@ -129,41 +127,31 @@ script_mod! {
             flow: Right,
             align: Align{y: 0.5}
             padding: Inset{left: 25, right: 25}
+            max_side_padding: "8vw"
 
             title := Label {
                 width: Fill, height: Fit,
                 draw_text +: {
                     text_style: TITLE_TEXT {font_size: 16},
                     color: (COLOR_TEXT_TITLE)
+                    shrink_to_fit: true
                 }
                 text: "Edit History"
             }
 
-            close_button := RobrixIconButton {
-                width: Fit, height: Fit,
-                padding: 12,
-                spacing: 0
-                align: Align{x: 0.5, y: 0.5}
-                icon_walk: Walk{width: 18, height: 18, margin: 0}
-                draw_icon.svg: (ICON_CLOSE)
-                draw_icon.color: (COLOR_TEXT_MUTED)
-                draw_bg +: {
-                    border_size: 0
-                    color: (COLOR_TRANSPARENT)
-                    color_hover: (COLOR_FLAT_ICON_BUTTON_BG_HOVER)
-                    color_down: (COLOR_FLAT_ICON_BUTTON_BG_DOWN)
-                }
-            }
+            close_button := mod.widgets.LargeModalCloseButton {}
         }
 
         // Everything below the title scrolls as one, up to the height left in the modal.
         body_view := View {
             width: Fill
-            height: Fit { max: FitBound.Rel{base: Base.Unused, factor: 1.0} }
+            // This gets a maximum whenever it's drawn.
+            height: Fit
             flow: Down
             spacing: 12
             margin: Inset{top: 8}
             padding: Inset{right: 25, bottom: 25, left: 25}
+            max_side_padding: "8vw"
 
             scroll_bars: ScrollBars {
                 show_scroll_x: false, show_scroll_y: true,
@@ -181,9 +169,9 @@ script_mod! {
                     draw_bg +: { color: (COLOR_ACTIVE_PRIMARY), stroke_width: 2.5 }
                 }
                 Label {
-                    width: Fit, height: Fit
+                    width: Fill, height: Fit
                     padding: 0
-                    draw_text +: { color: (COLOR_TEXT_MUTED), text_style: REGULAR_TEXT {font_size: 11} }
+                    draw_text +: { color: (COLOR_TEXT_MUTED), text_style: REGULAR_TEXT {font_size: 11}, shrink_to_fit: true }
                     text: "Loading edit history…"
                 }
             }
@@ -396,6 +384,7 @@ impl Widget for EditHistoryModal {
             self.needs_populate = false;
             self.populate_versions(cx);
         }
+        limit_modal_body_height(cx, &self.view.view(cx, ids!(body_view)));
         self.view.draw_walk(cx, scope, walk)
     }
 }

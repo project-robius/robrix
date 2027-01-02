@@ -21,6 +21,10 @@ use crate::shared::expand_arrow::ExpandArrow;
 use crate::shared::hover_highlight::{can_highlight, handle_hover_hit_with_test, is_highlighted_after_press};
 /// The horizontal indent width (in pixels) per tree level.
 const TREE_INDENT_WIDTH: f64 = 44.0;
+/// Same as above, but for a list that's too narrow to have room for the full indent beside the names of its rooms.
+const NARROW_TREE_INDENT_WIDTH: f64 = 12.0;
+/// A list narrower than this uses the narrow indent above, e.g., on a phone with a UI zoom of 150% or more.
+const MIN_LIST_WIDTH_FOR_FULL_INDENT: f64 = 250.0;
 
 use crate::{
     app::AppStateAction,
@@ -240,7 +244,10 @@ script_mod! {
                 draw_bg.border_radius: 1.5 // less rounded
             }
 
-            avatar := Avatar { width: 32, height: 32, margin: Inset{right: 8} }
+            avatar := Avatar {
+                width: "max(22px, min(32px, 13vw))", height: "max(22px, min(32px, 13vw))"
+                margin: Inset{right: 8}
+            }
 
             content := View {
                 width: Fill
@@ -445,13 +452,20 @@ script_mod! {
             color: COLOR_PRIMARY
         }
 
-        // Header with parent space info. Its content wraps onto more lines rather than shrinking.
+        // Header with parent space info. Its content wraps onto more lines rather than shrinking,
+        // and it scrolls if it's so tall that the list below it wouldn't have room for two rooms.
         header := SolidView {
             width: Fill,
-            height: Fit,
+            height: Fit{max: "100% - 120px"},
+            scroll_bars: ScrollBars {
+                show_scroll_x: false
+                show_scroll_y: true
+                scroll_bar_y.drag_scrolling: true
+            }
             flow: Down,
             spacing: 10,
             padding: Inset{left: 16, right: 16, top: 12, bottom: 10}
+            max_side_padding: (MAX_PAGE_SIDE_PADDING)
 
             show_bg: true,
             draw_bg.color: (COLOR_BG_PREVIEW)
@@ -520,10 +534,10 @@ script_mod! {
                     wrap_spacing: 8,
 
                     members_button := RobrixNeutralIconButton {
-                        width: 102
-                        height: 35
-                        align: Align{x: 0.5, y: 0.5}
-                        padding: Inset{left: 12, right: 12}
+                        width: 102, max_width: "100%"
+                        height: Fit, min_height: 35
+                        align: Align{x: 0.0, y: 0.5}
+                        padding: Inset{left: 12, right: 8, top: 8, bottom: 8}
                         draw_bg +: {
                             color: (COLOR_BG_LAVENDER)
                             color_hover: (COLOR_BG_LAVENDER_HOVER)
@@ -543,20 +557,20 @@ script_mod! {
                     }
 
                     invite_button := RobrixPositiveIconButton {
-                        width: 82
-                        height: 35
-                        align: Align{x: 0.5, y: 0.5}
-                        padding: Inset{left: 12, right: 12}
+                        width: 82, max_width: "100%"
+                        height: Fit, min_height: 35
+                        align: Align{x: 0.0, y: 0.5}
+                        padding: Inset{left: 12, right: 8, top: 8, bottom: 8}
                         draw_icon.svg: (ICON_ADD_USER)
                         icon_walk: Walk{width: 16, height: 16, margin: Inset{left: -2, right: -1} }
                         text: "Invite"
                     }
 
                     leave_button := RobrixNegativeIconButton {
-                        width: 82
-                        height: 35
-                        align: Align{x: 0.5, y: 0.5}
-                        padding: Inset{left: 12, right: 12}
+                        width: 82, max_width: "100%"
+                        height: Fit, min_height: 35
+                        align: Align{x: 0.0, y: 0.5}
+                        padding: Inset{left: 12, right: 8, top: 8, bottom: 8}
                         draw_icon.svg: (ICON_LOGOUT)
                         icon_walk: Walk{width: 16, height: 16, margin: Inset{left: -2, right: -1} }
                         text: "Leave"
@@ -1227,6 +1241,9 @@ impl Widget for SpaceLobbyScreen {
             let portal_list_ref = widget_to_draw.as_portal_list();
             let Some(mut list) = portal_list_ref.borrow_mut() else { continue };
 
+            let is_narrow = cx.turtle().rect().size.x < MIN_LIST_WIDTH_FOR_FULL_INDENT;
+            let indent_width = if is_narrow { NARROW_TREE_INDENT_WIDTH } else { TREE_INDENT_WIDTH };
+
             let entry_count = self.tree_entries.len();
             let total_count = if self.is_loading || entry_count == 0 {
                 2 // status label + filler
@@ -1339,7 +1356,8 @@ impl Widget for SpaceLobbyScreen {
                             item.child_by_path(ids!(buttons_view.view_button)).set_visible(cx, show_view_button);
 
                             // Below, draw things that are common to child rooms and subspaces.
-                            item.child_by_path(ids!(main_entry.content.name_label)).as_label().set_text(cx, &info.room_name_id.display());
+                            let name_label = item.child_by_path(ids!(main_entry.content.name_label)).as_label();
+                            name_label.set_text(cx, &info.room_name_id.display());
 
                             let avatar_ref = item.child_by_path(ids!(main_entry.avatar)).as_avatar();
                             avatar_ref.set_is_invite(info.state == Some(RoomState::Invited));
@@ -1351,8 +1369,8 @@ impl Widget for SpaceLobbyScreen {
                                 *level as isize,
                                 *is_last,
                                 *parent_mask,
-                                TREE_INDENT_WIDTH,
-                                (*level as f64 + 1.0) * TREE_INDENT_WIDTH,
+                                indent_width,
+                                (*level as f64 + 1.0) * indent_width,
                             );
 
                             // Show "Suggested" tag if recommended and not already joined
@@ -1399,6 +1417,11 @@ impl Widget for SpaceLobbyScreen {
 
                             info_label.set_text(cx, &info_text);
 
+                            for label in [name_label, info_label] {
+                                if let Some(mut label) = label.borrow_mut() {
+                                    label.draw_text.shrink_to_fit = is_narrow;
+                                }
+                            }
                             item
                         }
                         TreeEntry::Loading { level, parent_mask } => {
@@ -1410,8 +1433,8 @@ impl Widget for SpaceLobbyScreen {
                                 *level as isize,
                                 true,
                                 *parent_mask,
-                                TREE_INDENT_WIDTH,
-                                (*level as f64 + 1.0) * TREE_INDENT_WIDTH,
+                                indent_width,
+                                (*level as f64 + 1.0) * indent_width,
                             );
                             item
                         }
@@ -1751,6 +1774,7 @@ impl SpaceLobbyScreen {
         }
         // Hide the invite button until we know whether the user can invite others to this space.
         self.view.button(cx, ids!(header.parent_space_row.parent_space_buttons.invite_button)).set_visible(cx, false);
+        self.view.view(cx, ids!(header)).set_scroll_pos(cx, Vec2d::default());
         self.fit_header_buttons(cx);
         submit_async_request(MatrixRequest::GetRoomPowerLevels { room_id: space_name_id.room_id().clone() });
 

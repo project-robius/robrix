@@ -22,7 +22,7 @@ script_mod! {
     mod.widgets.NewMessageContextMenu = set_type_default() do #(NewMessageContextMenu::register_widget(vm)) {
         ..mod.widgets.ContextMenuBackdrop
 
-        main_content := mod.widgets.ContextMenuContent {
+        main_content := mod.widgets.ContextMenuContent { menu_items := mod.widgets.ContextMenuItems {
             retry_send_button := mod.widgets.ContextMenuButton {
                 draw_icon +: { svg: (ICON_ROTATE_CW) }
                 text: "Retry Sending"
@@ -138,7 +138,7 @@ script_mod! {
                 draw_icon.svg: (ICON_TRASH)
                 text: "Delete"
             }
-        }
+        } }
     }
 }
 
@@ -655,6 +655,7 @@ impl NewMessageContextMenu {
         if let Some(mut main_content) = self.view(cx, ids!(main_content)).borrow_mut() {
             main_content.walk.margin = margin;
         }
+        self.view(cx, ids!(menu_items)).set_scroll_pos(cx, Vec2d::default());
     }
 
     /// Sets up all of the buttons based this context menu's inner details.

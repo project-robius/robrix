@@ -172,7 +172,7 @@ script_mod! {
 
         buttons_view := ModalButtonsRow {
             cancel_button := RobrixNeutralIconButton {
-                width: Fit{min: FitBound.Abs(120.0)}
+                width: (MODAL_BUTTON_WIDTH)
                 align: Align{x: 0.5, y: 0.5}
                 padding: 15,
                 draw_icon.svg: (ICON_FORBIDDEN)
@@ -183,7 +183,7 @@ script_mod! {
             // Takes the cancel button's place while the user confirms what saving would do to the votes.
             back_button := RobrixNeutralIconButton {
                 visible: false
-                width: Fit{min: FitBound.Abs(120.0)}
+                width: (MODAL_BUTTON_WIDTH)
                 align: Align{x: 0.5, y: 0.5}
                 padding: 15,
                 draw_icon.svg: (ICON_ARROW_LEFT)
@@ -192,7 +192,7 @@ script_mod! {
             }
 
             submit_button := RobrixIconButton {
-                width: Fit{min: FitBound.Abs(120.0)}
+                width: (MODAL_BUTTON_WIDTH)
                 align: Align{x: 0.5, y: 0.5}
                 padding: 15,
                 draw_icon.svg: (ICON_POLL)
@@ -203,7 +203,7 @@ script_mod! {
             // Takes the submit button's place while the user confirms what saving would do to the votes.
             save_anyway_button := RobrixNegativeIconButton {
                 visible: false
-                width: Fit{min: FitBound.Abs(120.0)}
+                width: (MODAL_BUTTON_WIDTH)
                 align: Align{x: 0.5, y: 0.5}
                 padding: 15,
                 draw_icon.svg: (ICON_POLL)

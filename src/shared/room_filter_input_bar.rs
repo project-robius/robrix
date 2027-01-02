@@ -4,6 +4,12 @@
 use makepad_widgets::*;
 use crate::shared::speech_text_input::{SpeechTextInputWidgetExt, remove_punctuation};
 
+/// Makes room for the search icon.
+const LEFT_TEXT_PADDING: f64 = 33.0;
+/// In a narrower bar than this, the text gets the search icon's space,
+/// since it'd have less than 50 left between that icon and the clear button.
+const MIN_WIDTH_FOR_SEARCH_ICON: f64 = 120.0;
+
 script_mod! {
     use mod.prelude.widgets.*
     use mod.widgets.*
@@ -75,7 +81,7 @@ script_mod! {
         // Its paddings leave room for the search icon and the buttons, which are drawn on top of it.
         input := SpeechTextInput {
             height: Fill
-            text_padding: Inset{top: 0, bottom: 0, left: 33, right: 9.5}
+            text_padding: Inset{top: 0, bottom: 0, left: #(LEFT_TEXT_PADDING), right: 9.5}
             mic_gutter: 36.5
             // The clear button plus the space between it and the mic.
             extra_buttons_width: 32
@@ -111,13 +117,17 @@ script_mod! {
             }
         }
 
-        Icon {
+        search_icon := View {
+            width: Fit, height: Fit
+            clip_x: false, clip_y: false
             margin: Inset{left: 10}
-            draw_icon +: {
-                svg: (ICON_SEARCH),
-                color: (COLOR_TEXT_INPUT_IDLE),
+            Icon {
+                draw_icon +: {
+                    svg: (ICON_SEARCH),
+                    color: (COLOR_TEXT_INPUT_IDLE),
+                }
+                icon_walk: Walk{width: 14, height: 14}
             }
-            icon_walk: Walk{width: 14, height: 14}
         }
     }
 }
@@ -132,6 +142,9 @@ pub struct RoomFilterInputBar {
     /// Whether this is the app's main filter bar that applies to rooms and spaces.
     /// All other filter bars should set this to false.
     #[live] is_main_filter: bool,
+
+    /// Whether we're too narrow to show the search icon.
+    #[rust] is_narrow: bool,
 }
 
 impl ScriptHook for RoomFilterInputBar {
@@ -148,6 +161,8 @@ impl ScriptHook for RoomFilterInputBar {
         if !apply.is_script_reapply() {
             return;
         }
+        // The DSL shows the search icon again, which our next draw can undo.
+        self.is_narrow = false;
         let cx = _vm.cx_mut();
         let input = self.speech_text_input(cx, ids!(input));
         input.show_extra_buttons(cx, !input.text().is_empty());
@@ -199,6 +214,12 @@ impl Widget for RoomFilterInputBar {
     }
 
     fn draw_walk(&mut self, cx: &mut Cx2d, scope: &mut Scope, walk: Walk) -> DrawStep {
+        let is_narrow = cx.peek_walk_turtle(walk).size.x < MIN_WIDTH_FOR_SEARCH_ICON;
+        if is_narrow != self.is_narrow {
+            self.is_narrow = is_narrow;
+            self.view.view(cx, ids!(search_icon)).set_visible(cx, !is_narrow);
+            self.view.speech_text_input(cx, ids!(input)).set_left_text_padding(cx, (!is_narrow).then_some(LEFT_TEXT_PADDING));
+        }
         self.view.draw_walk(cx, scope, walk)
     }
 }

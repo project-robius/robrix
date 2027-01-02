@@ -31,11 +31,19 @@ script_mod! {
 
 /// The least room we leave between the end of a message's text and its read receipts on that line.
 const MIN_GAP_AFTER_TEXT: f64 = 8.0;
+/// The least room that the reactions get beside the read receipts or the send status,
+/// which fits an emoji with a three-digit count.
+const MIN_ROOM_FOR_REACTIONS: f64 = 62.0;
+/// The same for several reactions in a tiny window, which fits two of them side by side,
+/// since there's not enough height for all of them in one column there.
+const MIN_ROOM_FOR_TWO_REACTIONS: f64 = 95.0;
 
 /// A message's reactions, read receipts and send status, where the read receipts move up
 /// to the end of the text's last line when they're all we show and they fit there.
 ///
 /// On the right side, the read receipts are always at the left edge of the timeline instead.
+///
+/// In a narrow timeline, the read receipts and the send status go beneath the reactions if there's no room beside them.
 #[derive(Script, Widget)]
 pub struct MessageFooter {
     #[source] source: ScriptObjectRef,
@@ -75,20 +83,48 @@ struct MessageFooterChildRefs {
 }
 
 impl MessageFooterChildRefs {
+    /// Returns whether our reactions (if any) fit beside something that's `other_width` wide within the given `width`.
+    fn has_room_for_reactions(&self, cx: &Cx, width: f64, other_width: f64) -> bool {
+        let min_room = match self.reaction_list.len() {
+            0 => return true,
+            2.. if utils::is_window_tiny(cx) => MIN_ROOM_FOR_TWO_REACTIONS,
+            _ => MIN_ROOM_FOR_REACTIONS,
+        };
+        width - other_width >= min_room
+    }
+
     /// Draws the send status and the reactions, lined up with the right edge of the given `walk`.
     fn draw_right_aligned(&self, cx: &mut Cx2d, scope: &mut Scope, walk: Walk, reactions_walk: Walk) {
-        cx.begin_turtle(
-            walk,
-            Layout { flow: Flow::right(), align: Align { x: 1.0, y: 0.0 }, ..Layout::default() },
-        );
-        // The send status comes first, so that the reactions don't move once it's gone.
+        let width = cx.peek_walk_turtle(walk).size.x;
+        let status_width = self.send_status_indicator.one_line_width(cx);
+        let is_beneath = !self.has_room_for_reactions(cx, width, status_width);
         let mut status_walk = self.send_status_indicator.walk(cx);
         utils::mirror_inset(&mut status_walk.margin);
-        if self.reaction_list.is_empty() {
+        if is_beneath || self.reaction_list.is_empty() {
             status_walk.margin.right = 0.0;
         }
+
+        let flow = if is_beneath { Flow::Down } else { Flow::right() };
+        cx.begin_turtle(walk, Layout { flow, align: Align { x: 1.0, y: 0.0 }, ..Layout::default() });
+        if is_beneath {
+            self.reaction_list.draw_walk_all(cx, scope, reactions_walk);
+            self.draw_status_line(cx, scope, status_walk);
+        } else {
+            // The send status comes first, so that the reactions don't move once it's gone.
+            let _ = self.send_status_indicator.draw_walk(cx, scope, status_walk);
+            self.reaction_list.draw_walk_all(cx, scope, reactions_walk);
+        }
+        cx.end_turtle();
+    }
+
+    /// Draws the send status on a line of its own, at its right edge.
+    fn draw_status_line(&self, cx: &mut Cx2d, scope: &mut Scope, status_walk: Walk) {
+        // The send status only takes the width that's unused in the current turtle, so it gets its own.
+        cx.begin_turtle(
+            Walk::fill_fit(),
+            Layout { flow: Flow::right(), align: Align { x: 1.0, y: 0.0 }, ..Layout::default() },
+        );
         let _ = self.send_status_indicator.draw_walk(cx, scope, status_walk);
-        self.reaction_list.draw_walk_all(cx, scope, reactions_walk);
         cx.end_turtle();
     }
 }
@@ -109,6 +145,16 @@ impl Widget for MessageFooter {
             self.draw_on_right(cx, scope, walk);
             return DrawStep::done();
         }
+        let child_refs = self.child_refs(cx);
+        if !child_refs.reaction_list.is_empty() {
+            let width = cx.peek_walk_turtle(walk).size.x;
+            let receipts_width = child_refs.avatar_row.get_one_line_size(cx).map_or(0.0, |size| size.x);
+            let status_width = child_refs.send_status_indicator.one_line_width(cx);
+            if !child_refs.has_room_for_reactions(cx, width, receipts_width + status_width) {
+                self.draw_beneath_reactions(cx, scope, walk);
+                return DrawStep::done();
+            }
+        }
         if let Some((shift_up, height)) = self.get_place_on_last_line(cx) {
             // We sit on a line the text already has, so we don't take up any room of our own.
             walk.margin.top -= shift_up;
@@ -127,19 +173,39 @@ impl MessageFooter {
         }).clone()
     }
 
-    /// Draws our read receipts at the left edge of the timeline, where there's always room for them,
+    /// Draws our read receipts and our send status at the right edge beneath our reactions, instead of beside them.
+    fn draw_beneath_reactions(&mut self, cx: &mut Cx2d, scope: &mut Scope, walk: Walk) {
+        let child_refs = self.child_refs(cx);
+        cx.begin_turtle(walk, Layout { flow: Flow::Down, align: Align { x: 1.0, y: 0.0 }, ..Layout::default() });
+        child_refs.reaction_list.draw_all(cx, scope);
+        child_refs.avatar_row.draw_all(cx, scope);
+        let status_walk = child_refs.send_status_indicator.walk(cx);
+        child_refs.draw_status_line(cx, scope, status_walk);
+        cx.end_turtle();
+    }
+
+    /// Draws our read receipts at the left edge of the timeline, where there's room for them unless it's very narrow,
     /// and everything else under the message above us, lined up with its right edge.
     ///
-    /// The message thus never gets taller when someone reads it.
+    /// The message thus doesn't get taller when someone reads it.
     fn draw_on_right(&mut self, cx: &mut Cx2d, scope: &mut Scope, walk: Walk) {
         let child_refs = self.child_refs(cx);
+        let has_room_for_receipts = child_refs.avatar_row.get_one_line_size(cx)
+            .is_none_or(|size| size.x <= self.left_gutter);
         // The read receipts are outside of our own rect.
         cx.begin_turtle(walk, Layout { flow: Flow::Down, clip_x: false, clip_y: false, ..Layout::default() });
-        let receipts_walk = Walk { abs_pos: self.get_place_at_left_edge(cx), ..Walk::fit() };
-        let _ = child_refs.avatar_row.draw_walk(cx, scope, receipts_walk);
+        if has_room_for_receipts {
+            let receipts_walk = Walk { abs_pos: self.get_place_at_left_edge(cx), ..Walk::fit() };
+            let _ = child_refs.avatar_row.draw_walk(cx, scope, receipts_walk);
+        }
 
         let reactions_walk = child_refs.reaction_list.walk(cx);
         child_refs.draw_right_aligned(cx, scope, Walk::fill_fit(), reactions_walk);
+        if !has_room_for_receipts {
+            let mut receipts_walk = child_refs.avatar_row.walk(cx);
+            receipts_walk.margin.left -= self.left_gutter;
+            let _ = child_refs.avatar_row.draw_walk(cx, scope, receipts_walk);
+        }
         cx.end_turtle();
     }
 

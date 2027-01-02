@@ -12,7 +12,7 @@ use crate::{
     profile::user_verification_cache::{UserVerificationStatesUpdated, get_or_fetch_dm_user_verification_state},
     room::pane_dock::FRAME_PADDING,
     settings::app_preferences::AppPreferencesGlobal,
-    shared::{avatar::AvatarWidgetExt, collapsible_html::CollapsibleHtmlWidgetExt, verification_badge::UserVerificationBadgeWidgetExt},
+    shared::{avatar::AvatarWidgetExt, collapsible_html::CollapsibleHtmlWidgetExt, context_menu::BUTTON_HEIGHT, verification_badge::UserVerificationBadgeWidgetExt},
     sliding_sync::{MatrixRequest, RoomDataKind, TimelineEndpointsRecreated, UserPowerLevels, UserPowerLevelsUpdated, submit_async_request},
     utils::RoomNameId,
 };
@@ -23,9 +23,11 @@ script_mod! {
     use mod.widgets.*
 
     let RoomInfoButton = mod.widgets.ContextMenuButton {
+        height: Fit, min_height: #(BUTTON_HEIGHT)
         padding: Inset{left: 10, right: 27, top: 9, bottom: 9}
-        label_walk: Walk{width: Fill, height: Fit}
-        draw_text +: { max_lines: 1, text_overflow: TextOverflow.Ellipsis }
+        // Our arrow is within the right padding.
+        max_side_padding: 27
+        draw_text +: { max_lines: 2 }
         draw_bg +: {
             // This is 0.0 if the user turned off highlighting items on hover.
             highlight_on_hover: instance(1.0)
@@ -57,7 +59,7 @@ script_mod! {
     }
 
     let RoomInfoDetailsLabel = Label {
-        width: Fit, height: Fit
+        width: Fit{max: "100%"}, height: Fit
         draw_text +: {
             text_style: REGULAR_TEXT {font_size: 10}
             color: (COLOR_TEXT_SUBTLE)

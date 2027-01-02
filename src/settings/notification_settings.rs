@@ -62,7 +62,7 @@ script_mod! {
             spacing: 9
             label := mod.widgets.SettingsRowLabel {
                 // Just wider than "@room mentions", the longest of these labels.
-                width: Fit{min: FitBound.Abs(127.0)}
+                width: Fit{min: "min(127px, 100%)", max: "100%"}
                 padding: Inset{top: theme.space_1, bottom: theme.space_1}
             }
             level := mod.widgets.RobrixSettingsSegmentedControl {
@@ -71,8 +71,9 @@ script_mod! {
             // Shown while no single level is right.
             mixed_note := Label {
                 visible: false
+                width: Fit{max: "100%"}
                 padding: 0
-                flow: Flow.Right{wrap: false}
+                flow: Flow.Right{wrap: true}
                 text: "Currently: different in encrypted rooms."
                 draw_text +: {
                     color: (COLOR_TEXT_MUTED)
@@ -113,8 +114,8 @@ script_mod! {
                     }
                     // Its left margin lines it up with the description above.
                     open_system_notification_settings_button := RobrixIconButton {
-                        height: mod.widgets.SETTINGS_BUTTON_HEIGHT,
-                        padding: Inset{left: 12, right: 15}
+                        min_height: mod.widgets.SETTINGS_BUTTON_HEIGHT,
+                        padding: Inset{top: 10, bottom: 10, left: 12, right: 15}
                         margin: Inset{left: 42.5, top: 5, bottom: 5}
                         draw_icon.svg: (ICON_EXTERNAL_LINK)
                         icon_walk: Walk{width: 16, height: 16}
@@ -144,7 +145,7 @@ script_mod! {
                     // Wide enough for "Google Play services (default)", the usual default's name.
                     push_provider_dropdown := mod.widgets.RobrixSettingsDropDown {
                         visible: false
-                        width: 246
+                        width: "min(246px, 100%)"
                     }
                 }
                 push_notifications_description := mod.widgets.SettingsItemDescription {
@@ -154,15 +155,14 @@ script_mod! {
                 push_test_row := View {
                     visible: false
                     width: Fill, height: Fit
-                    flow: Right,
-                    align: Align{y: 0.5}
+                    flow: Flow.Right{wrap: true, row_align: RowAlign.Center},
                     spacing: 5
                     margin: Inset{bottom: 5.5}
 
                     // Sends a test push, which shows a test notification once it comes back; disabled while push is busy.
                     push_test_button := RobrixIconButton {
-                        height: mod.widgets.SETTINGS_BUTTON_HEIGHT,
-                        padding: Inset{left: 12, right: 15}
+                        min_height: mod.widgets.SETTINGS_BUTTON_HEIGHT,
+                        padding: Inset{top: 10, bottom: 10, left: 12, right: 15}
                         margin: Inset{top: 5, bottom: 5}
                         draw_icon.svg: (ICON_NOTIFICATIONS)
                         icon_walk: Walk{width: 16, height: 16}
@@ -197,14 +197,13 @@ script_mod! {
                     }
                     View {
                         width: Fill, height: Fit
-                        flow: Right,
-                        align: Align{y: 0.5}
+                        flow: Flow.Right{wrap: true, row_align: RowAlign.Center},
                         spacing: 5
                         margin: Inset{bottom: 5.5}
 
                         turn_off_emails_button := RobrixIconButton {
-                            height: mod.widgets.SETTINGS_BUTTON_HEIGHT,
-                            padding: Inset{left: 12, right: 15}
+                            min_height: mod.widgets.SETTINGS_BUTTON_HEIGHT,
+                            padding: Inset{top: 10, bottom: 10, left: 12, right: 15}
                             margin: Inset{top: 5, bottom: 5}
                             draw_icon.svg: (ICON_FORBIDDEN)
                             icon_walk: Walk{width: 16, height: 16}
@@ -230,7 +229,8 @@ script_mod! {
             margin: Inset{top: 24, bottom: 14, left: 18.5}
 
             mod.widgets.SettingsGroupTitle {
-                width: Fit
+                // Leaves room for the spinner beside it.
+                width: Fit{max: "100% - 21px"}
                 margin: 0
                 text: "Default rules for your account"
             }
@@ -300,6 +300,7 @@ script_mod! {
                             View {
                                 width: Fill, height: Fit
                                 flow: Right,
+                                stack_below_width: 110
                                 padding: Inset{left: 12, right: 10, top: 5, bottom: 5}
                                 align: Align{y: 0.5}
                                 spacing: 8

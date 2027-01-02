@@ -21,6 +21,7 @@ use crate::{
         message_footer::{MessageFooterRef, link_footer_to_message},
         message_highlight::{HighlightShape, HighlightedPart},
         poll::{PollView, PollViewRef, PollViewWidgetRefExt},
+        timeline_items::is_timeline_narrow,
     },
     room::reply_preview::CollapsiblePreviewWidgetRefExt,
     settings::app_preferences::MaxTextWidth,
@@ -51,6 +52,8 @@ const MIN_ROOM_FOR_BUBBLE: f64 = 120.0;
 const MIN_FAR_GUTTER: f64 = 51.0;
 /// That room also shows which side a long message belongs to, so it grows along with the timeline.
 const FAR_GUTTER_FRACTION: f64 = 0.08;
+/// The same in a narrow timeline, where the read receipts go beneath a bubble that's too wide for them.
+const NARROW_FAR_GUTTER: f64 = 6.0;
 /// How far the read receipts are from the edge of the timeline.
 const RECEIPTS_MARGIN: f64 = 8.0;
 /// The least space between the read receipts and a bubble.
@@ -424,6 +427,8 @@ impl Widget for SpeechBubble {
     fn draw_walk(&mut self, cx: &mut Cx2d, scope: &mut Scope, walk: Walk) -> DrawStep {
         let Some(parts) = self.parts.clone() else { return DrawStep::done() };
         let BubbleStyle { is_own, is_continuation, .. } = self.style;
+        // Our message is as wide as the timeline.
+        let is_narrow = is_timeline_narrow(cx);
         let shows_avatar = !is_own && !is_continuation;
         let (margin_top, margin_bottom) = if is_continuation {
             (0.0, 0.0)
@@ -438,9 +443,13 @@ impl Widget for SpeechBubble {
         let row_width = cx.turtle().inner_width();
         let read_receipts = parts.footer.read_receipts(cx);
         let receipts_size = read_receipts.get_one_line_size(cx);
-        let far_gutter = MIN_FAR_GUTTER.max(row_width * FAR_GUTTER_FRACTION);
+        let (far_gutter, min_bubble_width) = if is_narrow {
+            (NARROW_FAR_GUTTER, 0.0)
+        } else {
+            (MIN_FAR_GUTTER.max(row_width * FAR_GUTTER_FRACTION), MIN_ROOM_FOR_BUBBLE)
+        };
         let (margin_left, margin_right) = if is_own { (0.0, BUBBLE_MARGIN - TAIL_WIDTH) } else { (BUBBLE_MARGIN, 0.0) };
-        let max_bubble_width = (row_width - BUBBLE_MARGIN - far_gutter).max(MIN_ROOM_FOR_BUBBLE);
+        let max_bubble_width = (row_width - BUBBLE_MARGIN - far_gutter).max(min_bubble_width);
 
         cx.begin_turtle(
             Walk::fill_fit(),
@@ -496,6 +505,10 @@ impl Widget for SpeechBubble {
             };
             if RECEIPTS_MARGIN + receipts_size.x + RECEIPTS_GAP <= room {
                 read_receipts.draw_walk_all(cx, scope, walk_at_edge(receipts_size));
+            } else if is_narrow {
+                let mut walk = walk_at_edge(receipts_size);
+                walk.margin.top = cx.turtle().used_height() + RECEIPTS_GAP;
+                read_receipts.draw_walk_all(cx, scope, walk);
             } else {
                 read_receipts.draw_with_plus_beneath(cx, scope, walk_at_edge);
             }
@@ -652,12 +665,15 @@ impl SpeechBubble {
         let content_height = cx.turtle().used_height();
         let bubble_left = cx.turtle().origin().x;
 
-        // We only know where these go once we know how wide they are, so we draw them on their own line first.
+        // We only know where these go once we know how wide they are, so we draw them on their own line first,
+        // or on several lines if they're wider than the bubble can be.
         let range_start = cx.align_list_len();
+        let max_row_width = contents.max_width_within(TEXT_INSET);
         cx.begin_turtle(
-            Walk::fit(),
+            Walk { width: Size::Fit { min: None, max: Some(FitBound::Abs(max_row_width)) }, ..Walk::fit() },
             Layout {
-                flow: Flow::Right { row_align: RowAlign::Baseline, wrap: false },
+                flow: Flow::Right { row_align: RowAlign::Baseline, wrap: is_timeline_narrow(cx) },
+                align: Align { x: 1.0, y: 0.0 },
                 spacing: 6.0,
                 clip_x: false,
                 clip_y: false,
@@ -720,7 +736,13 @@ impl SpeechBubble {
                 ..walk
             };
             let text_width = draw_html_fitted(cx, &text, |cx| summary.draw_walk_all(cx, scope, walk));
-            let unused_width = text_view.area().rect(cx).size.x - text_width;
+            let text_rect = text_view.area().rect(cx);
+            let max_right = text_rect.pos.x + text_rect.size.x;
+            // In a narrow timeline, the text is below the number of replies and the icon, which can be wider than it.
+            // Without room for the icon, the number takes up most of the width.
+            let icon_rect = summary.widget(cx, ids!(thread_summary_icon)).area().rect(cx);
+            let first_row_right = if icon_rect.size.x > 0.0 { icon_rect.pos.x + icon_rect.size.x } else { max_right };
+            let unused_width = max_right - (text_rect.pos.x + text_width).max(first_row_right);
             let mut rect = summary.area().rect(cx);
             rect.size.x -= unused_width;
             summary.area().set_rect(cx, &rect);

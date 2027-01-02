@@ -119,8 +119,7 @@ script_mod! {
 
                     View {
                         width: Fill, height: Fit
-                        flow: Right,
-                        align: Align{y: 0.5}
+                        flow: Flow.Right{wrap: true, row_align: RowAlign.Center},
                         spacing: 6,
 
                         thumb_custom_radio := mod.widgets.RobrixSettingsRadioButton {
@@ -155,7 +154,7 @@ script_mod! {
                 mod.widgets.SettingsRow {
                     mod.widgets.SettingsRowLabel { text: "Link previews:" }
                     link_preview_style_dropdown := mod.widgets.RobrixSettingsDropDown {
-                        width: 220,
+                        width: "min(220px, 100%)",
                         labels: ["Automatic (default)", "Compact", "Large", "Off"]
                         selected_item: 0
                     }
@@ -227,8 +226,8 @@ script_mod! {
                     wrap_spacing: 2
 
                     choose_downloads_folder_button := RobrixIconButton {
-                        height: mod.widgets.SETTINGS_BUTTON_HEIGHT,
-                        padding: Inset{left: 12, right: 15}
+                        min_height: mod.widgets.SETTINGS_BUTTON_HEIGHT,
+                        padding: Inset{top: 10, bottom: 10, left: 12, right: 15}
                         margin: Inset{top: 5, bottom: 5}
                         draw_icon.svg: (ICON_FOLDER)
                         icon_walk: Walk{width: 16, height: 16}
@@ -236,8 +235,8 @@ script_mod! {
                     }
                     // Disabled while there's nothing to reset.
                     reset_downloads_folder_button := RobrixNeutralIconButton {
-                        height: mod.widgets.SETTINGS_BUTTON_HEIGHT,
-                        padding: Inset{left: 12, right: 15}
+                        min_height: mod.widgets.SETTINGS_BUTTON_HEIGHT,
+                        padding: Inset{top: 10, bottom: 10, left: 12, right: 15}
                         margin: Inset{top: 5, bottom: 5}
                         draw_icon.svg: (ICON_DOWNLOAD)
                         icon_walk: Walk{width: 16, height: 16}

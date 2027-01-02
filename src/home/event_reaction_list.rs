@@ -98,6 +98,11 @@ script_mod! {
     }
 
 }
+/// How much room a reaction needs besides its text and its count: the padding and spacing of its button.
+const WIDTH_BESIDE_TEXT: f64 = 18.0;
+/// The width of each digit of a reaction's count.
+const DIGIT_WIDTH: f64 = 8.0;
+
 #[derive(Clone, Debug)]
 pub struct ReactionData {
     /// Original reaction string from the backend before emoji shortcode conversion.
@@ -152,6 +157,8 @@ pub struct ReactionList {
     /// The custom emoji in our buttons, which need our events so they can load and animate,
     /// and the label that shows each one's name if we can't show its image.
     #[rust] custom_emoji_images: Vec<(InlineImageRef, LabelRef)>,
+    /// The labels in our buttons that show a reaction's text, and how much room each one's button needs besides it.
+    #[rust] text_labels: Vec<(LabelRef, f64)>,
     #[layout] layout: Layout,
     #[walk] walk: Walk,
     /// Whether we're on the right side, see [`ReactionListRef::set_on_right()`].
@@ -190,6 +197,12 @@ impl Widget for ReactionList {
         let max_width = if self.is_on_right { cx.current_turtle_max_width() } else { None };
         if let Some(max_width) = max_width {
             cx.turtle_mut().set_width(max_width);
+        }
+        let row_width = max_width.unwrap_or_else(|| cx.turtle().inner_width());
+        for (label, width_beside_text) in &self.text_labels {
+            if let Some(mut label) = label.borrow_mut() {
+                label.walk.max_width = Some(FitBound::Abs(row_width - width_beside_text));
+            }
         }
         let mut drawn_ranges = Vec::with_capacity(self.children.len());
         for (button, _) in self.children.iter_mut() {
@@ -340,9 +353,14 @@ impl ReactionListRef {
         };
     }
 
+    /// Returns how many reactions there are to show.
+    pub fn len(&self) -> usize {
+        self.borrow().map_or(0, |inner| inner.children.len())
+    }
+
     /// Returns whether there are no reactions to show.
     pub fn is_empty(&self) -> bool {
-        self.borrow().is_none_or(|inner| inner.children.is_empty())
+        self.len() == 0
     }
 
     /// Set the list of reactions and their counts to display in the ReactionList widget,
@@ -378,6 +396,7 @@ impl ReactionListRef {
         let Some(event_tl_item_reactions) = event_tl_item_reactions else {
             inner.children.clear();
             inner.custom_emoji_images.clear();
+            inner.text_labels.clear();
             inner.last_reaction_counts = None;
             return;
         };
@@ -399,6 +418,7 @@ impl ReactionListRef {
         inner.last_reaction_counts = Some(new_counts);
         inner.children.clear();
         inner.custom_emoji_images.clear();
+        inner.text_labels.clear();
         for (reaction_text, reaction_senders) in event_tl_item_reactions.iter() {
             let mut includes_user: bool = false;
             for (sender, _) in reaction_senders.iter() {
@@ -440,7 +460,9 @@ impl ReactionListRef {
                     label.draw_text.text_style.font_size += 1.0;
                 }
             }
-            button.label(cx, ids!(count)).set_text(cx, &reaction_senders.len().to_string());
+            let count = reaction_senders.len().to_string();
+            inner.text_labels.push((button.label(cx, ids!(reaction)), WIDTH_BESIDE_TEXT + DIGIT_WIDTH * count.len() as f64));
+            button.label(cx, ids!(count)).set_text(cx, &count);
             apply_reaction_button_colors(cx, &mut button, reaction_data.includes_user);
             inner.children.push((button, reaction_data));
         }

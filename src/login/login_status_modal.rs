@@ -19,7 +19,6 @@ script_mod! {
         buttons_view := ModalButtonsRow {
             button := RobrixIconButton {
                 align: Align{x: 0.5, y: 0.5}
-                width: Fit, height: Fit
                 padding: 12
                 text: "Cancel"
             }

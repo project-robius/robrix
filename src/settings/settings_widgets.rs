@@ -24,25 +24,29 @@ script_mod! {
     // A label for one setting. It has no vertical margin: spacing above the row
     // comes from the row itself, so it stays the same when the control wraps below.
     mod.widgets.SettingsItemLabel = Label {
-        width: Fit, height: Fit,
+        // This maximum includes the margin, which needs no room beside a text that fills the whole width.
+        width: Fit{max: "100% + 4px"}, height: Fit,
         margin: Inset{right: 4}
         padding: 0
         align: Align{x: 0.0, y: 0.5}
-        flow: Flow.Right{wrap: false}
+        flow: Flow.Right{wrap: true}
         draw_text +: {
             color: (MESSAGE_TEXT_COLOR),
             text_style: mod.widgets.SETTINGS_BOLD_TEXT_STYLE {},
+            shrink_to_fit: true
         }
     }
 
-    // A description beneath a toggle, lined up with the toggle's text: its left margin is the toggle's
+    // A description beneath a toggle, lined up with the toggle's text: its left padding is the toggle's
     // margin and padding plus the space before its text (see `ToggleFlat`).
     // The variants below line up with other kinds of controls.
     mod.widgets.SettingsSectionDescription = Html {
         width: Fill, height: Fit
         flow: Flow.Right{wrap: true}
-        margin: Inset{left: 42.5, top: 3, bottom: 6, right: 5}
-        padding: 0,
+        margin: Inset{top: 3, bottom: 6, right: 5}
+        padding: Inset{left: 42.5}
+        // Leaves at least 95 for the text, so that even a long word fits.
+        max_side_padding: "100% - 100px"
         font_size: 11,
         font_color: (COLOR_TEXT_MUTED),
         text_style_normal: MESSAGE_TEXT_STYLE { font_size: 11 },
@@ -50,13 +54,14 @@ script_mod! {
 
     // A description lined up with its setting's heading, like the dropdowns, radio buttons and other controls under it.
     mod.widgets.SettingsItemDescription = mod.widgets.SettingsSectionDescription {
-        margin: Inset{left: 0, top: 3, bottom: 6, right: 5}
+        padding: 0
     }
 
     // Notes about a whole setting rather than one of its controls, at its top or bottom, as a `<ul>` list.
     // Wrapped lines hang under each note's text rather than under its bullet.
     mod.widgets.SettingsInfoList = mod.widgets.SettingsSectionDescription {
-        margin: Inset{left: 0, top: 0, bottom: 6, right: 5}
+        margin: Inset{top: 0, bottom: 6, right: 5}
+        padding: 0
         list_item_walk: Walk{width: Fill, height: Fit, margin: Inset{bottom: 3}}
     }
 
@@ -92,6 +97,8 @@ script_mod! {
         width: Fill, height: Fit
         margin: Inset{top: 5, bottom: 5}
         flow: Right
+        // Leaves at least 100 for the input beside the button.
+        stack_below_width: 180
         align: Align{y: 0.5}
         spacing: 8
 
@@ -105,8 +112,8 @@ script_mod! {
         }
 
         add_button := RobrixPositiveIconButton {
-            height: mod.widgets.SETTINGS_BUTTON_HEIGHT,
-            padding: Inset{left: 12, right: 15}
+            min_height: mod.widgets.SETTINGS_BUTTON_HEIGHT,
+            padding: Inset{top: 10, bottom: 10, left: 12, right: 15}
             draw_icon.svg: (ICON_ADD)
             icon_walk: Walk{width: 16, height: 16}
             text: "Add"
@@ -115,13 +122,14 @@ script_mod! {
 
     // A DropDown2 styled to match other Robrix settings controls.
     mod.widgets.RobrixSettingsDropDown = DropDown2Flat {
-        width: 218, height: (mod.widgets.SETTINGS_BUTTON_HEIGHT),
+        width: "min(218px, 100%)", height: Fit, min_height: (mod.widgets.SETTINGS_BUTTON_HEIGHT),
+        wrap_label_below_width: 200
         padding: Inset{top: 8, bottom: 8, left: 12, right: 30}
         margin: Inset{left: -0.5, top: 5, bottom: 5}
         align: Align{x: 0.0, y: 0.5}
 
         item_height: (mod.widgets.SETTINGS_BUTTON_HEIGHT),
-        item_padding: Inset{left: 28, right: 14}
+        item_padding: Inset{left: 28, right: 14, top: 5, bottom: 5}
         popup_padding: 4,
         popup_min_width: 260,
 
@@ -157,6 +165,7 @@ script_mod! {
             color_hover: (MESSAGE_TEXT_COLOR),
             color_active: (COLOR_ACTIVE_PRIMARY_DARKER),
             text_style: SETTINGS_REGULAR_TEXT_STYLE {},
+            shrink_to_fit: true
         }
 
         draw_scroll_arrow +: {
@@ -240,7 +249,7 @@ script_mod! {
     // A radio button styled to match other Robrix settings controls.
     mod.widgets.RobrixSettingsRadioButton = RadioButton {
         // A label that's too long for our parent wraps onto more lines beside the radio button.
-        width: Fit{max: FitBound.Rel{base: Base.Parent, factor: 1.0}}
+        width: Fit{max: "100%"}
         flow: Flow.Right{wrap: true}
         height: Fit,
         align: Align{y: 0.5},
@@ -253,6 +262,7 @@ script_mod! {
             color_focus: (MESSAGE_TEXT_COLOR),
             color_down: (MESSAGE_TEXT_COLOR),
             text_style: SETTINGS_REGULAR_TEXT_STYLE {},
+            shrink_to_fit: true
         }
 
         draw_bg +: {
@@ -274,7 +284,7 @@ script_mod! {
     // An on/off toggle styled to match other Robrix settings controls.
     mod.widgets.RobrixSettingsToggle = ToggleFlat {
         // A label that's too long for our parent wraps onto more lines beside the toggle.
-        width: Fit{max: FitBound.Rel{base: Base.Parent, factor: 1.0}}
+        width: Fit{max: "100%"}
         flow: Flow.Right{wrap: true}
         margin: Inset{left: 0.5, top: 8.5, bottom: 6.5}
         // The toggle is taller than a line of text, so this keeps it from getting cut off.
@@ -348,6 +358,7 @@ script_mod! {
         }
         draw_text +: {
             text_style: mod.widgets.SETTINGS_BOLD_TEXT_STYLE {},
+            shrink_to_fit: true
         }
     }
 
@@ -387,6 +398,7 @@ script_mod! {
             draw_text +: {
                 color: (COLOR_TEXT_TITLE)
                 text_style: theme.font_bold {font_size: 20},
+                shrink_to_fit: true
             }
         }
     }
@@ -404,13 +416,15 @@ script_mod! {
             color: (COLOR_TEXT_MUTED)
             // Bigger than the headings inside the cards, and smaller than the category's title.
             text_style: theme.font_bold { font_size: 13 }
+            shrink_to_fit: true
         }
     }
 
     // A description of a whole group of settings, shown beneath its title.
     mod.widgets.SettingsGroupDescription = mod.widgets.SettingsSectionDescription {
         // Lines up with the title's text above it.
-        margin: Inset{left: 18.5, top: -6, bottom: 10, right: 5}
+        margin: Inset{top: -6, bottom: 10, right: 5}
+        padding: Inset{left: 18.5}
     }
 
     // A setting's label beside the control that changes it.
@@ -427,7 +441,7 @@ script_mod! {
     // The label in a `SettingsRow`, whose minimum width lines up the controls of each row in a card.
     mod.widgets.SettingsRowLabel = mod.widgets.SettingsItemLabel {
         // Just wider than "View mode:", the longest label in a card with more than one row.
-        width: Fit{min: FitBound.Abs(96.0)}
+        width: Fit{min: "min(96px, 100%)", max: "100% + 4px"}
         // No left padding, so it lines up with the other labels and toggles in its card.
         padding: Inset{top: theme.space_1, right: theme.space_1, bottom: theme.space_1}
     }
@@ -479,6 +493,7 @@ script_mod! {
         // of a card's first setting. A setting with a button at its top or bottom edge uses 11.5 there instead, which
         // with the button's margin (5) and the card's padding leaves as much space above or below the button as beside it.
         padding: Inset{left: 16.5, right: 16.5, top: 4, bottom: 6}
+        max_side_padding: "8% - 6px"
         // The same gray as the label of a disabled toggle or radio button.
         text_color_disabled: (COLOR_TOGGLE_TEXT_DISABLED)
         show_bg: true
@@ -489,14 +504,14 @@ script_mod! {
             color_divider: uniform((COLOR_SETTINGS_CARD_BORDER))
             // `Sdf2d` washes out a line this thin, so this fills a whole number of screen pixels instead.
             // The line starts at the left edge of the item's toggles (its padding, their margin, and half their border)
-            // and ends as far from the item's right edge.
+            // and ends as far from the item's right edge. The padding has the same limit as `max_side_padding` above.
             pixel: fn() {
                 let p = self.pos * self.rect_size
                 let dpi = max(self.draw_pass.dpi_factor, 0.0001)
                 if p.y * dpi >= max(floor(dpi + 0.5), 1.0) {
                     return #0000
                 }
-                let inside = min(p.x, self.rect_size.x - p.x) - 17.5
+                let inside = min(p.x, self.rect_size.x - p.x) - min(16.5, self.rect_size.x * 0.08 - 6.0) - 1.0
                 let alpha = self.color_divider.a * self.divider * clamp(inside * dpi + 0.5, 0.0, 1.0)
                 return vec4(self.color_divider.rgb * alpha, alpha)
             }
@@ -519,6 +534,7 @@ script_mod! {
         flow: Right
         align: Align{x: 0.0, y: 0.5}
         padding: Inset{left: 12, right: 10, top: 10, bottom: 10}
+        max_side_padding: "3.8vw"
         spacing: 12
         draw_bg +: {
             color_hover: instance((COLOR_FLOATING_ITEM_BG_HOVER))
@@ -534,12 +550,12 @@ script_mod! {
         }
 
         label := Label {
-            width: Fill, height: Fit
+            width: Fill, height: Fit, max_lines: 1
             padding: 0
-            flow: Flow.Right{wrap: false}
             draw_text +: {
                 color: (MESSAGE_TEXT_COLOR)
                 text_style: theme.font_regular { font_size: 11.5 }
+                shrink_to_fit: true
             }
         }
     }

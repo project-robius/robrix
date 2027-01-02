@@ -2,7 +2,10 @@
 
 use makepad_widgets::*;
 
-use crate::{room::input_bar_glow::INPUT_BAR_GLOW_HEIGHT, shared::text_with_names::TextWithNames, utils::unwrapped_text_width};
+use crate::{
+    home::timeline_items::is_timeline_narrow, room::input_bar_glow::{INPUT_BAR_GLOW_HEIGHT, MIN_TIMELINE_HEIGHT_FOR_TEXT},
+    shared::text_with_names::{TextWithNames, font_scale_to_fit}, utils::unwrapped_text_width,
+};
 
 script_mod! {
     use mod.prelude.widgets.*
@@ -33,7 +36,7 @@ script_mod! {
         // While the timeline is scrolled up, there are messages beneath us. So we also reach above the glow,
         // where they softly fade out instead of being cut off right above our text.
         height: #(2.0 * INPUT_BAR_GLOW_HEIGHT)
-        margin: Inset{top: #(-INPUT_BAR_GLOW_HEIGHT)}
+        margin: Inset{top: #(-2.0 * INPUT_BAR_GLOW_HEIGHT)}
         flow: Right
         align: Align{x: 0.5}
         padding: Inset{left: 12.0, top: #(INPUT_BAR_GLOW_HEIGHT + 13.0), bottom: 2.5, right: 12.0}
@@ -120,8 +123,12 @@ impl Widget for TypingNotice {
     }
 
     fn draw_walk(&mut self, cx: &mut Cx2d, scope: &mut Scope, walk: Walk) -> DrawStep {
-        let width = cx.turtle().rect().size.x;
-        self.fit_names(cx, width);
+        let timeline_size = cx.turtle().rect().size;
+        if timeline_size.y < MIN_TIMELINE_HEIGHT_FOR_TEXT {
+            return DrawStep::done();
+        }
+        let is_narrow = is_timeline_narrow(cx);
+        self.fit_names(cx, timeline_size.x, is_narrow);
         self.view.draw_walk(cx, scope, walk)
     }
 }
@@ -160,18 +167,24 @@ impl TypingNotice {
     }
 
     /// Fits the names of who's typing into our `width`, shortening them evenly if needed, such that the rest of us fits too.
-    fn fit_names(&mut self, cx: &mut Cx, width: f64) {
+    fn fit_names(&mut self, cx: &mut Cx, width: f64, is_narrow: bool) {
         if self.fitted_width == Some(width) { return }
-        let typing_width = self.view.label(cx, ids!(typing_label)).borrow()
-            .map_or(0.0, |label| unwrapped_text_width(cx, &label.draw_text, self.typing_text));
         let dots_width = self.view.view(cx, ids!(bouncing_dots)).borrow().map_or(0.0, |dots| {
             let Size::Fixed(width) = dots.walk.width else { return 0.0 };
             width + dots.walk.margin.left + dots.walk.margin.right
         });
         let padding = self.view.layout.padding;
-        let max_width = (width - padding.left - padding.right - typing_width - dots_width).max(0.0);
+        let max_text_width = width - padding.left - padding.right - dots_width;
         let names_label = self.view.label(cx, ids!(names_label));
+        let typing_label = self.view.label(cx, ids!(typing_label));
         let Some(names) = names_label.borrow_mut().map(|mut label| {
+            label.draw_text.font_scale = 1.0;
+            let full_width = unwrapped_text_width(cx, &label.draw_text, &format!("{}{}", self.names, self.typing_text));
+            label.draw_text.font_scale = font_scale_to_fit(full_width, max_text_width, is_narrow);
+            if let Some(mut typing_label) = typing_label.borrow_mut() {
+                typing_label.draw_text.font_scale = label.draw_text.font_scale;
+            }
+            let max_width = (max_text_width - unwrapped_text_width(cx, &label.draw_text, self.typing_text)).max(0.0);
             label.walk.width = Size::Fit { min: None, max: Some(FitBound::Abs(max_width)) };
             self.names.fit(cx, &label.draw_text, max_width)
         }) else { return };

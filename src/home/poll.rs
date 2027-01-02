@@ -116,6 +116,7 @@ script_mod! {
             width: Fill, height: Fit
             flow: Down
             padding: Inset{top: 10, bottom: 10, left: 11, right: 12}
+            max_side_padding: "8.5%"
             spacing: 8
 
             show_bg: true
@@ -226,6 +227,7 @@ script_mod! {
         flow: Down
         margin: Inset{top: 2, bottom: 4}
         padding: Inset{top: 11, bottom: 12, left: 13, right: 13}
+        max_side_padding: "8%"
         draw_bg +: {
             color: (COLOR_POLL_CARD_BG)
             border_color: (COLOR_POLL_CARD_BORDER)
@@ -295,30 +297,38 @@ script_mod! {
         footer := View {
             width: Fill, height: Fit
             flow: Right
+            // Leaves at least 50 for the status beside the button.
+            stack_below_width: 145
             spacing: 10
             align: Align{y: 0.5}
             margin: Inset{top: 10}
 
-            // Shown while the user's latest vote is being sent, like a message's.
-            sending_spinner := LoadingSpinner {
-                visible: false
-                width: 13, height: 13
-                margin: Inset{right: -4}
-                draw_bg +: {
-                    color: (COLOR_ACTIVE_PRIMARY)
-                    stroke_width: 2.0
-                }
-            }
-
-            status := Label {
+            View {
                 width: Fill, height: Fit
-                flow: Flow.Right{wrap: true}
-                padding: 0
-                draw_text +: {
-                    text_style: REGULAR_TEXT {font_size: 9.5}
-                    color: (COLOR_TEXT_SUBTLE)
+                flow: Right
+                spacing: 6
+                align: Align{y: 0.5}
+
+                // Shown while the user's latest vote is being sent, like a message's.
+                sending_spinner := LoadingSpinner {
+                    visible: false
+                    width: 13, height: 13
+                    draw_bg +: {
+                        color: (COLOR_ACTIVE_PRIMARY)
+                        stroke_width: 2.0
+                    }
                 }
-                text: ""
+
+                status := Label {
+                    width: Fill, height: Fit
+                    flow: Flow.Right{wrap: true}
+                    padding: 0
+                    draw_text +: {
+                        text_style: REGULAR_TEXT {font_size: 9.5}
+                        color: (COLOR_TEXT_SUBTLE)
+                    }
+                    text: ""
+                }
             }
 
             end_poll_button := RobrixIconButton {

@@ -8,7 +8,7 @@ use crate::{
     profile::user_profile::UserProfileSlidingPaneWidgetExt,
     room::{
         room_members_list::{MembersUpdate, RoomMembersListAction, RoomMembersListWidgetRefExt, get_members_update, show_member_profile},
-        pane_dock::{SavedPaneContent, populate_content, restore_content, save_content, set_pane_header},
+        pane_dock::{MIN_WIDTH_FOR_PANES, SavedPaneContent, populate_content, restore_content, save_content, set_pane_header},
         pinned_messages_list::PinnedMessagesListWidgetRefExt,
         room_info::{RoomInfoViewAction, RoomInfoViewWidgetRefExt},
         room_pane::{self, RoomPaneKind},
@@ -181,6 +181,9 @@ impl Widget for RoomPaneScreen {
     }
 
     fn draw_walk(&mut self, cx: &mut Cx2d, scope: &mut Scope, walk: Walk) -> DrawStep {
+        // A room that's too narrow doesn't show any docked panes, so there's nowhere to return to.
+        let can_return = cx.peek_walk_turtle(walk).size.x >= MIN_WIDTH_FOR_PANES;
+        self.view.button(cx, ids!(return_button)).set_visible(cx, can_return);
         self.view.draw_walk(cx, scope, walk)
     }
 }

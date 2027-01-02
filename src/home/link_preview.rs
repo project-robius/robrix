@@ -91,6 +91,7 @@ script_mod! {
                     line_spacing: 1.0,
                 },
                 color: (COLOR_TEXT_MUTED),
+                shrink_to_fit: true
             }
             text: "No preview available"
         }
@@ -173,6 +174,7 @@ script_mod! {
         width: Fill, height: Fit
         margin: Inset{ top: 7 }
         padding: 8
+        max_side_padding: "4vw"
         show_bg: true
         draw_bg +: {
             color: (COLOR_BG_PREVIEW_TRANSLUCENT)
@@ -191,7 +193,7 @@ script_mod! {
         container_id: @link_preview_card
 
         image_view := mod.widgets.LinkPreviewImage {
-            width: "max(120px, min(100%, (450px - 100%) * 10000))"
+            width: "min(100%, max(120px, (450px - 100%) * 10000))"
             // Above the text, a 1.91:1 image (the usual shape for a link) fills this whole area.
             height: "max(88px, min(52.36cqw, (450px - 100cqw) * 10000))"
             // This margin (rather than the card's spacing) leaves no gap once the image is gone.
@@ -211,7 +213,8 @@ script_mod! {
     mod.widgets.CompactLinkPreviewCard = mod.widgets.LinkPreviewCard {
         height: 104
         flow: Right
-        image_view +: { width: 120, height: 88 }
+        // In a narrow card, the image leaves at least 40% of the width for the text.
+        image_view +: { width: "min(120px, 53%)", height: 88 }
         no_image_view +: { width: 0, height: 0 }
         content_view +: { width: Fill }
     }
@@ -279,7 +282,6 @@ script_mod! {
                 padding: Inset{top: 4},
 
                 expand_button := RobrixIconButton {
-                    width: Fit, height: Fit,
                     spacing: 4,
                     padding: Inset{top: 4, bottom: 4, left: 8, right: 8},
                     draw_icon +: {
@@ -310,7 +312,6 @@ script_mod! {
 
                 collapse_button := RobrixIconButton {
                     visible: false,
-                    width: Fit, height: Fit,
                     spacing: 4,
                     padding: Inset{top: 4, bottom: 4, left: 8, right: 8},
                     draw_icon +: {

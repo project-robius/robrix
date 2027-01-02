@@ -6,15 +6,19 @@ use makepad_widgets::*;
 use makepad_widgets::makepad_platform::event::finger::TouchState;
 use crate::utils;
 
+/// The menu covers the input bar if there's less space than this above it, which fits two of the menu's buttons.
+const MIN_HEIGHT_ABOVE_INPUT_BAR: f64 = 90.0;
+
 script_mod! {
     use mod.prelude.widgets.*
     use mod.widgets.*
 
     mod.widgets.RoomInputPopupMenuButton = RobrixIconButton {
-        height: 38
+        height: Fit, min_height: 38
         width: Fill
         margin: 0
         padding: Inset{left: 10, right: 12, top: 9, bottom: 9}
+        max_side_padding: "4vw"
         spacing: 10
         align: Align{x: 0, y: 0.5}
 
@@ -29,9 +33,10 @@ script_mod! {
             color_hover: (COLOR_TEXT)
             color_down: (COLOR_TEXT)
             text_style: REGULAR_TEXT {font_size: 11}
+            max_lines: 2, text_overflow: TextOverflow.Ellipsis
         }
         draw_icon.color: (COLOR_ACTIVE_PRIMARY_DARKER)
-        icon_walk: Walk{width: 18, height: 18}
+        icon_walk: Walk{width: "min(18px, 12vw)", height: "min(18px, 12vw)"}
     }
 
     mod.widgets.RoomInputPopupMenu = set_type_default() do #(RoomInputPopupMenu::register_widget(vm)) {
@@ -52,11 +57,11 @@ script_mod! {
         // This works kinda like the other context menus; we position the main content
         // within the entire room screen using margins.
         main_content := RoundedShadowView {
-            width: 235
-            height: Fit
+            width: Fill, max_width: 235
+            height: Fit{max: "100%"}
             flow: Down
-            padding: 6
-            spacing: 2
+            padding: Inset{top: 6, left: 6, right: 6}
+            max_side_padding: "2vw"
             align: Align{x: 0, y: 0}
 
             show_bg: true
@@ -69,24 +74,38 @@ script_mod! {
                 shadow_offset: vec2(0.0, 4.0)
             }
 
-            upload_photo_video_button := mod.widgets.RoomInputPopupMenuButton {
-                draw_icon.svg: (ICON_ADD_PHOTO)
-                text: "Upload photo or video"
-            }
+            // The view around this doesn't clip its content, since that would clip its shadow too.
+            buttons := View {
+                width: Fill
+                height: Fit{max: FitBound.Rel{base: Base.Unused, factor: 1.0}}
+                flow: Down, spacing: 2
+                margin: Inset{bottom: 6}
+                // These only scroll if they're taller than the space above the button that shows this menu.
+                scroll_bars: ScrollBars {
+                    show_scroll_x: false
+                    show_scroll_y: true
+                    scroll_bar_y.drag_scrolling: true
+                }
 
-            upload_file_button := mod.widgets.RoomInputPopupMenuButton {
-                draw_icon.svg: (ICON_ADD_ATTACHMENT)
-                text: "Upload file"
-            }
+                upload_photo_video_button := mod.widgets.RoomInputPopupMenuButton {
+                    draw_icon.svg: (ICON_ADD_PHOTO)
+                    text: "Upload photo or video"
+                }
 
-            send_location_button := mod.widgets.RoomInputPopupMenuButton {
-                draw_icon.svg: (ICON_LOCATION_PIN)
-                text: "Send current location"
-            }
+                upload_file_button := mod.widgets.RoomInputPopupMenuButton {
+                    draw_icon.svg: (ICON_ADD_ATTACHMENT)
+                    text: "Upload file"
+                }
 
-            create_poll_button := mod.widgets.RoomInputPopupMenuButton {
-                draw_icon.svg: (ICON_POLL)
-                text: "Create a poll"
+                send_location_button := mod.widgets.RoomInputPopupMenuButton {
+                    draw_icon.svg: (ICON_LOCATION_PIN)
+                    text: "Send current location"
+                }
+
+                create_poll_button := mod.widgets.RoomInputPopupMenuButton {
+                    draw_icon.svg: (ICON_POLL)
+                    text: "Create a poll"
+                }
             }
         }
     }
@@ -118,11 +137,18 @@ pub struct RoomInputPopupMenu {
     #[deref] view: View,
     /// Held while the popup is shown.
     #[rust] cancel_scope: Option<CancelScope>,
+    /// Places the menu above the button that opened it.
+    #[rust] margin: Inset,
+    /// Whether the menu covers that button, since there's not enough space above it.
+    #[rust] is_over_button: bool,
+    /// The click that opened this menu. If it was a double-click, its second click shouldn't do anything in here.
+    #[rust] opening_click: OpeningClick,
 }
 
 impl Widget for RoomInputPopupMenu {
     fn handle_event(&mut self, cx: &mut Cx, event: &Event, scope: &mut Scope) {
         if !self.visible { return; }
+        if self.is_over_button && self.opening_click.takes(cx, event, self.view.area()) { return; }
 
         if self.cancel_scope.as_ref().is_some_and(|s| cx.owns_cancel(s))
             && (event.back_pressed()
@@ -146,7 +172,16 @@ impl Widget for RoomInputPopupMenu {
 
     fn draw_walk(&mut self, cx: &mut Cx2d, scope: &mut Scope, walk: Walk) -> DrawStep {
         // We stay clear of the bottom safe area just like the RoomInputBar does, so we always move along with it.
-        self.view.layout.padding.bottom = utils::bottom_safe_area_overlap(cx, cx.turtle().rect());
+        let rect = cx.turtle().rect();
+        self.view.layout.padding.bottom = utils::bottom_safe_area_overlap(cx, rect);
+        let mut margin = self.margin;
+        self.is_over_button = rect.size.y - self.view.layout.padding.bottom - margin.bottom < MIN_HEIGHT_ABOVE_INPUT_BAR;
+        if self.is_over_button {
+            margin.bottom = margin.left;
+        }
+        if let Some(mut main_content) = self.view.view(cx, ids!(main_content)).borrow_mut() {
+            main_content.walk.margin = margin;
+        }
         self.view.draw_walk(cx, scope, walk)
     }
 }
@@ -177,10 +212,13 @@ impl RoomInputPopupMenu {
         self.visible
     }
 
-    pub fn show(&mut self, cx: &mut Cx) {
+    pub fn show(&mut self, cx: &mut Cx, margin: Inset) {
+        self.margin = margin;
+        self.view(cx, ids!(buttons)).set_scroll_pos(cx, Vec2d::default());
         self.reset_button_hover(cx);
         self.visible = true;
         self.cancel_scope = Some(self.begin_cancel_scope(cx));
+        self.opening_click = OpeningClick::new(cx);
         cx.set_key_focus(self.view.area());
         self.redraw(cx);
     }
@@ -241,9 +279,10 @@ impl RoomInputPopupMenuRef {
         inner.close(cx);
     }
 
-    pub fn show(&self, cx: &mut Cx) {
+    /// Shows this menu with the given margin around it, which places it above the button that opened it.
+    pub fn show(&self, cx: &mut Cx, margin: Inset) {
         let Some(mut inner) = self.borrow_mut() else { return };
-        inner.show(cx);
+        inner.show(cx, margin);
     }
 
     pub fn is_event_within_popup_menu(&self, cx: &mut Cx, event: &Event) -> bool {

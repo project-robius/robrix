@@ -26,6 +26,12 @@ const HEADER_ROW_HEIGHT: f64 = 30.0;
 const TEXT_REACTION_ROW_HEIGHT: f64 = 40.0;
 /// The category buttons and the skin tone buttons take turns in this space, so they're the same height.
 const TABS_HEIGHT: f64 = 36.0;
+/// The lowest we can be to show those buttons, which leaves room for a header and a row of emoji below them.
+const MIN_HEIGHT_FOR_TABS: f64 = 163.0;
+/// The lowest we can be to show the search input, which leaves room for a row of emoji below it.
+const MIN_HEIGHT_FOR_SEARCH: f64 = 93.0;
+/// The narrowest we can be to show the skin tone button beside the search text.
+const MIN_WIDTH_FOR_SKIN_TONE_BUTTON: f64 = 150.0;
 /// How many rows of frequently used emoji we show at the top of the grid.
 const FREQUENTLY_USED_ROWS: usize = 3;
 
@@ -220,10 +226,11 @@ script_mod! {
                 align: Align{y: 1.0}
                 padding: Inset{left: 6, bottom: 5}
                 label := Label {
-                    width: Fill, height: Fit, padding: 0
+                    width: Fill, height: Fit, max_lines: 1, padding: 0
                     draw_text +: {
                         color: (COLOR_TEXT_MUTED)
                         text_style: theme.font_bold {font_size: 9}
+                        shrink_to_fit: true
                     }
                 }
             }
@@ -389,10 +396,12 @@ struct GridCell {
 /// The child widgets we use on every draw and event, looked up once.
 #[derive(Clone)]
 struct ChildRefs {
+    search_row: ViewRef,
     search_bar: RoomFilterInputBarRef,
     search_input: TextInputRef,
     skin_tone_button: ButtonRef,
     skin_tone_buttons: [ButtonRef; SKIN_TONES.len()],
+    tabs: ViewRef,
     category_bar: ViewRef,
     skin_tones: ViewRef,
     category_buttons: [ButtonRef; CATEGORY_SECTIONS.len()],
@@ -522,6 +531,15 @@ impl Widget for EmojiPicker {
     }
 
     fn draw_walk(&mut self, cx: &mut Cx2d, scope: &mut Scope, walk: Walk) -> DrawStep {
+        // In a low window, the emoji need the space of what's above them, unless it's in use.
+        let size = cx.peek_walk_turtle(walk).size;
+        let has_query = !self.query.is_empty();
+        let is_searching = has_query || self.is_search_focus_pending || self.has_search_focus(cx);
+        let ChildRefs { search_row, skin_tone_button, tabs, skin_tones, .. } = self.child_refs(cx).clone();
+        search_row.set_visible(cx, size.y >= MIN_HEIGHT_FOR_SEARCH || is_searching);
+        tabs.set_visible(cx, size.y >= MIN_HEIGHT_FOR_TABS || skin_tones.visible());
+        skin_tone_button.set_visible(cx, size.x >= MIN_WIDTH_FOR_SKIN_TONE_BUTTON || !has_query);
+
         while let Some(widget) = self.view.draw_walk(cx, scope, walk).step() {
             let portal_list = widget.as_portal_list();
             let Some(mut list) = portal_list.borrow_mut() else { continue };
@@ -609,6 +627,7 @@ impl EmojiPicker {
         self.child_refs.get_or_insert_with(|| {
             let view = &self.view;
             ChildRefs {
+                search_row: view.view(cx, ids!(search_row)),
                 search_bar: view.room_filter_input_bar(cx, ids!(search_bar)),
                 search_input: view.text_input(cx, ids!(search_bar.input.text_input)),
                 skin_tone_button: view.button(cx, ids!(skin_tone_button)),
@@ -620,6 +639,7 @@ impl EmojiPicker {
                     view.button(cx, ids!(skin_tone_4)),
                     view.button(cx, ids!(skin_tone_5)),
                 ],
+                tabs: view.view(cx, ids!(tabs)),
                 category_bar: view.view(cx, ids!(category_bar)),
                 skin_tones: view.view(cx, ids!(skin_tones)),
                 category_buttons: [
@@ -638,6 +658,12 @@ impl EmojiPicker {
                 preview: view.view(cx, ids!(preview)),
             }
         })
+    }
+
+    fn has_search_focus(&mut self, cx: &mut Cx) -> bool {
+        let area = self.child_refs(cx).search_input.area();
+        // Before it's drawn, its empty area would count as focused while nothing else is.
+        !area.is_empty() && cx.has_key_focus(area)
     }
 
     fn handle_actions(&mut self, cx: &mut Cx, actions: &Actions) {
@@ -1134,9 +1160,7 @@ impl EmojiPickerRef {
     }
 
     pub fn has_search_focus(&self, cx: &mut Cx) -> bool {
-        let Some(mut inner) = self.borrow_mut() else { return false };
-        let search_input = inner.child_refs(cx).search_input.clone();
-        cx.has_key_focus(search_input.area())
+        self.borrow_mut().is_some_and(|mut inner| inner.has_search_focus(cx))
     }
 
 }

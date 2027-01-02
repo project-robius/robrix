@@ -16,10 +16,11 @@ script_mod! {
         flow: Down
         align: Align{x: 0.5}
         padding: Inset{top: 6, right: 6, bottom: 6, left: 6}
+        max_side_padding: "2vw"
         spacing: 4
 
         symbol := Label {
-            width: 72, height: Fit
+            width: "min(72px, 48vw)", height: Fit
             align: Align{x: 0.5}
             draw_text +: {
                 text_style: REGULAR_TEXT {font_size: 30},
@@ -27,7 +28,7 @@ script_mod! {
             }
         }
         description := Label {
-            width: 72, height: Fit
+            width: "min(72px, 48vw)", height: Fit
             flow: Flow.Right{wrap: true}
             align: Align{x: 0.5}
             draw_text +: {

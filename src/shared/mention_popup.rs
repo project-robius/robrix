@@ -56,16 +56,19 @@ script_mod! {
                     flow: Right
                     align: Align{y: 0.5}
                     padding: Inset{left: 16, right: 16}
+                    max_side_padding: "5vw"
                     show_bg: true
                     draw_bg +: {
                         color: (COLOR_ROBRIX_PURPLE)
                         border_radius: 5.0
                     }
                     header_label := Label {
-                        width: Fill, height: Fit, max_lines: 1, text_overflow: Ellipsis, padding: 0
+                        width: Fill, height: Fit, max_lines: 2, text_overflow: Ellipsis, padding: 0
+                        flow: Flow.Right{wrap: true}
                         draw_text +: {
                             color: (COLOR_TEXT_ON_ACCENT)
                             text_style: theme.font_bold {font_size: 13.0, line_spacing: 1.0}
+                            shrink_to_fit: true
                         }
                     }
                 }
@@ -81,6 +84,13 @@ script_mod! {
                         row := mod.widgets.AvatarListRow {}
                         command_row := mod.widgets.AvatarListRow {
                             avatar_box := View { width: 0, height: 0 }
+                            info +: {
+                                title +: { draw_text +: { shrink_to_fit: true } }
+                                subtitle +: {
+                                    max_lines: 2, flow: Flow.Right{wrap: true}
+                                    draw_text +: { shrink_to_fit: true }
+                                }
+                            }
                         }
                         emoji_row := mod.widgets.AvatarListRow {
                             avatar_box +: {
@@ -245,7 +255,10 @@ impl Widget for MentionablePopup {
             return DrawStep::done();
         }
 
-        self.position_content(cx);
+        if !self.position_content(cx) {
+            cx.unblock_scrolling();
+            return DrawStep::done();
+        }
 
         while let Some(widget) = self.view.draw_walk(cx, scope, walk).step() {
             let portal_list = widget.as_portal_list();
@@ -311,7 +324,9 @@ impl MentionablePopup {
     }
 
     /// Recalculates and updates the position of the `popup_frame`.
-    fn position_content(&mut self, cx: &mut Cx2d) {
+    ///
+    /// Returns `false` if there's no room for even one row, e.g., above the soft keyboard in a low window.
+    fn position_content(&mut self, cx: &mut Cx2d) -> bool {
         let edge = 10.0;
         let gap = 16.0; // space between the current line of text and the popup border
         let source_rect = self.anchor_source.area().rect(cx);
@@ -332,12 +347,17 @@ impl MentionablePopup {
 
         let top_limit = bounds.pos.y;
         let bottom_limit = top_limit + bounds.size.y;
-        // Must match header_view's fixed height in the DSL.
-        let header_h = HEADER_HEIGHT;
         let space_above = (anchor.pos.y - gap - top_limit).max(0.0);
         let space_below = (bottom_limit - anchor.pos.y - anchor.size.y - gap).max(0.0);
         let is_above_text_input = space_above >= space_below;
         let available_space = if is_above_text_input { space_above } else { space_below };
+        if available_space < LIST_ROW_HEIGHT {
+            return false;
+        }
+        // If the header and one row don't both fit, we only show the rows.
+        let has_header = available_space >= HEADER_HEIGHT + LIST_ROW_HEIGHT + 2.0 * LIST_PADDING;
+        self.view.view(cx, ids!(main_content.header_view)).set_visible(cx, has_header);
+        let header_h = if has_header { HEADER_HEIGHT } else { 0.0 };
         // Shrink the list so header + list fits the space we have, capped to
         // MAX_VISIBLE_ROWS. Anything past that scrolls.
         let list_cap = (MAX_VISIBLE_ROWS * LIST_ROW_HEIGHT + 2.0 * LIST_PADDING)
@@ -371,6 +391,7 @@ impl MentionablePopup {
             popup_frame.walk.width = Size::Fixed(width);
             popup_frame.walk.height = Size::Fixed(box_height);
         }
+        true
     }
 
     fn content_rect(&self, cx: &mut Cx) -> Rect {

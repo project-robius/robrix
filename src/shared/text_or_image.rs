@@ -12,6 +12,8 @@ use crate::{
 
 /// The least height of an image's space, which is just enough for everything that its placeholder can show.
 const MIN_IMAGE_SPACE_HEIGHT: f64 = 40.0;
+/// The same as the minimum width of the `hidden_view` below.
+const MIN_PLACEHOLDER_WIDTH: f64 = 130.0;
 /// The buttons of an image that can't be shown fit beneath the reason if the image can be at least this tall.
 /// If not, they go beside it, which takes up more width than the image itself might.
 const MIN_HEIGHT_FOR_NARROW_FAILED_IMAGE: f64 = 155.0;
@@ -73,7 +75,7 @@ script_mod! {
             template: RoundedView {
                 width: Fill, height: Fit,
                 // This leaves enough room for what's in it, whatever the image's shape is.
-                min_width: 130, min_height: #(MIN_IMAGE_SPACE_HEIGHT)
+                min_width: "min(130px, 100%)", min_height: #(MIN_IMAGE_SPACE_HEIGHT)
                 flow: Overlay,
                 align: Align{x: 0.5, y: 0.5}
                 show_bg: true,
@@ -276,7 +278,8 @@ impl TextOrImage {
         };
         // The aspect ratio and the max height are always set, see `reserve_image_space()`.
         let width = points(walk.max_width).unwrap_or(points(walk.max_height)? * walk.aspect?);
-        Some(width.max(points(walk.min_width).unwrap_or_default()).min(max_width))
+        let min_width = if matches!(self.status, TextOrImageStatus::Image(_)) { 0.0 } else { MIN_PLACEHOLDER_WIDTH };
+        Some(width.max(min_width).min(max_width))
     }
 
     /// Moves the image or its placeholder to the right side of our width, or back to the left.

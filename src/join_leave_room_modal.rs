@@ -32,7 +32,7 @@ script_mod! {
         // depending on whether the action is positive (joining) or negative (leaving/rejecting).
         buttons_view := ModalButtonsRow {
             cancel_button := RobrixNegativeIconButton {
-                width: Fit{min: FitBound.Abs(120.0)},
+                width: (MODAL_BUTTON_WIDTH),
                 align: Align{x: 0.5, y: 0.5}
                 padding: 15,
                 draw_icon.svg: (ICON_FORBIDDEN)
@@ -42,7 +42,7 @@ script_mod! {
 
             cancel_neutral_button := RobrixNeutralIconButton {
                 visible: false
-                width: Fit{min: FitBound.Abs(120.0)},
+                width: (MODAL_BUTTON_WIDTH),
                 align: Align{x: 0.5, y: 0.5}
                 padding: 15,
                 draw_icon.svg: (ICON_FORBIDDEN)
@@ -52,7 +52,7 @@ script_mod! {
 
             back_button := RobrixNeutralIconButton {
                 visible: false
-                width: Fit{min: FitBound.Abs(120.0)},
+                width: (MODAL_BUTTON_WIDTH),
                 align: Align{x: 0.5, y: 0.5}
                 padding: 15,
                 draw_icon.svg: (ICON_ARROW_LEFT)
@@ -61,7 +61,7 @@ script_mod! {
             }
 
             accept_button := RobrixPositiveIconButton {
-                width: Fit{min: FitBound.Abs(120.0)},
+                width: (MODAL_BUTTON_WIDTH),
                 align: Align{x: 0.5, y: 0.5}
                 padding: 15,
                 draw_icon.svg: (ICON_CHECKMARK)
@@ -71,7 +71,7 @@ script_mod! {
 
             accept_negative_button := RobrixNegativeIconButton {
                 visible: false
-                width: Fit{min: FitBound.Abs(120.0)},
+                width: (MODAL_BUTTON_WIDTH),
                 align: Align{x: 0.5, y: 0.5}
                 padding: 15,
                 draw_icon.svg: (ICON_CHECKMARK)
@@ -81,7 +81,7 @@ script_mod! {
 
             okay_button := RobrixIconButton {
                 visible: false
-                width: Fit{min: FitBound.Abs(120.0)},
+                width: (MODAL_BUTTON_WIDTH),
                 align: Align{x: 0.5, y: 0.5}
                 padding: 15,
                 draw_icon.svg: (ICON_CHECKMARK)

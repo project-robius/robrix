@@ -22,7 +22,7 @@ script_mod! {
     use mod.widgets.*
 
     mod.widgets.EncryptionSettingsButton = mod.widgets.RobrixIconButton {
-        width: Fit, height: mod.widgets.SETTINGS_BUTTON_HEIGHT
+        min_height: mod.widgets.SETTINGS_BUTTON_HEIGHT
         padding: Inset{top: 10, bottom: 10, left: 15, right: 15}
         margin: Inset{top: 10, bottom: 5}
         icon_walk: Walk{width: 0, height: 0, margin: 0}
@@ -42,7 +42,7 @@ script_mod! {
     }
 
     mod.widgets.EncryptionModalButton = mod.widgets.RobrixNeutralIconButton {
-        width: Fit{min: FitBound.Abs(110.0)},
+        width: Fit{min: "min(110px, 100%)", max: "100%"},
         align: Align{x: 0.5, y: 0.5}
         padding: 15,
         icon_walk: Walk{width: 0, height: 0, margin: 0}
@@ -132,7 +132,7 @@ script_mod! {
                 }
 
                 reset_identity_button := RobrixNegativeIconButton {
-                    width: Fit, height: mod.widgets.SETTINGS_BUTTON_HEIGHT
+                    min_height: mod.widgets.SETTINGS_BUTTON_HEIGHT
                     padding: Inset{top: 10, bottom: 10, left: 15, right: 15}
                     margin: Inset{top: 10, bottom: 5}
                     icon_walk: Walk{width: 0, height: 0, margin: 0}
@@ -231,7 +231,7 @@ script_mod! {
                 text: "Done"
             }
             accept_button := RobrixPositiveIconButton {
-                width: Fit{min: FitBound.Abs(110.0)},
+                width: Fit{min: "min(110px, 100%)", max: "100%"},
                 align: Align{x: 0.5, y: 0.5}
                 padding: 15,
                 icon_walk: Walk{width: 0, height: 0, margin: 0}

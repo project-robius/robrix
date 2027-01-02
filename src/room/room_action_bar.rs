@@ -6,11 +6,11 @@ use matrix_sdk::{RoomState, ruma::OwnedRoomId};
 use crate::{
     home::rooms_list::{RoomTombstoned, RoomsListRef},
     profile::user_verification_cache::{UserVerificationStatesUpdated, get_or_fetch_dm_user_verification_state},
-    shared::{popup_list::{enqueue_popup_notification, PopupKind}, styles::apply_lavender_button_style, verification_badge::UserVerificationBadgeWidgetExt},
+    shared::{page_header::{MIN_WIDTH_FOR_FULL_SIZE_TITLE, fit_title}, popup_list::{enqueue_popup_notification, PopupKind}, styles::apply_lavender_button_style, verification_badge::UserVerificationBadgeWidgetExt},
     sliding_sync::{UserPowerLevels, UserPowerLevelsUpdated},
     utils,
 };
-use super::{membership::{RoomMembershipChanged, get_room_membership}, room_pane::RoomPaneKind};
+use super::{membership::{RoomMembershipChanged, get_room_membership}, pane_dock::MIN_WIDTH_FOR_PANES, room_input_bar::min_room_height, room_pane::RoomPaneKind};
 
 // currently there's a fixed number of action buttons,
 // but later we'll do that dynamically once we have more features implemented.
@@ -22,6 +22,12 @@ const HEADER_BUTTON_INSET: f64 = (HEADER_HEIGHT - BUTTON_SIZE) * 0.5;
 const BACK_BUTTON_WIDTH: f64 = 56.0;
 const BACK_BUTTON_INSET: f64 = 3.0;
 const GAP: f64 = 4.0;
+/// The space beside the room's name.
+const NAME_MARGIN: f64 = 4.0;
+/// The widest that the buttons beside the room's name can be in a narrow header, compared to that header.
+const MAX_BUTTON_FRACTION: f64 = 0.27;
+/// The least height for the expanded buttons, which is enough for three of them above each other.
+const MIN_EXPANDED_HEIGHT: f64 = 150.0;
 
 script_mod! {
     use mod.prelude.widgets.*
@@ -134,7 +140,8 @@ script_mod! {
 
     // the same as above, but for the expanded room action bar, where text is shown next to the button icon.
     let RoomActionTextButton = mod.widgets.RoomActionButton {
-        width: Fit
+        width: Fit{max: "100%"}
+        height: Fit, min_height: #(BUTTON_SIZE)
         spacing: 8
         draw_bg +: {
             color: (COLOR_BG_LAVENDER)
@@ -174,7 +181,13 @@ script_mod! {
             width: Fill, height: Fit
             visible: false
             expanded_room_actions := View {
+                // In a low window, the buttons scroll. See `max_expanded_height()`.
                 width: Fill, height: Fit
+                scroll_bars: ScrollBars {
+                    show_scroll_x: false
+                    show_scroll_y: true
+                    scroll_bar_y.drag_scrolling: true
+                }
                 flow: Flow.Right{wrap: true}
                 // Keep the space between buttons (and rows of them) as even as the padding around them.
                 spacing: 8
@@ -252,7 +265,7 @@ script_mod! {
             tombstone_icon := mod.widgets.TombstoneIcon { margin: Inset{left: 2} }
             title := Label {
                 width: Fill, height: Fit
-                margin: Inset{left: 4, right: 4}
+                margin: Inset{left: #(NAME_MARGIN), right: #(NAME_MARGIN)}
                 padding: 0
                 align: Align{x: 0.0, y: 0.5}
                 text: ""
@@ -377,7 +390,14 @@ impl Widget for RoomActionBar {
             // Report our height for this frame before we're drawn,
             // so that the content beneath us moves along with us in the same frame.
             if !self.is_desktop_mode && self.expanded_height > 0.0 {
-                self.emit_height_change(cx, HEADER_HEIGHT + self.expanded_height * self.expand as f64);
+                let height = self.header_height(cx);
+                self.emit_height_change(cx, height);
+            }
+        }
+        if !self.is_desktop_mode && matches!(event, Event::VirtualKeyboard(_)) {
+            let height = self.header_height(cx);
+            if self.emit_height_change(cx, height) {
+                self.redraw(cx);
             }
         }
         if !self.is_desktop_mode {
@@ -425,6 +445,12 @@ impl Widget for RoomActionBar {
                 if self.view.button(cx, &[id]).clicked(actions)
                     || self.view.button(cx, &[id!(expanded_room_actions), id]).clicked(actions)
                 {
+                    // A pane covers a narrow room, so the buttons would only be in the way after going back from it.
+                    if matches!(action, RoomActionBarAction::TogglePane(_))
+                        && self.latest_layout.is_some_and(|(width, ..)| width < MIN_WIDTH_FOR_PANES)
+                    {
+                        self.set_expanded(cx, false, false);
+                    }
                     match action {
                         RoomActionBarAction::None => show_room_action_placeholder(label),
                         action => cx.widget_action(self.widget_uid(), action),
@@ -449,10 +475,17 @@ impl Widget for RoomActionBar {
     }
 
     fn draw_walk(&mut self, cx: &mut Cx2d, scope: &mut Scope, mut walk: Walk) -> DrawStep {
+        if !self.is_desktop_mode && self.header_height(cx) == 0.0 {
+            if self.emit_height_change(cx, 0.0) {
+                self.redraw_next_frame = cx.new_next_frame();
+            }
+            return DrawStep::done();
+        }
         if self.highlighted_panes.as_ref() != Some(&self.shown_panes) {
             self.highlight_shown_panes(cx);
         }
-        let width = (cx.peek_walk_turtle(walk).size.x - self.view.layout.padding.left - self.view.layout.padding.right).max(0.0);
+        let bar_rect = cx.peek_walk_turtle(walk);
+        let width = (bar_rect.size.x - self.view.layout.padding.left - self.view.layout.padding.right).max(0.0);
         let inline = if !self.is_desktop_mode {
             let shown_width = |view: &View| if view.visible { view.walk.width.to_fixed().unwrap_or(0.0) + view.walk.margin.width() } else { 0.0 };
             let dm_verification_state = self.room_id.as_ref()
@@ -468,7 +501,7 @@ impl Widget for RoomActionBar {
             let tombstone_width = tombstone_icon.as_view().borrow().map_or(0.0, |icon| shown_width(&icon));
             let title = self.view.label(cx, ids!(title_container.title));
             let title_width = title.borrow().map(|title| {
-                utils::unwrapped_text_width(cx, &title.draw_text, &title.text()) + title.walk.margin.width()
+                utils::unwrapped_text_width(cx, &title.draw_text, &title.text()) + 2.0 * NAME_MARGIN
             }).unwrap_or(width);
             let num_actions = ACTIONS.iter().filter(|(_, _, action)| self.shows_action(action)).count();
             inline_count(width, badge_width + tombstone_width + title_width, num_actions)
@@ -483,7 +516,8 @@ impl Widget for RoomActionBar {
             self.latest_layout = Some(state);
         }
         if show_expanded {
-            self.apply_expand(cx);
+            let max_height = self.max_expanded_height(cx, bar_rect.pos.y, width);
+            self.apply_expand(cx, max_height);
         }
         walk.height = self.view.walk.height;
         let step = self.view.draw_walk(cx, scope, walk);
@@ -536,6 +570,9 @@ impl RoomActionBar {
 
     fn set_expanded(&mut self, cx: &mut Cx, expanded: bool, animate: bool) {
         self.is_expanded = expanded;
+        if expanded {
+            self.view(cx, ids!(expanded_room_actions)).set_scroll_pos(cx, Vec2d::default());
+        }
         match (animate, expanded) {
             (true, true) => self.animator_play(cx, ids!(expand.on)),
             (true, false) => self.animator_play(cx, ids!(expand.off)),
@@ -560,6 +597,16 @@ impl RoomActionBar {
         self.can_invite || !matches!(action, RoomActionBarAction::Invite)
     }
 
+    /// Returns our height in mobile view mode, or 0 while the soft keyboard leaves too little room for both us
+    /// and the message input below us, e.g., on a phone that's held sideways.
+    fn header_height(&self, cx: &Cx) -> f64 {
+        let height = HEADER_HEIGHT + self.expanded_height * self.expand as f64;
+        let keyboard_height = cx.keyboard.virtual_keyboard_height();
+        let screen_size = cx.display_context.screen_size;
+        let room_height = screen_size.y - cx.display_context.safe_area_insets.top - height - keyboard_height;
+        if keyboard_height > 0.0 && room_height < min_room_height(screen_size.x) { 0.0 } else { height }
+    }
+
     /// Emits a `LayoutChanged` action if our height changed, which the mobile `HomeScreen`
     /// handles by moving the content beneath this header (e.g., the room screen) to below it.
     ///
@@ -579,7 +626,7 @@ impl RoomActionBar {
     }
 
     /// Slides the expanded buttons down from under the top of their clip, which grows to fit them.
-    fn apply_expand(&mut self, cx: &mut Cx) {
+    fn apply_expand(&mut self, cx: &mut Cx, max_height: f64) {
         let is_sliding = self.expand < 1.0;
         // Until we know how tall the buttons are, hide them rather than show them all at once.
         let visible = if is_sliding { self.expanded_height * self.expand as f64 } else { 0.0 };
@@ -588,7 +635,18 @@ impl RoomActionBar {
         }
         if let Some(mut buttons) = self.view.view(cx, ids!(expanded_room_actions)).borrow_mut() {
             buttons.walk.margin.top = if is_sliding { visible - self.expanded_height } else { 0.0 };
+            buttons.walk.height = Size::Fit { min: None, max: Some(FitBound::Abs(max_height)) };
         }
+    }
+
+    /// Returns how tall the expanded buttons can get before they scroll, if we're at the given `y` position.
+    ///
+    /// The message input stays in view below them, unless the window is too low for that.
+    fn max_expanded_height(&self, cx: &Cx, y: f64, width: f64) -> f64 {
+        let header_height = if self.is_desktop_mode { 0.0 } else { HEADER_HEIGHT };
+        let height = cx.display_context.screen_size.y - cx.display_context.safe_area_insets.bottom - y - header_height;
+        let height_above_input = height - min_room_height(width);
+        if height_above_input >= MIN_EXPANDED_HEIGHT { height_above_input } else { height.max(0.0) }
     }
 
     fn update_layout(&mut self, cx: &mut Cx, width: f64, inline: usize, show_overflow: bool) {
@@ -614,15 +672,23 @@ impl RoomActionBar {
         self.view.button(cx, ids!(collapse_room_actions_button)).set_visible(cx, !self.is_desktop_mode && self.is_expanded);
 
         if !self.is_desktop_mode {
+            let is_narrow = width < MIN_WIDTH_FOR_FULL_SIZE_TITLE;
+            let button_size = BUTTON_SIZE.min(width * MAX_BUTTON_FRACTION);
+            if let Some(mut title) = self.view.label(cx, ids!(title_container.title)).borrow_mut() {
+                fit_title(&mut title, width);
+                let margin = if is_narrow { 0.0 } else { NAME_MARGIN };
+                title.walk.margin.left = margin;
+                title.walk.margin.right = margin;
+            }
             // Inline action buttons can only use any space that's leftover after the room name.
-            let title_x = BACK_BUTTON_INSET + BACK_BUTTON_WIDTH + GAP;
-            let toggle_x = (width - HEADER_BUTTON_INSET - BUTTON_SIZE).max(0.0);
-            let slots = inline + 1;
-            let title_width = (width - HEADER_BUTTON_INSET - title_x - slots as f64 * (BUTTON_SIZE + HEADER_BUTTON_GAP)).max(0.0);
-            place(cx, &self.view.widget(cx, ids!(button_container)), BACK_BUTTON_INSET, 0.0, BACK_BUTTON_WIDTH, HEADER_HEIGHT);
+            let (back_button_width, gap) = if is_narrow { (button_size, 0.0) } else { (BACK_BUTTON_WIDTH, GAP) };
+            let title_x = BACK_BUTTON_INSET + back_button_width + gap;
+            let toggle_x = (width - HEADER_BUTTON_INSET - button_size).max(0.0);
+            let title_width = (toggle_x - HEADER_BUTTON_GAP - title_x - inline as f64 * (BUTTON_SIZE + HEADER_BUTTON_GAP)).max(0.0);
+            place(cx, &self.view.widget(cx, ids!(button_container)), BACK_BUTTON_INSET, 0.0, back_button_width, HEADER_HEIGHT);
             place(cx, &self.view.widget(cx, ids!(title_container)), title_x, 0.0, title_width, HEADER_HEIGHT);
             for toggle in [id!(expand_room_actions_button), id!(collapse_room_actions_button)] {
-                place(cx, &self.view.widget(cx, &[toggle]), toggle_x, (HEADER_HEIGHT - BUTTON_SIZE) * 0.5, BUTTON_SIZE, BUTTON_SIZE);
+                place(cx, &self.view.widget(cx, &[toggle]), toggle_x, (HEADER_HEIGHT - button_size) * 0.5, button_size, button_size);
             }
         }
 

@@ -28,8 +28,8 @@ script_mod! {
             align: Align { y: 0.5 }
 
             wallet_name := Label {
-                width: Fit, height: Fit
-                flow: Flow.Right { wrap: false },
+                width: Fit{max: "100%"}, height: Fit
+                flow: Flow.Right { wrap: true },
                 margin: Inset{top: 2.4, left: 0}
                 draw_text +: {
                     color: (MESSAGE_TEXT_COLOR),
@@ -57,10 +57,10 @@ script_mod! {
                 margin: Inset{left: 20}
                 align: Align { y: 0.5 }
                 Label {
-                    width: Fit, height: Fit
+                    width: Fit{max: "55vw"}, height: Fit
                     margin: Inset{top: 3}
                     align: Align { y: 0.5 }
-                    flow: Flow.Right { wrap: false },
+                    flow: Flow.Right { wrap: true },
                     draw_text +: {
                         color: (COLOR_FG_ACCEPT_GREEN),
                         text_style: theme.font_bold { font_size: 11 },
@@ -76,8 +76,8 @@ script_mod! {
                 align: Align { y: 0.5 }
                 Label {
                     margin: Inset{top: 2.9}
-                    width: Fit, height: Fit
-                    flow: Flow.Right { wrap: false },
+                    width: Fit{max: "55vw"}, height: Fit
+                    flow: Flow.Right { wrap: true },
                     align: Align { y: 0.5 }
                     draw_text +: {
                         color: (COLOR_FG_DANGER_RED),
@@ -88,7 +88,7 @@ script_mod! {
             }
 
             set_default_wallet_button := RobrixIconButton {
-                height: mod.widgets.SETTINGS_BUTTON_HEIGHT,
+                min_height: mod.widgets.SETTINGS_BUTTON_HEIGHT,
                 padding: Inset{top: 10, bottom: 10, left: 12, right: 15}
                 margin: Inset{left: 20}
                 draw_icon.svg: (ICON_CHECKMARK)
@@ -97,7 +97,7 @@ script_mod! {
             }
 
             remove_wallet_button := RobrixNegativeIconButton {
-                height: mod.widgets.SETTINGS_BUTTON_HEIGHT,
+                min_height: mod.widgets.SETTINGS_BUTTON_HEIGHT,
                 padding: Inset{top: 10, bottom: 10, left: 12, right: 15}
                 margin: Inset{left: 20}
                 draw_icon.svg: (ICON_CLOSE)
@@ -106,7 +106,7 @@ script_mod! {
             }
 
             delete_wallet_button := RobrixNegativeIconButton {
-                height: mod.widgets.SETTINGS_BUTTON_HEIGHT,
+                min_height: mod.widgets.SETTINGS_BUTTON_HEIGHT,
                 padding: Inset{top: 10, bottom: 10, left: 12, right: 15}
                 margin: Inset{left: 20}
                 draw_icon.svg: (ICON_TRASH)

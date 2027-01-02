@@ -46,6 +46,7 @@ use crate::{
 
 /// The sidebar's width, including the line along its right edge:
 /// enough for many settings' names to fit on one line in the search results.
+/// On a screen that's even narrower, the sidebar fills it.
 const SIDEBAR_WIDTH: f64 = 224.0;
 /// The narrowest that the settings get beside the sidebar: about a phone's width, which they're laid out to fit.
 const MIN_SETTINGS_WIDTH_BESIDE_SIDEBAR: f64 = 400.0;
@@ -113,6 +114,7 @@ script_mod! {
                         width: Fill, height: Fill
                         flow: Down
                         padding: Inset{left: #(PAGE_SIDE_PADDING), right: #(PAGE_SIDE_PADDING)}
+                        max_side_padding: (MAX_PAGE_SIDE_PADDING)
 
                         // The mobile root view makes this as tall as how far the header has slid up,
                         // so the settings stay put while the header slides out of view.
@@ -217,14 +219,19 @@ script_mod! {
                             }
                         }
 
-                        search_bar := mod.widgets.SettingsSearchBar {
-                            margin: Inset{left: #(PAGE_SIDE_PADDING), right: #(PAGE_SIDE_PADDING), top: 14, bottom: 6}
+                        View {
+                            width: Fill, height: Fit
+                            padding: Inset{left: #(PAGE_SIDE_PADDING), right: #(PAGE_SIDE_PADDING), top: 14, bottom: 6}
+                            max_side_padding: (MAX_PAGE_SIDE_PADDING)
+
+                            search_bar := mod.widgets.SettingsSearchBar {}
                         }
 
                         sidebar_list := ScrollYView {
                             width: Fill, height: Fill
                             flow: Down
                             padding: Inset{left: #(PAGE_SIDE_PADDING), right: #(PAGE_SIDE_PADDING), top: 6, bottom: 12}
+                            max_side_padding: (MAX_PAGE_SIDE_PADDING)
 
                             // The list of categories, which the search results replace while the user searches.
                             category_buttons := View {
@@ -391,6 +398,8 @@ pub struct SettingsScreen {
     #[rust(true)] is_sidebar_shown: bool,
     /// How tall the header's close button was when it was last drawn, which the sidebar's copy of the header needs.
     #[rust] header_close_button_height: f64,
+    /// How wide the header's title was then, which its copy needs as well.
+    #[rust] header_title_width: f64,
     /// How much of the sidebar is in view, from 0 (none) to 1 (all of it).
     #[rust(1.0)] sidebar_shown_fraction: f64,
     /// The sidebar's slide into or out of view, while it's sliding.
@@ -494,6 +503,7 @@ impl Widget for SettingsScreen {
         let close_clicked = is_shown && matches!(
             event,
             Event::Actions(actions) if self.button(cx, ids!(page_header.close_button)).clicked(actions)
+                || self.button(cx, ids!(sidebar_title.close_button)).clicked(actions)
         );
         // Ownership decides for every gesture, not key focus. Checked before
         // `back_pressed()` because that call consumes: only the owner may make it.
@@ -522,7 +532,8 @@ impl Widget for SettingsScreen {
     }
 
     fn draw_walk(&mut self, cx: &mut Cx2d, scope: &mut Scope, walk: Walk) -> DrawStep {
-        let is_sidebar_docked = cx.peek_walk_turtle(walk).size.x >= DOCKED_SIDEBAR_MIN_WIDTH;
+        let width = cx.peek_walk_turtle(walk).size.x;
+        let is_sidebar_docked = width >= DOCKED_SIDEBAR_MIN_WIDTH;
         if is_sidebar_docked != self.is_sidebar_docked {
             self.is_sidebar_docked = is_sidebar_docked;
             // Beside the settings, the sidebar is shown unless the user hid it there. Over them, it starts out hidden.
@@ -533,7 +544,7 @@ impl Widget for SettingsScreen {
             self.restyle_sidebar(cx);
         }
         self.show_current_view(cx);
-        self.lay_out_sidebar(cx);
+        self.lay_out_sidebar(cx, width);
 
         // Note where the user is in the settings, in case they reflow to a new width.
         let scroll_anchor = self.scroll_anchor(cx);
@@ -557,10 +568,13 @@ impl Widget for SettingsScreen {
             list.items.retain_visible();
         }
 
-        // Only now that it's drawn again can we measure the header's close button, see `lay_out_sidebar()`.
-        let close_button_height = self.view.button(cx, ids!(page_header.close_button)).area().rect(cx).size.y;
-        if close_button_height > 0.0 {
-            self.header_close_button_height = close_button_height;
+        // Only now that it's drawn again can we measure the header's close button and title, see `lay_out_sidebar()`.
+        let close_button = self.view.button(cx, ids!(page_header.close_button)).area().rect(cx);
+        if close_button.size.y > 0.0 {
+            self.header_close_button_height = close_button.size.y;
+            let toggle = self.view.button(cx, ids!(page_header.leading_button)).area().rect(cx);
+            let spacing = self.view.view(cx, ids!(page_header.title_row)).borrow().map_or(0.0, |row| row.layout.spacing);
+            self.header_title_width = close_button.pos.x - toggle.pos.x - toggle.size.x - 2.0 * spacing;
         }
 
         if let Some(target) = self.pending_reveal.take() {
@@ -935,15 +949,17 @@ impl SettingsScreen {
 
     /// Puts the sidebar beside the settings on a wide screen, or over them on a narrow screen,
     /// as far into view as it has slid.
-    fn lay_out_sidebar(&mut self, cx: &mut Cx) {
+    fn lay_out_sidebar(&mut self, cx: &mut Cx, page_width: f64) {
+        let sidebar_width = SIDEBAR_WIDTH.min(page_width);
         let shown_fraction = self.sidebar_shown_fraction;
         if let Some(mut space) = self.view.view(cx, ids!(sidebar_space)).borrow_mut() {
-            space.walk.width = Size::Fixed(if self.is_sidebar_docked { shown_fraction * SIDEBAR_WIDTH } else { 0.0 });
+            space.walk.width = Size::Fixed(if self.is_sidebar_docked { shown_fraction * sidebar_width } else { 0.0 });
         }
         let sidebar = self.view.view(cx, ids!(sidebar));
         sidebar.set_visible(cx, shown_fraction > 0.0);
         if let Some(mut sidebar) = sidebar.borrow_mut() {
-            sidebar.walk.margin.left = -(1.0 - shown_fraction) * SIDEBAR_WIDTH;
+            sidebar.walk.width = Size::Fixed(sidebar_width);
+            sidebar.walk.margin.left = -(1.0 - shown_fraction) * sidebar_width;
         }
 
         let scrim = self.view.view(cx, ids!(sidebar_scrim));
@@ -960,11 +976,15 @@ impl SettingsScreen {
         let header_offset = self.view.view(cx, ids!(sidebar_header_space)).borrow()
             .map_or(0.0, |space| match space.walk.height { Size::Fixed(height) => height, _ => 0.0 });
         self.view.view(cx, ids!(sidebar_title)).set_visible(cx, header_offset > 0.0);
-        // The copy leaves out the header's close button, which is a bit taller than the header's other buttons,
-        // so its row is at least as tall as that button, like the header's row.
-        // That puts its toggle and title right where the header's were.
+        // Unless the sidebar fills the page, the copy leaves out the header's close button, which is a bit taller than
+        // the header's other buttons. So its row is at least as tall as that button, like the header's row,
+        // and its title is as wide as the header's. That puts its toggle and title right where the header's were.
+        self.view.button(cx, ids!(sidebar_title.close_button)).set_visible(cx, page_width <= SIDEBAR_WIDTH);
         if let Some(mut row) = self.view.view(cx, ids!(sidebar_title.title_row)).borrow_mut() {
             row.walk.height = Size::Fit { min: Some(FitBound::Abs(self.header_close_button_height)), max: None };
+        }
+        if let Some(mut title) = self.view.label(cx, ids!(sidebar_title.title)).borrow_mut() {
+            title.walk.width = Size::Fixed(self.header_title_width);
         }
 
         // The mobile root view only sets this while it draws us, so we copy it into the sidebar's list each time.
@@ -1023,9 +1043,10 @@ impl SettingsScreen {
             self.reset_sidebar_hover(cx);
             self.is_sidebar_stale = true;
         }
-        self.view.button(cx, ids!(page_header.close_button)).reset_hover(cx);
-        self.view.button(cx, ids!(page_header.leading_button)).reset_hover(cx);
-        self.view.button(cx, ids!(sidebar_title.leading_button)).reset_hover(cx);
+        for header in [id!(page_header), id!(sidebar_title)] {
+            self.view.button(cx, &[header, id!(close_button)]).reset_hover(cx);
+            self.view.button(cx, &[header, id!(leading_button)]).reset_hover(cx);
+        }
         cx.set_key_focus(self.view.area());
         self.redraw(cx);
     }

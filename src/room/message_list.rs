@@ -4,7 +4,7 @@
 
 use std::{borrow::Cow, sync::Arc};
 
-use makepad_widgets::*;
+use makepad_widgets::{turtle::RowAlign, *};
 use matrix_sdk::ruma::{MilliSecondsSinceUnixEpoch, OwnedRoomId, RoomId, UserId};
 use matrix_sdk_ui::timeline::{Profile, TimelineDetails, TimelineItemContent};
 use rustc_hash::{FxHashMap, FxHashSet};
@@ -96,7 +96,7 @@ script_mod! {
                         } }
                     }
                 }
-                // Shown instead of the timestamp above when that would cut off the sender's name.
+                // Shown instead of the timestamp above when that would cut off the sender's name, or if the list is narrow.
                 bottom_timestamp := mod.widgets.MessageListTimestamp {
                     visible: false
                     margin: Inset{top: 2}
@@ -127,7 +127,7 @@ script_mod! {
         margin: Inset{right: #(FRAME_PADDING)}
         padding: Inset{left: 3, right: 3}
         max_lines: 1, text_overflow: Ellipsis
-        draw_text +: { color: (COLOR_TEXT_SUBTLE), text_style: REGULAR_TEXT {font_size: 8.5} }
+        draw_text +: { color: (COLOR_TEXT_SUBTLE), text_style: REGULAR_TEXT {font_size: 8.5}, shrink_to_fit: true }
         text: ""
     }
 
@@ -143,11 +143,14 @@ script_mod! {
     }
 }
 
-/// The layout of a row, which it uses to tell whether its sender's name fits beside its timestamp.
+/// The layout of a row, which it uses to tell whether its sender's name fits beside its timestamp,
+/// and its text beside the avatar.
 const ROW_PADDING: f64 = 6.0;
 pub const ROW_SPACING: f64 = 9.0;
 pub const AVATAR_SIZE: f64 = 30.0;
 const TITLE_SPACING: f64 = 3.0;
+/// The least room for text beside a row's avatar, which is enough for about ten letters per line.
+const MIN_TEXT_WIDTH: f64 = 60.0;
 
 /// How many lines of its message a row shows at most, unless its list has room for more.
 const PREVIEW_LINES: usize = 3;
@@ -225,16 +228,21 @@ impl Widget for MessageListRow {
     }
 
     fn draw_walk(&mut self, cx: &mut Cx2d, scope: &mut Scope, walk: Walk) -> DrawStep {
+        let text_width = cx.peek_walk_turtle(walk).size.x - ROW_PADDING * 2.0 - AVATAR_SIZE - ROW_SPACING;
+        let is_narrow = text_width < MIN_TEXT_WIDTH;
         // We move the timestamp to beneath the message preview if it wouldn't fit
         // on one line after the sender's full name.
-        let title_width = cx.peek_walk_turtle(walk).size.x - ROW_PADDING * 2.0 - AVATAR_SIZE - ROW_SPACING;
-        let is_timestamp_below = self.sender_width + TITLE_SPACING + self.timestamp_width > title_width;
+        let is_timestamp_below = is_narrow || self.sender_width + TITLE_SPACING + self.timestamp_width > text_width;
         if is_timestamp_below != self.is_timestamp_below {
             self.is_timestamp_below = is_timestamp_below;
             self.view.child_by_path(ids!(title_row.timestamp)).set_visible(cx, !is_timestamp_below);
             self.view.child_by_path(ids!(bottom_timestamp)).set_visible(cx, is_timestamp_below);
         }
-        self.view.draw_walk(cx, scope, walk)
+        if is_narrow {
+            self.draw_narrow(cx, scope, walk)
+        } else {
+            self.view.draw_walk(cx, scope, walk)
+        }
     }
 }
 
@@ -291,6 +299,28 @@ impl MessageListRow {
             (num_extra_lines == 0).then_some(ALL_LINES)
         };
         FittedRow { num_extra_lines, height, next_num_extra_lines }
+    }
+
+    /// Draws our view for a narrow list, with the preview beneath the avatar instead of beside it.
+    fn draw_narrow(&mut self, cx: &mut Cx2d, scope: &mut Scope, walk: Walk) -> DrawStep {
+        let message = self.view.view(cx, ids!(message));
+        let info = self.view.view(cx, ids!(message.info));
+        let mut flow = Flow::Right { row_align: RowAlign::Top, wrap: true };
+        let move_preview = |from: &ViewRef, to: &ViewRef, index: usize, new_index: usize| {
+            let (Some(mut from), Some(mut to)) = (from.borrow_mut(), to.borrow_mut()) else { return };
+            let preview = from.children.remove(index);
+            to.children.insert(new_index, preview);
+        };
+        let swap_flow = |flow: &mut Flow| if let Some(mut message) = message.borrow_mut() {
+            std::mem::swap(&mut message.layout.flow, flow);
+        };
+        // Our template is for how we're usually drawn, so we only change our layout until we've been drawn.
+        swap_flow(&mut flow);
+        move_preview(&info, &message, 1, 2);
+        let step = self.view.draw_walk(cx, scope, walk);
+        move_preview(&message, &info, 2, 1);
+        swap_flow(&mut flow);
+        step
     }
 
     /// Updates the timestamp showing how long ago the message was sent.

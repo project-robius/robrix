@@ -23,9 +23,11 @@ script_mod! {
         width: Fill
         margin: 0
         padding: Inset{left: 10, right: 12, top: 9, bottom: 9}
+        // With these limits, a menu as narrow as 120 points still fits each text on one line once it's shrunk.
+        max_side_padding: "4vw"
         spacing: 10
         align: Align{x: 0, y: 0.5}
-        icon_walk: Walk{width: 18, height: 18}
+        icon_walk: Walk{width: "min(18px, 12vw)", height: "min(18px, 12vw)"}
 
         draw_bg +: {
             color: (COLOR_BG_FLOATING)
@@ -37,6 +39,7 @@ script_mod! {
         draw_text +: {
             color: (COLOR_TEXT_BODY), color_hover: (COLOR_TEXT_BODY), color_down: (COLOR_TEXT_BODY)
             text_style: REGULAR_TEXT {font_size: 11}
+            max_lines: 1, text_overflow: TextOverflow.Ellipsis
         }
     }
 
@@ -80,10 +83,11 @@ script_mod! {
     // Deliberately has no children, since those don't inherit; each menu declares its own.
     mod.widgets.ContextMenuContent = RoundedView {
         flow: Down
-        width: #(MENU_WIDTH)
-        height: Fit
-        padding: #(MENU_PADDING)
-        spacing: #(MENU_SPACING)
+        width: Fill, max_width: #(MENU_WIDTH)
+        height: Fit{max: FitBound.Rel{base: Base.Full, factor: 1.0}}
+        // `ContextMenuItems` has the space beneath the buttons, which its maximum height must leave out.
+        padding: Inset{top: #(MENU_PADDING), right: #(MENU_PADDING), left: #(MENU_PADDING)}
+        max_side_padding: "2vw"
         align: Align{x: 0, y: 0}
 
         show_bg: true
@@ -92,6 +96,20 @@ script_mod! {
             border_radius: 5.0
             border_size: 0.5
             border_color: (COLOR_CONTEXT_MENU_BORDER)
+        }
+    }
+
+    // The buttons in a `ContextMenuContent`, which scroll if the menu is too tall for the window.
+    mod.widgets.ContextMenuItems = View {
+        width: Fill
+        height: Fit{max: FitBound.Rel{base: Base.Unused, factor: 1.0}}
+        flow: Down
+        margin: Inset{bottom: #(MENU_PADDING)}
+        spacing: #(MENU_SPACING)
+        scroll_bars: ScrollBars {
+            show_scroll_x: false
+            show_scroll_y: true
+            scroll_bar_y.drag_scrolling: true
         }
     }
 
@@ -181,7 +199,8 @@ pub fn menu_position_margin(cx: &Cx, container_rect: Rect, anchor_pos: DVec2, me
             .min(container_rect.size.y - cx.display_context.safe_area_insets.bottom - menu_size.y)
             .max(visible_top - container_rect.pos.y + cx.display_context.safe_area_insets.top),
         right: 0.0,
-        bottom: 0.0,
+        // This only matters to a menu that's taller than that, which scrolls.
+        bottom: cx.display_context.safe_area_insets.bottom,
     }
 }
 
