@@ -395,7 +395,7 @@ pub struct LinkPreview {
     card_bg_color: Vec4f,
     #[live]
     card_bg_color_hover: Vec4f,
-    /// The list of all previews, one preview card per link.
+    /// The previews that are shown, one preview card per link.
     ///
     /// Each card is a widget instantiated from one of the above templates.
     #[rust]
@@ -630,6 +630,8 @@ impl LinkPreviewRef {
     }
 
     /// Sets whether all of these link previews are shown, or just the first few.
+    ///
+    /// Call this before [`Self::populate_below_message()`], which only creates and fetches the ones that are shown.
     pub fn set_expanded(&self, cx: &mut Cx, is_expanded: bool) {
         let Some(mut inner) = self.borrow_mut() else { return };
         if inner.is_expanded != is_expanded {
@@ -690,6 +692,11 @@ impl LinkPreviewRef {
                 accepted_links.push(link.clone());
             }
         }
+        // The others aren't created or fetched until the user expands the link previews.
+        let num_hidden_links = accepted_links.len().saturating_sub(MAX_DEFAULT_VISIBLE_PREVIEWS);
+        if !self.borrow().is_some_and(|inner| inner.is_expanded) {
+            accepted_links.truncate(MAX_DEFAULT_VISIBLE_PREVIEWS);
+        }
 
         let did_cards_change = match self.borrow() {
             Some(inner) => inner.cards.len() != accepted_links.len()
@@ -722,8 +729,11 @@ impl LinkPreviewRef {
             inner.card_color = None;
             // Tell the widget tree to pick up the list of new cards
             cx.widget_tree_mark_dirty(inner.widget_uid());
-            inner.is_expanded = false;
-            inner.num_hidden_links = inner.cards.len().saturating_sub(MAX_DEFAULT_VISIBLE_PREVIEWS);
+        }
+        if let Some(mut inner) = self.borrow_mut()
+            && inner.num_hidden_links != num_hidden_links
+        {
+            inner.num_hidden_links = num_hidden_links;
             inner.update_button_and_visibility(cx);
         }
 
