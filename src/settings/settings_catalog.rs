@@ -257,6 +257,7 @@ define_settings! {
     SendTypingNotices => Privacy, send_typing_notices_setting, "send-typing", "Let others see when you're typing", "Your activity", "typing indicator notices send";
     BlockedUsers => Privacy, blocked_users_setting, "blocked-users", "Blocked users", "Blocked users", "block unblock ignore ignored people spam";
 
+    ShowLatestMessagePreview => Rooms, show_latest_message_preview_setting, "latest-message-preview", "Show preview of latest message", "Rooms list", "last recent messages previews snippet time timestamp hide compact layout";
     ShowInvitesInUnreads => Rooms, show_invites_in_unreads_setting, "invites-in-unreads", "Show invites under Unreads & Mentions", "Rooms list", "filters filter invites unread mentions";
     MarkAsRead => Rooms, mark_as_read_setting, "mark-as-read", "Mark a room as read", "Rooms list", "read unread mark viewing manually";
     BackgroundLoading => Rooms, background_loading_setting, "background-loading", "Load older messages in the background", "Room history", "back pagination history data unread count";

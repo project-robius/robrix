@@ -114,6 +114,9 @@ pub struct AppPreferences {
     /// The other room directories that we can search for rooms and spaces, besides our homeserver's.
     #[serde(default, deserialize_with = "crate::utils::deserialize_or_default")]
     pub room_directories: RoomDirectories,
+    /// When the rooms list shows a preview of each room's latest message.
+    #[serde(default, deserialize_with = "crate::utils::deserialize_or_default")]
+    pub show_latest_message_preview: ShowLatestMessagePreview,
     /// Whether the rooms list's Unreads and Mentions filters also show the rooms we've been invited to.
     #[serde(default, deserialize_with = "crate::utils::deserialize_or_default")]
     pub show_invites_in_unread_filters: bool,
@@ -168,6 +171,7 @@ impl Default for AppPreferences {
             send_typing_notices: true,
             show_message_shields: false,
             room_directories: RoomDirectories::default(),
+            show_latest_message_preview: ShowLatestMessagePreview::default(),
             show_invites_in_unread_filters: false,
             show_system_notifications: true,
             show_notification_content: true,
@@ -412,6 +416,13 @@ impl AppPreferences {
         cx.action(AppPreferencesAction::RoomDirectoriesChanged);
     }
 
+    /// Applies the current `show_latest_message_preview` value.
+    pub fn on_show_latest_message_preview_changed(&self, cx: &mut Cx) {
+        cx.global::<AppPreferencesGlobal>().0.show_latest_message_preview = self.show_latest_message_preview;
+        // The rooms list's entries check this pref at draw time, so redraw everything.
+        cx.redraw_all();
+    }
+
     /// Applies the current `show_invites_in_unread_filters` value.
     pub fn on_show_invites_in_unread_filters_changed(&self, cx: &mut Cx) {
         cx.global::<AppPreferencesGlobal>().0.show_invites_in_unread_filters = self.show_invites_in_unread_filters;
@@ -478,6 +489,7 @@ impl AppPreferences {
         self.on_send_typing_notices_changed(cx);
         self.on_show_message_shields_changed(cx);
         self.on_room_directories_changed(cx);
+        self.on_show_latest_message_preview_changed(cx);
         self.on_show_invites_in_unread_filters_changed(cx);
         self.on_show_system_notifications_changed(cx);
         self.on_show_notification_content_changed(cx);
@@ -754,6 +766,34 @@ impl ReadReceiptsPrivacy {
         match self {
             Self::Everyone => ReceiptType::Read,
             Self::OnlyMyDevices => ReceiptType::ReadPrivate,
+        }
+    }
+}
+
+/// When the rooms list shows a preview of each room's latest message.
+#[derive(Clone, Copy, Default, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum ShowLatestMessagePreview {
+    /// Only if the list is wide enough.
+    #[default]
+    Automatic,
+    /// Even if the list is narrow, unless it's so narrow that only the avatars fit.
+    Always,
+    Never,
+}
+impl ShowLatestMessagePreview {
+    pub fn from_index(index: usize) -> Self {
+        match index {
+            1 => Self::Always,
+            2 => Self::Never,
+            _ => Self::Automatic,
+        }
+    }
+
+    pub fn to_index(self) -> usize {
+        match self {
+            Self::Automatic => 0,
+            Self::Always => 1,
+            Self::Never => 2,
         }
     }
 }
