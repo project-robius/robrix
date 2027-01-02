@@ -9,7 +9,7 @@ use ruma::{OwnedRoomAliasId, room::JoinRuleSummary};
 use rustc_hash::{FxHashMap, FxHashSet};
 
 use crate::{
-    room::RoomAvatar,
+    room::{RoomAvatar, room_topic::RoomTopic},
     space_service_sync::SpaceRoomExt,
     utils::{RoomNameId, replace_linebreaks_separators},
 };
@@ -175,9 +175,7 @@ impl From<&SpaceRoom> for SpaceRoomInfo {
             avatar: RoomAvatar::new(&room_name_id, space_room.avatar_url.clone(), space_room.heroes.as_deref().unwrap_or_default()),
             room_name_id,
             canonical_alias: space_room.canonical_alias.clone(),
-            topic: space_room.topic.as_ref().map(|t| {
-                replace_linebreaks_separators(t.trim(), false).into_owned()
-            }),
+            topic: get_topic_line(space_room),
             num_joined_members: space_room.num_joined_members,
             state: space_room.state,
             join_rule: space_room.join_rule.clone(),
@@ -193,16 +191,20 @@ impl From<SpaceRoom> for SpaceRoomInfo {
             avatar: RoomAvatar::new(&room_name_id, space_room.avatar_url.clone(), space_room.heroes.as_deref().unwrap_or_default()),
             room_name_id,
             children_count: space_room.is_space().then_some(space_room.children_count),
+            topic: get_topic_line(&space_room),
             canonical_alias: space_room.canonical_alias,
-            topic: space_room.topic.map(|t| {
-                replace_linebreaks_separators(t.trim(), false).into_owned()
-            }),
             num_joined_members: space_room.num_joined_members,
             state: space_room.state,
             join_rule: space_room.join_rule,
             suggested: space_room.suggested,
         }
     }
+}
+
+/// Returns the topic of the given space or room on a single line, without any formatting.
+fn get_topic_line(space_room: &SpaceRoom) -> Option<String> {
+    let topic = RoomTopic::of_space_room(space_room)?;
+    Some(replace_linebreaks_separators(topic.text(), false).into_owned())
 }
 
 /// An entry in the tree to be displayed.

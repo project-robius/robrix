@@ -12,11 +12,11 @@ use crate::{
     profile::user_verification_cache::{UserVerificationStatesUpdated, get_or_fetch_dm_user_verification_state},
     room::pane_dock::FRAME_PADDING,
     settings::app_preferences::AppPreferencesGlobal,
-    shared::{avatar::AvatarWidgetExt, verification_badge::UserVerificationBadgeWidgetExt},
+    shared::{avatar::AvatarWidgetExt, collapsible_html::CollapsibleHtmlWidgetExt, verification_badge::UserVerificationBadgeWidgetExt},
     sliding_sync::{MatrixRequest, RoomDataKind, TimelineEndpointsRecreated, UserPowerLevels, UserPowerLevelsUpdated, submit_async_request},
     utils::RoomNameId,
 };
-use super::{BasicRoomDetails, PredecessorRoomDetails, RoomAvatar, message_list::RoomDataSubscription, room_pane::RoomPaneKind};
+use super::{BasicRoomDetails, PredecessorRoomDetails, RoomAvatar, message_list::RoomDataSubscription, room_pane::RoomPaneKind, room_topic::RoomTopic};
 
 script_mod! {
     use mod.prelude.widgets.*
@@ -247,7 +247,7 @@ pub(crate) const NOTIFICATION_MODES: [(Option<RoomNotificationMode>, &str); 4] =
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct RoomInfoDetails {
-    pub topic: Option<String>,
+    pub topic: Option<RoomTopic>,
     /// The room's canonical alias, or else its first alternative alias.
     pub alias: Option<OwnedRoomAliasId>,
     pub is_encrypted: Option<bool>,
@@ -480,10 +480,7 @@ impl RoomInfoView {
             n => format!("👥  {n} members"),
         };
         self.view.label(cx, ids!(room_member_count)).set_text(cx, &member_count);
-        let topic = details.topic.as_deref().map_or("", str::trim);
-        let room_topic = self.view.widget(cx, ids!(room_topic));
-        room_topic.set_text(cx, topic);
-        room_topic.set_visible(cx, !topic.is_empty());
+        self.view.collapsible_html(cx, ids!(room_topic)).show_topic(cx, details.topic.as_ref());
         self.view.button(cx, ids!(older_room_button)).set_visible(cx, details.predecessor_room.is_some());
         self.details = Some(details);
         self.show_room_name(cx);
@@ -540,9 +537,7 @@ impl RoomInfoView {
         for id in [ids!(room_name), ids!(room_alias), ids!(room_encryption), ids!(room_member_count)] {
             self.view.label(cx, id).set_text(cx, "");
         }
-        let room_topic = self.view.widget(cx, ids!(room_topic));
-        room_topic.set_text(cx, "");
-        room_topic.set_visible(cx, false);
+        self.view.collapsible_html(cx, ids!(room_topic)).show_topic(cx, None);
         self.view.button(cx, ids!(older_room_button)).set_visible(cx, false);
         self.show_notification_modes(cx);
         self.view.view(cx, ids!(room_info_scroll)).set_scroll_pos(cx, Vec2d::default());

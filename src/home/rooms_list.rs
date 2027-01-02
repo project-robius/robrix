@@ -34,6 +34,7 @@ use crate::{
     room::{
         RoomAvatar,
         room_display_filter::{FilterableRoom, RoomDisplayFilter, RoomDisplayFilterBuilder, RoomFilterCriteria, SortFn},
+        room_topic::RoomTopic,
     },
     settings::{app_preferences::{AppPreferencesAction, AppPreferencesGlobal}, media_preview_config::RoomMediaRules},
     sliding_sync::BlockedUsersUpdated,
@@ -257,7 +258,7 @@ pub enum RoomsListUpdate {
     /// Update the topic and join rule of the given invited room.
     UpdateTopicAndJoinRule {
         room_id: OwnedRoomId,
-        topic: Option<String>,
+        topic: Option<RoomTopic>,
         join_rule: Option<JoinRuleSummary>,
     },
     /// Update whether the user would need an invite to join the given room.
@@ -468,7 +469,7 @@ pub struct InvitedRoomInfo {
     /// The alternative aliases for this room, if any.
     pub alt_aliases: Vec<OwnedRoomAliasId>,
     /// The topic of this room, if any.
-    pub topic: Option<String>,
+    pub topic: Option<RoomTopic>,
     /// The join rule of this room, if known.
     pub join_rule: Option<JoinRuleSummary>,
     /// Whether the user would need another invite to join this room after rejecting this one.

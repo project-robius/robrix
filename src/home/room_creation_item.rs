@@ -23,8 +23,8 @@ use crate::{
         state_event_group::{SmallStateEventWidgetRefExt, StateEventGroup, StateEventGroupHeaderWidgetRefExt},
         timeline_items::{ChangedItems, SmallStateContent, TimelineInfo, is_room_create, items_in},
     },
-    room::{PredecessorRoomDetails, room_info::get_rooms_list_avatar},
-    shared::avatar::AvatarWidgetExt,
+    room::{PredecessorRoomDetails, room_info::get_rooms_list_avatar, room_topic::RoomTopic},
+    shared::{avatar::AvatarWidgetExt, collapsible_html::CollapsibleHtmlWidgetExt},
     utils::RoomNameId,
 };
 
@@ -227,14 +227,12 @@ impl Widget for RoomIntroCard {
 
 impl RoomIntroCardRef {
     /// Shows the given alias, topic and settings of a room, hiding the alias and topic if they're `None`.
-    pub fn show_details(&self, cx: &mut Cx, alias: Option<&str>, topic: Option<&str>, settings: &RoomSettings) {
+    pub fn show_details(&self, cx: &mut Cx, alias: Option<&str>, topic: Option<&RoomTopic>, settings: &RoomSettings) {
         let Some(inner) = self.borrow() else { return };
         let room_alias = inner.view.label(cx, ids!(room_alias));
         room_alias.set_text(cx, alias.unwrap_or_default());
         room_alias.set_visible(cx, alias.is_some());
-        let room_topic = inner.view.widget(cx, ids!(room_topic));
-        room_topic.set_text(cx, topic.unwrap_or_default());
-        room_topic.set_visible(cx, topic.is_some());
+        inner.view.collapsible_html(cx, ids!(room_topic)).show_topic(cx, topic);
 
         let RoomSettings {
             is_encrypted,
@@ -375,7 +373,7 @@ impl RoomCreationItem {
                 C::RoomJoinRules(Original { content, .. }) => { join_rule.get_or_insert(&content.join_rule); }
                 C::RoomHistoryVisibility(Original { content, .. }) => { history_visibility.get_or_insert(&content.history_visibility); }
                 C::RoomGuestAccess(Original { content, .. }) => { guest_access.get_or_insert(&content.guest_access); }
-                C::RoomTopic(Original { content, .. }) => { topic.get_or_insert(content.topic.trim()); }
+                C::RoomTopic(Original { content, .. }) => { topic.get_or_insert(content); }
                 C::RoomCanonicalAlias(Original { content, .. }) => { alias.get_or_insert(content.alias.as_ref().or(content.alt_aliases.first())); }
                 C::RoomPowerLevels(Original { content, .. }) => { only_some_can_send.get_or_insert(content.events_default > content.users_default); }
                 // Encryption can't be turned off once it's on.
@@ -387,7 +385,7 @@ impl RoomCreationItem {
         self.view.room_intro_card(cx, ids!(intro)).show_details(
             cx,
             alias.flatten().map(|alias| alias.as_str()),
-            topic.filter(|topic| !topic.is_empty()),
+            topic.and_then(RoomTopic::from_content).as_ref(),
             &RoomSettings {
                 is_encrypted,
                 join_rule: join_rule.cloned(),
