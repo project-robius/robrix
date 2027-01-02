@@ -156,15 +156,10 @@ script_mod! {
     // Opens the older room that a room replaced, from the top of its timeline or from its Room Info pane.
     mod.widgets.OlderRoomButton = RobrixIconButton {
         visible: false
-        width: Fit{max: FitBound.Rel{base: Base.Parent, factor: 1.0}}
+        padding: Inset{top: 10, bottom: 10, left: 12, right: 15}
         margin: 0
-        flow: Flow.Right{wrap: true}
-        // The text wraps to fit between the paddings without counting the icon, so the icon goes in the left padding.
-        padding: Inset{top: 10, bottom: 10, left: 36, right: 15}
         draw_icon.svg: (ICON_JUMP)
-        icon_walk: Walk{width: 16, height: 16, margin: Inset{left: -25, right: -1}}
-        // A fit-width label only wraps once it has a max number of lines.
-        draw_text +: { max_lines: 3, text_overflow: TextOverflow.Ellipsis }
+        icon_walk: Walk{width: 16, height: 16, margin: Inset{left: -1, right: -1}}
         text: "View messages in older room"
     }
 
