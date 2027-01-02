@@ -12,12 +12,12 @@ use crate::{
     event_preview::text_preview_of_thread_reply,
     home::{rooms_list::RoomsListAction, rooms_list_header::RoomsListHeaderAction},
     profile::user_profile_cache::{self, CachedName},
-    shared::{html_or_plaintext::HtmlOrPlaintextWidgetRefExt, list_rows::status_row},
+    shared::list_rows::status_row,
     sliding_sync::{MatrixRequest, RoomDataKind, submit_async_request},
     threads_list_sync::ThreadListItem,
     utils::RoomNameId,
 };
-use super::message_list::{AVATAR_SIZE, MessageListRowAction, MessageListState, ROW_SPACING, RowMessage, SavedMessageList};
+use super::message_list::{AVATAR_SIZE, MessageListRowAction, MessageListRowWidgetRefExt, MessageListState, ROW_SPACING, RowMessage, SavedMessageList};
 
 script_mod! {
     use mod.prelude.widgets.*
@@ -32,8 +32,6 @@ script_mod! {
         threads_list := mod.widgets.MessageListPortalList {
             // A thread's root message, and beneath it, how many replies it has and a preview of its latest reply.
             thread_row := mod.widgets.MessageListRow {
-                // The divider at the bottom takes the place of the bottom padding, so it's evenly spaced between threads.
-                padding +: { bottom: 0 }
                 reply_summary := View {
                     width: Fill, height: Fit
                     margin: Inset{top: 4}
@@ -74,21 +72,16 @@ script_mod! {
                         margin: Inset{top: 1.3}
                         latest_message +: {
                             html_view +: { html +: {
-                                max_lines: 2
                                 font_size: #(LATEST_REPLY_FONT_SIZE)
+                                paragraph_margin: Inset{ top: 0.9, bottom: 0.9 }
                                 text_style_normal +: { font_size: #(LATEST_REPLY_FONT_SIZE), line_spacing: (MESSAGE_TEXT_LINE_SPACING) }
                                 text_style_italic +: { font_size: #(LATEST_REPLY_FONT_SIZE), line_spacing: (MESSAGE_TEXT_LINE_SPACING) }
                                 text_style_bold +: { font_size: #(LATEST_REPLY_FONT_SIZE), line_spacing: (MESSAGE_TEXT_LINE_SPACING) }
                                 text_style_bold_italic +: { font_size: #(LATEST_REPLY_FONT_SIZE), line_spacing: (MESSAGE_TEXT_LINE_SPACING) }
                                 text_style_fixed +: { font_size: #(LATEST_REPLY_FONT_SIZE), line_spacing: (MESSAGE_TEXT_LINE_SPACING) }
                             } }
-                            plaintext_view +: { pt_label +: { max_lines: 2 } }
                         }
                     }
-                }
-                divider := LineH {
-                    height: 1
-                    margin: Inset{top: 8}
                 }
             }
             loading_row := mod.widgets.ListLoadingRow {}
@@ -99,6 +92,9 @@ script_mod! {
 
 /// The font size of a thread's latest reply, a bit smaller than the reply count beside it.
 const LATEST_REPLY_FONT_SIZE: f64 = 10.0;
+
+/// How many lines of a thread's latest reply its row shows at most, unless the list has room for more.
+const LATEST_REPLY_LINES: usize = 2;
 
 /// A room's threads, posted by the worker whenever they change (see [`RoomDataKind::Threads`]).
 ///
@@ -203,6 +199,12 @@ impl Widget for ThreadsList {
             let Some(mut list) = list_ref.borrow_mut() else { continue };
             let count = if status.is_some() { 1 } else { num_threads + usize::from(has_end_row) };
             self.state.prepare_list_for_draw(cx, &mut list, count);
+            // While there are more threads to load, the row that loads them has to stay in view.
+            if status.is_none() && !has_end_row && self.state.must_fit_rows(cx, count)
+                && let Some(rows) = (0..count).map(|index| self.populate_row(cx, &mut list, index)).collect::<Option<Vec<_>>>()
+            {
+                self.state.fit_rows(cx, scope, &rows, 0);
+            }
             while let Some(index) = list.next_visible_item(cx) {
                 if index >= count { continue; }
                 let row = if let Some((text, is_loading)) = &status {
@@ -220,40 +222,10 @@ impl Widget for ThreadsList {
                         status_row(cx, &mut list, index, true, "Loading more threads...")
                     }
                 } else {
-                    let Some(thread) = self.threads.as_ref().and_then(|t| t.get(index)) else { continue };
-                    let root = &thread.root_event;
-                    let message = RowMessage {
-                        sender: &root.sender,
-                        sender_profile: &root.sender_profile,
-                        timestamp: root.timestamp,
-                        content: root.content.as_ref(),
-                    };
-                    let (row, is_new_content) = self.state.populate_message_row(cx, &mut list, index, id!(thread_row), message);
-                    if is_new_content {
-                        row.child_by_path(ids!(reply_count)).set_text(cx, &format!("({})", thread.num_replies));
-                        let latest_reply = row.child_by_path(ids!(latest_reply));
-                        latest_reply.set_visible(cx, thread.latest_event.is_some());
-                        if let Some(latest) = thread.latest_event.as_ref()
-                            && let Some(room_id) = self.state.room_name_id().map(|r| r.room_id().clone())
-                        {
-                            // Like the root's sender, the reply's sender is named by their room profile if it's known.
-                            let cached_name = match &latest.sender_profile {
-                                TimelineDetails::Ready(profile) => CachedName::FoundInRoom(profile.display_name.clone()),
-                                _ => user_profile_cache::get_user_display_name_for_room(cx, latest.sender.clone(), Some(&room_id), true),
-                            };
-                            if !cached_name.was_found() {
-                                self.state.mark_row_as_waiting_on_profile(index);
-                            }
-                            let sender_name = cached_name.as_deref().unwrap_or(latest.sender.as_str());
-                            let should_show_media = self.state.media_rules.should_show_media_from(cx, &latest.sender);
-                            latest_reply.child_by_path(ids!(latest_message)).as_html_or_plaintext().show_message_html(
-                                cx,
-                                &text_preview_of_thread_reply(&latest.sender, sender_name, latest.content.as_ref()),
-                                should_show_media,
-                            );
-                        }
+                    if let Some(row) = self.populate_row(cx, &mut list, index) {
+                        self.state.draw_row(cx, scope, index, &row);
                     }
-                    row
+                    continue;
                 };
                 row.draw_all(cx, scope);
             }
@@ -265,6 +237,45 @@ impl Widget for ThreadsList {
 impl ThreadsList {
     fn threads_list(&self) -> PortalListRef {
         self.view.child(id!(threads_list)).as_portal_list()
+    }
+
+    /// Returns the row at `index` with its thread in it, or `None` if there is none.
+    fn populate_row(&mut self, cx: &mut Cx, list: &mut PortalList, index: usize) -> Option<WidgetRef> {
+        let thread = self.threads.as_ref()?.get(index)?;
+        let root = &thread.root_event;
+        let message = RowMessage {
+            sender: &root.sender,
+            sender_profile: &root.sender_profile,
+            timestamp: root.timestamp,
+            content: root.content.as_ref(),
+        };
+        let (row, is_new_content) = self.state.populate_message_row(cx, list, index, id!(thread_row), message);
+        if is_new_content {
+            row.child_by_path(ids!(reply_count)).set_text(cx, &format!("({})", thread.num_replies));
+            row.child_by_path(ids!(latest_reply)).set_visible(cx, thread.latest_event.is_some());
+            if let Some(latest) = thread.latest_event.as_ref()
+                && let Some(room_id) = self.state.room_name_id().map(|r| r.room_id().clone())
+            {
+                // Like the root's sender, the reply's sender is named by their room profile if it's known.
+                let cached_name = match &latest.sender_profile {
+                    TimelineDetails::Ready(profile) => CachedName::FoundInRoom(profile.display_name.clone()),
+                    _ => user_profile_cache::get_user_display_name_for_room(cx, latest.sender.clone(), Some(&room_id), true),
+                };
+                if !cached_name.was_found() {
+                    self.state.mark_row_as_waiting_on_profile(index);
+                }
+                let sender_name = cached_name.as_deref().unwrap_or(latest.sender.as_str());
+                let should_show_media = self.state.media_rules.should_show_media_from(cx, &latest.sender);
+                row.as_message_list_row().add_text(
+                    cx,
+                    ids!(latest_reply.latest_message),
+                    text_preview_of_thread_reply(&latest.sender, sender_name, latest.content.as_ref()),
+                    should_show_media,
+                    LATEST_REPLY_LINES,
+                );
+            }
+        }
+        Some(row)
     }
 
     /// Asks the worker to load more of our room's threads, unless we're already waiting for some.

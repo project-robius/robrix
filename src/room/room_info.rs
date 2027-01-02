@@ -158,7 +158,7 @@ script_mod! {
                 older_room_button := mod.widgets.OlderRoomButton {}
             }
 
-            LineH { margin: Inset{bottom: 6} }
+            mod.widgets.PaneItemDivider { margin: Inset{right: 6, bottom: 6, left: 6} }
 
             members := RoomInfoPaneButton {
                 button := RoomInfoButton {
@@ -183,7 +183,7 @@ script_mod! {
                 RoomInfoPaneArrow {}
             }
 
-            LineH { margin: Inset{top: 6, bottom: 6} }
+            mod.widgets.PaneItemDivider { margin: 6 }
 
             notifications_label := Label {
                 width: Fill, height: Fit

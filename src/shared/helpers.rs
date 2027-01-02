@@ -230,6 +230,30 @@ script_mod! {
         draw_bg.color: (COLOR_DIVIDER_DARK)
     }
 
+    // A light divider between the items of a side pane, with round ends.
+    mod.widgets.PaneItemDivider = View {
+        width: Fill, height: 2
+        show_bg: true
+        draw_bg +: {
+            color: (COLOR_DIVIDER)
+            pixel: fn() {
+                // This is in screen pixels. The line is a whole number of them thick, so that all of these lines look the same.
+                let dpi = max(self.draw_pass.dpi_factor, 0.0001)
+                let p = self.pos * self.rect_size * dpi
+                let radius = 0.5 * max(floor(1.5 * dpi + 0.5), 1.0)
+                let y = floor(p.y) + 0.5 - radius
+                if abs(y) > radius {
+                    return #0000
+                }
+                // The ends are as soft as the edges of an `Sdf2d` shape, so that they line up with the button or avatar above them.
+                let end = radius - sqrt(radius * radius - y * y)
+                let x = min(p.x, self.rect_size.x * dpi - p.x)
+                let alpha = self.color.a * clamp((x - end) * 0.7071, 0.0, 1.0)
+                return vec4(self.color.rgb * alpha, alpha)
+            }
+        }
+    }
+
     mod.widgets.Filler = View { width: Fill, height: Fill }
 
     mod.widgets.FillerX = View { width: Fill, height: Fit }

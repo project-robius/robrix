@@ -8023,7 +8023,8 @@ fn populate_thread_root_summary(
             };
             fully_drawn = cached_name.was_found();
             let sender_name = cached_name.as_deref().unwrap_or(embedded_event.sender.as_str());
-            text_preview_of_thread_reply(&embedded_event.sender, sender_name, Some(&embedded_event.content)).into()
+            let preview = text_preview_of_thread_reply(&embedded_event.sender, sender_name, Some(&embedded_event.content));
+            utils::replace_linebreaks_separators(&preview, true).into_owned().into()
         }
         (_, Some(preview)) => {
             fully_drawn = true;
