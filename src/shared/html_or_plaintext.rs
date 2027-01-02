@@ -90,8 +90,8 @@ script_mod! {
             padding: Inset{left: 1.0, right: 1.5},
         }
 
-        matrix_link_view := View {
-            visible: false
+        // The template for the pill, since only a Matrix link creates one.
+        matrix_link_view: View {
             width: Fit, height: Fit,
 
             matrix_link := mod.widgets.MatrixLinkPill { }
@@ -301,6 +301,8 @@ pub enum RobrixHtmlLinkAction {
 struct RobrixHtmlLink {
     #[deref] view: View,
 
+    /// The template for the pill of a Matrix link.
+    #[live] matrix_link_view: ScriptObjectRef,
     /// The displayable text of the link.
     /// This should be set automatically by the Html widget
     /// when it parses and draws an Html `<a>` tag.
@@ -315,7 +317,7 @@ struct RobrixHtmlLink {
 }
 
 impl ScriptHook for RobrixHtmlLink {
-    fn on_after_new_scoped(&mut self, _vm: &mut ScriptVm, scope: &mut Scope) {
+    fn on_after_new_scoped(&mut self, vm: &mut ScriptVm, scope: &mut Scope) {
         if let Some(doc) = scope.props.get::<makepad_html::HtmlDoc>() {
             let mut walker = doc.new_walker_with_index(scope.index + 1);
             while let Some((lc, attr)) = walker.while_attr_lc() {
@@ -331,6 +333,12 @@ impl ScriptHook for RobrixHtmlLink {
 
         (self.matrix_id, self.via) = utils::parse_matrix_link(&self.url)
             .map_or((None, Vec::new()), |(matrix_id, via)| (Some(matrix_id), via));
+        self.create_pill(vm);
+    }
+
+    fn on_after_reload(&mut self, vm: &mut ScriptVm) {
+        // A reload leaves the view with only the children from the DSL.
+        self.create_pill(vm);
     }
 }
 
@@ -359,6 +367,17 @@ impl Widget for RobrixHtmlLink {
 }
 
 impl RobrixHtmlLink {
+    /// Creates the pill if this is a Matrix link.
+    ///
+    /// Other links do without one, which makes them much faster to create and saves a lot of memory.
+    fn create_pill(&mut self, vm: &mut ScriptVm) {
+        if self.matrix_id.is_some() {
+            let pill_view = WidgetRef::script_from_value(vm, self.matrix_link_view.as_object().into());
+            self.view.children.retain(|(id, _)| *id != live_id!(matrix_link_view));
+            self.view.children.push((live_id!(matrix_link_view), pill_view));
+        }
+    }
+
     /// Draws the Matrix link pill as an atomic inline block in its parent TextFlow.
     fn draw_matrix_pill(
         &mut self,
@@ -378,7 +397,6 @@ impl RobrixHtmlLink {
         }
 
         let matrix_link_view_ref = self.view(cx, ids!(matrix_link_view));
-        matrix_link_view_ref.set_visible(cx, true);
         let Some(mut matrix_link_view) = matrix_link_view_ref.borrow_mut() else {
             return DrawStep::done();
         };
@@ -401,11 +419,6 @@ impl RobrixHtmlLink {
         scope: &mut Scope,
         walk: Walk,
     ) -> DrawStep {
-        // Hide the pill view in case we're switching away from pill mode.
-        // (No-op if it was already hidden.) `HtmlLink` has no `visible` field
-        // so there's nothing analogous to set on it.
-        self.view(cx, ids!(matrix_link_view)).set_visible(cx, false);
-
         let mut html_link_ref = self.html_link(cx, ids!(html_link));
         html_link_ref.set_url(&self.url);
         html_link_ref.set_text(cx, self.text.as_ref());

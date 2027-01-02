@@ -1666,6 +1666,8 @@ impl Widget for RoomScreen {
                         } else {
                             tl.expanded_link_previews.remove(&event.identifier());
                         }
+                        // Populate the message again, since only the link previews that are shown get created and fetched.
+                        tl.content_drawn_since_last_update.remove(index .. index + 1);
                     }
                     self.handle_preview_toggled(cx, index, is_expanded, &portal_list);
                     continue;
@@ -6554,6 +6556,11 @@ fn populate_message_view(
     let mut shows_download_section = true;
     let should_show_media = media_rules.should_show_media_from(cx, event_tl_item.sender())
         || shown_media.contains(&event_tl_item.identifier());
+    let get_link_preview = |cx: &mut Cx, item: &WidgetRef| {
+        let link_preview_ref = item.link_preview(cx, ids!(content.link_preview_view));
+        link_preview_ref.set_expanded(cx, expanded_link_previews.contains(&event_tl_item.identifier()));
+        link_preview_ref
+    };
     // The list item that the message is drawn in, if that also contains a group's header or collapse line.
     let mut group_edge_item = None;
     // Whether the message only has something like a sticker, which looks better without a speech bubble around it.
@@ -6602,8 +6609,7 @@ fn populate_message_view(
                         let body = if is_emoji_only { body.trim() } else { body.as_str() };
                         let html_or_plaintext_ref =
                             item.html_or_plaintext(cx, ids!(content.message));
-                        let mut link_preview_ref =
-                            item.link_preview(cx, ids!(content.link_preview_view));
+                        let mut link_preview_ref = get_link_preview(cx, &item);
                         new_drawn_status.content_drawn = populate_text_message_content(
                             cx,
                             &html_or_plaintext_ref,
@@ -6639,8 +6645,7 @@ fn populate_message_view(
                                 .map(|c| format!("<br><i>Admin contact:</i> {}", c))
                                 .unwrap_or_default(),
                         );
-                        let mut link_preview_ref =
-                            item.link_preview(cx, ids!(content.link_preview_view));
+                        let mut link_preview_ref = get_link_preview(cx, &item);
                         new_drawn_status.content_drawn = populate_text_message_content(
                             cx,
                             &html_or_plaintext_ref,
@@ -6685,8 +6690,7 @@ fn populate_message_view(
 
                         let html_or_plaintext_ref =
                             item.html_or_plaintext(cx, ids!(content.message));
-                        let mut link_preview_ref =
-                            item.link_preview(cx, ids!(content.link_preview_view));
+                        let mut link_preview_ref = get_link_preview(cx, &item);
                         let link_previews_drawn = populate_text_message_content(
                             cx,
                             &html_or_plaintext_ref,
@@ -6872,8 +6876,7 @@ fn populate_message_view(
                         };
                         let html_or_plaintext_ref =
                             item.html_or_plaintext(cx, ids!(content.message));
-                        let mut link_preview_ref =
-                            item.link_preview(cx, ids!(content.link_preview_view));
+                        let mut link_preview_ref = get_link_preview(cx, &item);
 
                         new_drawn_status.content_drawn = populate_text_message_content(
                             cx,
@@ -7039,8 +7042,6 @@ fn populate_message_view(
     // If we didn't use a cached item, we need to draw all other message content:
     // the reactions, the read receipts avatar row, the reply preview.
     if !used_cached_item {
-        item.link_preview(cx, ids!(content.link_preview_view))
-            .set_expanded(cx, expanded_link_previews.contains(timeline_event_id));
         // Redacted messages must never show reactions, even if the SDK still reports some.
         let reactions = (!matches!(msg_like_content.kind, MsgLikeKind::Redacted))
             .then(|| event_tl_item.reactions());
