@@ -37,7 +37,7 @@ use crate::{
     shared::{
         attachment_download::{enqueue_already_downloading_notification, download_display_state, DownloadDisplayState, DownloadKind, DownloadStatus, DownloadableAttachment, PendingDownload, PendingDownloadState, SaveTo, TimelineUpdateSenderOption, TransferKind, media_source_mxc, start_attachment_download, start_attachment_download_and_open, start_attachment_share, track_long_press}, avatar::{AvatarState, AvatarWidgetRefExt}, confirmation_modal::ConfirmationModalContent, downloaded_files::DownloadedFiles, emoji_picker_popup::get_emoji_picker_popup, file_upload_modal::FileUploadAttemptId, hover_highlight::{can_highlight, handle_hover_hit, is_highlighted_after_press}, html_or_plaintext::{HtmlOrPlaintextRef, HtmlOrPlaintextWidgetRefExt, RobrixHtmlLinkAction}, image_viewer::{ImageViewerAction, ImageViewerError, ImageViewerMetaData, LoadState}, inline_image::hide_inline_images, jump_to_bottom_button::{JumpToBottomButtonRef, JumpToBottomButtonWidgetExt, UnreadMessageCount, JUMP_TO_BOTTOM_BUTTON_HEIGHT, JUMP_TO_BOTTOM_BUTTON_WIDTH, SCROLL_TO_BOTTOM_SPEED}, lazy_view::{LazyViewRef, LazyViewWidgetExt, LazyViewWidgetRefExt}, matrix_links::ELEMENTS_WITHOUT_LINKS, popup_list::{PopupKind, enqueue_popup_notification}, restore_status_view::RestoreStatusViewWidgetExt, room_input_popup_menu::{RoomInputPopupMenuAction, RoomInputPopupMenuRef, RoomInputPopupMenuWidgetExt}, styles::set_view_bg_color, text_or_image::{TextOrImageAction, TextOrImageRef, TextOrImageWidgetRefExt}, timestamp::TimestampWidgetRefExt, username_label::{UsernameLabelRef, UsernameLabelWidgetExt, UsernameLabelWidgetRefExt}, verification_badge::UserVerificationBadgeWidgetRefExt
     },
-    sliding_sync::{BackwardsPaginateUntilEventRequest, MatrixRequest, MessageToSend, PaginationDirection, TimelineEndpoints, TimelineKind, TimelineRequestSender, UserPowerLevels, current_user_id, is_offline, submit_async_request, take_timeline_endpoints, TimelineEndpointsRecreated}, utils::{self, ANIMATED_MEDIA_THUMBNAIL_FORMAT, MEDIA_THUMBNAIL_FORMAT, RoomNameId, unix_time_millis_to_datetime}
+    sliding_sync::{BackwardsPaginateUntilEventRequest, MatrixRequest, MessageToSend, PaginationDirection, TimelineEndpoints, TimelineKind, TimelineRequestSender, UserPowerLevels, current_user_id, get_client, is_offline, submit_async_request, take_timeline_endpoints, TimelineEndpointsRecreated}, utils::{self, ANIMATED_MEDIA_THUMBNAIL_FORMAT, MEDIA_THUMBNAIL_FORMAT, RoomNameId, unix_time_millis_to_datetime}
 };
 use crate::home::event_reaction_list::ReactionListWidgetRefExt;
 use crate::home::poll::{ChosenPollVote, PollData, PollViewAction, PollViewRef, PollViewWidgetExt, PollViewWidgetRefExt, PollVoteStatus, is_editable};
@@ -48,7 +48,8 @@ use crate::home::backwards_pagination::BackwardsPaginationState;
 use crate::home::kept_place::{KeptPlace, PAGE_SIZE, goes_back_to_place, without_blocked_users};
 use crate::home::scroll_anchors::ScrollAnchors;
 use crate::home::read_marker::{ReadMarkerState, is_read_marker};
-use crate::home::unread_jumps::{UnreadJumps, UnreadPillsRef, UnreadPillsWidgetExt};
+use crate::home::home_screen::effective_is_desktop;
+use crate::home::unread_jumps::{PILL_SPACING, UnreadJumps, UnreadPillsRef, UnreadPillsWidgetExt};
 use crate::home::state_event_group::{self, StateEventGroupHeaderWidgetRefExt, StateEventGroups};
 use crate::home::small_state_event::{populate_small_state_event, populate_group_summary_item};
 use crate::home::room_creation_item::{get_creation_item_to_redraw, populate_room_creation_item};
@@ -57,6 +58,7 @@ use crate::room::{
     membership::{RoomMembership, RoomMembershipChanged, get_or_fetch_room_membership, get_room_membership},
     pane_dock::{RoomPaneDockAction, RoomPaneDockWidgetExt, RoomPaneDockWidgetRefExt, SavedRoomPane},
     pinned_messages_list::{PinnedMessagesListAction, confirm_unpin_message},
+    pinned_messages_strip::{STRIP_CORNER_HEIGHT, PinnedMessagesStripAction, PinnedMessagesStripRef, PinnedMessagesStripWidgetExt, PinnedMessagesStripWidgetRefExt, SavedPinnedMessagesStrip},
     room_action_bar::{RoomActionBarAction, RoomActionBarWidgetExt},
     room_members_list::{LISTED_MEMBERSHIPS, RoomMembersChanged, RoomMembersListAction, show_member_profile},
     room_pane::{self, RoomPaneKind},
@@ -140,6 +142,10 @@ const ACTION_BAR_EXTRA_GAP: f64 = 10.0;
 /// How far the action bar can stick out above a speech bubble to leave the bubble's timestamp free.
 /// Any further, and it would cover the timestamp of the message above.
 const ACTION_BAR_MAX_OVERHANG: f64 = 12.0;
+
+/// How far the text of a `LoadingMessagesLabel` is from the sides of that label, and how far its middle is from the top.
+const LOADING_TEXT_MARGIN: f64 = 30.0;
+const LOADING_TEXT_CENTER: f64 = 28.0;
 
 
 static UNNAMED_ROOM: &str = "Unnamed Room";
@@ -767,15 +773,12 @@ script_mod! {
         visible: false,
         width: Fill,
         height: Fit,
+        // Our background also shows behind the round corners of the strip with the pinned messages.
+        margin: Inset{top: #(-STRIP_CORNER_HEIGHT)}
         align: Align{x: 0.5, y: 0}
         flow: Down,
         show_bg: true,
         draw_bg.color: (COLOR_TIMELINE_LOADING_BG), // mostly opaque light green
-
-        // Keeps the text below the pills that jump to unread messages.
-        unread_pills_space := View {
-            width: Fill, height: 0
-        }
 
         label := mod.widgets.LoadingMessagesLabel {
             text: "Loading earlier messages..."
@@ -788,6 +791,9 @@ script_mod! {
         align: Align{x: 0.5, y: 0.0} // center horizontally, align to top vertically
         flow: Overlay,
         new_batch: true
+        // What's at the top also shows behind the round corners of the strip with the pinned messages above us.
+        // So instead of us, and of the list and the layer in us, the view around us and that strip does the clipping.
+        clip_y: false
 
         // The glow that the room info strip is shown in. It's beneath the list so that it doesn't cover the scroll bar,
         // and in its own batch so that the typing notice's glow can't be drawn together with it.
@@ -802,6 +808,7 @@ script_mod! {
             height: Fill,
             width: Fill
             flow: Down
+            clip_y: false
             scroll_bar: ListScrollBar {}
 
             auto_tail: true, // set to `true` to lock the view to the last item.
@@ -861,12 +868,12 @@ script_mod! {
             typing_notice := TypingNotice { }
         }
 
-        // The action bar of the message that the mouse hovers over floats over the list and the typing notice,
-        // beneath the overlays below, and so does the icon beside a message that's being swiped.
-        action_bar_layer := mod.widgets.MessageActionBarLayer { }
-
         // The top space is displayed as an overlay at the top of the timeline.
         top_space := mod.widgets.TopSpace { }
+
+        // The action bar of the message that the mouse hovers over floats over the list, the typing notice, and the top space,
+        // beneath the overlays below, and so does the icon beside a message that's being swiped.
+        action_bar_layer := mod.widgets.MessageActionBarLayer { clip_y: false }
 
         // A jump to bottom button (with an unread message badge) that is shown
         // when the timeline is more than a screen away from the bottom.
@@ -901,7 +908,15 @@ script_mod! {
                     // surrounded by any of this room's panes that are docked around it.
                     room_pane_dock := mod.widgets.RoomPaneDock {
                         body +: { mid +: { center +: {
-                            timeline := mod.widgets.Timeline { }
+                            flow: Overlay
+                            View {
+                                width: Fill, height: Fill,
+                                flow: Down,
+                                // The space that the strip with the pinned messages takes up, unless it's minimized.
+                                pinned_messages_space := View { width: Fill, height: 0 }
+                                timeline := mod.widgets.Timeline { }
+                            }
+                            pinned_messages_strip := mod.widgets.PinnedMessagesStrip { }
                         }}}
                     }
 
@@ -1203,6 +1218,8 @@ struct RoomScreenWidgetRefs {
     top_space: ViewRef,
     jump_to_bottom_button: JumpToBottomButtonRef,
     unread_pills: UnreadPillsRef,
+    pinned_messages_strip: PinnedMessagesStripRef,
+    pinned_messages_space: ViewRef,
     room_input_bar: RoomInputBarRef,
     input_bar_glow: ViewRef,
     background: ViewRef,
@@ -1273,6 +1290,7 @@ impl Widget for RoomScreen {
             room_input_popup_menu,
             jump_to_bottom_button,
             unread_pills,
+            pinned_messages_strip,
             room_info_strip,
             ..
         } = self.cached_widget_refs(cx);
@@ -1342,8 +1360,9 @@ impl Widget for RoomScreen {
                         self.read_receipt_state.is_held = true;
                     }
                 }
-                // Pressing a pill that jumps to an unread message isn't about the messages that are on screen now.
-                _ if interaction_pos.is_some_and(|pos| unread_pills.jumps_at(cx, pos)) => {}
+                // Pressing a pill that jumps to an unread message isn't about the messages that are on screen now,
+                // and neither is showing the pinned messages.
+                _ if interaction_pos.is_some_and(|pos| unread_pills.jumps_at(cx, pos) || pinned_messages_strip.contains(pos)) => {}
                 _ => {
                     self.read_receipt_state.on_input(TimelineInput::Press, &portal_list);
                     self.read_receipt_state.is_held = true;
@@ -1465,6 +1484,28 @@ impl Widget for RoomScreen {
             }
             if let RoomInfoStripAction::TogglePane(kind) = actions.find_widget_action(room_info_strip.widget_uid()).cast() {
                 self.view.room_pane_dock(cx, ids!(room_pane_dock)).toggle(cx, kind);
+            }
+            match actions.find_widget_action(pinned_messages_strip.widget_uid()).cast() {
+                PinnedMessagesStripAction::MessageClicked { timeline_kind, event_id, description } => {
+                    if self.is_event_in_this_timeline(&timeline_kind, &event_id) {
+                        self.jump_to_event_after_draw(cx, event_id, description);
+                    } else if let Some(room_name_id) = self.room_name_id.clone() {
+                        cx.action(NavigateToLinkAction::Event { room_name_id, timeline_kind, event_id, description });
+                    }
+                }
+                PinnedMessagesStripAction::TogglePane => {
+                    self.view.room_pane_dock(cx, ids!(room_pane_dock)).toggle(cx, RoomPaneKind::PinnedMessages);
+                }
+                PinnedMessagesStripAction::ToggleMinimized => {
+                    if let Some(app_state) = scope.data.get_mut::<AppState>()
+                        && let Some(room_id) = self.room_id()
+                        && app_state.minimized_pinned_messages.remove(room_id).is_none()
+                    {
+                        app_state.minimized_pinned_messages.insert(room_id.clone(), self.pinned_events.clone());
+                    }
+                    pinned_messages_strip.redraw(cx);
+                }
+                PinnedMessagesStripAction::None => {}
             }
 
             // An item is listed once for each of its actions, so these keep us from handling a click twice.
@@ -1912,7 +1953,18 @@ impl Widget for RoomScreen {
                 self.show_timeline(cx);
             }
 
+            let had_pinned_messages = !self.pinned_events.is_empty();
             self.process_timeline_updates(cx, &portal_list);
+            // If the pinned messages have changed since the user minimized them, we show them again.
+            // It's not a change if there still aren't any, since the homeserver might not have told us about them yet.
+            if (had_pinned_messages || !self.pinned_events.is_empty())
+                && let Some(app_state) = scope.data.get_mut::<AppState>()
+                && let Some(room_id) = self.room_id()
+                && app_state.minimized_pinned_messages.get(room_id).is_some_and(|event_ids| *event_ids != self.pinned_events)
+            {
+                app_state.minimized_pinned_messages.remove(room_id);
+                pinned_messages_strip.redraw(cx);
+            }
         }
 
         // Forward the event to the inner timeline view, but capture any actions it produces
@@ -2039,8 +2091,10 @@ impl Widget for RoomScreen {
         }
 
         self.update_top_space_visibility(cx);
+        let header_bottom = (!effective_is_desktop(cx)).then(|| cx.peek_walk_turtle(walk).pos.y);
+        self.update_pinned_messages_strip(cx, scope.data.get::<AppState>(), header_bottom);
         let RoomScreenWidgetRefs {
-            portal_list, top_space, jump_to_bottom_button, unread_pills, room_input_bar, input_bar_glow, background, room_info_strip, typing_notice, ..
+            portal_list, top_space, jump_to_bottom_button, unread_pills, pinned_messages_strip, room_input_bar, input_bar_glow, background, room_info_strip, typing_notice, ..
         } = self.cached_widget_refs(cx);
         // Without a timeline, there's no bottom to jump to.
         if self.tl_state.is_none() {
@@ -2067,9 +2121,13 @@ impl Widget for RoomScreen {
                     draw_message_swipe_icons(cx, &portal_list);
                     if let Some(highlight) = self.tl_state.as_mut().and_then(|tl| tl.message_highlight.as_mut()) {
                         let shape = highlighted_event.take().and_then(|event| highlight_shape(cx, &event));
-                        highlight.draw(cx, &mut layer.draw_highlight, portal_list.area().rect(cx), shape);
+                        let mut viewport = portal_list.area().rect(cx);
+                        // The timeline also gets dimmed behind the round corners of the strip with the pinned messages.
+                        viewport.pos.y -= STRIP_CORNER_HEIGHT;
+                        viewport.size.y += STRIP_CORNER_HEIGHT;
+                        highlight.draw(cx, &mut layer.draw_highlight, viewport, shape);
                     }
-                    draw_message_action_bars(cx, scope, &portal_list, &jump_to_bottom_button, &unread_pills)
+                    draw_message_action_bars(cx, scope, &portal_list, &jump_to_bottom_button, &pinned_messages_strip, &unread_pills)
                 } else {
                     Vec::new()
                 };
@@ -4214,11 +4272,28 @@ impl RoomScreen {
         }
     }
 
+    /// Has the strip at the top show this room's pinned messages, and makes room for it above the timeline.
+    ///
+    /// This must happen right before both of them are drawn.
+    fn update_pinned_messages_strip(&mut self, cx: &mut Cx, app_state: Option<&AppState>, header_bottom: Option<f64>) {
+        let RoomScreenWidgetRefs { pinned_messages_strip, pinned_messages_space, .. } = self.cached_widget_refs(cx);
+        // A thread's messages aren't what the room's pinned messages are about.
+        let height = if let Some(TimelineKind::MainRoom { room_id }) = self.timeline_kind.as_ref() {
+            let is_minimized = app_state.is_some_and(|app_state| app_state.minimized_pinned_messages.contains_key(room_id));
+            pinned_messages_strip.update(cx, room_id, &self.pinned_events, is_minimized, header_bottom)
+        } else {
+            0.0
+        };
+        if let Some(mut space) = pinned_messages_space.borrow_mut() {
+            space.walk.height = Size::Fixed(height);
+        }
+    }
+
     /// Updates the pills that jump to unread messages, once the timeline's list has been drawn and before they are.
     ///
     /// `did_scroll_down` is whether the user scrolled down since the last draw.
     fn update_unread_pills(&mut self, cx: &mut Cx, portal_list: &PortalListRef, did_scroll_down: bool) {
-        let RoomScreenWidgetRefs { top_space, unread_pills, .. } = self.cached_widget_refs(cx);
+        let RoomScreenWidgetRefs { top_space, unread_pills, pinned_messages_strip, .. } = self.cached_widget_refs(cx);
         let will_mark_as_read = self.read_receipt_state.is_pending()
             && cx.global::<AppPreferencesGlobal>().0.mark_as_read_behavior != MarkAsReadBehavior::Manual;
         let mut num_mentions = 0;
@@ -4245,10 +4320,10 @@ impl RoomScreen {
             num_mentions = tl.unread_jumps.num_mentions();
             first_unread = tl.unread_jumps.first_unread();
         }
-        unread_pills.update(cx, portal_list.area().rect(cx), num_mentions, first_unread);
-        if let Some(mut space) = top_space.view(cx, ids!(unread_pills_space)).borrow_mut() {
-            space.walk.height = Size::Fixed(unread_pills.height());
-        }
+        let viewport = portal_list.area().rect(cx);
+        let bubble = pinned_messages_strip.bubble_rect(cx, viewport);
+        unread_pills.update(cx, viewport, bubble, num_mentions, first_unread);
+        place_top_space_text(cx, &top_space, viewport, unread_pills.height(), bubble);
     }
 
     /// Shows the user profile sliding pane with the given avatar info.
@@ -4474,6 +4549,11 @@ impl RoomScreen {
             }
         }
 
+        // We've just subscribed to these, but we want to show them right away.
+        self.pinned_events = get_client()
+            .and_then(|client| client.get_room(&room_id)?.pinned_event_ids())
+            .unwrap_or_default();
+
         // Now, restore the visual state of this timeline from its previously-saved state.
         self.restore_state(cx, &mut tl_state);
         // Until the list draws this timeline for the first time, keep its restored first item in place.
@@ -4658,6 +4738,7 @@ impl RoomScreen {
             was_at_end: tl.is_at_bottom && portal_list.is_at_end(),
             room_input_bar_state: room_input_bar.save_state(),
             room_panes: self.child_by_path(ids!(room_pane_dock)).as_room_pane_dock().save_state(),
+            pinned_messages_strip: self.child_by_path(ids!(pinned_messages_strip)).as_pinned_messages_strip().save_state(),
         };
         tl.saved_state = state;
         // Clear room_members to avoid wasting memory (in case this room is never re-opened).
@@ -4679,6 +4760,7 @@ impl RoomScreen {
             was_at_end,
             room_input_bar_state,
             room_panes,
+            pinned_messages_strip,
         } = &mut tl_state.saved_state;
 
         // 0. Restore this timeline's docked panes.
@@ -4691,6 +4773,7 @@ impl RoomScreen {
                 std::mem::take(room_panes),
             );
         }
+        self.view.pinned_messages_strip(cx, ids!(pinned_messages_strip)).restore_state(std::mem::take(pinned_messages_strip));
 
         // 1. Restore the position of the timeline.
         let portal_list = self.portal_list(cx, ids!(timeline.list));
@@ -4899,7 +4982,9 @@ impl RoomScreen {
         // Reset the user profile sliding pane so a previous room's open profile
         // pane doesn't remain shown when this RoomScreen is reused for a new room.
         self.user_profile_sliding_pane(cx, ids!(user_profile_sliding_pane)).reset(cx);
-        // Hide any room info, typing notice or identity reset banner left over from the previous room.
+        // Hide any pinned messages, room info, typing notice or identity reset banner left over from the previous room.
+        self.pinned_events.clear();
+        self.view.pinned_messages_strip(cx, ids!(pinned_messages_strip)).reset(cx);
         self.view.room_info_strip(cx, ids!(room_info_strip)).reset(cx);
         self.view.typing_notice(cx, ids!(typing_notice)).show_or_hide(cx, &[], Animate::No);
         self.view.identity_reset_banner(cx, ids!(identity_reset_banner)).show_or_hide(cx, None);
@@ -4944,6 +5029,7 @@ impl RoomScreen {
         self.focus_input_bar_on_show = false;
         self.start_read_receipt_timer_on_draw = false;
         self.pinned_events.clear();
+        self.view.pinned_messages_strip(cx, ids!(pinned_messages_strip)).reset(cx);
         self.view.room_info_strip(cx, ids!(room_info_strip)).reset(cx);
         self.is_loaded = false;
         self.all_rooms_loaded = false;
@@ -5096,6 +5182,8 @@ impl RoomScreen {
             top_space: self.view.view(cx, ids!(top_space)),
             jump_to_bottom_button: self.jump_to_bottom_button(cx, ids!(jump_to_bottom_button)),
             unread_pills: self.view.unread_pills(cx, ids!(unread_pills)),
+            pinned_messages_strip: self.view.pinned_messages_strip(cx, ids!(pinned_messages_strip)),
+            pinned_messages_space: self.view.view(cx, ids!(pinned_messages_space)),
             room_input_bar: self.view.room_input_bar(cx, ids!(room_input_bar)),
             input_bar_glow: self.view.view(cx, ids!(input_bar_glow)),
             background: self.view.view(cx, ids!(room_screen_wrapper)),
@@ -6332,6 +6420,7 @@ struct SavedState {
     room_input_bar_state: RoomInputBarState,
     /// The panes docked around this timeline, e.g., the room's member list.
     room_panes: Vec<SavedRoomPane>,
+    pinned_messages_strip: SavedPinnedMessagesStrip,
 }
 
 /// The timeline's zero-height item, for hidden items, plus the odd one in a collapsed group that the list couldn't skip over.
@@ -9291,11 +9380,13 @@ fn draw_message_action_bars(
     scope: &mut Scope,
     portal_list: &PortalListRef,
     jump_to_bottom_button: &JumpToBottomButtonRef,
+    pinned_messages_strip: &PinnedMessagesStripRef,
     unread_pills: &UnreadPillsRef,
 ) -> Vec<MessageActionBarRef> {
     let Some(list) = portal_list.borrow() else { return Vec::new() };
     let viewport = list.area().rect(cx);
-    // The jump to bottom button floats over the bottom right corner of the list, and the pills over its top.
+    // The jump to bottom button floats over the bottom right corner of the list,
+    // the minimized pinned messages over its top right corner, and the pills over its top.
     let jump_to_bottom_rect = jump_to_bottom_button.visible().then(|| Rect {
         pos: dvec2(
             viewport.pos.x + viewport.size.x - JUMP_TO_BOTTOM_BUTTON_WIDTH,
@@ -9303,7 +9394,10 @@ fn draw_message_action_bars(
         ),
         size: dvec2(JUMP_TO_BOTTOM_BUTTON_WIDTH, JUMP_TO_BOTTOM_BUTTON_HEIGHT),
     });
-    let floating_buttons: Vec<Rect> = jump_to_bottom_rect.into_iter().chain(unread_pills.rects()).collect();
+    let floating_buttons: Vec<Rect> = jump_to_bottom_rect.into_iter()
+        .chain(pinned_messages_strip.bubble_rect(cx, viewport))
+        .chain(unread_pills.rects())
+        .collect();
     list.items().values()
         .filter_map(|item| message_in_list_item(cx, item.template, &item.widget)
             .borrow_mut::<Message>()?
@@ -9321,6 +9415,35 @@ fn draw_message_swipe_icons(cx: &mut Cx2d, portal_list: &PortalListRef) {
     for item in list.items().values() {
         if let Some(mut message) = message_in_list_item(cx, item.template, &item.widget).borrow_mut::<Message>() {
             message.draw_swipe_icon(cx, viewport);
+        }
+    }
+}
+
+/// Puts the text in the given `top_space` beneath the pills, which reach down by `pills_height` from the top of the `viewport`,
+/// i.e., the part of the timeline that's on screen.
+///
+/// Without any pills, the text goes next to the `bubble` with the pinned messages (if any), or beneath it if there's not enough room.
+fn place_top_space_text(cx: &mut Cx, top_space: &ViewRef, viewport: Rect, pills_height: f64, bubble: Option<Rect>) {
+    let mut padding = Inset { top: pills_height, ..Default::default() };
+    if pills_height == 0.0 && let Some(bubble) = bubble {
+        let text_width = top_space.label(cx, ids!(label)).borrow()
+            .map_or(0.0, |label| utils::unwrapped_text_width(cx, &label.draw_text, &label.text()));
+        let free_width = bubble.pos.x - PILL_SPACING - viewport.pos.x;
+        if LOADING_TEXT_MARGIN + text_width <= free_width {
+            padding.top = bubble.center().y - viewport.pos.y - LOADING_TEXT_CENTER;
+            padding.bottom = padding.top;
+            // The text is centered, unless it would reach into the bubble.
+            padding.right = 2.0 * ((viewport.size.x + text_width) / 2.0 - free_width).max(0.0);
+        } else {
+            padding.top = bubble.pos.y + bubble.size.y - viewport.pos.y;
+        }
+    }
+    padding.top += STRIP_CORNER_HEIGHT;
+    if let Some(mut top_space) = top_space.borrow_mut() {
+        let old = std::mem::replace(&mut top_space.layout.padding, padding);
+        if [old.top, old.right, old.bottom] != [padding.top, padding.right, padding.bottom] {
+            // The top space is drawn before the pills are updated, so it has to be drawn again.
+            cx.redraw_area_in_draw(top_space.area());
         }
     }
 }

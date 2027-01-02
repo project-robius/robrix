@@ -4,7 +4,7 @@ use url::Url;
 
 use unicode_segmentation::UnicodeSegmentation;
 use chrono::{DateTime, Duration, Local, TimeZone};
-use makepad_widgets::{error, log, Align, Cx, DrawText, Event, ImageRef, Inset, Rect, image_cache::{looks_like_svg, ImageError}};
+use makepad_widgets::{error, live_id, live_id_num, log, Align, Cx, DrawText, Event, ImageRef, Inset, LiveId, Rect, Vec2d, image_cache::{looks_like_svg, ImageError}, makepad_platform::event::finger::TouchState};
 use matrix_sdk::{HttpError, RefreshTokenError, authentication::oauth::error::{OAuthAuthorizationCodeError, OAuthClientRegistrationError, OAuthDiscoveryError, OAuthError, OAuthTokenRevocationError, RequestTokenError}, media::{MediaFormat, MediaThumbnailSettings}, reqwest::StatusCode, ruma::{api::{client::media::get_content_thumbnail::v3::Method, error::{ErrorBody, ErrorKind}}, events::room::message::{FormattedBody, MessageFormat, MessageType}, html::{ElementData, Html, NodeRef, SanitizerConfig}, matrix_uri::MatrixId, MatrixToUri, MatrixUri, MilliSecondsSinceUnixEpoch, OwnedRoomAliasId, OwnedRoomId, OwnedServerName, RoomAliasId, RoomId}, RoomDisplayName};
 use matrix_sdk_ui::{spaces::SpaceRoom, timeline::{EventTimelineItem, PaginationError, TimelineDetails}};
 
@@ -531,6 +531,23 @@ pub fn is_interactive_hit_event(event: &Event) -> bool {
         | Event::TextCopy(..)
         | Event::TextCut(..)
     )
+}
+
+/// Keeps the key focus where it is if the given event is a press by the mouse or a finger that `is_ours`, based on its position.
+///
+/// Otherwise, that press would take it away from the message that the user is writing.
+pub fn keep_key_focus_on_press(cx: &mut Cx, event: &Event, is_ours: impl FnOnce(&mut Cx, Vec2d) -> bool) {
+    let (abs, digit_id) = match event {
+        Event::MouseDown(e) => (e.abs, live_id!(mouse).into()),
+        Event::TouchUpdate(e) => {
+            let Some(touch) = e.touches.iter().find(|touch| touch.state == TouchState::Start) else { return };
+            (touch.abs, live_id_num!(touch, touch.uid).into())
+        }
+        _ => return,
+    };
+    if is_ours(cx, abs) {
+        cx.fingers.mark_press_as_keeping_key_focus(digit_id);
+    }
 }
 
 /// Returns true if the given MIME type is an image format that makepad can display.

@@ -78,6 +78,8 @@ pub enum PinnedMessagesAction {
         messages: Arc<Vec<Arc<TimelineItem>>>,
         /// How many messages the room has pinned, including any that aren't loaded.
         num_pinned: usize,
+        /// The pinned messages that the homeserver doesn't have, or doesn't let the current user see.
+        unavailable: Vec<OwnedEventId>,
         /// Whether the current user is allowed to unpin messages in this room.
         can_unpin: bool,
     },
@@ -108,6 +110,7 @@ pub struct SavedPinnedMessagesList {
     pub(super) list: SavedMessageList,
     pub(super) messages: Option<Arc<Vec<Arc<TimelineItem>>>>,
     num_pinned: usize,
+    num_unavailable: usize,
     can_unpin: bool,
 }
 
@@ -119,6 +122,8 @@ pub struct PinnedMessagesList {
     /// The pinned messages posted by the worker, or `None` until they first arrive.
     #[rust] messages: Option<Arc<Vec<Arc<TimelineItem>>>>,
     #[rust] num_pinned: usize,
+    /// How many of them can't be loaded.
+    #[rust] num_unavailable: usize,
     #[rust] can_unpin: bool,
     #[rust] error: Option<String>,
     /// Shows the "Unpin" tooltip of the unpin button in each row.
@@ -147,8 +152,8 @@ impl Widget for PinnedMessagesList {
         let Event::Actions(actions) = event else { return };
         for action in actions {
             match action.downcast_ref() {
-                Some(PinnedMessagesAction::Updated { room_id, messages, num_pinned, can_unpin }) if self.state.is_showing_room(room_id) => {
-                    self.set_messages(cx, messages, *num_pinned, *can_unpin);
+                Some(PinnedMessagesAction::Updated { room_id, messages, num_pinned, unavailable, can_unpin }) if self.state.is_showing_room(room_id) => {
+                    self.set_messages(cx, messages, *num_pinned, unavailable.len(), *can_unpin);
                 }
                 Some(PinnedMessagesAction::Failed { room_id, error }) if self.state.is_showing_room(room_id) => {
                     error!("Failed to load the pinned messages of room {room_id}: {error}");
@@ -270,8 +275,16 @@ impl PinnedMessagesList {
         self.state.set_room(room_name_id);
     }
 
-    fn set_messages(&mut self, cx: &mut Cx, messages: &Arc<Vec<Arc<TimelineItem>>>, num_pinned: usize, can_unpin: bool) {
+    fn set_messages(
+        &mut self,
+        cx: &mut Cx,
+        messages: &Arc<Vec<Arc<TimelineItem>>>,
+        num_pinned: usize,
+        num_unavailable: usize,
+        can_unpin: bool,
+    ) {
         if self.messages.as_ref().is_some_and(|m| Arc::ptr_eq(m, messages))
+            && self.num_unavailable == num_unavailable
             && self.can_unpin == can_unpin
         {
             return;
@@ -279,6 +292,7 @@ impl PinnedMessagesList {
         let old_messages = self.messages.replace(messages.clone());
         let is_can_unpin_changed = self.can_unpin != can_unpin;
         self.num_pinned = num_pinned;
+        self.num_unavailable = num_unavailable;
         self.can_unpin = can_unpin;
         self.error = None;
         self.tooltip.hide(cx);
@@ -301,6 +315,7 @@ impl PinnedMessagesList {
         self.state.reset(cx, &self.pinned_list());
         self.messages = None;
         self.num_pinned = 0;
+        self.num_unavailable = 0;
         self.can_unpin = false;
         self.error = None;
         self.tooltip.hide(cx);
@@ -316,6 +331,13 @@ impl PinnedMessagesList {
             Some((format!("Failed to load pinned messages: {error}").into(), false))
         } else if self.messages.is_some() && self.num_pinned == 0 {
             Some(("This room has no pinned messages.".into(), false))
+        } else if self.messages.is_some() && self.num_unavailable == self.num_pinned {
+            let text = if self.num_pinned == 1 {
+                "The pinned message isn't available to you. It might be from before you joined this room."
+            } else {
+                "The pinned messages aren't available to you. They might be from before you joined this room."
+            };
+            Some((text.into(), false))
         } else {
             Some(("Loading pinned messages...".into(), true))
         }
@@ -380,6 +402,7 @@ impl PinnedMessagesListRef {
             list: inner.state.save_state(&list),
             messages: inner.messages.clone(),
             num_pinned: inner.num_pinned,
+            num_unavailable: inner.num_unavailable,
             can_unpin: inner.can_unpin,
         }
     }
@@ -390,7 +413,7 @@ impl PinnedMessagesListRef {
         inner.reset(cx);
         inner.state.restore_state(room_name_id, saved.list);
         if let Some(messages) = saved.messages {
-            inner.set_messages(cx, &messages, saved.num_pinned, saved.can_unpin);
+            inner.set_messages(cx, &messages, saved.num_pinned, saved.num_unavailable, saved.can_unpin);
         }
     }
 }
